@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/core/ops",
+    "crates/mail-gmail",
+    "crates/mail-outlook",
+    "crates/classify",
+    "crates/draft",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.0", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+url = "2.5"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+tauri = { version = "2.1", features = [] }
+tauri-build = { version = "2.1", features = [] }
+security-framework = "3.0"

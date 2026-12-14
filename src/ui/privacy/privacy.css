@@ -1,0 +1,244 @@
+/* Hearth Mail — Privacy & Network Log Styles (Direction A: Obsidian Precision) */
+
+.hearth-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.hearth-badge.badge-mac {
+  background: var(--green-soft, rgba(16, 185, 129, 0.14));
+  color: var(--green, #10b981);
+}
+
+.hearth-badge.badge-lan {
+  background: var(--blue-soft, rgba(56, 189, 248, 0.14));
+  color: var(--blue, #38bdf8);
+}
+
+.hearth-badge.badge-cloud {
+  background: var(--amber-soft, rgba(245, 158, 11, 0.14));
+  color: var(--amber, #f59e0b);
+}
+
+.hearth-badge.hearth-badge-neutral {
+  background: var(--bg-surface, #151922);
+  color: var(--text-secondary, #98a2b3);
+  border: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.075));
+}
+
+.hearth-badge.hearth-badge-error {
+  background: var(--red-soft, rgba(244, 63, 94, 0.14));
+  color: var(--red, #f43f5e);
+}
+
+.hearth-netlog-root {
+  color: var(--text-primary, #f3f5f8);
+  font-family: var(
+    --font-sans,
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Arial, sans-serif
+  );
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hearth-netlog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.hearth-netlog-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.hearth-netlog-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary, #98a2b3);
+}
+
+.hearth-netlog-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.hearth-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hearth-filter-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--bg-surface, #151922);
+  color: var(--text-secondary, #98a2b3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast, 90ms) var(--ease-snappy, ease),
+    color var(--dur-fast, 90ms) var(--ease-snappy, ease),
+    border-color var(--dur-fast, 90ms) var(--ease-snappy, ease);
+}
+
+.hearth-filter-btn:hover {
+  background: var(--bg-surface-hover, #1b202b);
+  color: var(--text-primary, #f3f5f8);
+}
+
+.hearth-filter-btn.active {
+  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+  border-color: var(--accent, #6366f1);
+  color: var(--accent-text, #a5b4fc);
+  font-weight: 600;
+}
+
+.hearth-netlog-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hearth-netlog-select,
+.hearth-netlog-search {
+  height: 28px;
+  border-radius: var(--radius-xs, 4px);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--bg-input, #0c0e13);
+  color: var(--text-primary, #f3f5f8);
+  padding: 0 9px;
+  font-size: 12px;
+  outline: none;
+}
+
+.hearth-netlog-search {
+  min-width: 180px;
+}
+
+.hearth-netlog-select:focus,
+.hearth-netlog-search:focus {
+  border-color: var(--accent, #6366f1);
+}
+
+.hearth-net-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.hearth-stat-tile {
+  padding: 11px 13px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.075));
+  background: var(--bg-elevated, #171b24);
+}
+
+.hearth-stat-label {
+  font-size: 11px;
+  color: var(--text-muted, #667085);
+}
+
+.hearth-stat-val {
+  font-size: 17px;
+  font-weight: 650;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hearth-stat-val.mac {
+  color: var(--green, #10b981);
+}
+
+.hearth-stat-val.lan {
+  color: var(--blue, #38bdf8);
+}
+
+.hearth-stat-val.cloud {
+  color: var(--amber, #f59e0b);
+}
+
+.hearth-net-table-wrap {
+  border: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.075));
+  background: var(--bg-elevated, #171b24);
+  border-radius: var(--radius-md, 8px);
+  overflow-x: auto;
+}
+
+.hearth-net-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.hearth-net-table th {
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #667085);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.075));
+  white-space: nowrap;
+}
+
+.hearth-net-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.075));
+  vertical-align: middle;
+}
+
+.hearth-net-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.hearth-net-table tbody tr:hover td {
+  background: var(--bg-surface-hover, #1b202b);
+}
+
+.hearth-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.hearth-mono {
+  font-family: var(--font-mono, "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace);
+}
+
+.hearth-net-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted, #667085);
+  font-size: 12.5px;
+}
+
+.hearth-net-error-text {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--red, #f43f5e);
+  font-family: var(--font-mono, "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace);
+  word-break: break-word;
+}

@@ -1,0 +1,118 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Account,
+  AppConfig,
+  Category,
+  ClassifyThreadRequest,
+  DecisionResponse,
+  DraftRequest,
+  DraftResponse,
+  EnqueueOpRequest,
+  FetchedThread,
+  ListThreadsRequest,
+  MailProviderKind,
+  NetworkLogEntry,
+  OAuthLoginStart,
+  Operation,
+  PrivacyBadge,
+  ProviderHealth,
+  SendMessageRequest,
+  SendResult,
+  SyncResult,
+  Thread,
+} from "./types";
+
+export const HEARTH_COMMANDS = {
+  LIST_ACCOUNTS: "list_accounts",
+  START_OAUTH_LOGIN: "start_oauth_login",
+  REMOVE_ACCOUNT: "remove_account",
+  TRIGGER_SYNC: "trigger_sync",
+  LIST_CATEGORIES: "list_categories",
+  LIST_THREADS: "list_threads",
+  GET_THREAD: "get_thread",
+  ENQUEUE_OP: "enqueue_op",
+  UNDO_OP: "undo_op",
+  SEND_MESSAGE: "send_message",
+  CLASSIFY_THREAD: "classify_thread",
+  CHECK_CLASSIFIER_HEALTH: "check_classifier_health",
+  GENERATE_DRAFT: "generate_draft",
+  GET_CONFIG: "get_config",
+  SAVE_CONFIG: "save_config",
+  GET_PRIVACY_BADGE: "get_privacy_badge",
+  LIST_NETWORK_LOG: "list_network_log",
+  SET_PROVIDER_SECRET: "set_provider_secret",
+  HAS_PROVIDER_SECRET: "has_provider_secret",
+  DELETE_PROVIDER_SECRET: "delete_provider_secret",
+} as const;
+
+export const hearthApi = {
+  listAccounts: (): Promise<Account[]> =>
+    invoke(HEARTH_COMMANDS.LIST_ACCOUNTS),
+
+  startOAuthLogin: (provider: MailProviderKind): Promise<OAuthLoginStart> =>
+    invoke(HEARTH_COMMANDS.START_OAUTH_LOGIN, { provider }),
+
+  removeAccount: (accountId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.REMOVE_ACCOUNT, { accountId }),
+
+  triggerSync: (accountId: string): Promise<SyncResult> =>
+    invoke(HEARTH_COMMANDS.TRIGGER_SYNC, { accountId }),
+
+  listCategories: (): Promise<Category[]> =>
+    invoke(HEARTH_COMMANDS.LIST_CATEGORIES),
+
+  listThreads: (query: ListThreadsRequest = {}): Promise<Thread[]> =>
+    invoke(HEARTH_COMMANDS.LIST_THREADS, { query }),
+
+  getThread: (threadId: string): Promise<FetchedThread> =>
+    invoke(HEARTH_COMMANDS.GET_THREAD, { threadId }),
+
+  enqueueOp: (req: EnqueueOpRequest): Promise<Operation> =>
+    invoke(HEARTH_COMMANDS.ENQUEUE_OP, { req }),
+
+  undoOp: (opId: string): Promise<Operation> =>
+    invoke(HEARTH_COMMANDS.UNDO_OP, { opId }),
+
+  /**
+   * HARD RULE #1: Only call directly from an explicit user Send button click.
+   */
+  sendMessage: (req: SendMessageRequest): Promise<SendResult> => {
+    if (req.user_confirmed_send !== true) {
+      return Promise.reject(
+        new Error("sendMessage requires explicit user_confirmed_send === true"),
+      );
+    }
+    return invoke(HEARTH_COMMANDS.SEND_MESSAGE, { req });
+  },
+
+  classifyThread: (req: ClassifyThreadRequest): Promise<DecisionResponse> =>
+    invoke(HEARTH_COMMANDS.CLASSIFY_THREAD, { req }),
+
+  checkClassifierHealth: (profileId?: string): Promise<ProviderHealth> =>
+    invoke(HEARTH_COMMANDS.CHECK_CLASSIFIER_HEALTH, {
+      profileId: profileId ?? null,
+    }),
+
+  generateDraft: (req: DraftRequest): Promise<DraftResponse> =>
+    invoke(HEARTH_COMMANDS.GENERATE_DRAFT, { req }),
+
+  getConfig: (): Promise<AppConfig> => invoke(HEARTH_COMMANDS.GET_CONFIG),
+
+  saveConfig: (config: AppConfig): Promise<AppConfig> =>
+    invoke(HEARTH_COMMANDS.SAVE_CONFIG, { config }),
+
+  getPrivacyBadge: (url: string): Promise<PrivacyBadge> =>
+    invoke(HEARTH_COMMANDS.GET_PRIVACY_BADGE, { url }),
+
+  listNetworkLog: (limit?: number): Promise<NetworkLogEntry[]> =>
+    invoke(HEARTH_COMMANDS.LIST_NETWORK_LOG, { limit: limit ?? null }),
+
+  setProviderSecret: (itemKey: string, value: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.SET_PROVIDER_SECRET, { itemKey, value }),
+
+  hasProviderSecret: (itemKey: string): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.HAS_PROVIDER_SECRET, { itemKey }),
+
+  deleteProviderSecret: (itemKey: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_PROVIDER_SECRET, { itemKey }),
+};

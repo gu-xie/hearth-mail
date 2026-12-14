@@ -1,0 +1,1319 @@
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{Map, Value};
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use hearth_core::{
+    Account, Database, HearthError, MailProvider, MailProviderKind, OpKind, OpStatus, Operation,
+    Result,
+};
+
+use crate::types::{
+    EnqueueOpRequest, OpEventSink, OpStatusEvent, QueueSummary, RetryPolicy, ThreadStateSnapshot,
+    ThreadUpdatedEvent,
+};
+
+const PREVIOUS_SNAPSHOT_KEY: &str = "_previous";
+
+/// Operation queue engine providing optimistic local mutations, instant/compensating undo,
+/// and deterministic offline retry backoff backed by `hearth_core::Database`.
+///
+/// HARD RULE #1: `op_queue` NEVER enqueues or executes email send operations.
+#[derive(Clone)]
+pub struct OpEngine {
+    db: Database,
+    retry_policy: RetryPolicy,
+    event_sink: Option<Arc<dyn OpEventSink>>,
+}
+
+impl OpEngine {
+    /// Creates an `OpEngine` with the default `RetryPolicy` and no event sink.
+    pub fn new(db: Database) -> Self {
+        Self {
+            db,
+            retry_policy: RetryPolicy::default(),
+            event_sink: None,
+        }
+    }
+
+    /// Configures the retry policy used for new operations and failure backoff.
+    pub fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
+        self.retry_policy = retry_policy;
+        self
+    }
+
+    /// Attaches an optional event sink to receive `ThreadUpdatedEvent` and `OpStatusEvent`.
+    pub fn with_event_sink(mut self, sink: Arc<dyn OpEventSink>) -> Self {
+        self.event_sink = Some(sink);
+        self
+    }
+
+    pub fn db(&self) -> &Database {
+        &self.db
+    }
+
+    pub fn retry_policy(&self) -> &RetryPolicy {
+        &self.retry_policy
+    }
+
+    /// Creates an in-memory pending non-sending operation value without persisting it.
+    pub fn build_operation(
+        account_id: impl Into<String>,
+        thread_id: impl Into<String>,
+        message_id: Option<String>,
+        kind: OpKind,
+        payload_json: Option<Value>,
+    ) -> Operation {
+        let now = Utc::now();
+        Operation {
+            id: Uuid::new_v4().to_string(),
+            account_id: account_id.into(),
+            thread_id: thread_id.into(),
+            message_id,
+            kind,
+            payload_json,
+            status: OpStatus::Pending,
+            attempts: 0,
+            max_attempts: RetryPolicy::default().max_attempts,
+            last_error: None,
+            undo_of_op_id: None,
+            available_at: now,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// Atomically captures the thread's prior state under `_previous`, inserts a `pending`
+    /// `Operation` into `op_queue`, and applies the optimistic local mutation to `threads` /
+    /// `thread_labels`.
+    pub fn enqueue_op(
+        &self,
+        req: EnqueueOpRequest,
+    ) -> Result<(Operation, ThreadUpdatedEvent, OpStatusEvent)> {
+        self.enqueue_op_at(req, Utc::now())
+    }
+
+    /// Same as [`OpEngine::enqueue_op`], using an explicit timestamp for deterministic testing.
+    pub fn enqueue_op_at(
+        &self,
+        req: EnqueueOpRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(Operation, ThreadUpdatedEvent, OpStatusEvent)> {
+        let mut payload_map = payload_to_object(req.payload_json)?;
+        validate_payload_for_kind(&req.kind, &payload_map)?;
+
+        let op_id = Uuid::new_v4().to_string();
+        let max_attempts = self.retry_policy.max_attempts.max(1);
+        let now_str = format_ts(now);
+
+        let (op, resulting_category_id) = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            let snapshot = capture_thread_snapshot(
+                &tx,
+                &req.account_id,
+                &req.thread_id,
+                req.message_id.as_deref(),
+            )?;
+
+            if matches!(req.kind, OpKind::MoveCategory) {
+                if let Some(cat_ref) = extract_category_id(&payload_map)? {
+                    let resolved = resolve_category_id(&tx, &cat_ref)?;
+                    payload_map.insert("category_id".to_string(), Value::String(resolved));
+                }
+            } else if matches!(req.kind, OpKind::Snooze) {
+                let normalized_ts = extract_snoozed_until(&payload_map)?;
+                payload_map.insert("snoozed_until".to_string(), Value::String(normalized_ts));
+            }
+
+            let snapshot_val = serde_json::to_value(&snapshot)
+                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+            payload_map.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), snapshot_val);
+
+            let resulting_category_id = apply_optimistic_mutation(
+                &tx,
+                &req.account_id,
+                &req.thread_id,
+                req.message_id.as_deref(),
+                &req.kind,
+                &payload_map,
+                &now_str,
+            )?;
+
+            let op = Operation {
+                id: op_id.clone(),
+                account_id: req.account_id.clone(),
+                thread_id: req.thread_id.clone(),
+                message_id: req.message_id.clone(),
+                kind: req.kind.clone(),
+                payload_json: Some(Value::Object(payload_map)),
+                status: OpStatus::Pending,
+                attempts: 0,
+                max_attempts,
+                last_error: None,
+                undo_of_op_id: None,
+                available_at: now,
+                created_at: now,
+                updated_at: now,
+            };
+
+            insert_operation(&tx, &op)?;
+            tx.commit()?;
+            Ok((op, resulting_category_id))
+        })?;
+
+        let thread_event = ThreadUpdatedEvent {
+            account_id: op.account_id.clone(),
+            thread_id: op.thread_id.clone(),
+            category_id: resulting_category_id,
+            reason: format!("op_enqueued:{}", op_kind_to_str(&op.kind)),
+        };
+        let status_event = OpStatusEvent {
+            op_id: op.id.clone(),
+            account_id: op.account_id.clone(),
+            thread_id: op.thread_id.clone(),
+            status: op.status,
+            error: None,
+        };
+
+        self.emit_thread_updated(&thread_event);
+        self.emit_op_status(&status_event);
+
+        Ok((op, thread_event, status_event))
+    }
+
+    /// Undoes a previously enqueued operation:
+    /// - If `pending` (or `failed`): atomically marks `undone` and reverts local state from `_previous` with zero remote calls.
+    /// - If `succeeded` or `in_flight`: enqueues a compensating `pending` inverse op (`undo_of_op_id = Some(op_id)`) and optimistically reverts local state.
+    /// - Rejects double-undo cleanly with an error.
+    pub fn undo_op(&self, op_id: &str) -> Result<(Operation, ThreadUpdatedEvent, OpStatusEvent)> {
+        self.undo_op_at(op_id, Utc::now())
+    }
+
+    /// Same as [`OpEngine::undo_op`], using an explicit timestamp for deterministic testing.
+    pub fn undo_op_at(
+        &self,
+        op_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Operation, ThreadUpdatedEvent, OpStatusEvent)> {
+        let now_str = format_ts(now);
+
+        let (result_op, resulting_category_id, reason) = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            let target = load_operation(&tx, op_id)?
+                .ok_or_else(|| HearthError::NotFound(format!("operation '{op_id}' not found")))?;
+
+            if target.status == OpStatus::Undone {
+                return Err(HearthError::Unsupported(format!(
+                    "operation '{op_id}' has already been undone"
+                )));
+            }
+
+            let already_compensated: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM op_queue WHERE undo_of_op_id = ?1 AND status != 'undone')",
+                params![op_id],
+                |row| row.get(0),
+            )?;
+            if already_compensated {
+                return Err(HearthError::Unsupported(format!(
+                    "operation '{op_id}' has already been undone"
+                )));
+            }
+
+            let previous = extract_previous_snapshot(&target)?;
+
+            match target.status {
+                OpStatus::Pending | OpStatus::Failed => {
+                    let resulting_category_id =
+                        revert_thread_from_snapshot(&tx, &target, &previous, &now_str)?;
+
+                    tx.execute(
+                        "UPDATE op_queue SET status = 'undone', updated_at = ?2 WHERE id = ?1",
+                        params![target.id, now_str],
+                    )?;
+
+                    let mut updated = target;
+                    updated.status = OpStatus::Undone;
+                    updated.updated_at = now;
+
+                    let reason = format!("op_undone:{}", op_kind_to_str(&updated.kind));
+                    tx.commit()?;
+                    Ok((updated, resulting_category_id, reason))
+                }
+                OpStatus::Succeeded | OpStatus::InFlight => {
+                    let (inv_kind, mut inv_payload) = build_inverse_op(&target, &previous)?;
+
+                    let current_snapshot = capture_thread_snapshot(
+                        &tx,
+                        &target.account_id,
+                        &target.thread_id,
+                        target.message_id.as_deref(),
+                    )?;
+                    let current_snapshot_val = serde_json::to_value(&current_snapshot)
+                        .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                    inv_payload.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), current_snapshot_val);
+
+                    let resulting_category_id = apply_optimistic_mutation(
+                        &tx,
+                        &target.account_id,
+                        &target.thread_id,
+                        target.message_id.as_deref(),
+                        &inv_kind,
+                        &inv_payload,
+                        &now_str,
+                    )?;
+
+                    let compensating_op = Operation {
+                        id: Uuid::new_v4().to_string(),
+                        account_id: target.account_id.clone(),
+                        thread_id: target.thread_id.clone(),
+                        message_id: target.message_id.clone(),
+                        kind: inv_kind,
+                        payload_json: Some(Value::Object(inv_payload)),
+                        status: OpStatus::Pending,
+                        attempts: 0,
+                        max_attempts: self.retry_policy.max_attempts.max(1),
+                        last_error: None,
+                        undo_of_op_id: Some(target.id.clone()),
+                        available_at: now,
+                        created_at: now,
+                        updated_at: now,
+                    };
+
+                    insert_operation(&tx, &compensating_op)?;
+                    let reason = format!("op_compensated:{}", op_kind_to_str(&target.kind));
+                    tx.commit()?;
+                    Ok((compensating_op, resulting_category_id, reason))
+                }
+                OpStatus::Undone => unreachable!("handled above"),
+            }
+        })?;
+
+        let thread_event = ThreadUpdatedEvent {
+            account_id: result_op.account_id.clone(),
+            thread_id: result_op.thread_id.clone(),
+            category_id: resulting_category_id,
+            reason,
+        };
+        let status_event = OpStatusEvent {
+            op_id: result_op.id.clone(),
+            account_id: result_op.account_id.clone(),
+            thread_id: result_op.thread_id.clone(),
+            status: result_op.status,
+            error: result_op.last_error.clone(),
+        };
+
+        self.emit_thread_updated(&thread_event);
+        self.emit_op_status(&status_event);
+
+        Ok((result_op, thread_event, status_event))
+    }
+
+    /// Claims and processes the next due `pending` operation matching `provider.kind()`.
+    pub async fn process_next(&self, provider: &dyn MailProvider) -> Result<Option<Operation>> {
+        self.process_next_at(provider, Utc::now()).await
+    }
+
+    /// Deterministic clock variant of [`OpEngine::process_next`] for testing backoff schedules.
+    pub async fn process_next_at(
+        &self,
+        provider: &dyn MailProvider,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Operation>> {
+        let provider_kind = provider.kind();
+        let claimed = self.claim_next_due_op(provider_kind, now)?;
+        let Some((in_flight_op, account)) = claimed else {
+            return Ok(None);
+        };
+
+        self.emit_op_status(&OpStatusEvent {
+            op_id: in_flight_op.id.clone(),
+            account_id: in_flight_op.account_id.clone(),
+            thread_id: in_flight_op.thread_id.clone(),
+            status: OpStatus::InFlight,
+            error: None,
+        });
+
+        let apply_result = provider.apply_op(&account, &in_flight_op).await;
+        let updated_op = self.finalize_op_attempt(in_flight_op, apply_result, now)?;
+
+        self.emit_op_status(&OpStatusEvent {
+            op_id: updated_op.id.clone(),
+            account_id: updated_op.account_id.clone(),
+            thread_id: updated_op.thread_id.clone(),
+            status: updated_op.status,
+            error: updated_op.last_error.clone(),
+        });
+
+        Ok(Some(updated_op))
+    }
+
+    /// Processes all currently due `pending` operations for `provider.kind()` in FIFO order.
+    pub async fn drain_due(&self, provider: &dyn MailProvider) -> Result<Vec<Operation>> {
+        self.drain_due_at(provider, Utc::now()).await
+    }
+
+    /// Deterministic clock variant of [`OpEngine::drain_due`].
+    pub async fn drain_due_at(
+        &self,
+        provider: &dyn MailProvider,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Operation>> {
+        let mut processed = Vec::new();
+        while let Some(op) = self.process_next_at(provider, now).await? {
+            processed.push(op);
+        }
+        Ok(processed)
+    }
+
+    /// Fetches a single operation by ID.
+    pub fn get_op(&self, op_id: &str) -> Result<Operation> {
+        self.db.with_connection(|conn| {
+            load_operation(conn, op_id)?
+                .ok_or_else(|| HearthError::NotFound(format!("operation '{op_id}' not found")))
+        })
+    }
+
+    /// Lists all `pending` operations ordered by `available_at ASC, created_at ASC`.
+    pub fn list_pending_ops(&self) -> Result<Vec<Operation>> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                        attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                        created_at, updated_at
+                 FROM op_queue
+                 WHERE status = 'pending'",
+            )?;
+            let rows = stmt.query_map([], map_operation_row)?;
+            let mut ops = Vec::new();
+            for row in rows {
+                ops.push(row?);
+            }
+            ops.sort_by(|a, b| {
+                a.available_at
+                    .cmp(&b.available_at)
+                    .then_with(|| a.created_at.cmp(&b.created_at))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            Ok(ops)
+        })
+    }
+
+    /// Lists all operations for a given account ordered chronologically (`created_at ASC`).
+    pub fn list_ops_for_account(&self, account_id: &str) -> Result<Vec<Operation>> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                        attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                        created_at, updated_at
+                 FROM op_queue
+                 WHERE account_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![account_id], map_operation_row)?;
+            let mut ops = Vec::new();
+            for row in rows {
+                ops.push(row?);
+            }
+            ops.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+            Ok(ops)
+        })
+    }
+
+    /// Resets a permanently `failed` operation back to `pending` so it can be retried.
+    pub fn requeue_failed_op(&self, op_id: &str) -> Result<Operation> {
+        let now = Utc::now();
+        let now_str = format_ts(now);
+
+        let updated = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut op = load_operation(&tx, op_id)?
+                .ok_or_else(|| HearthError::NotFound(format!("operation '{op_id}' not found")))?;
+
+            if op.status != OpStatus::Failed {
+                return Err(HearthError::Unsupported(format!(
+                    "only failed operations can be requeued (current status: {:?})",
+                    op.status
+                )));
+            }
+
+            tx.execute(
+                "UPDATE op_queue
+                 SET status = 'pending',
+                     attempts = 0,
+                     last_error = NULL,
+                     available_at = ?2,
+                     updated_at = ?2
+                 WHERE id = ?1",
+                params![op.id, now_str],
+            )?;
+
+            op.status = OpStatus::Pending;
+            op.attempts = 0;
+            op.last_error = None;
+            op.available_at = now;
+            op.updated_at = now;
+
+            tx.commit()?;
+            Ok(op)
+        })?;
+
+        self.emit_op_status(&OpStatusEvent {
+            op_id: updated.id.clone(),
+            account_id: updated.account_id.clone(),
+            thread_id: updated.thread_id.clone(),
+            status: OpStatus::Pending,
+            error: None,
+        });
+
+        Ok(updated)
+    }
+
+    /// Returns aggregate counts of `pending`, `in_flight`, and `failed` operations.
+    pub fn summary(&self) -> Result<QueueSummary> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT
+                    COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status = 'in_flight' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
+                 FROM op_queue",
+            )?;
+            let (pending, in_flight, failed): (i64, i64, i64) =
+                stmt.query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(QueueSummary {
+                pending: pending.max(0) as usize,
+                in_flight: in_flight.max(0) as usize,
+                failed: failed.max(0) as usize,
+            })
+        })
+    }
+
+    fn claim_next_due_op(
+        &self,
+        provider_kind: MailProviderKind,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(Operation, Account)>> {
+        let provider_str = mail_provider_kind_to_str(provider_kind);
+        let now_str = format_ts(now);
+
+        self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            let mut stmt = tx.prepare(
+                "SELECT q.id, q.account_id, q.thread_id, q.message_id, q.op_kind, q.payload_json,
+                        q.status, q.attempts, q.max_attempts, q.last_error, q.undo_of_op_id,
+                        q.available_at, q.created_at, q.updated_at
+                 FROM op_queue q
+                 INNER JOIN accounts a ON a.id = q.account_id
+                 WHERE q.status = 'pending' AND a.provider = ?1",
+            )?;
+            let rows = stmt.query_map(params![provider_str], map_operation_row)?;
+            let mut due_ops = Vec::new();
+            for row in rows {
+                let op = row?;
+                if op.available_at <= now {
+                    due_ops.push(op);
+                }
+            }
+            drop(stmt);
+
+            due_ops.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+            let Some(mut op) = due_ops.into_iter().next() else {
+                return Ok(None);
+            };
+
+            let updated_rows = tx.execute(
+                "UPDATE op_queue SET status = 'in_flight', updated_at = ?2 WHERE id = ?1 AND status = 'pending'",
+                params![op.id, now_str],
+            )?;
+            if updated_rows == 0 {
+                return Ok(None);
+            }
+
+            op.status = OpStatus::InFlight;
+            op.updated_at = now;
+
+            let account = load_account(&tx, &op.account_id)?.ok_or_else(|| {
+                HearthError::NotFound(format!("account '{}' not found", op.account_id))
+            })?;
+
+            tx.commit()?;
+            Ok(Some((op, account)))
+        })
+    }
+
+    fn finalize_op_attempt(
+        &self,
+        mut op: Operation,
+        apply_result: Result<()>,
+        now: DateTime<Utc>,
+    ) -> Result<Operation> {
+        let now_str = format_ts(now);
+
+        self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            match apply_result {
+                Ok(()) => {
+                    tx.execute(
+                        "UPDATE op_queue
+                         SET status = 'succeeded', last_error = NULL, updated_at = ?2
+                         WHERE id = ?1",
+                        params![op.id, now_str],
+                    )?;
+                    op.status = OpStatus::Succeeded;
+                    op.last_error = None;
+                    op.updated_at = now;
+                    debug!(op_id = %op.id, kind = op_kind_to_str(&op.kind), "op_queue succeeded");
+                }
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    let next_attempts = op.attempts.saturating_add(1);
+                    let max_attempts = op.max_attempts.max(1);
+                    op.attempts = next_attempts;
+                    op.last_error = Some(err_msg.clone());
+                    op.updated_at = now;
+
+                    if next_attempts < max_attempts {
+                        let delay = self.retry_policy.delay_for_attempt(next_attempts);
+                        let next_available = now + delay;
+                        let next_available_str = format_ts(next_available);
+                        tx.execute(
+                            "UPDATE op_queue
+                             SET status = 'pending',
+                                 attempts = ?2,
+                                 last_error = ?3,
+                                 available_at = ?4,
+                                 updated_at = ?5
+                             WHERE id = ?1",
+                            params![
+                                op.id,
+                                i64::from(next_attempts),
+                                err_msg,
+                                next_available_str,
+                                now_str
+                            ],
+                        )?;
+                        op.status = OpStatus::Pending;
+                        op.available_at = next_available;
+                        warn!(
+                            op_id = %op.id,
+                            attempts = next_attempts,
+                            max_attempts,
+                            next_available = %next_available_str,
+                            "op_queue attempt failed; scheduled retry"
+                        );
+                    } else {
+                        tx.execute(
+                            "UPDATE op_queue
+                             SET status = 'failed',
+                                 attempts = ?2,
+                                 last_error = ?3,
+                                 updated_at = ?4
+                             WHERE id = ?1",
+                            params![op.id, i64::from(next_attempts), err_msg, now_str],
+                        )?;
+                        op.status = OpStatus::Failed;
+                        warn!(
+                            op_id = %op.id,
+                            attempts = next_attempts,
+                            max_attempts,
+                            "op_queue exhausted retries; marked failed"
+                        );
+                    }
+                }
+            }
+
+            tx.commit()?;
+            Ok(op)
+        })
+    }
+
+    fn emit_thread_updated(&self, event: &ThreadUpdatedEvent) {
+        if let Some(sink) = &self.event_sink {
+            sink.on_thread_updated(event.clone());
+        }
+    }
+
+    fn emit_op_status(&self, event: &OpStatusEvent) {
+        if let Some(sink) = &self.event_sink {
+            sink.on_op_status(event.clone());
+        }
+    }
+}
+
+fn format_ts(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339()
+}
+
+fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Error> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })
+}
+
+fn payload_to_object(payload: Option<Value>) -> Result<Map<String, Value>> {
+    match payload {
+        None => Ok(Map::new()),
+        Some(Value::Object(map)) => Ok(map),
+        Some(_) => Err(HearthError::Serialization(
+            "operation payload_json must be a JSON object".to_string(),
+        )),
+    }
+}
+
+fn validate_payload_for_kind(kind: &OpKind, payload: &Map<String, Value>) -> Result<()> {
+    match kind {
+        OpKind::ApplyLabel | OpKind::RemoveLabel => {
+            extract_label_id(payload)?;
+        }
+        OpKind::MoveCategory => {
+            if !payload.contains_key("category_id") {
+                return Err(HearthError::Serialization(
+                    "move_category requires 'category_id' in payload_json".to_string(),
+                ));
+            }
+            extract_category_id(payload)?;
+        }
+        OpKind::Snooze => {
+            extract_snoozed_until(payload)?;
+        }
+        OpKind::Archive
+        | OpKind::Unarchive
+        | OpKind::MarkRead
+        | OpKind::MarkUnread
+        | OpKind::Star
+        | OpKind::Unstar
+        | OpKind::Trash
+        | OpKind::Untrash
+        | OpKind::Unsnooze => {}
+    }
+    Ok(())
+}
+
+fn extract_label_id(payload: &Map<String, Value>) -> Result<String> {
+    let raw = payload
+        .get("label_id")
+        .or_else(|| payload.get("label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HearthError::Serialization(
+                "apply_label/remove_label requires non-empty 'label_id' string in payload_json"
+                    .to_string(),
+            )
+        })?;
+    Ok(raw.to_string())
+}
+
+fn extract_category_id(payload: &Map<String, Value>) -> Result<Option<String>> {
+    match payload.get("category_id") {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Err(HearthError::Serialization(
+                    "move_category 'category_id' cannot be empty".to_string(),
+                ))
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(Value::Null) => Ok(None),
+        _ => Err(HearthError::Serialization(
+            "move_category requires string or null 'category_id' in payload_json".to_string(),
+        )),
+    }
+}
+
+fn extract_snoozed_until(payload: &Map<String, Value>) -> Result<String> {
+    let raw = payload
+        .get("snoozed_until")
+        .or_else(|| payload.get("until"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            HearthError::Serialization(
+                "snooze requires RFC3339 'snoozed_until' timestamp in payload_json".to_string(),
+            )
+        })?;
+    let parsed = DateTime::parse_from_rfc3339(raw).map_err(|e| {
+        HearthError::Serialization(format!("invalid 'snoozed_until' timestamp '{raw}': {e}"))
+    })?;
+    Ok(parsed.with_timezone(&Utc).to_rfc3339())
+}
+
+fn resolve_category_id(conn: &Connection, category_ref: &str) -> Result<String> {
+    let by_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM categories WHERE id = ?1",
+            params![category_ref],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = by_id {
+        return Ok(id);
+    }
+
+    let by_slug: Option<String> = conn
+        .query_row(
+            "SELECT id FROM categories WHERE slug = ?1",
+            params![category_ref],
+            |row| row.get(0),
+        )
+        .optional()?;
+    by_slug.ok_or_else(|| HearthError::NotFound(format!("category '{category_ref}' not found")))
+}
+
+fn capture_thread_snapshot(
+    conn: &Connection,
+    account_id: &str,
+    thread_id: &str,
+    message_id: Option<&str>,
+) -> Result<ThreadStateSnapshot> {
+    let thread_row = conn
+        .query_row(
+            "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until
+             FROM threads
+             WHERE id = ?1 AND account_id = ?2",
+            params![thread_id, account_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)? != 0,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, i64>(2)? != 0,
+                    row.get::<_, i64>(3)? != 0,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| {
+            HearthError::NotFound(format!(
+                "thread '{thread_id}' not found for account '{account_id}'"
+            ))
+        })?;
+
+    let mut label_stmt =
+        conn.prepare("SELECT label_id FROM thread_labels WHERE thread_id = ?1 ORDER BY label_id ASC")?;
+    let label_rows = label_stmt.query_map(params![thread_id], |row| row.get::<_, String>(0))?;
+    let mut label_ids = Vec::new();
+    for r in label_rows {
+        label_ids.push(r?);
+    }
+
+    let message_is_unread = if let Some(mid) = message_id {
+        let unread: bool = conn
+            .query_row(
+                "SELECT is_unread FROM messages WHERE id = ?1 AND thread_id = ?2 AND account_id = ?3",
+                params![mid, thread_id, account_id],
+                |row| Ok(row.get::<_, i64>(0)? != 0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                HearthError::NotFound(format!(
+                    "message '{mid}' not found in thread '{thread_id}' for account '{account_id}'"
+                ))
+            })?;
+        Some(unread)
+    } else {
+        None
+    };
+
+    Ok(ThreadStateSnapshot {
+        is_archived: thread_row.0,
+        is_unread: thread_row.1,
+        is_starred: thread_row.2,
+        is_trashed: thread_row.3,
+        category_id: thread_row.4,
+        snoozed_until: thread_row.5,
+        label_ids,
+        message_is_unread,
+    })
+}
+
+fn apply_optimistic_mutation(
+    conn: &Connection,
+    account_id: &str,
+    thread_id: &str,
+    message_id: Option<&str>,
+    kind: &OpKind,
+    payload: &Map<String, Value>,
+    now_str: &str,
+) -> Result<Option<String>> {
+    match kind {
+        OpKind::Archive => {
+            conn.execute(
+                "UPDATE threads SET is_archived = 1, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::Unarchive => {
+            conn.execute(
+                "UPDATE threads SET is_archived = 0, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::MarkRead => {
+            conn.execute(
+                "UPDATE threads SET is_unread = 0, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+            if let Some(mid) = message_id {
+                conn.execute(
+                    "UPDATE messages SET is_unread = 0 WHERE id = ?1 AND thread_id = ?2 AND account_id = ?3",
+                    params![mid, thread_id, account_id],
+                )?;
+            }
+        }
+        OpKind::MarkUnread => {
+            conn.execute(
+                "UPDATE threads SET is_unread = 1, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+            if let Some(mid) = message_id {
+                conn.execute(
+                    "UPDATE messages SET is_unread = 1 WHERE id = ?1 AND thread_id = ?2 AND account_id = ?3",
+                    params![mid, thread_id, account_id],
+                )?;
+            }
+        }
+        OpKind::Star => {
+            conn.execute(
+                "UPDATE threads SET is_starred = 1, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::Unstar => {
+            conn.execute(
+                "UPDATE threads SET is_starred = 0, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::Trash => {
+            conn.execute(
+                "UPDATE threads SET is_trashed = 1, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::Untrash => {
+            conn.execute(
+                "UPDATE threads SET is_trashed = 0, updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::ApplyLabel => {
+            let label_id = extract_label_id(payload)?;
+            let label_exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM labels WHERE id = ?1 AND account_id = ?2)",
+                params![label_id, account_id],
+                |row| row.get(0),
+            )?;
+            if !label_exists {
+                return Err(HearthError::NotFound(format!(
+                    "label '{label_id}' not found for account '{account_id}'"
+                )));
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                params![thread_id, label_id],
+            )?;
+            conn.execute(
+                "UPDATE threads SET updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::RemoveLabel => {
+            let label_id = extract_label_id(payload)?;
+            conn.execute(
+                "DELETE FROM thread_labels WHERE thread_id = ?1 AND label_id = ?2",
+                params![thread_id, label_id],
+            )?;
+            conn.execute(
+                "UPDATE threads SET updated_at = ?2 WHERE id = ?1",
+                params![thread_id, now_str],
+            )?;
+        }
+        OpKind::MoveCategory => {
+            let category_id = extract_category_id(payload)?;
+            conn.execute(
+                "UPDATE threads SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![category_id, now_str, thread_id],
+            )?;
+        }
+        OpKind::Snooze => {
+            let snoozed_until = extract_snoozed_until(payload)?;
+            conn.execute(
+                "UPDATE threads SET snoozed_until = ?1, updated_at = ?2 WHERE id = ?3",
+                params![snoozed_until, now_str, thread_id],
+            )?;
+        }
+        OpKind::Unsnooze => {
+            conn.execute(
+                "UPDATE threads SET snoozed_until = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now_str, thread_id],
+            )?;
+        }
+    }
+
+    let resulting_category_id: Option<String> = conn.query_row(
+        "SELECT category_id FROM threads WHERE id = ?1",
+        params![thread_id],
+        |row| row.get(0),
+    )?;
+    Ok(resulting_category_id)
+}
+
+fn revert_thread_from_snapshot(
+    conn: &Connection,
+    op: &Operation,
+    previous: &ThreadStateSnapshot,
+    now_str: &str,
+) -> Result<Option<String>> {
+    match op.kind {
+        OpKind::Archive | OpKind::Unarchive => {
+            conn.execute(
+                "UPDATE threads SET is_archived = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if previous.is_archived { 1 } else { 0 }, now_str, op.thread_id],
+            )?;
+        }
+        OpKind::MarkRead | OpKind::MarkUnread => {
+            conn.execute(
+                "UPDATE threads SET is_unread = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if previous.is_unread { 1 } else { 0 }, now_str, op.thread_id],
+            )?;
+            if let (Some(mid), Some(prev_msg_unread)) =
+                (op.message_id.as_deref(), previous.message_is_unread)
+            {
+                conn.execute(
+                    "UPDATE messages SET is_unread = ?1 WHERE id = ?2 AND thread_id = ?3 AND account_id = ?4",
+                    params![
+                        if prev_msg_unread { 1 } else { 0 },
+                        mid,
+                        op.thread_id,
+                        op.account_id
+                    ],
+                )?;
+            }
+        }
+        OpKind::Star | OpKind::Unstar => {
+            conn.execute(
+                "UPDATE threads SET is_starred = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if previous.is_starred { 1 } else { 0 }, now_str, op.thread_id],
+            )?;
+        }
+        OpKind::Trash | OpKind::Untrash => {
+            conn.execute(
+                "UPDATE threads SET is_trashed = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if previous.is_trashed { 1 } else { 0 }, now_str, op.thread_id],
+            )?;
+        }
+        OpKind::MoveCategory => {
+            conn.execute(
+                "UPDATE threads SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![previous.category_id, now_str, op.thread_id],
+            )?;
+        }
+        OpKind::Snooze | OpKind::Unsnooze => {
+            conn.execute(
+                "UPDATE threads SET snoozed_until = ?1, updated_at = ?2 WHERE id = ?3",
+                params![previous.snoozed_until, now_str, op.thread_id],
+            )?;
+        }
+        OpKind::ApplyLabel | OpKind::RemoveLabel => {
+            let payload = payload_to_object(op.payload_json.clone())?;
+            let label_id = extract_label_id(&payload)?;
+            if previous.label_ids.iter().any(|id| id == &label_id) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                    params![op.thread_id, label_id],
+                )?;
+            } else {
+                conn.execute(
+                    "DELETE FROM thread_labels WHERE thread_id = ?1 AND label_id = ?2",
+                    params![op.thread_id, label_id],
+                )?;
+            }
+            conn.execute(
+                "UPDATE threads SET updated_at = ?2 WHERE id = ?1",
+                params![op.thread_id, now_str],
+            )?;
+        }
+    }
+
+    let resulting_category_id: Option<String> = conn.query_row(
+        "SELECT category_id FROM threads WHERE id = ?1",
+        params![op.thread_id],
+        |row| row.get(0),
+    )?;
+    Ok(resulting_category_id)
+}
+
+fn extract_previous_snapshot(op: &Operation) -> Result<ThreadStateSnapshot> {
+    let Some(Value::Object(map)) = &op.payload_json else {
+        return Err(HearthError::Serialization(format!(
+            "operation '{}' is missing payload_json._previous snapshot",
+            op.id
+        )));
+    };
+    let prev_val = map.get(PREVIOUS_SNAPSHOT_KEY).ok_or_else(|| {
+        HearthError::Serialization(format!(
+            "operation '{}' is missing '_previous' state snapshot",
+            op.id
+        ))
+    })?;
+    serde_json::from_value(prev_val.clone()).map_err(|e| {
+        HearthError::Serialization(format!(
+            "invalid '_previous' snapshot on operation '{}': {e}",
+            op.id
+        ))
+    })
+}
+
+fn build_inverse_op(
+    op: &Operation,
+    previous: &ThreadStateSnapshot,
+) -> Result<(OpKind, Map<String, Value>)> {
+    let mut payload = Map::new();
+    let inv_kind = match op.kind {
+        OpKind::Archive => OpKind::Unarchive,
+        OpKind::Unarchive => OpKind::Archive,
+        OpKind::MarkRead => OpKind::MarkUnread,
+        OpKind::MarkUnread => OpKind::MarkRead,
+        OpKind::Star => OpKind::Unstar,
+        OpKind::Unstar => OpKind::Star,
+        OpKind::Trash => OpKind::Untrash,
+        OpKind::Untrash => OpKind::Trash,
+        OpKind::ApplyLabel => {
+            let orig = payload_to_object(op.payload_json.clone())?;
+            let label_id = extract_label_id(&orig)?;
+            payload.insert("label_id".to_string(), Value::String(label_id));
+            OpKind::RemoveLabel
+        }
+        OpKind::RemoveLabel => {
+            let orig = payload_to_object(op.payload_json.clone())?;
+            let label_id = extract_label_id(&orig)?;
+            payload.insert("label_id".to_string(), Value::String(label_id));
+            OpKind::ApplyLabel
+        }
+        OpKind::MoveCategory => {
+            let cat_val = match &previous.category_id {
+                Some(cat) => Value::String(cat.clone()),
+                None => Value::Null,
+            };
+            payload.insert("category_id".to_string(), cat_val);
+            OpKind::MoveCategory
+        }
+        OpKind::Snooze | OpKind::Unsnooze => match &previous.snoozed_until {
+            Some(ts) => {
+                payload.insert("snoozed_until".to_string(), Value::String(ts.clone()));
+                OpKind::Snooze
+            }
+            None => OpKind::Unsnooze,
+        },
+    };
+    Ok((inv_kind, payload))
+}
+
+fn insert_operation(conn: &Connection, op: &Operation) -> Result<()> {
+    let payload_str = op
+        .payload_json
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+    conn.execute(
+        "INSERT INTO op_queue (
+            id, account_id, thread_id, message_id, op_kind, payload_json, status,
+            attempts, max_attempts, last_error, undo_of_op_id, available_at, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            op.id,
+            op.account_id,
+            op.thread_id,
+            op.message_id,
+            op_kind_to_str(&op.kind),
+            payload_str,
+            op_status_to_str(op.status),
+            i64::from(op.attempts),
+            i64::from(op.max_attempts),
+            op.last_error,
+            op.undo_of_op_id,
+            format_ts(op.available_at),
+            format_ts(op.created_at),
+            format_ts(op.updated_at),
+        ],
+    )?;
+    Ok(())
+}
+
+fn load_operation(conn: &Connection, op_id: &str) -> Result<Option<Operation>> {
+    conn.query_row(
+        "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                created_at, updated_at
+         FROM op_queue
+         WHERE id = ?1",
+        params![op_id],
+        map_operation_row,
+    )
+    .optional()
+    .map_err(HearthError::from)
+}
+
+fn load_account(conn: &Connection, account_id: &str) -> Result<Option<Account>> {
+    conn.query_row(
+        "SELECT id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at,
+                created_at, updated_at
+         FROM accounts
+         WHERE id = ?1",
+        params![account_id],
+        |row| {
+            let provider_str: String = row.get(1)?;
+            let provider = match provider_str.as_str() {
+                "gmail" => MailProviderKind::Gmail,
+                "outlook" => MailProviderKind::Outlook,
+                other => {
+                    return Err(rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Text,
+                        format!("unknown provider '{other}'").into(),
+                    ))
+                }
+            };
+            let last_sync_at: Option<String> = row.get(6)?;
+            let created_at: String = row.get(7)?;
+            let updated_at: String = row.get(8)?;
+            Ok(Account {
+                id: row.get(0)?,
+                provider,
+                email: row.get(2)?,
+                display_name: row.get(3)?,
+                avatar_url: row.get(4)?,
+                sync_cursor: row.get(5)?,
+                last_sync_at: last_sync_at.as_deref().map(parse_rfc3339).transpose()?,
+                created_at: parse_rfc3339(&created_at)?,
+                updated_at: parse_rfc3339(&updated_at)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(HearthError::from)
+}
+
+fn map_operation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Operation> {
+    let kind_str: String = row.get(4)?;
+    let kind = parse_op_kind(&kind_str)?;
+    let payload_raw: Option<String> = row.get(5)?;
+    let payload_json = payload_raw
+        .as_deref()
+        .map(serde_json::from_str::<Value>)
+        .transpose()
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+    let status_str: String = row.get(6)?;
+    let status = parse_op_status(&status_str)?;
+    let attempts = row.get::<_, i64>(7)?.max(0) as u32;
+    let max_attempts = row.get::<_, i64>(8)?.max(0) as u32;
+    let available_at: String = row.get(11)?;
+    let created_at: String = row.get(12)?;
+    let updated_at: String = row.get(13)?;
+
+    Ok(Operation {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        thread_id: row.get(2)?,
+        message_id: row.get(3)?,
+        kind,
+        payload_json,
+        status,
+        attempts,
+        max_attempts,
+        last_error: row.get(9)?,
+        undo_of_op_id: row.get(10)?,
+        available_at: parse_rfc3339(&available_at)?,
+        created_at: parse_rfc3339(&created_at)?,
+        updated_at: parse_rfc3339(&updated_at)?,
+    })
+}
+
+fn op_kind_to_str(kind: &OpKind) -> &'static str {
+    match kind {
+        OpKind::Archive => "archive",
+        OpKind::Unarchive => "unarchive",
+        OpKind::MarkRead => "mark_read",
+        OpKind::MarkUnread => "mark_unread",
+        OpKind::Star => "star",
+        OpKind::Unstar => "unstar",
+        OpKind::Trash => "trash",
+        OpKind::Untrash => "untrash",
+        OpKind::ApplyLabel => "apply_label",
+        OpKind::RemoveLabel => "remove_label",
+        OpKind::MoveCategory => "move_category",
+        OpKind::Snooze => "snooze",
+        OpKind::Unsnooze => "unsnooze",
+    }
+}
+
+fn parse_op_kind(value: &str) -> rusqlite::Result<OpKind> {
+    match value {
+        "archive" => Ok(OpKind::Archive),
+        "unarchive" => Ok(OpKind::Unarchive),
+        "mark_read" => Ok(OpKind::MarkRead),
+        "mark_unread" => Ok(OpKind::MarkUnread),
+        "star" => Ok(OpKind::Star),
+        "unstar" => Ok(OpKind::Unstar),
+        "trash" => Ok(OpKind::Trash),
+        "untrash" => Ok(OpKind::Untrash),
+        "apply_label" => Ok(OpKind::ApplyLabel),
+        "remove_label" => Ok(OpKind::RemoveLabel),
+        "move_category" => Ok(OpKind::MoveCategory),
+        "snooze" => Ok(OpKind::Snooze),
+        "unsnooze" => Ok(OpKind::Unsnooze),
+        other => Err(rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            format!("unknown op_kind '{other}'").into(),
+        )),
+    }
+}
+
+fn op_status_to_str(status: OpStatus) -> &'static str {
+    match status {
+        OpStatus::Pending => "pending",
+        OpStatus::InFlight => "in_flight",
+        OpStatus::Succeeded => "succeeded",
+        OpStatus::Failed => "failed",
+        OpStatus::Undone => "undone",
+    }
+}
+
+fn parse_op_status(value: &str) -> rusqlite::Result<OpStatus> {
+    match value {
+        "pending" => Ok(OpStatus::Pending),
+        "in_flight" => Ok(OpStatus::InFlight),
+        "succeeded" => Ok(OpStatus::Succeeded),
+        "failed" => Ok(OpStatus::Failed),
+        "undone" => Ok(OpStatus::Undone),
+        other => Err(rusqlite::Error::FromSqlConversionFailure(
+            6,
+            rusqlite::types::Type::Text,
+            format!("unknown op status '{other}'").into(),
+        )),
+    }
+}
+
+fn mail_provider_kind_to_str(kind: MailProviderKind) -> &'static str {
+    match kind {
+        MailProviderKind::Gmail => "gmail",
+        MailProviderKind::Outlook => "outlook",
+    }
+}

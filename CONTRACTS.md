@@ -1,0 +1,268 @@
+# Hearth Mail — Phase 0 Contracts
+
+> **Contract Change Rule:** Agents may change contracts only by editing `CONTRACTS.md` and saying so in their report.
+
+Hearth Mail is a Mac-first desktop email client (Tauri 2 + Rust + TypeScript/React, designed for Windows later) with direct provider sync (Gmail API `history.list` and Microsoft Graph delta queries), local SQLite caching, macOS Keychain secret storage, and swappable AI classification/drafting providers.
+
+---
+
+## 1. Hard Rules & Invariants
+
+1. **Never send email automatically:** Sending happens **only** when the user explicitly presses Send in the UI.
+   - `OpKind` (`op_queue`) has **no** `send` variant, and the SQLite `op_queue` table enforces a `CHECK` constraint permitting only non-sending mutations.
+   - `MailProvider::send_message` requires `UserInitiatedSend`, which can only be constructed via `UserInitiatedSend::from_explicit_user_action(..., user_confirmed_send = true)`.
+   - `hearthApi.sendMessage` in `src/contracts/commands.ts` enforces `user_confirmed_send === true`.
+   - `DraftProvider` returns suggested draft text only and has no send capability.
+2. **No secrets, tokens, API keys, or real email content in repo, tests, fixtures, config, SQLite, or logs:**
+   - Runtime secrets (OAuth tokens, Jev API keys, LLM API keys) live exclusively in macOS Keychain via `SecretStore` (`KeychainSecretStore` with service `com.hearthmail.app`).
+   - `config.toml` only stores `keychain_item` references; `#[serde(deny_unknown_fields)]` rejects secret fields such as `api_key`.
+   - Tests use `InMemorySecretStore` and synthetic fixtures only.
+3. **No telemetry, analytics, or crash reporting:** Hearth Mail never phones home.
+4. **Network transparency & approval:** Any network call other than the user's configured mail and AI providers requires explicit user approval, and every remote call is recorded in `network_log`.
+
+---
+
+## 2. Workspace Layout & Phase 1 Path Ownership
+
+Root `Cargo.toml` pre-registers all workspace members and shared `[workspace.dependencies]` so Phase 1 agents **must not** edit root `Cargo.toml`.
+
+| Path | Crate / Module | Phase / Owner | Scope |
+|---|---|---|---|
+| `crates/core` | `hearth-core` | Phase 0 (shared) | SQLite schema & migrations, domain/wire types, traits, `SecretStore`, `config.toml` loader, URL privacy badge |
+| `crates/core/ops` | `hearth-ops` | Phase 1B | `op_queue` engine, optimistic local state, undo, offline retry |
+| `crates/mail-gmail` | `hearth-mail-gmail` | Phase 1A | Gmail OAuth loopback + PKCE, `history.list` sync, message fetch, label/mutation sync, user-only send |
+| `crates/mail-outlook` | `hearth-mail-outlook` | Phase 2 | Microsoft Graph delta sync stub implementing `MailProvider` (returns `Unsupported`) |
+| `crates/classify` | `hearth-classify` | Phase 1D | `DecisionProvider` router & implementations (`jev`, `jev_compatible` for Clef/Ollama/llama.cpp, `logprob`, `off`, fallback, compare) |
+| `crates/draft` | `hearth-draft` | Phase 1F | `DraftProvider` router & OpenAI-compatible drafting |
+| `src-tauri` | `hearth-mail` | Phase 0 + integration | Tauri 2 command handlers, `AppState`, `hearth://*` events |
+| `src/contracts` | TypeScript contracts | Phase 0 (shared) | 1:1 TS mirror of Rust types, Tauri command invoke wrappers, event listeners |
+| `src/ui/inbox` | Inbox UI | Phase 1C | Split inbox tabs, thread list, keyboard triage |
+| `src/ui/thread` | Thread Reader UI | Phase 1C | Thread message reader, attachments, quick actions |
+| `src/ui/settings` | Settings UI | Phase 1E | 1:1 mirror of `config.toml`, account management, Keychain secret entry |
+| `src/ui/privacy` | Privacy & Network Log UI | Phase 1E | Privacy badges, `network_log` inspector, local-only controls |
+| `src/ui/compose` | Compose & AI Draft UI | Phase 1F | Compose/reply editor, AI drafting trigger, explicit Send button |
+
+---
+
+## 3. SQLite Schema & Migrations (`crates/core/migrations/0001_initial.sql`)
+
+SQLite opens with `PRAGMA foreign_keys = ON` (and `PRAGMA journal_mode = WAL` for file databases). Applied migrations are tracked in `schema_migrations(version, name, applied_at)`.
+
+### Tables
+- `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, created_at, updated_at)`
+- `categories(id, slug, name, description, sort_order, is_system, color, icon)`
+  - Seeded default split inbox categories shared across all classifier providers:
+    1. `important` ("Important")
+    2. `needs-reply` ("Needs Reply")
+    3. `newsletters` ("Newsletters")
+    4. `receipts` ("Receipts")
+    5. `notifications` ("Notifications")
+- `threads(id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until, last_message_at, message_count, ai_confidence, ai_provider_id, created_at, updated_at)`
+- `messages(id, thread_id, account_id, provider_message_id, from_json, to_json, cc_json, bcc_json, subject, snippet, body_text, body_html, sent_at, is_unread, is_draft, has_attachments, headers_json, created_at)`
+- `labels(id, account_id, provider_label_id, name, kind, color, created_at)`
+- `thread_labels(thread_id, label_id)`
+- `message_labels(message_id, label_id)`
+- `op_queue(id, account_id, thread_id, message_id, op_kind, payload_json, status, attempts, max_attempts, last_error, undo_of_op_id, available_at, created_at, updated_at)`
+  - `op_kind` CHECK allows only: `archive`, `unarchive`, `mark_read`, `mark_unread`, `star`, `unstar`, `trash`, `untrash`, `apply_label`, `remove_label`, `move_category`, `snooze`, `unsnooze`.
+  - `status` CHECK allows: `pending`, `in_flight`, `succeeded`, `failed`, `undone`.
+- `network_log(id, purpose, provider_id, method, host, path, status_code, bytes_sent, bytes_received, duration_ms, user_approved, error, created_at)`
+  - `purpose` CHECK allows: `mail_sync`, `mail_mutation`, `mail_send`, `oauth`, `classify`, `draft`, `external_approved`.
+
+---
+
+## 4. Rust Domain & Wire Types (`crates/core/src/types.rs`)
+
+Core structs and enums:
+- `MailProviderKind` (`gmail` | `outlook`), `EmailAddress`, `Account`
+- `LabelKind` (`system` | `user` | `category`), `Label`, `Category`
+- `Thread`, `Message`, `FetchedThread`, `SyncResult`
+- `OpKind`, `OpStatus`, `Operation`
+- `UserInitiatedSend`, `SendResult`
+- `DraftTone` (`concise` | `warm` | `formal` | `direct`), `DraftRequest`, `DraftResponse`
+- `HealthStatus` (`healthy` | `degraded` | `unavailable` | `disabled`), `ProviderHealth`
+- `NetworkLogPurpose`, `NetworkLogEntry`
+- `PrivacyScope` (`on_this_mac` | `on_your_network` | `external_host`), `PrivacyBadge`
+
+### Jev / Clef DecisionRequest & DecisionResponse JSON Format
+
+`DecisionRequest` supports `choice`, `score`, and `yes_no` tasks with a fixed `labels` list:
+
+```json
+{
+  "request_id": "req-1",
+  "task": "choice",
+  "question": "Which inbox category fits this email?",
+  "input_text": "From: billing@example.com\nSubject: Your invoice #1042",
+  "labels": ["important", "needs-reply", "newsletters", "receipts", "notifications"],
+  "context": null
+}
+```
+
+`DecisionResponse` returns the winning `label`, `confidence`, per-label `scores` probabilities, optional `raw_score`, `latency_ms`, and `leaves_device`:
+
+```json
+{
+  "request_id": "req-1",
+  "provider_id": "strix",
+  "model": "clef-flash",
+  "label": "receipts",
+  "confidence": 0.94,
+  "scores": [
+    { "label": "receipts", "probability": 0.94 },
+    { "label": "notifications", "probability": 0.06 }
+  ],
+  "raw_score": null,
+  "latency_ms": 18,
+  "leaves_device": true
+}
+```
+
+---
+
+## 5. Traits (`crates/core/src/traits.rs`)
+
+```rust
+#[async_trait]
+pub trait MailProvider: Send + Sync {
+    fn id(&self) -> &str;
+    fn kind(&self) -> MailProviderKind;
+    async fn sync(&self, account: &Account) -> Result<SyncResult>;
+    async fn fetch_thread(&self, account: &Account, provider_thread_id: &str) -> Result<FetchedThread>;
+    async fn apply_op(&self, account: &Account, op: &Operation) -> Result<()>;
+    async fn send_message(&self, account: &Account, req: &UserInitiatedSend) -> Result<SendResult>;
+}
+
+#[async_trait]
+pub trait DecisionProvider: Send + Sync {
+    fn id(&self) -> &str;
+    async fn decide(&self, req: DecisionRequest) -> Result<DecisionResponse>;
+    async fn health(&self) -> Result<ProviderHealth>;
+    fn leaves_device(&self) -> bool;
+}
+
+#[async_trait]
+pub trait DraftProvider: Send + Sync {
+    fn id(&self) -> &str;
+    async fn draft(&self, req: DraftRequest) -> Result<DraftResponse>;
+    async fn health(&self) -> Result<ProviderHealth>;
+    fn leaves_device(&self) -> bool;
+}
+
+pub trait SecretStore: Send + Sync {
+    fn get_secret(&self, item_key: &str) -> Result<Option<String>>;
+    fn set_secret(&self, item_key: &str, value: &str) -> Result<()>;
+    fn delete_secret(&self, item_key: &str) -> Result<()>;
+    fn has_secret(&self, item_key: &str) -> Result<bool>;
+}
+```
+
+---
+
+## 6. `config.toml` Schema & Strict URL Privacy Badges
+
+Config file path on macOS: `~/Library/Application Support/Hearth Mail/config.toml`. Settings UI mirrors this file 1:1.
+
+```toml
+[classifier]
+active = "strix"
+fallback = ["jev"]
+timeout_ms = 1500
+min_confidence = 0.6
+ask_before_cloud_fallback = true
+
+[classifier.compare]
+enabled = false
+primary = "strix"
+secondary = "local"
+
+[classifier.profiles.jev]
+kind = "jev"
+model = "jev-1.14"
+keychain_item = "hearth.jev"
+
+[classifier.profiles.strix]
+kind = "jev_compatible"
+base_url = "http://10.110.30.99:8081"
+model = "clef-flash"
+
+[classifier.profiles.local]
+kind = "jev_compatible"
+base_url = "http://127.0.0.1:11434"
+model = "clef-flash"
+
+[drafting]
+active = "strix"
+fallback = []
+timeout_ms = 8000
+ask_before_cloud_fallback = true
+
+[drafting.profiles.strix]
+kind = "openai_compatible"
+base_url = "http://10.110.30.99:8081/v1"
+model = "qwen2.5-14b-instruct"
+
+[notifications]
+enabled = true
+accounts = []
+categories = ["important", "needs-reply"]
+
+[notifications.quiet_hours]
+enabled = false
+start = "22:00"
+end = "08:00"
+
+[layout]
+split_inbox = true
+shortcut_map = "hearth"
+density = "comfortable"
+theme = "system"
+
+[privacy]
+local_only_mode = false
+ask_before_cloud_fallback = true
+```
+
+### Privacy Badge Classification (`crates/core/src/privacy.rs`)
+
+Computed strictly from the provider URL (never user-chosen):
+- Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) or `off` -> `scope: "on_this_mac"`, `label: "Stays on this Mac"`, `leaves_device: false`, `is_cloud: false`
+- RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local, IPv6 ULA, or `*.local` -> `scope: "on_your_network"`, `label: "Stays on your network"`, `leaves_device: true`, `is_cloud: false`
+- Any other host -> `scope: "external_host"`, `label: "Sends email text to <host>"`, `leaves_device: true`, `is_cloud: true`
+
+---
+
+## 7. Tauri Commands & Events (`src-tauri` <-> `src/contracts/`)
+
+### Commands (`HEARTH_COMMANDS`)
+| Command | Rust Signature (`src-tauri/src/commands.rs`) | TS Wrapper (`src/contracts/commands.ts`) |
+|---|---|---|
+| `list_accounts` | `() -> Vec<Account>` | `hearthApi.listAccounts()` |
+| `start_oauth_login` | `(provider: MailProviderKind) -> OAuthLoginStart` | `hearthApi.startOAuthLogin(provider)` |
+| `remove_account` | `(account_id: String) -> ()` | `hearthApi.removeAccount(accountId)` |
+| `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |
+| `list_categories` | `() -> Vec<Category>` | `hearthApi.listCategories()` |
+| `list_threads` | `(query: ListThreadsRequest) -> Vec<Thread>` | `hearthApi.listThreads(query)` |
+| `get_thread` | `(thread_id: String) -> FetchedThread` | `hearthApi.getThread(threadId)` |
+| `enqueue_op` | `(req: EnqueueOpRequest) -> Operation` | `hearthApi.enqueueOp(req)` |
+| `undo_op` | `(op_id: String) -> Operation` | `hearthApi.undoOp(opId)` |
+| `send_message` | `(req: SendMessageRequest) -> SendResult` | `hearthApi.sendMessage(req)` |
+| `classify_thread` | `(req: ClassifyThreadRequest) -> DecisionResponse` | `hearthApi.classifyThread(req)` |
+| `check_classifier_health` | `(profile_id: Option<String>) -> ProviderHealth` | `hearthApi.checkClassifierHealth(profileId)` |
+| `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
+| `get_config` | `() -> AppConfig` | `hearthApi.getConfig()` |
+| `save_config` | `(config: AppConfig) -> AppConfig` | `hearthApi.saveConfig(config)` |
+| `get_privacy_badge` | `(url: String) -> PrivacyBadge` | `hearthApi.getPrivacyBadge(url)` |
+| `list_network_log` | `(limit: Option<u32>) -> Vec<NetworkLogEntry>` | `hearthApi.listNetworkLog(limit)` |
+| `set_provider_secret` | `(item_key: String, value: String) -> ()` | `hearthApi.setProviderSecret(itemKey, value)` |
+| `has_provider_secret` | `(item_key: String) -> bool` | `hearthApi.hasProviderSecret(itemKey)` |
+| `delete_provider_secret` | `(item_key: String) -> ()` | `hearthApi.deleteProviderSecret(itemKey)` |
+
+### Events (`HEARTH_EVENTS`)
+| Event Name | Payload Type |
+|---|---|
+| `hearth://sync-progress` | `SyncProgressEvent` (`account_id`, `phase`, `processed`, `total?`, `done`, `updated_at`) |
+| `hearth://thread-updated` | `ThreadUpdatedEvent` (`account_id`, `thread_id`, `category_id?`, `reason`) |
+| `hearth://op-status` | `OpStatusEvent` (`op_id`, `account_id`, `thread_id`, `status`, `error?`) |
+| `hearth://network-logged` | `NetworkLoggedEvent` (`entry: NetworkLogEntry`) |
+| `hearth://provider-health` | `ProviderHealthEvent` (`health: ProviderHealth`) |
+| `hearth://config-updated` | `ConfigUpdatedEvent` (`config: AppConfig`) |

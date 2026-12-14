@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  HEARTH_EVENTS,
+  hearthApi,
+  listenHearthEvent,
+  type Account,
+  type AppConfig,
+  type Category,
+  type NetworkLogEntry,
+} from "../../contracts";
+import { NetworkLogView } from "../privacy/NetworkLogView";
+import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
+import {
+  AiClassifierSettings,
+  type ClassifierConnectionTestResult,
+} from "./AiClassifierSettings";
+import { AiDraftingSettings } from "./AiDraftingSettings";
+import { LayoutSettings } from "./LayoutSettings";
+import { NotificationsSettings } from "./NotificationsSettings";
+import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
+import {
+  DEFAULT_APP_CONFIG,
+  stripSecretsFromConfig,
+  validateAppConfig,
+} from "./configUtils";
+import "./settings.css";
+
+export type SettingsTabId =
+  | "classification"
+  | "drafting"
+  | "notifications"
+  | "layout"
+  | "privacy_controls"
+  | "network_log";
+
+export interface SettingsPanelProps {
+  /** Controlled config; when omitted, loads from `hearthApi.getConfig()` or `DEFAULT_APP_CONFIG`. */
+  config?: AppConfig | null;
+  initialTab?: SettingsTabId;
+  accounts?: readonly Account[];
+  categories?: readonly Category[];
+  networkEntries?: NetworkLogEntry[];
+  onConfigChange?: (nextConfig: AppConfig) => void;
+  onSave?: (savedConfig: AppConfig) => Promise<AppConfig | void> | void;
+  onClose?: () => void;
+  onTestClassifierConnection?: (
+    profileId: string,
+  ) => Promise<ClassifierConnectionTestResult>;
+  onExportData?: (payload: {
+    exportedAt: string;
+    config: AppConfig;
+  }) => Promise<void> | void;
+  autoSave?: boolean;
+}
+
+export function SettingsPanel({
+  config: controlledConfig,
+  initialTab = "classification",
+  accounts: providedAccounts,
+  categories: providedCategories,
+  networkEntries: providedNetworkEntries,
+  onConfigChange,
+  onSave,
+  onClose,
+  onTestClassifierConnection,
+  onExportData,
+  autoSave = true,
+}: SettingsPanelProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const [internalConfig, setInternalConfig] = useState<AppConfig>(
+    () => controlledConfig ?? DEFAULT_APP_CONFIG,
+  );
+  const [accounts, setAccounts] = useState<Account[]>(
+    () => (providedAccounts ? [...providedAccounts] : []),
+  );
+  const [categories, setCategories] = useState<Category[]>(
+    () => (providedCategories ? [...providedCategories] : []),
+  );
+  const [networkEntries, setNetworkEntries] = useState<NetworkLogEntry[]>(
+    () => providedNetworkEntries ?? [],
+  );
+  const [saveState, setSaveState] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (controlledConfig) {
+      setInternalConfig(controlledConfig);
+    }
+  }, [controlledConfig]);
+
+  useEffect(() => {
+    if (providedAccounts) {
+      setAccounts([...providedAccounts]);
+    }
+  }, [providedAccounts]);
+
+  useEffect(() => {
+    if (providedCategories) {
+      setCategories([...providedCategories]);
+    }
+  }, [providedCategories]);
+
+  useEffect(() => {
+    if (providedNetworkEntries !== undefined) {
+      setNetworkEntries(providedNetworkEntries);
+    }
+  }, [providedNetworkEntries]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return;
+    }
+    let active = true;
+
+    if (!controlledConfig) {
+      hearthApi
+        .getConfig()
+        .then((cfg) => {
+          if (active) setInternalConfig(cfg);
+        })
+        .catch(() => {
+          // Keep default fallback if backend unavailable
+        });
+    }
+
+    if (!providedAccounts) {
+      hearthApi
+        .listAccounts()
+        .then((list) => {
+          if (active) setAccounts(list);
+        })
+        .catch(() => {});
+    }
+
+    if (!providedCategories) {
+      hearthApi
+        .listCategories()
+        .then((list) => {
+          if (active) setCategories(list);
+        })
+        .catch(() => {});
+    }
+
+    if (providedNetworkEntries === undefined) {
+      hearthApi
+        .listNetworkLog(200)
+        .then((list) => {
+          if (active) setNetworkEntries(list);
+        })
+        .catch(() => {});
+    }
+
+    const unlisteners: Array<() => void> = [];
+
+    listenHearthEvent(HEARTH_EVENTS.CONFIG_UPDATED, (payload) => {
+      if (active && !controlledConfig) {
+        setInternalConfig(payload.config);
+      }
+    })
+      .then((fn) => {
+        if (active) unlisteners.push(fn);
+        else fn();
+      })
+      .catch(() => {});
+
+    listenHearthEvent(HEARTH_EVENTS.NETWORK_LOGGED, (payload) => {
+      if (active && providedNetworkEntries === undefined) {
+        setNetworkEntries((prev) => mergeNetworkLogEntry(prev, payload.entry));
+      }
+    })
+      .then((fn) => {
+        if (active) unlisteners.push(fn);
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [
+    controlledConfig,
+    providedAccounts,
+    providedCategories,
+    providedNetworkEntries,
+  ]);
+
+  useEffect(() => {
+    if (!onClose || typeof window === "undefined") return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const config = controlledConfig ?? internalConfig;
+  const validationErrors = useMemo(() => validateAppConfig(config), [config]);
+
+  const persistConfig = useCallback(
+    async (candidate: AppConfig) => {
+      const sanitized = stripSecretsFromConfig(candidate);
+      const errors = validateAppConfig(sanitized);
+      if (errors.length > 0) {
+        setSaveState("error");
+        setSaveError(errors[0]);
+        return;
+      }
+
+      setSaveState("saving");
+      setSaveError(null);
+      try {
+        if (onSave) {
+          const saved = await onSave(sanitized);
+          if (saved && !controlledConfig) {
+            setInternalConfig(saved);
+          }
+        } else if (
+          typeof window !== "undefined" &&
+          "__TAURI_INTERNALS__" in window
+        ) {
+          const saved = await hearthApi.saveConfig(sanitized);
+          if (!controlledConfig) {
+            setInternalConfig(saved);
+          }
+        }
+        setSaveState("saved");
+      } catch (err) {
+        setSaveState("error");
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [controlledConfig, onSave],
+  );
+
+  const handleConfigChange = useCallback(
+    (nextConfig: AppConfig) => {
+      const sanitized = stripSecretsFromConfig(nextConfig);
+      if (!controlledConfig) {
+        setInternalConfig(sanitized);
+      }
+      onConfigChange?.(sanitized);
+      if (autoSave) {
+        void persistConfig(sanitized);
+      } else {
+        setSaveState("idle");
+      }
+    },
+    [autoSave, controlledConfig, onConfigChange, persistConfig],
+  );
+
+  const resolvedThemeAttr =
+    config.layout.theme === "light"
+      ? "light"
+      : config.layout.theme === "dark"
+        ? "dark"
+        : undefined;
+
+  const tabs: ReadonlyArray<{
+    id: SettingsTabId;
+    label: string;
+    meta: string;
+  }> = [
+    {
+      id: "classification",
+      label: "AI Classification",
+      meta: config.classifier.active,
+    },
+    {
+      id: "drafting",
+      label: "AI Drafting",
+      meta: config.drafting.active,
+    },
+    {
+      id: "notifications",
+      label: "Notifications",
+      meta: config.notifications.enabled ? "On" : "Off",
+    },
+    {
+      id: "layout",
+      label: "Layout & Shortcuts",
+      meta: config.layout.theme,
+    },
+    {
+      id: "privacy_controls",
+      label: "Privacy & Controls",
+      meta: config.privacy.local_only_mode ? "Local" : "Std",
+    },
+    {
+      id: "network_log",
+      label: "What Left My Mac",
+      meta: String(networkEntries.length),
+    },
+  ];
+
+  return (
+    <div
+      className="hearth-settings-root"
+      data-theme={resolvedThemeAttr}
+      aria-label="Hearth Mail Settings"
+    >
+      <header className="hearth-settings-topbar">
+        <div className="hearth-settings-topbar-left">
+          <button
+            type="button"
+            className="hearth-btn"
+            onClick={() => onClose?.()}
+            aria-label="Close Settings and return to inbox"
+          >
+            <span>← Back to Inbox</span>
+            <kbd className="hearth-kbd">Esc</kbd>
+          </button>
+          <span className="hearth-settings-topbar-title">Settings</span>
+        </div>
+
+        <div className="hearth-settings-topbar-right">
+          {validationErrors.length > 0 ? (
+            <span className="hearth-badge hearth-badge-error">
+              {validationErrors[0]}
+            </span>
+          ) : saveState === "saving" ? (
+            <span className="hearth-badge hearth-badge-neutral">
+              Saving config.toml...
+            </span>
+          ) : saveState === "saved" ? (
+            <span className="hearth-badge badge-mac">Saved</span>
+          ) : saveState === "error" && saveError ? (
+            <span className="hearth-badge hearth-badge-error">{saveError}</span>
+          ) : (
+            <span className="hearth-badge hearth-badge-neutral hearth-mono">
+              config.toml
+            </span>
+          )}
+
+          {!autoSave && (
+            <button
+              type="button"
+              className="hearth-btn primary"
+              disabled={validationErrors.length > 0 || saveState === "saving"}
+              onClick={() => void persistConfig(config)}
+            >
+              Save Changes
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="hearth-settings-shell">
+        <nav
+          className="hearth-settings-subnav"
+          aria-label="Settings sections"
+        >
+          <div className="hearth-nav-label">Preferences</div>
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`hearth-settings-tab ${
+                activeTab === tab.id ? "active" : ""
+              }`}
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              <span>{tab.label}</span>
+              <span className="hearth-count-pill">{tab.meta}</span>
+            </button>
+          ))}
+        </nav>
+
+        <main className="hearth-settings-content">
+          <div className="hearth-settings-content-inner">
+            {activeTab === "classification" && (
+              <AiClassifierSettings
+                config={config}
+                onChange={handleConfigChange}
+                onTestConnection={onTestClassifierConnection}
+              />
+            )}
+
+            {activeTab === "drafting" && (
+              <AiDraftingSettings
+                config={config}
+                onChange={handleConfigChange}
+              />
+            )}
+
+            {activeTab === "notifications" && (
+              <NotificationsSettings
+                config={config}
+                accounts={accounts}
+                categories={categories}
+                onChange={handleConfigChange}
+              />
+            )}
+
+            {activeTab === "layout" && (
+              <LayoutSettings config={config} onChange={handleConfigChange} />
+            )}
+
+            {activeTab === "privacy_controls" && (
+              <PrivacyControlsSettings
+                config={config}
+                networkLogCount={networkEntries.length}
+                onChange={handleConfigChange}
+                onOpenNetworkLog={() => setActiveTab("network_log")}
+                onExportData={onExportData}
+              />
+            )}
+
+            {activeTab === "network_log" && (
+              <NetworkLogView
+                entries={
+                  providedNetworkEntries !== undefined
+                    ? providedNetworkEntries
+                    : networkEntries
+                }
+                autoSync={providedNetworkEntries === undefined}
+                localOnlyMode={config.privacy.local_only_mode}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}

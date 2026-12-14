@@ -1,0 +1,338 @@
+import type {
+  ClassifierProfile,
+  DraftProfile,
+  NetworkLogEntry,
+  PrivacyBadge,
+  PrivacyScope,
+} from "../../contracts";
+
+export const DEFAULT_JEV_BASE_URL = "https://api.jev.ai";
+
+/**
+ * Privacy badge for the rule-only `off` provider that makes zero network requests.
+ * Mirrors `offline_privacy_badge()` in `crates/core/src/privacy.rs`.
+ */
+export function offlinePrivacyBadge(): PrivacyBadge {
+  return {
+    scope: "on_this_mac",
+    host: "local-rules",
+    label: "Stays on this Mac",
+    leaves_device: false,
+    is_cloud: false,
+  };
+}
+
+function parseIpv4(host: string): [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) {
+    return null;
+  }
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null;
+    }
+    const n = Number(part);
+    if (n < 0 || n > 255) {
+      return null;
+    }
+    octets.push(n);
+  }
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+
+function parseIpv6(host: string): number[] | null {
+  // Strip optional zone id (e.g., fe80::1%en0)
+  const zoneIdx = host.indexOf("%");
+  const clean = zoneIdx >= 0 ? host.slice(0, zoneIdx) : host;
+  if (!clean.includes(":")) {
+    return null;
+  }
+
+  const doubleColonParts = clean.split("::");
+  if (doubleColonParts.length > 2) {
+    return null;
+  }
+
+  const parseGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (!token) return null;
+      // Handle trailing IPv4-embedded suffix (e.g. ::ffff:127.0.0.1)
+      if (token.includes(".") && i === tokens.length - 1) {
+        const v4 = parseIpv4(token);
+        if (!v4) return null;
+        groups.push((v4[0] << 8) | v4[1]);
+        groups.push((v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(token)) {
+          return null;
+        }
+        groups.push(parseInt(token, 16));
+      }
+    }
+    return groups;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseGroups(doubleColonParts[0]);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const head = parseGroups(doubleColonParts[0]);
+  const tail = parseGroups(doubleColonParts[1]);
+  if (!head || !tail) {
+    return null;
+  }
+  const missing = 8 - (head.length + tail.length);
+  if (missing < 1) {
+    return null;
+  }
+  return [...head, ...Array<number>(missing).fill(0), ...tail];
+}
+
+function isLoopbackV4(octets: [number, number, number, number]): boolean {
+  return octets[0] === 127;
+}
+
+function isPrivateOrLinkLocalV4(
+  octets: [number, number, number, number],
+): boolean {
+  const [a, b] = octets;
+  // 10.0.0.0/8
+  if (a === 10) return true;
+  // 172.16.0.0/12
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  // 192.168.0.0/16
+  if (a === 192 && b === 168) return true;
+  // 169.254.0.0/16 (link-local)
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+function isLoopbackV6(segments: number[]): boolean {
+  for (let i = 0; i < 7; i++) {
+    if (segments[i] !== 0) return false;
+  }
+  if (segments[7] === 1) return true;
+  // IPv4-mapped ::ffff:127.x.x.x
+  const isV4Mapped =
+    segments[0] === 0 &&
+    segments[1] === 0 &&
+    segments[2] === 0 &&
+    segments[3] === 0 &&
+    segments[4] === 0 &&
+    segments[5] === 0xffff;
+  if (isV4Mapped) {
+    const firstOctet = (segments[6] >> 8) & 0xff;
+    return firstOctet === 127;
+  }
+  return false;
+}
+
+function isPrivateOrLinkLocalV6(segments: number[]): boolean {
+  const seg0 = segments[0];
+  // Unique local addresses (fc00::/7) or link-local unicast (fe80::/10)
+  return (seg0 & 0xfe00) === 0xfc00 || (seg0 & 0xffc0) === 0xfe80;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost")) {
+    return true;
+  }
+  const v4 = parseIpv4(h);
+  if (v4) {
+    return isLoopbackV4(v4);
+  }
+  const v6 = parseIpv6(h);
+  if (v6) {
+    return isLoopbackV6(v6);
+  }
+  return false;
+}
+
+export function isLanHost(host: string): boolean {
+  const h = host.toLowerCase();
+  if (h.endsWith(".local")) {
+    return true;
+  }
+  const v4 = parseIpv4(h);
+  if (v4) {
+    return isPrivateOrLinkLocalV4(v4);
+  }
+  const v6 = parseIpv6(h);
+  if (v6) {
+    return isPrivateOrLinkLocalV6(v6);
+  }
+  return false;
+}
+
+/**
+ * Classifies a bare normalized host string into a `PrivacyBadge`.
+ */
+export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
+  const trimmed = hostRaw.trim().replace(/^\[/, "").replace(/\]$/, "");
+  const hostLower = trimmed.toLowerCase();
+
+  if (!hostLower || hostLower === "local-rules") {
+    return offlinePrivacyBadge();
+  }
+
+  if (isLoopbackHost(hostLower)) {
+    return {
+      scope: "on_this_mac",
+      host: hostLower,
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
+  }
+
+  if (isLanHost(hostLower)) {
+    return {
+      scope: "on_your_network",
+      host: hostLower,
+      label: "Stays on your network",
+      leaves_device: true,
+      is_cloud: false,
+    };
+  }
+
+  return {
+    scope: "external_host",
+    host: hostLower,
+    label: `Sends email text to ${hostLower}`,
+    leaves_device: true,
+    is_cloud: true,
+  };
+}
+
+/**
+ * Computes the `PrivacyBadge` strictly from a provider URL.
+ * Pure client-side mirror of `classify_endpoint_privacy` in `crates/core/src/privacy.rs`.
+ *
+ * The badge is NEVER user-selectable:
+ * - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> "Stays on this Mac"
+ * - RFC1918 / link-local / ULA / `*.local` -> "Stays on your network"
+ * - External hosts -> "Sends email text to <host>"
+ */
+export function classifyEndpointPrivacy(baseUrl: string): PrivacyBadge {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch (err) {
+    throw new Error(`invalid endpoint URL '${baseUrl}': ${String(err)}`);
+  }
+
+  if (!parsed.hostname) {
+    throw new Error(`missing host in URL '${baseUrl}'`);
+  }
+
+  return classifyHostPrivacy(parsed.hostname);
+}
+
+/**
+ * Safely computes a privacy badge for an optional URL, returning null if invalid or empty.
+ */
+export function safeClassifyEndpointPrivacy(
+  baseUrl?: string | null,
+): PrivacyBadge | null {
+  if (!baseUrl || !baseUrl.trim()) {
+    return null;
+  }
+  try {
+    return classifyEndpointPrivacy(baseUrl.trim());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes the strict URL-derived `PrivacyBadge` for a `ClassifierProfile`.
+ * Mirrors `classifier_profile_privacy_badge` in `crates/core/src/config.rs`.
+ */
+export function getClassifierProfilePrivacyBadge(
+  profile: ClassifierProfile,
+): PrivacyBadge | null {
+  if (profile.kind === "off") {
+    return offlinePrivacyBadge();
+  }
+  if (profile.kind === "jev") {
+    return safeClassifyEndpointPrivacy(
+      profile.base_url?.trim() || DEFAULT_JEV_BASE_URL,
+    );
+  }
+  return safeClassifyEndpointPrivacy(profile.base_url);
+}
+
+/**
+ * Computes the strict URL-derived `PrivacyBadge` for a `DraftProfile`.
+ * Mirrors `draft_profile_privacy_badge` in `crates/core/src/config.rs`.
+ */
+export function getDraftProfilePrivacyBadge(
+  profile: DraftProfile,
+): PrivacyBadge | null {
+  if (profile.kind === "off") {
+    return offlinePrivacyBadge();
+  }
+  return safeClassifyEndpointPrivacy(profile.base_url);
+}
+
+/**
+ * Resolves the effective URL for a classifier profile (used when calling `hearthApi.getPrivacyBadge`).
+ */
+export function getClassifierProfileEffectiveUrl(
+  profile: ClassifierProfile,
+): string | null {
+  if (profile.kind === "off") {
+    return null;
+  }
+  if (profile.kind === "jev") {
+    return profile.base_url?.trim() || DEFAULT_JEV_BASE_URL;
+  }
+  return profile.base_url?.trim() || null;
+}
+
+/**
+ * Computes the `PrivacyBadge` for a `NetworkLogEntry` based strictly on its `host`.
+ * Handles `host` with or without `:port` and IPv6 literals.
+ */
+export function classifyNetworkEntryPrivacy(
+  entry: Pick<NetworkLogEntry, "host">,
+): PrivacyBadge {
+  const raw = entry.host.trim();
+  if (!raw || raw === "local-rules") {
+    return offlinePrivacyBadge();
+  }
+
+  // Strip port if present while preserving bracketed IPv6 like `[fd00::1]:8081`
+  const bracketedMatch = /^\[([^\]]+)\](?::\d+)?$/.exec(raw);
+  if (bracketedMatch) {
+    return classifyHostPrivacy(bracketedMatch[1]);
+  }
+
+  // Bare IPv6 without brackets (more than one colon)
+  const colonCount = (raw.match(/:/g) ?? []).length;
+  if (colonCount > 1) {
+    return classifyHostPrivacy(raw);
+  }
+
+  // host:port or plain hostname/IPv4
+  const hostOnly = raw.split(":")[0];
+  return classifyHostPrivacy(hostOnly);
+}
+
+export function privacyScopeShortLabel(scope: PrivacyScope): string {
+  switch (scope) {
+    case "on_this_mac":
+      return "On this Mac";
+    case "on_your_network":
+      return "LAN";
+    case "external_host":
+      return "Cloud";
+  }
+}

@@ -1,0 +1,1123 @@
+//! Phase 1B crate for Hearth Mail operation queue, optimistic actions, undo, and offline retry.
+//!
+//! HARD RULE #1: `op_queue` MUST NEVER enqueue or execute email send operations.
+
+pub mod engine;
+pub mod types;
+
+pub use engine::OpEngine;
+pub use types::{
+    EnqueueOpRequest, OpEventSink, OpStatusEvent, QueueSummary, RetryPolicy, ThreadStateSnapshot,
+    ThreadUpdatedEvent,
+};
+
+/// Backwards-compatible alias for [`OpEngine`].
+pub type OpQueueService = OpEngine;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use chrono::{DateTime, TimeZone, Utc};
+    use rusqlite::params;
+    use serde_json::json;
+
+    use hearth_core::{
+        Account, Database, FetchedThread, HearthError, MailProvider, MailProviderKind, OpKind,
+        OpStatus, Operation, Result, SendResult, SyncResult, UserInitiatedSend,
+    };
+
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct RecordingSink {
+        thread_events: Mutex<Vec<ThreadUpdatedEvent>>,
+        status_events: Mutex<Vec<OpStatusEvent>>,
+    }
+
+    impl RecordingSink {
+        fn thread_events(&self) -> Vec<ThreadUpdatedEvent> {
+            self.thread_events.lock().unwrap().clone()
+        }
+
+        fn status_events(&self) -> Vec<OpStatusEvent> {
+            self.status_events.lock().unwrap().clone()
+        }
+    }
+
+    impl OpEventSink for RecordingSink {
+        fn on_thread_updated(&self, event: ThreadUpdatedEvent) {
+            self.thread_events.lock().unwrap().push(event);
+        }
+
+        fn on_op_status(&self, event: OpStatusEvent) {
+            self.status_events.lock().unwrap().push(event);
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeMailProvider {
+        kind: MailProviderKind,
+        fail_with: Mutex<Option<String>>,
+        applied_ops: Mutex<Vec<(String, OpKind, Option<serde_json::Value>)>>,
+    }
+
+    impl FakeMailProvider {
+        fn gmail() -> Self {
+            Self {
+                kind: MailProviderKind::Gmail,
+                fail_with: Mutex::new(None),
+                applied_ops: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn set_offline_error(&self, err: Option<&str>) {
+            *self.fail_with.lock().unwrap() = err.map(ToString::to_string);
+        }
+
+        fn applied_ops(&self) -> Vec<(String, OpKind, Option<serde_json::Value>)> {
+            self.applied_ops.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl MailProvider for FakeMailProvider {
+        fn id(&self) -> &str {
+            match self.kind {
+                MailProviderKind::Gmail => "gmail",
+                MailProviderKind::Outlook => "outlook",
+            }
+        }
+
+        fn kind(&self) -> MailProviderKind {
+            self.kind
+        }
+
+        async fn sync(&self, _account: &Account) -> Result<SyncResult> {
+            Err(HearthError::NotImplemented("fake sync".into()))
+        }
+
+        async fn fetch_thread(
+            &self,
+            _account: &Account,
+            _provider_thread_id: &str,
+        ) -> Result<FetchedThread> {
+            Err(HearthError::NotImplemented("fake fetch_thread".into()))
+        }
+
+        async fn apply_op(&self, _account: &Account, op: &Operation) -> Result<()> {
+            if let Some(err) = self.fail_with.lock().unwrap().clone() {
+                return Err(HearthError::Provider {
+                    provider: self.id().to_string(),
+                    message: err,
+                });
+            }
+            self.applied_ops.lock().unwrap().push((
+                op.id.clone(),
+                op.kind.clone(),
+                op.payload_json.clone(),
+            ));
+            Ok(())
+        }
+
+        async fn send_message(
+            &self,
+            _account: &Account,
+            _req: &UserInitiatedSend,
+        ) -> Result<SendResult> {
+            Err(HearthError::NotImplemented("fake send_message".into()))
+        }
+    }
+
+    fn seed_fixture(db: &Database) {
+        let now = Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'user1@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-outlook', 'outlook', 'user2@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
+                    last_message_at, message_count, created_at, updated_at
+                 ) VALUES (
+                    'thr-1', 'acc-1', 'p-thr-1', 'Quarterly Review', 'Draft attached', '[]',
+                    'cat-important', 1, 0, 0, 0, NULL, ?1, 1, ?1, ?1
+                 )",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                    sent_at, is_unread, is_draft, has_attachments, created_at
+                 ) VALUES (
+                    'msg-1', 'thr-1', 'acc-1', 'p-msg-1', '{\"email\":\"sender@example.com\"}',
+                    'Quarterly Review', 'Draft attached', ?1, 1, 0, 0, ?1
+                 )",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES ('lbl-1', 'acc-1', 'Label_1', 'Follow Up', 'user', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES ('lbl-2', 'acc-1', 'Label_2', 'Finance', 'user', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
+                    last_message_at, message_count, created_at, updated_at
+                 ) VALUES (
+                    'thr-outlook', 'acc-outlook', 'o-thr-1', 'Outlook Item', 'Body', '[]',
+                    NULL, 1, 0, 0, 0, NULL, ?1, 1, ?1, ?1
+                 )",
+                params![now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct ThreadRowState {
+        is_archived: bool,
+        is_unread: bool,
+        is_starred: bool,
+        is_trashed: bool,
+        category_id: Option<String>,
+        snoozed_until: Option<String>,
+        labels: Vec<String>,
+    }
+
+    fn read_thread_state(db: &Database, thread_id: &str) -> ThreadRowState {
+        db.with_connection(|conn| {
+            let row = conn.query_row(
+                "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until
+                 FROM threads WHERE id = ?1",
+                params![thread_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? != 0,
+                        r.get::<_, i64>(1)? != 0,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                    ))
+                },
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT label_id FROM thread_labels WHERE thread_id = ?1 ORDER BY label_id ASC",
+            )?;
+            let label_rows = stmt.query_map(params![thread_id], |r| r.get::<_, String>(0))?;
+            let mut labels = Vec::new();
+            for l in label_rows {
+                labels.push(l?);
+            }
+            Ok(ThreadRowState {
+                is_archived: row.0,
+                is_unread: row.1,
+                is_starred: row.2,
+                is_trashed: row.3,
+                category_id: row.4,
+                snoozed_until: row.5,
+                labels,
+            })
+        })
+        .unwrap()
+    }
+
+    fn t(secs: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_797_249_600 + secs, 0).unwrap()
+    }
+
+    #[test]
+    fn builds_pending_non_sending_operation() {
+        let db = Database::open_in_memory().unwrap();
+        let service = OpQueueService::new(db);
+        let op = OpQueueService::build_operation("acc-1", "thr-1", None, OpKind::Archive, None);
+        assert_eq!(op.kind, OpKind::Archive);
+        assert_eq!(op.status, OpStatus::Pending);
+        assert_eq!(service.summary().unwrap().pending, 0);
+    }
+
+    #[test]
+    fn hard_rule_rejects_send_in_op_kind_and_sqlite() {
+        let parsed = serde_json::from_str::<OpKind>("\"send\"");
+        assert!(parsed.is_err(), "OpKind must not deserialize 'send'");
+
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let now = t(0).to_rfc3339();
+        let res = db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO op_queue (
+                    id, account_id, thread_id, op_kind, status, attempts, max_attempts,
+                    available_at, created_at, updated_at
+                 ) VALUES ('bad-op', 'acc-1', 'thr-1', 'send', 'pending', 0, 5, ?1, ?1, ?1)",
+                params![now],
+            )?;
+            Ok(())
+        });
+        assert!(res.is_err(), "SQLite op_queue CHECK must reject 'send'");
+    }
+
+    #[test]
+    fn optimistic_enqueue_mutates_every_op_kind_and_captures_previous_snapshot() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let sink = Arc::new(RecordingSink::default());
+        let engine = OpEngine::new(db.clone()).with_event_sink(sink.clone());
+
+        // 1. Archive -> Unarchive
+        let (op_arch, thr_ev, st_ev) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: Some(json!({ "source": "keyboard_e" })),
+            })
+            .unwrap();
+        assert_eq!(op_arch.status, OpStatus::Pending);
+        assert_eq!(thr_ev.reason, "op_enqueued:archive");
+        assert_eq!(st_ev.status, OpStatus::Pending);
+        let payload = op_arch.payload_json.as_ref().unwrap();
+        assert_eq!(payload["source"], "keyboard_e");
+        assert_eq!(payload["_previous"]["is_archived"], false);
+        assert_eq!(payload["_previous"]["category_id"], "cat-important");
+        assert!(read_thread_state(&db, "thr-1").is_archived);
+
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Unarchive,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(!read_thread_state(&db, "thr-1").is_archived);
+
+        // 2. MarkRead (with message_id) -> MarkUnread
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: Some("msg-1".into()),
+                kind: OpKind::MarkRead,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(!read_thread_state(&db, "thr-1").is_unread);
+        let msg_unread: bool = db
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT is_unread FROM messages WHERE id = 'msg-1'",
+                    [],
+                    |r| Ok(r.get::<_, i64>(0)? != 0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert!(!msg_unread);
+
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: Some("msg-1".into()),
+                kind: OpKind::MarkUnread,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").is_unread);
+
+        // 3. Star -> Unstar
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Star,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").is_starred);
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Unstar,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(!read_thread_state(&db, "thr-1").is_starred);
+
+        // 4. Trash -> Untrash
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Trash,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").is_trashed);
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Untrash,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(!read_thread_state(&db, "thr-1").is_trashed);
+
+        // 5. ApplyLabel -> RemoveLabel
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::ApplyLabel,
+                payload_json: Some(json!({ "label_id": "lbl-1" })),
+            })
+            .unwrap();
+        assert_eq!(read_thread_state(&db, "thr-1").labels, vec!["lbl-1"]);
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::RemoveLabel,
+                payload_json: Some(json!({ "label_id": "lbl-1" })),
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").labels.is_empty());
+
+        // 6. MoveCategory (slug resolution & explicit null)
+        let (op_cat, cat_ev, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": "receipts" })),
+            })
+            .unwrap();
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(cat_ev.category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(
+            op_cat.payload_json.as_ref().unwrap()["category_id"],
+            "cat-receipts"
+        );
+
+        // 7. Snooze -> Unsnooze
+        let snooze_until = "2026-12-20T09:00:00Z";
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Snooze,
+                payload_json: Some(json!({ "snoozed_until": snooze_until })),
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").snoozed_until.is_some());
+
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Unsnooze,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").snoozed_until.is_none());
+
+        assert_eq!(sink.thread_events().len(), 13);
+        assert_eq!(sink.status_events().len(), 13);
+        assert_eq!(engine.summary().unwrap().pending, 13);
+    }
+
+    #[tokio::test]
+    async fn instant_undo_while_pending_reverts_db_with_zero_remote_calls() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let sink = Arc::new(RecordingSink::default());
+        let engine = OpEngine::new(db.clone()).with_event_sink(sink.clone());
+        let provider = FakeMailProvider::gmail();
+
+        let (op_arch, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: None,
+            })
+            .unwrap();
+        let (op_lbl, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::ApplyLabel,
+                payload_json: Some(json!({ "label_id": "lbl-1" })),
+            })
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").is_archived);
+        assert_eq!(read_thread_state(&db, "thr-1").labels, vec!["lbl-1"]);
+
+        // Undo Archive while still pending: should NOT clobber lbl-1
+        let (undone_arch, thr_ev, st_ev) = engine.undo_op(&op_arch.id).unwrap();
+        assert_eq!(undone_arch.status, OpStatus::Undone);
+        assert_eq!(st_ev.status, OpStatus::Undone);
+        assert_eq!(thr_ev.reason, "op_undone:archive");
+
+        let state = read_thread_state(&db, "thr-1");
+        assert!(!state.is_archived);
+        assert_eq!(state.labels, vec!["lbl-1"]);
+
+        // Undo ApplyLabel while still pending
+        let (undone_lbl, _, _) = engine.undo_op(&op_lbl.id).unwrap();
+        assert_eq!(undone_lbl.status, OpStatus::Undone);
+        assert!(read_thread_state(&db, "thr-1").labels.is_empty());
+
+        // Drain queue: zero remote calls should happen because both ops are undone
+        let processed = engine.drain_due(&provider).await.unwrap();
+        assert!(processed.is_empty());
+        assert!(provider.applied_ops().is_empty());
+        assert_eq!(engine.summary().unwrap().pending, 0);
+    }
+
+    #[tokio::test]
+    async fn compensating_undo_after_succeeded_enqueues_inverse_and_syncs_to_provider() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        // Enqueue Archive, MoveCategory, ApplyLabel, Snooze (with prior snooze = None)
+        let (op_arch, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+        let (op_cat, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::MoveCategory,
+                    payload_json: Some(json!({ "category_id": "cat-receipts" })),
+                },
+                t(1),
+            )
+            .unwrap();
+        let (op_lbl, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::ApplyLabel,
+                    payload_json: Some(json!({ "label_id": "lbl-2" })),
+                },
+                t(2),
+            )
+            .unwrap();
+        let (op_snz1, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Snooze,
+                    payload_json: Some(json!({ "snoozed_until": "2026-12-20T09:00:00Z" })),
+                },
+                t(3),
+            )
+            .unwrap();
+        let (op_snz2, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Snooze,
+                    payload_json: Some(json!({ "snoozed_until": "2026-12-25T09:00:00Z" })),
+                },
+                t(4),
+            )
+            .unwrap();
+
+        let synced = engine.drain_due_at(&provider, t(5)).await.unwrap();
+        assert_eq!(synced.len(), 5);
+        assert!(synced.iter().all(|o| o.status == OpStatus::Succeeded));
+
+        // Undo Snooze #2 -> compensating Snooze back to 2026-12-20T09:00:00Z
+        let (comp_snz2, _, _) = engine.undo_op_at(&op_snz2.id, t(10)).unwrap();
+        assert_eq!(comp_snz2.kind, OpKind::Snooze);
+        assert_eq!(comp_snz2.undo_of_op_id.as_deref(), Some(op_snz2.id.as_str()));
+        assert_eq!(comp_snz2.status, OpStatus::Pending);
+        assert_eq!(
+            read_thread_state(&db, "thr-1").snoozed_until.as_deref(),
+            Some("2026-12-20T09:00:00+00:00")
+        );
+
+        // Undo Snooze #1 -> compensating Unsnooze
+        let (comp_snz1, _, _) = engine.undo_op_at(&op_snz1.id, t(11)).unwrap();
+        assert_eq!(comp_snz1.kind, OpKind::Unsnooze);
+        assert_eq!(comp_snz1.undo_of_op_id.as_deref(), Some(op_snz1.id.as_str()));
+        assert!(read_thread_state(&db, "thr-1").snoozed_until.is_none());
+
+        // Undo Archive -> compensating Unarchive
+        let (comp_arch, _, _) = engine.undo_op_at(&op_arch.id, t(12)).unwrap();
+        assert_eq!(comp_arch.kind, OpKind::Unarchive);
+        assert_eq!(comp_arch.undo_of_op_id.as_deref(), Some(op_arch.id.as_str()));
+        assert!(!read_thread_state(&db, "thr-1").is_archived);
+
+        // Undo MoveCategory -> compensating MoveCategory restoring cat-important
+        let (comp_cat, cat_ev, _) = engine.undo_op_at(&op_cat.id, t(13)).unwrap();
+        assert_eq!(comp_cat.kind, OpKind::MoveCategory);
+        assert_eq!(
+            comp_cat.payload_json.as_ref().unwrap()["category_id"],
+            "cat-important"
+        );
+        assert_eq!(cat_ev.category_id.as_deref(), Some("cat-important"));
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-important")
+        );
+
+        // Undo ApplyLabel -> compensating RemoveLabel
+        let (comp_lbl, _, _) = engine.undo_op_at(&op_lbl.id, t(14)).unwrap();
+        assert_eq!(comp_lbl.kind, OpKind::RemoveLabel);
+        assert_eq!(comp_lbl.payload_json.as_ref().unwrap()["label_id"], "lbl-2");
+        assert!(read_thread_state(&db, "thr-1").labels.is_empty());
+
+        // Drain compensating ops to fake provider
+        let comp_synced = engine.drain_due_at(&provider, t(15)).await.unwrap();
+        assert_eq!(comp_synced.len(), 5);
+        assert!(comp_synced.iter().all(|o| o.status == OpStatus::Succeeded));
+
+        let applied = provider.applied_ops();
+        assert_eq!(applied.len(), 10);
+        assert_eq!(applied[5].1, OpKind::Snooze);
+        assert_eq!(applied[6].1, OpKind::Unsnooze);
+        assert_eq!(applied[7].1, OpKind::Unarchive);
+        assert_eq!(applied[8].1, OpKind::MoveCategory);
+        assert_eq!(applied[9].1, OpKind::RemoveLabel);
+    }
+
+    #[test]
+    fn compensating_undo_while_in_flight_enqueues_inverse_and_reverts_local() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db.clone());
+
+        let (op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Star,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").is_starred);
+
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE op_queue SET status = 'in_flight' WHERE id = ?1",
+                params![op.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let (comp, _, st_ev) = engine.undo_op_at(&op.id, t(1)).unwrap();
+        assert_eq!(comp.kind, OpKind::Unstar);
+        assert_eq!(comp.status, OpStatus::Pending);
+        assert_eq!(comp.undo_of_op_id.as_deref(), Some(op.id.as_str()));
+        assert_eq!(st_ev.status, OpStatus::Pending);
+        assert!(!read_thread_state(&db, "thr-1").is_starred);
+    }
+
+    #[tokio::test]
+    async fn double_undo_is_rejected_for_both_pending_and_succeeded_ops() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db);
+        let provider = FakeMailProvider::gmail();
+
+        // Pending double-undo
+        let (pending_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: None,
+            })
+            .unwrap();
+        engine.undo_op(&pending_op.id).unwrap();
+        let second_pending = engine.undo_op(&pending_op.id);
+        assert!(matches!(second_pending, Err(HearthError::Unsupported(_))));
+
+        // Succeeded double-undo
+        let (succ_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Star,
+                payload_json: None,
+            })
+            .unwrap();
+        engine.drain_due(&provider).await.unwrap();
+        engine.undo_op(&succ_op.id).unwrap();
+        let second_succ = engine.undo_op(&succ_op.id);
+        assert!(matches!(second_succ, Err(HearthError::Unsupported(_))));
+    }
+
+    #[tokio::test]
+    async fn offline_error_triggers_exponential_backoff_and_recovers_when_online() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let policy = RetryPolicy::new(4, Duration::from_secs(10), Duration::from_secs(30));
+        assert_eq!(policy.delay_for_attempt(1).num_seconds(), 10);
+        assert_eq!(policy.delay_for_attempt(2).num_seconds(), 20);
+        assert_eq!(policy.delay_for_attempt(3).num_seconds(), 30); // capped at max_delay
+
+        let sink = Arc::new(RecordingSink::default());
+        let engine = OpEngine::new(db)
+            .with_retry_policy(policy)
+            .with_event_sink(sink.clone());
+        let provider = FakeMailProvider::gmail();
+        provider.set_offline_error(Some("network unreachable"));
+
+        let (op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+
+        // Attempt 1 fails at t=0 -> backoff 10s (available_at = t=10)
+        let after_1 = engine.process_next_at(&provider, t(0)).await.unwrap().unwrap();
+        assert_eq!(after_1.status, OpStatus::Pending);
+        assert_eq!(after_1.attempts, 1);
+        assert_eq!(after_1.available_at, t(10));
+        assert!(after_1
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("network unreachable"));
+
+        // At t=9 (before backoff expires), skipped
+        assert!(engine.process_next_at(&provider, t(9)).await.unwrap().is_none());
+
+        // Attempt 2 fails at t=10 -> backoff 20s (available_at = t=30)
+        let after_2 = engine.process_next_at(&provider, t(10)).await.unwrap().unwrap();
+        assert_eq!(after_2.status, OpStatus::Pending);
+        assert_eq!(after_2.attempts, 2);
+        assert_eq!(after_2.available_at, t(30));
+
+        // Still skipped at t=29
+        assert!(engine.drain_due_at(&provider, t(29)).await.unwrap().is_empty());
+
+        // Provider comes back online; at t=30 retry succeeds!
+        provider.set_offline_error(None);
+        let after_3 = engine.process_next_at(&provider, t(30)).await.unwrap().unwrap();
+        assert_eq!(after_3.status, OpStatus::Succeeded);
+        assert_eq!(after_3.attempts, 2);
+        assert!(after_3.last_error.is_none());
+        assert_eq!(provider.applied_ops().len(), 1);
+        assert_eq!(provider.applied_ops()[0].0, op.id);
+
+        // Verify OpStatusEvent transitions included InFlight and Succeeded
+        let statuses: Vec<OpStatus> = sink
+            .status_events()
+            .into_iter()
+            .filter(|e| e.op_id == op.id)
+            .map(|e| e.status)
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                OpStatus::Pending,  // enqueue
+                OpStatus::InFlight, // attempt 1
+                OpStatus::Pending,  // retry scheduled
+                OpStatus::InFlight, // attempt 2
+                OpStatus::Pending,  // retry scheduled
+                OpStatus::InFlight, // attempt 3
+                OpStatus::Succeeded,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn permanent_failure_after_max_attempts_and_manual_requeue() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let policy = RetryPolicy::new(3, Duration::from_secs(5), Duration::from_secs(60));
+        let engine = OpEngine::new(db).with_retry_policy(policy);
+        let provider = FakeMailProvider::gmail();
+        provider.set_offline_error(Some("503 service unavailable"));
+
+        let (op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Trash,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+
+        // Attempt 1 -> pending (next at t=5)
+        let r1 = engine.process_next_at(&provider, t(0)).await.unwrap().unwrap();
+        assert_eq!(r1.status, OpStatus::Pending);
+        assert_eq!(r1.attempts, 1);
+
+        // Attempt 2 -> pending (next at t=15)
+        let r2 = engine.process_next_at(&provider, t(5)).await.unwrap().unwrap();
+        assert_eq!(r2.status, OpStatus::Pending);
+        assert_eq!(r2.attempts, 2);
+
+        // Attempt 3 -> permanently failed (attempts == max_attempts == 3)
+        let r3 = engine.process_next_at(&provider, t(15)).await.unwrap().unwrap();
+        assert_eq!(r3.status, OpStatus::Failed);
+        assert_eq!(r3.attempts, 3);
+        assert!(r3
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("503 service unavailable"));
+        assert_eq!(engine.summary().unwrap().failed, 1);
+        assert_eq!(engine.summary().unwrap().pending, 0);
+
+        // Further queue draining skips permanently failed op
+        assert!(engine.drain_due_at(&provider, t(100)).await.unwrap().is_empty());
+
+        // Requeue failed op and succeed once provider recovers
+        let requeued = engine.requeue_failed_op(&op.id).unwrap();
+        assert_eq!(requeued.status, OpStatus::Pending);
+        assert_eq!(requeued.attempts, 0);
+        assert!(requeued.last_error.is_none());
+
+        provider.set_offline_error(None);
+        let done = engine.drain_due(&provider).await.unwrap();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].status, OpStatus::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn lists_ops_and_isolates_by_mail_provider_kind() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db);
+        let gmail_provider = FakeMailProvider::gmail();
+
+        engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-outlook".into(),
+                    thread_id: "thr-outlook".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+        engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Star,
+                    payload_json: None,
+                },
+                t(1),
+            )
+            .unwrap();
+
+        assert_eq!(engine.list_pending_ops().unwrap().len(), 2);
+        assert_eq!(engine.list_ops_for_account("acc-1").unwrap().len(), 1);
+        assert_eq!(engine.list_ops_for_account("acc-outlook").unwrap().len(), 1);
+
+        // Gmail provider processes only acc-1's Star op, leaving acc-outlook's op pending
+        let processed = engine.drain_due_at(&gmail_provider, t(2)).await.unwrap();
+        assert_eq!(processed.len(), 1);
+        assert_eq!(processed[0].account_id, "acc-1");
+        assert_eq!(engine.list_pending_ops().unwrap().len(), 1);
+        assert_eq!(engine.list_pending_ops().unwrap()[0].account_id, "acc-outlook");
+    }
+
+    #[tokio::test]
+    async fn compensating_undo_covers_remaining_inverse_pairs_and_null_category() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        // Add a thread with category_id = NULL and snoozed_until set, plus lbl-1 applied
+        let now = t(0).to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
+                    last_message_at, message_count, created_at, updated_at
+                 ) VALUES (
+                    'thr-2', 'acc-1', 'p-thr-2', 'Invoice', 'Paid', '[]',
+                    NULL, 0, 1, 1, 1, '2026-12-20T09:00:00+00:00', ?1, 1, ?1, ?1
+                 )",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-2', 'lbl-1')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        let ops = [
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::Unarchive,
+                        payload_json: None,
+                    },
+                    t(1),
+                )
+                .unwrap()
+                .0,
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::MarkUnread,
+                        payload_json: None,
+                    },
+                    t(2),
+                )
+                .unwrap()
+                .0,
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::Unstar,
+                        payload_json: None,
+                    },
+                    t(3),
+                )
+                .unwrap()
+                .0,
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::Untrash,
+                        payload_json: None,
+                    },
+                    t(4),
+                )
+                .unwrap()
+                .0,
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::RemoveLabel,
+                        payload_json: Some(json!({ "label_id": "lbl-1" })),
+                    },
+                    t(5),
+                )
+                .unwrap()
+                .0,
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::MoveCategory,
+                        payload_json: Some(json!({ "category_id": "cat-receipts" })),
+                    },
+                    t(6),
+                )
+                .unwrap()
+                .0,
+            engine
+                .enqueue_op_at(
+                    EnqueueOpRequest {
+                        account_id: "acc-1".into(),
+                        thread_id: "thr-2".into(),
+                        message_id: None,
+                        kind: OpKind::Unsnooze,
+                        payload_json: None,
+                    },
+                    t(7),
+                )
+                .unwrap()
+                .0,
+        ];
+
+        engine.drain_due_at(&provider, t(8)).await.unwrap();
+
+        let expected_inverses = [
+            OpKind::Archive,
+            OpKind::MarkRead,
+            OpKind::Star,
+            OpKind::Trash,
+            OpKind::ApplyLabel,
+            OpKind::MoveCategory,
+            OpKind::Snooze,
+        ];
+        for (idx, op) in ops.iter().enumerate() {
+            let (comp, _, _) = engine.undo_op_at(&op.id, t(10 + idx as i64)).unwrap();
+            assert_eq!(comp.kind, expected_inverses[idx]);
+            assert_eq!(comp.undo_of_op_id.as_deref(), Some(op.id.as_str()));
+        }
+
+        let reverted = read_thread_state(&db, "thr-2");
+        assert!(reverted.is_archived);
+        assert!(!reverted.is_unread);
+        assert!(reverted.is_starred);
+        assert!(reverted.is_trashed);
+        assert!(reverted.category_id.is_none());
+        assert_eq!(
+            reverted.snoozed_until.as_deref(),
+            Some("2026-12-20T09:00:00+00:00")
+        );
+        assert_eq!(reverted.labels, vec!["lbl-1"]);
+    }
+
+    #[test]
+    fn rejects_invalid_payloads_and_non_failed_requeue_atomically() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db);
+
+        // Missing label_id
+        assert!(engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::ApplyLabel,
+                payload_json: None,
+            })
+            .is_err());
+
+        // Invalid snoozed_until timestamp
+        assert!(engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Snooze,
+                payload_json: Some(json!({ "snoozed_until": "not-a-timestamp" })),
+            })
+            .is_err());
+
+        // Unknown category
+        assert!(engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": "nonexistent-cat" })),
+            })
+            .is_err());
+
+        // Non-object payload
+        assert!(engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: Some(json!(["bad"])),
+            })
+            .is_err());
+
+        // None of the invalid attempts should enter op_queue
+        assert_eq!(engine.summary().unwrap().pending, 0);
+
+        // Requeue on a pending op must fail
+        let (pending_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            engine.requeue_failed_op(&pending_op.id),
+            Err(HearthError::Unsupported(_))
+        ));
+    }
+}

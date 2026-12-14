@@ -1,0 +1,28 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock
+
+# Node / pnpm / Vite
+node_modules/
+dist/
+.vite/
+
+# Local SQLite databases & app data
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Secrets & environment
+.env
+.env.*
+*.pem
+*.key
+config.local.toml
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

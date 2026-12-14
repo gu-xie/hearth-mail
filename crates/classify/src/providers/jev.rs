@@ -1,0 +1,195 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use hearth_core::config::DEFAULT_JEV_BASE_URL;
+use hearth_core::{
+    DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError, ProviderHealth,
+    Result, SecretStore,
+};
+use reqwest::Client;
+
+use crate::http::{execute_logged_request, join_endpoint_url};
+use crate::network_log::{privacy_badge_for_url, NetworkLogSink};
+use crate::providers::common::{
+    check_remote_health, parse_native_jev_response, read_optional_secret, RemoteDecisionPayload,
+};
+
+pub const DEFAULT_JEV_DECIDE_PATH: &str = "/v1/decide";
+pub const DEFAULT_JEV_SYSTEMONE_PATH: &str = "/v1/systemone";
+pub const DEFAULT_JEV_HEALTH_PATH: &str = "/health";
+pub const DEFAULT_JEV_MODEL: &str = "jev-1.14";
+pub const DEFAULT_JEV_KEYCHAIN_ITEM: &str = "hearth.jev";
+
+/// Hosted Jev classifier provider (`kind = "jev"`).
+///
+/// Reads its API key exclusively from `SecretStore` using `keychain_item`
+/// and sends Bearer auth. Computes `leaves_device()` strictly from `base_url`.
+pub struct JevProvider {
+    id: String,
+    base_url: String,
+    decide_path: String,
+    health_path: String,
+    model: String,
+    keychain_item: Option<String>,
+    leaves_device: bool,
+    secret_store: Arc<dyn SecretStore>,
+    network_log: Arc<dyn NetworkLogSink>,
+    client: Client,
+}
+
+impl JevProvider {
+    pub fn new(
+        id: impl Into<String>,
+        base_url: Option<String>,
+        model: Option<String>,
+        keychain_item: Option<String>,
+        secret_store: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+    ) -> Result<Self> {
+        Self::with_client(
+            id,
+            base_url,
+            model,
+            keychain_item,
+            secret_store,
+            network_log,
+            Client::new(),
+        )
+    }
+
+    pub fn with_client(
+        id: impl Into<String>,
+        base_url: Option<String>,
+        model: Option<String>,
+        keychain_item: Option<String>,
+        secret_store: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+        client: Client,
+    ) -> Result<Self> {
+        let base_url = base_url.unwrap_or_else(|| DEFAULT_JEV_BASE_URL.to_string());
+        let badge = privacy_badge_for_url(&base_url)?;
+        Ok(Self {
+            id: id.into(),
+            base_url,
+            decide_path: DEFAULT_JEV_DECIDE_PATH.to_string(),
+            health_path: DEFAULT_JEV_HEALTH_PATH.to_string(),
+            model: model.unwrap_or_else(|| DEFAULT_JEV_MODEL.to_string()),
+            keychain_item: keychain_item.or_else(|| Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())),
+            leaves_device: badge.leaves_device,
+            secret_store,
+            network_log,
+            client,
+        })
+    }
+
+    /// Configures the endpoint path (`/v1/decide` or `/v1/systemone`).
+    pub fn with_decide_path(mut self, path: impl Into<String>) -> Self {
+        self.decide_path = path.into();
+        self
+    }
+
+    pub fn with_health_path(mut self, path: impl Into<String>) -> Self {
+        self.health_path = path.into();
+        self
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn decide_path(&self) -> &str {
+        &self.decide_path
+    }
+}
+
+#[async_trait]
+impl DecisionProvider for JevProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn decide(&self, req: DecisionRequest) -> Result<DecisionResponse> {
+        let token = read_optional_secret(
+            self.secret_store.as_ref(),
+            self.keychain_item.as_deref(),
+            true,
+            &self.id,
+        )?
+        .ok_or_else(|| HearthError::SecretStore("missing Jev API key".to_string()))?;
+
+        let url = join_endpoint_url(&self.base_url, &self.decide_path)?;
+        let payload = RemoteDecisionPayload {
+            request_id: &req.request_id,
+            task: req.task,
+            question: &req.question,
+            input_text: &req.input_text,
+            labels: &req.labels,
+            context: &req.context,
+            model: Some(&self.model),
+        };
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| HearthError::Serialization(format!("failed to encode request: {e}")))?;
+
+        let resp = execute_logged_request(
+            &self.client,
+            &self.network_log,
+            &self.id,
+            reqwest::Method::POST,
+            &url,
+            Some(&token),
+            Some(body),
+        )
+        .await?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(HearthError::Provider {
+                provider: self.id.clone(),
+                message: format!("Jev API returned HTTP {}", resp.status),
+            });
+        }
+
+        parse_native_jev_response(
+            &self.id,
+            &self.model,
+            self.leaves_device,
+            &req,
+            &resp.body,
+            resp.duration_ms,
+        )
+    }
+
+    async fn health(&self) -> Result<ProviderHealth> {
+        let token = match read_optional_secret(
+            self.secret_store.as_ref(),
+            self.keychain_item.as_deref(),
+            true,
+            &self.id,
+        ) {
+            Ok(tok) => tok,
+            Err(err) => {
+                return Ok(ProviderHealth {
+                    provider_id: self.id.clone(),
+                    status: HealthStatus::Unavailable,
+                    latency_ms: Some(0),
+                    message: Some(err.to_string()),
+                    checked_at: Utc::now(),
+                });
+            }
+        };
+
+        check_remote_health(
+            &self.client,
+            &self.network_log,
+            &self.id,
+            &self.base_url,
+            &self.health_path,
+            token.as_deref(),
+        )
+        .await
+    }
+
+    fn leaves_device(&self) -> bool {
+        self.leaves_device
+    }
+}

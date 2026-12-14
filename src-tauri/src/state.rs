@@ -1,0 +1,218 @@
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use chrono::Utc;
+use hearth_classify::{ClassifyResult, ClassifierRouter};
+use hearth_core::{
+    default_config_path, load_or_default_config, save_config, validate_config, AppConfig, Database,
+    InMemorySecretStore, KeychainSecretStore, MailProvider, MailProviderKind, SecretStore,
+    APP_SUPPORT_DIR_NAME,
+};
+use hearth_draft::{sqlite_network_log_sink, DraftRouter};
+use hearth_mail_gmail::{
+    network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig, GmailProvider,
+};
+use hearth_mail_outlook::OutlookProvider;
+use hearth_ops::{OpEngine, OpEventSink};
+
+use crate::fake_provider::FakeMailProvider;
+use crate::storage;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Database,
+    pub secrets: Arc<dyn SecretStore>,
+    pub config_path: PathBuf,
+    pub config: Arc<RwLock<AppConfig>>,
+    pub demo_mode: bool,
+    pub fake_provider: Arc<FakeMailProvider>,
+    pub gmail_provider: Arc<GmailProvider>,
+    pub outlook_provider: Arc<OutlookProvider>,
+}
+
+impl AppState {
+    pub fn new(
+        db: Database,
+        secrets: Arc<dyn SecretStore>,
+        config_path: PathBuf,
+    ) -> hearth_core::Result<Self> {
+        Self::with_mode(db, secrets, config_path, is_demo_mode_env())
+    }
+
+    pub fn with_mode(
+        db: Database,
+        secrets: Arc<dyn SecretStore>,
+        config_path: PathBuf,
+        demo_mode: bool,
+    ) -> hearth_core::Result<Self> {
+        let initial_config = load_or_default_config(&config_path)?;
+        let gmail_cfg = GmailConfig {
+            client_id: std::env::var("HEARTH_GMAIL_CLIENT_ID").unwrap_or_default(),
+            client_secret: std::env::var("HEARTH_GMAIL_CLIENT_SECRET")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            ..GmailConfig::default()
+        };
+        let gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            gmail_cfg,
+            Arc::clone(&secrets),
+            Arc::new(GmailDbNetworkLogSink::new(db.clone())),
+        ));
+        let fake_provider = Arc::new(FakeMailProvider::new());
+        let outlook_provider = Arc::new(OutlookProvider::new());
+
+        let state = Self {
+            db,
+            secrets,
+            config_path,
+            config: Arc::new(RwLock::new(initial_config)),
+            demo_mode,
+            fake_provider,
+            gmail_provider,
+            outlook_provider,
+        };
+
+        if demo_mode {
+            state.seed_demo_if_empty()?;
+        }
+
+        Ok(state)
+    }
+
+    pub fn from_env() -> hearth_core::Result<Self> {
+        let demo_mode = is_demo_mode_env();
+        let config_path = resolve_config_path();
+        let db_path = resolve_db_path();
+        let db = Database::open_file(&db_path)?;
+        let secrets: Arc<dyn SecretStore> = if demo_mode {
+            Arc::new(InMemorySecretStore::new())
+        } else {
+            Self::default_keychain()
+        };
+        Self::with_mode(db, secrets, config_path, demo_mode)
+    }
+
+    pub fn in_memory_for_test(secrets: Arc<dyn SecretStore>, config_path: PathBuf) -> Self {
+        let db = Database::open_in_memory().expect("in-memory sqlite db");
+        Self::with_mode(db, secrets, config_path, false).expect("test app state")
+    }
+
+    pub fn in_memory_demo_for_test(config_path: PathBuf) -> Self {
+        let db = Database::open_in_memory().expect("in-memory sqlite db");
+        let secrets = Arc::new(InMemorySecretStore::new());
+        Self::with_mode(db, secrets, config_path, true).expect("demo test app state")
+    }
+
+    pub fn default_keychain() -> Arc<dyn SecretStore> {
+        Arc::new(KeychainSecretStore::default())
+    }
+
+    pub fn seed_demo_if_empty(&self) -> hearth_core::Result<()> {
+        if !self.db.list_accounts()?.is_empty() {
+            return Ok(());
+        }
+        for account in self.fake_provider.demo_accounts() {
+            storage::upsert_account(&self.db, &account)?;
+            let details = self.fake_provider.sync_detailed(&account)?;
+            storage::upsert_fetched_threads(&self.db, &details.fetched_threads, &[])?;
+            storage::update_account_sync(
+                &self.db,
+                &account.id,
+                details.result.new_sync_cursor.as_deref(),
+                Utc::now(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn mail_provider_for(&self, kind: MailProviderKind) -> Arc<dyn MailProvider> {
+        if self.demo_mode {
+            return Arc::clone(&self.fake_provider) as Arc<dyn MailProvider>;
+        }
+        match kind {
+            MailProviderKind::Gmail => Arc::clone(&self.gmail_provider) as Arc<dyn MailProvider>,
+            MailProviderKind::Outlook => {
+                Arc::clone(&self.outlook_provider) as Arc<dyn MailProvider>
+            }
+        }
+    }
+
+    pub fn op_engine(&self, event_sink: Option<Arc<dyn OpEventSink>>) -> OpEngine {
+        let engine = OpEngine::new(self.db.clone());
+        match event_sink {
+            Some(sink) => engine.with_event_sink(sink),
+            None => engine,
+        }
+    }
+
+    pub fn classifier_router(&self, override_profile: Option<&str>) -> ClassifyResult<ClassifierRouter> {
+        let mut cfg = self
+            .read_config()
+            .map_err(|msg| hearth_classify::ClassifyError::Core(hearth_core::HearthError::Config(msg)))?;
+        if let Some(pid) = override_profile.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.classifier.active = pid.to_string();
+        }
+        ClassifierRouter::from_database(cfg, Arc::clone(&self.secrets), self.db.clone())
+    }
+
+    pub fn draft_router(&self) -> hearth_core::Result<DraftRouter> {
+        let cfg = self
+            .read_config()
+            .map_err(hearth_core::HearthError::Config)?;
+        DraftRouter::from_config(
+            &cfg,
+            Arc::clone(&self.secrets),
+            sqlite_network_log_sink(self.db.clone()),
+        )
+    }
+
+    pub fn read_config(&self) -> Result<AppConfig, String> {
+        self.config
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| "config lock poisoned".to_string())
+    }
+
+    pub fn update_config(&self, next: AppConfig) -> Result<AppConfig, String> {
+        validate_config(&next).map_err(|e| e.to_string())?;
+        save_config(&self.config_path, &next).map_err(|e| e.to_string())?;
+        let mut guard = self
+            .config
+            .write()
+            .map_err(|_| "config lock poisoned".to_string())?;
+        *guard = next.clone();
+        Ok(next)
+    }
+}
+
+pub fn is_demo_mode_env() -> bool {
+    std::env::var("HEARTH_DEMO_MODE")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+pub fn resolve_db_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("HEARTH_DB_PATH") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    dirs_fallback_data_dir()
+        .join(APP_SUPPORT_DIR_NAME)
+        .join("hearth.db")
+}
+
+pub fn resolve_config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("HEARTH_CONFIG_PATH") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    default_config_path().unwrap_or_else(|_| PathBuf::from("config.toml"))
+}
+
+fn dirs_fallback_data_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Application Support"))
+        .unwrap_or_else(|| PathBuf::from("."))
+}

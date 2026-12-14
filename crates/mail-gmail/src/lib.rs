@@ -1,0 +1,965 @@
+//! Phase 1A Gmail provider: OAuth loopback + PKCE (S256), `history.list` sync,
+//! MIME thread fetching, queued mutation ops, and explicit user-only send.
+
+pub mod crypto;
+pub mod mime;
+pub mod network;
+pub mod oauth;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, Utc};
+use hearth_core::{
+    Account, Database, FetchedThread, HearthError, KeychainSecretStore, MailProvider,
+    MailProviderKind, NetworkLogPurpose, OpKind, Operation, Result, SecretStore, SendResult,
+    SyncResult, UserInitiatedSend,
+};
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::json;
+use url::Url;
+
+use crate::mime::{build_raw_send_payload, gmail_thread_to_fetched, GmailThreadResource};
+use crate::network::{
+    execute_logged_request, DatabaseNetworkLogSink, HttpResponse, LoggedRequest, NetworkLogSink,
+    NoopNetworkLogSink,
+};
+use crate::oauth::{
+    load_tokens, DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_AUTH_URL,
+    DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
+};
+
+pub use crate::crypto::{
+    base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
+    generate_oauth_state, generate_pkce_s256, sha256, PkceChallenge,
+};
+pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
+pub use crate::oauth::{
+    build_authorize_url, token_secret_key, OAuthCallback, OAuthFlowSession, OAuthTokens,
+};
+
+pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
+
+/// Configuration for `GmailProvider` endpoints and OAuth client settings.
+#[derive(Debug, Clone)]
+pub struct GmailConfig {
+    pub api_base_url: String,
+    pub oauth_auth_url: String,
+    pub oauth_token_url: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub scopes: Vec<String>,
+    pub initial_sync_max_threads: usize,
+    pub request_timeout: Duration,
+}
+
+impl Default for GmailConfig {
+    fn default() -> Self {
+        Self {
+            api_base_url: DEFAULT_GMAIL_API_BASE_URL.to_string(),
+            oauth_auth_url: DEFAULT_GOOGLE_OAUTH_AUTH_URL.to_string(),
+            oauth_token_url: DEFAULT_GOOGLE_OAUTH_TOKEN_URL.to_string(),
+            client_id: String::new(),
+            client_secret: None,
+            scopes: DEFAULT_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect(),
+            initial_sync_max_threads: 100,
+            request_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Detailed sync output including fetched threads and deleted thread IDs for SQLite persistence.
+#[derive(Debug, Clone)]
+pub struct GmailSyncDetails {
+    pub result: SyncResult,
+    pub fetched_threads: Vec<FetchedThread>,
+    pub deleted_thread_ids: Vec<String>,
+}
+
+/// Direct Gmail API provider implementing `hearth_core::MailProvider`.
+#[derive(Clone)]
+pub struct GmailProvider {
+    config: GmailConfig,
+    http: reqwest::Client,
+    secrets: Arc<dyn SecretStore>,
+    network_log: Arc<dyn NetworkLogSink>,
+}
+
+impl Default for GmailProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GmailProvider {
+    /// Creates a `GmailProvider` using default Google endpoints and macOS Keychain secret storage.
+    pub fn new() -> Self {
+        Self::with_dependencies(
+            GmailConfig::default(),
+            Arc::new(KeychainSecretStore::default()),
+            Arc::new(NoopNetworkLogSink),
+        )
+    }
+
+    /// Creates a `GmailProvider` backed by explicit `SecretStore` and `NetworkLogSink` implementations.
+    pub fn with_dependencies(
+        config: GmailConfig,
+        secrets: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+    ) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(config.request_timeout)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            config,
+            http,
+            secrets,
+            network_log,
+        }
+    }
+
+    /// Convenience constructor wired directly to Hearth Mail's SQLite `Database` for `network_log`.
+    pub fn from_database(
+        config: GmailConfig,
+        secrets: Arc<dyn SecretStore>,
+        db: Database,
+    ) -> Self {
+        Self::with_dependencies(config, secrets, Arc::new(DatabaseNetworkLogSink::new(db)))
+    }
+
+    pub fn config(&self) -> &GmailConfig {
+        &self.config
+    }
+
+    /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session.
+    pub async fn start_oauth_flow(&self) -> Result<OAuthFlowSession> {
+        oauth::start_oauth_flow(
+            &self.config.oauth_auth_url,
+            &self.config.client_id,
+            &self.config.scopes,
+        )
+        .await
+    }
+
+    /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`.
+    pub async fn exchange_code(
+        &self,
+        account_id: &str,
+        code: &str,
+        code_verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthTokens> {
+        oauth::exchange_code(
+            &self.http,
+            self.network_log.as_ref(),
+            self.secrets.as_ref(),
+            self.id(),
+            &self.config.oauth_token_url,
+            &self.config.client_id,
+            self.config.client_secret.as_deref(),
+            account_id,
+            code,
+            code_verifier,
+            redirect_uri,
+        )
+        .await
+    }
+
+    /// Refreshes the stored access token for `account_id` and updates `SecretStore`.
+    pub async fn refresh_access_token(&self, account_id: &str) -> Result<OAuthTokens> {
+        oauth::refresh_access_token(
+            &self.http,
+            self.network_log.as_ref(),
+            self.secrets.as_ref(),
+            self.id(),
+            &self.config.oauth_token_url,
+            &self.config.client_id,
+            self.config.client_secret.as_deref(),
+            account_id,
+        )
+        .await
+    }
+
+    /// Performs initial sync (`sync_cursor == None`) or `history.list` incremental sync
+    /// (`sync_cursor == Some(history_id)` with automatic HTTP 404 fallback to initial sync),
+    /// returning both `SyncResult` and the fetched/deleted thread payloads.
+    pub async fn sync_detailed(&self, account: &Account) -> Result<GmailSyncDetails> {
+        match account.sync_cursor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(history_id) => self.sync_incremental(account, history_id).await,
+            None => self.sync_initial(account).await,
+        }
+    }
+
+    async fn sync_initial(&self, account: &Account) -> Result<GmailSyncDetails> {
+        let mut thread_ids: Vec<String> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut latest_history_id: Option<String> = None;
+        let mut page_token: Option<String> = None;
+
+        loop {
+            let remaining = self
+                .config
+                .initial_sync_max_threads
+                .saturating_sub(thread_ids.len());
+            if remaining == 0 {
+                break;
+            }
+            let page_size = remaining.min(100);
+            let mut url = self.endpoint_url("/gmail/v1/users/me/threads")?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("maxResults", &page_size.to_string());
+                if let Some(token) = page_token.as_deref() {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+
+            let resp = self
+                .authed_request(
+                    account,
+                    NetworkLogPurpose::MailSync,
+                    Method::GET,
+                    url.as_str(),
+                    None,
+                    None,
+                )
+                .await?;
+
+            if !(200..300).contains(&resp.status) {
+                return Err(self.api_error(resp.status, &resp.body));
+            }
+
+            let list: GmailThreadListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+                HearthError::Serialization(format!("invalid Gmail threads.list response: {e}"))
+            })?;
+
+            for summary in list.threads.unwrap_or_default() {
+                update_latest_history_id(&mut latest_history_id, summary.history_id.as_deref());
+                if seen_ids.insert(summary.id.clone()) {
+                    thread_ids.push(summary.id);
+                }
+            }
+
+            page_token = list.next_page_token.filter(|t| !t.is_empty());
+            if page_token.is_none() || thread_ids.len() >= self.config.initial_sync_max_threads {
+                break;
+            }
+        }
+
+        let mut fetched_threads = Vec::with_capacity(thread_ids.len());
+        let mut messages_upserted = 0usize;
+
+        for tid in &thread_ids {
+            match self.fetch_thread_with_history(account, tid).await {
+                Ok((fetched, hist)) => {
+                    update_latest_history_id(&mut latest_history_id, hist.as_deref());
+                    messages_upserted += fetched.messages.len();
+                    fetched_threads.push(fetched);
+                }
+                Err(HearthError::NotFound(_)) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+
+        if latest_history_id.is_none() {
+            latest_history_id = self.fetch_profile_history_id(account).await?;
+        }
+
+        let result = SyncResult {
+            account_id: account.id.clone(),
+            new_sync_cursor: latest_history_id,
+            threads_upserted: fetched_threads.len(),
+            messages_upserted,
+            synced_at: Utc::now(),
+        };
+
+        Ok(GmailSyncDetails {
+            result,
+            fetched_threads,
+            deleted_thread_ids: Vec::new(),
+        })
+    }
+
+    async fn sync_incremental(
+        &self,
+        account: &Account,
+        start_history_id: &str,
+    ) -> Result<GmailSyncDetails> {
+        let mut changed_thread_ids: Vec<String> = Vec::new();
+        let mut changed_seen: HashSet<String> = HashSet::new();
+        let mut deleted_candidate_ids: Vec<String> = Vec::new();
+        let mut deleted_seen: HashSet<String> = HashSet::new();
+        let mut latest_history_id: Option<String> = None;
+        let mut page_token: Option<String> = None;
+
+        loop {
+            let mut url = self.endpoint_url("/gmail/v1/users/me/history")?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("startHistoryId", start_history_id);
+                if let Some(token) = page_token.as_deref() {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+
+            let resp = self
+                .authed_request(
+                    account,
+                    NetworkLogPurpose::MailSync,
+                    Method::GET,
+                    url.as_str(),
+                    None,
+                    None,
+                )
+                .await?;
+
+            if resp.status == 404 {
+                // Expired or invalid historyId: fall back cleanly to full initial sync.
+                return self.sync_initial(account).await;
+            }
+            if !(200..300).contains(&resp.status) {
+                return Err(self.api_error(resp.status, &resp.body));
+            }
+
+            let history: GmailHistoryListResponse =
+                serde_json::from_slice(&resp.body).map_err(|e| {
+                    HearthError::Serialization(format!("invalid Gmail history.list response: {e}"))
+                })?;
+
+            update_latest_history_id(&mut latest_history_id, history.history_id.as_deref());
+
+            for record in history.history.unwrap_or_default() {
+                update_latest_history_id(&mut latest_history_id, record.id.as_deref());
+
+                for msg in record.messages.unwrap_or_default() {
+                    if let Some(tid) = msg.thread_id {
+                        if changed_seen.insert(tid.clone()) {
+                            changed_thread_ids.push(tid);
+                        }
+                    }
+                }
+                for item in record.messages_added.unwrap_or_default() {
+                    if let Some(tid) = item.message.thread_id {
+                        if changed_seen.insert(tid.clone()) {
+                            changed_thread_ids.push(tid);
+                        }
+                    }
+                }
+                for item in record.labels_added.unwrap_or_default() {
+                    if let Some(tid) = item.message.thread_id {
+                        if changed_seen.insert(tid.clone()) {
+                            changed_thread_ids.push(tid);
+                        }
+                    }
+                }
+                for item in record.labels_removed.unwrap_or_default() {
+                    if let Some(tid) = item.message.thread_id {
+                        if changed_seen.insert(tid.clone()) {
+                            changed_thread_ids.push(tid);
+                        }
+                    }
+                }
+                for item in record.messages_deleted.unwrap_or_default() {
+                    if let Some(tid) = item.message.thread_id {
+                        if deleted_seen.insert(tid.clone()) {
+                            deleted_candidate_ids.push(tid);
+                        }
+                    }
+                }
+            }
+
+            page_token = history.next_page_token.filter(|t| !t.is_empty());
+            if page_token.is_none() {
+                break;
+            }
+        }
+
+        let mut fetched_threads = Vec::new();
+        let mut deleted_thread_ids = Vec::new();
+        let mut messages_upserted = 0usize;
+
+        for tid in &changed_thread_ids {
+            match self.fetch_thread_with_history(account, tid).await {
+                Ok((fetched, hist)) => {
+                    update_latest_history_id(&mut latest_history_id, hist.as_deref());
+                    messages_upserted += fetched.messages.len();
+                    fetched_threads.push(fetched);
+                }
+                Err(HearthError::NotFound(_)) => {
+                    deleted_thread_ids.push(tid.clone());
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        for tid in deleted_candidate_ids {
+            if changed_seen.contains(&tid) {
+                continue;
+            }
+            match self.fetch_thread_with_history(account, &tid).await {
+                Ok((fetched, hist)) => {
+                    update_latest_history_id(&mut latest_history_id, hist.as_deref());
+                    messages_upserted += fetched.messages.len();
+                    fetched_threads.push(fetched);
+                }
+                Err(HearthError::NotFound(_)) => {
+                    deleted_thread_ids.push(tid);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        let result = SyncResult {
+            account_id: account.id.clone(),
+            new_sync_cursor: Some(
+                latest_history_id.unwrap_or_else(|| start_history_id.to_string()),
+            ),
+            threads_upserted: fetched_threads.len(),
+            messages_upserted,
+            synced_at: Utc::now(),
+        };
+
+        Ok(GmailSyncDetails {
+            result,
+            fetched_threads,
+            deleted_thread_ids,
+        })
+    }
+
+    async fn fetch_profile_history_id(&self, account: &Account) -> Result<Option<String>> {
+        let url = self.endpoint_url("/gmail/v1/users/me/profile")?;
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSync,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+            )
+            .await?;
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+        let profile: GmailProfileResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail profile response: {e}"))
+        })?;
+        Ok(profile.history_id)
+    }
+
+    async fn fetch_thread_with_history(
+        &self,
+        account: &Account,
+        provider_thread_id: &str,
+    ) -> Result<(FetchedThread, Option<String>)> {
+        let tid = strip_account_prefix(&account.id, provider_thread_id);
+        let path = format!("/gmail/v1/users/me/threads/{tid}");
+        let mut url = self.endpoint_url(&path)?;
+        url.query_pairs_mut().append_pair("format", "full");
+
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSync,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+            )
+            .await?;
+
+        if resp.status == 404 {
+            return Err(HearthError::NotFound(format!(
+                "Gmail thread '{tid}' not found"
+            )));
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+
+        let raw_thread: GmailThreadResource = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail thread response: {e}"))
+        })?;
+        let history_id = raw_thread.history_id.clone();
+        let fetched = gmail_thread_to_fetched(account, raw_thread)?;
+        Ok((fetched, history_id))
+    }
+
+    async fn modify_thread_labels(
+        &self,
+        account: &Account,
+        thread_id: &str,
+        add_labels: &[String],
+        remove_labels: &[String],
+    ) -> Result<()> {
+        let path = format!("/gmail/v1/users/me/threads/{thread_id}/modify");
+        let url = self.endpoint_url(&path)?;
+        let payload = json!({
+            "addLabelIds": add_labels,
+            "removeLabelIds": remove_labels,
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailMutation,
+                Method::POST,
+                url.as_str(),
+                Some("application/json"),
+                Some(body),
+            )
+            .await?;
+
+        if resp.status == 404 {
+            return Err(HearthError::NotFound(format!(
+                "Gmail thread '{thread_id}' not found"
+            )));
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+        Ok(())
+    }
+
+    async fn post_thread_action(
+        &self,
+        account: &Account,
+        thread_id: &str,
+        action: &str,
+    ) -> Result<()> {
+        let path = format!("/gmail/v1/users/me/threads/{thread_id}/{action}");
+        let url = self.endpoint_url(&path)?;
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailMutation,
+                Method::POST,
+                url.as_str(),
+                Some("application/json"),
+                Some(b"{}".to_vec()),
+            )
+            .await?;
+
+        if resp.status == 404 {
+            return Err(HearthError::NotFound(format!(
+                "Gmail thread '{thread_id}' not found"
+            )));
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+        Ok(())
+    }
+
+    async fn authed_request(
+        &self,
+        account: &Account,
+        purpose: NetworkLogPurpose,
+        method: Method,
+        url_str: &str,
+        content_type: Option<&str>,
+        body: Option<Vec<u8>>,
+    ) -> Result<HttpResponse> {
+        let token = self.valid_access_token(&account.id).await?;
+        let resp = execute_logged_request(
+            &self.http,
+            self.network_log.as_ref(),
+            LoggedRequest {
+                provider_id: self.id(),
+                purpose,
+                method: method.clone(),
+                url: url_str,
+                bearer_token: Some(&token),
+                content_type,
+                body: body.clone(),
+            },
+        )
+        .await?;
+
+        if resp.status == 401 && self.has_refresh_token(&account.id)? {
+            let refreshed = self.refresh_access_token(&account.id).await?;
+            return execute_logged_request(
+                &self.http,
+                self.network_log.as_ref(),
+                LoggedRequest {
+                    provider_id: self.id(),
+                    purpose,
+                    method,
+                    url: url_str,
+                    bearer_token: Some(&refreshed.access_token),
+                    content_type,
+                    body,
+                },
+            )
+            .await;
+        }
+
+        Ok(resp)
+    }
+
+    async fn valid_access_token(&self, account_id: &str) -> Result<String> {
+        let tokens = load_tokens(self.secrets.as_ref(), account_id)?;
+        let is_expiring = tokens
+            .expires_at
+            .is_some_and(|exp| exp <= Utc::now() + ChronoDuration::seconds(60));
+        if is_expiring && tokens.refresh_token.is_some() {
+            let refreshed = self.refresh_access_token(account_id).await?;
+            return Ok(refreshed.access_token);
+        }
+        Ok(tokens.access_token)
+    }
+
+    fn has_refresh_token(&self, account_id: &str) -> Result<bool> {
+        Ok(load_tokens(self.secrets.as_ref(), account_id)?
+            .refresh_token
+            .is_some())
+    }
+
+    fn endpoint_url(&self, path: &str) -> Result<Url> {
+        let base = self.config.api_base_url.trim_end_matches('/');
+        let full = format!("{base}{path}");
+        Url::parse(&full)
+            .map_err(|e| HearthError::InvalidUrl(format!("invalid Gmail API URL '{full}': {e}")))
+    }
+
+    fn api_error(&self, status: u16, body: &[u8]) -> HearthError {
+        let msg = serde_json::from_slice::<GmailApiErrorEnvelope>(body)
+            .ok()
+            .and_then(|e| e.error.message)
+            .unwrap_or_else(|| format!("Gmail API returned HTTP {status}"));
+        HearthError::Provider {
+            provider: self.id().to_string(),
+            message: msg,
+        }
+    }
+}
+
+#[async_trait]
+impl MailProvider for GmailProvider {
+    fn id(&self) -> &str {
+        "gmail"
+    }
+
+    fn kind(&self) -> MailProviderKind {
+        MailProviderKind::Gmail
+    }
+
+    async fn sync(&self, account: &Account) -> Result<SyncResult> {
+        let details = self.sync_detailed(account).await?;
+        Ok(details.result)
+    }
+
+    async fn fetch_thread(
+        &self,
+        account: &Account,
+        provider_thread_id: &str,
+    ) -> Result<FetchedThread> {
+        let (fetched, _) = self
+            .fetch_thread_with_history(account, provider_thread_id)
+            .await?;
+        Ok(fetched)
+    }
+
+    async fn apply_op(&self, account: &Account, op: &Operation) -> Result<()> {
+        let thread_id = resolve_provider_thread_id(account, op);
+
+        match &op.kind {
+            OpKind::Archive | OpKind::Snooze => {
+                self.modify_thread_labels(account, &thread_id, &[], &["INBOX".to_string()])
+                    .await
+            }
+            OpKind::Unarchive | OpKind::Unsnooze => {
+                self.modify_thread_labels(account, &thread_id, &["INBOX".to_string()], &[])
+                    .await
+            }
+            OpKind::MarkRead => {
+                self.modify_thread_labels(account, &thread_id, &[], &["UNREAD".to_string()])
+                    .await
+            }
+            OpKind::MarkUnread => {
+                self.modify_thread_labels(account, &thread_id, &["UNREAD".to_string()], &[])
+                    .await
+            }
+            OpKind::Star => {
+                self.modify_thread_labels(account, &thread_id, &["STARRED".to_string()], &[])
+                    .await
+            }
+            OpKind::Unstar => {
+                self.modify_thread_labels(account, &thread_id, &[], &["STARRED".to_string()])
+                    .await
+            }
+            OpKind::Trash => self.post_thread_action(account, &thread_id, "trash").await,
+            OpKind::Untrash => self.post_thread_action(account, &thread_id, "untrash").await,
+            OpKind::ApplyLabel => {
+                let label_id = extract_label_id(op)?;
+                self.modify_thread_labels(account, &thread_id, &[label_id], &[])
+                    .await
+            }
+            OpKind::RemoveLabel => {
+                let label_id = extract_label_id(op)?;
+                self.modify_thread_labels(account, &thread_id, &[], &[label_id])
+                    .await
+            }
+            OpKind::MoveCategory => {
+                let (add_labels, remove_labels) = resolve_category_label_mutation(op)?;
+                if add_labels.is_empty() && remove_labels.is_empty() {
+                    return Ok(());
+                }
+                self.modify_thread_labels(account, &thread_id, &add_labels, &remove_labels)
+                    .await
+            }
+        }
+    }
+
+    async fn send_message(
+        &self,
+        account: &Account,
+        req: &UserInitiatedSend,
+    ) -> Result<SendResult> {
+        if !req.is_user_confirmed() {
+            return Err(HearthError::ExplicitSendConfirmationRequired);
+        }
+
+        let raw = build_raw_send_payload(account, req)?;
+        let thread_id = req
+            .thread_id
+            .as_deref()
+            .map(|tid| strip_account_prefix(&account.id, tid))
+            .filter(|s| !s.is_empty());
+
+        let payload = match thread_id {
+            Some(tid) => json!({ "raw": raw, "threadId": tid }),
+            None => json!({ "raw": raw }),
+        };
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+        let url = self.endpoint_url("/gmail/v1/users/me/messages/send")?;
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSend,
+                Method::POST,
+                url.as_str(),
+                Some("application/json"),
+                Some(body),
+            )
+            .await?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+
+        let sent: GmailSendResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail messages.send response: {e}"))
+        })?;
+
+        Ok(SendResult {
+            provider_message_id: sent.id,
+            provider_thread_id: sent.thread_id,
+            sent_at: Utc::now(),
+        })
+    }
+}
+
+fn strip_account_prefix<'a>(account_id: &str, id: &'a str) -> &'a str {
+    let prefix = format!("{account_id}:");
+    id.strip_prefix(&prefix).unwrap_or(id)
+}
+
+fn resolve_provider_thread_id(account: &Account, op: &Operation) -> String {
+    if let Some(tid) = op
+        .payload_json
+        .as_ref()
+        .and_then(|v| v.get("provider_thread_id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        return tid.to_string();
+    }
+    strip_account_prefix(&account.id, &op.thread_id).to_string()
+}
+
+fn extract_label_id(op: &Operation) -> Result<String> {
+    let payload = op.payload_json.as_ref().ok_or_else(|| {
+        HearthError::Config(format!(
+            "operation '{}' ({:?}) requires payload_json with a label id",
+            op.id, op.kind
+        ))
+    })?;
+
+    if let Some(s) = payload.as_str().filter(|s| !s.trim().is_empty()) {
+        return Ok(s.to_string());
+    }
+
+    for key in ["provider_label_id", "label_id", "label"] {
+        if let Some(s) = payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Ok(s.to_string());
+        }
+    }
+
+    Err(HearthError::Config(format!(
+        "operation '{}' ({:?}) missing provider_label_id or label_id in payload_json",
+        op.id, op.kind
+    )))
+}
+
+fn resolve_category_label_mutation(op: &Operation) -> Result<(Vec<String>, Vec<String>)> {
+    let Some(payload) = op.payload_json.as_ref() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+
+    let mut add = extract_string_array(payload.get("add_label_ids"));
+    let remove = extract_string_array(payload.get("remove_label_ids"));
+
+    if add.is_empty() {
+        if let Some(explicit_label) = payload
+            .get("provider_label_id")
+            .or_else(|| payload.get("label_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            add.push(explicit_label.to_string());
+        } else if let Some(cat) = payload
+            .as_str()
+            .or_else(|| {
+                payload
+                    .get("category_id")
+                    .or_else(|| payload.get("category"))
+                    .or_else(|| payload.get("slug"))
+                    .and_then(|v| v.as_str())
+            })
+        {
+            if let Some(gmail_label) = map_hearth_category_to_gmail_label(cat) {
+                add.push(gmail_label.to_string());
+            }
+        }
+    }
+
+    Ok((add, remove))
+}
+
+fn extract_string_array(val: Option<&serde_json::Value>) -> Vec<String> {
+    val.and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(ToString::to_string))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn map_hearth_category_to_gmail_label(category: &str) -> Option<&'static str> {
+    match category.trim().to_ascii_lowercase().as_str() {
+        "important" | "cat-important" => Some("IMPORTANT"),
+        "newsletters" | "cat-newsletters" | "promotions" => Some("CATEGORY_PROMOTIONS"),
+        "notifications" | "cat-notifications" | "updates" => Some("CATEGORY_UPDATES"),
+        "primary" | "personal" => Some("CATEGORY_PERSONAL"),
+        "social" => Some("CATEGORY_SOCIAL"),
+        "forums" => Some("CATEGORY_FORUMS"),
+        _ => None,
+    }
+}
+
+fn update_latest_history_id(current: &mut Option<String>, candidate: Option<&str>) {
+    let Some(cand) = candidate.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let should_replace = match current.as_deref() {
+        None => true,
+        Some(cur) => match (cand.parse::<u64>(), cur.parse::<u64>()) {
+            (Ok(c_num), Ok(cur_num)) => c_num > cur_num,
+            _ => cand > cur,
+        },
+    };
+    if should_replace {
+        *current = Some(cand.to_string());
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailThreadListResponse {
+    threads: Option<Vec<GmailThreadSummary>>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailThreadSummary {
+    id: String,
+    history_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailHistoryListResponse {
+    history: Option<Vec<GmailHistoryRecord>>,
+    history_id: Option<String>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailHistoryRecord {
+    id: Option<String>,
+    messages: Option<Vec<GmailHistoryMessageRef>>,
+    messages_added: Option<Vec<GmailHistoryMessageItem>>,
+    messages_deleted: Option<Vec<GmailHistoryMessageItem>>,
+    labels_added: Option<Vec<GmailHistoryLabelChange>>,
+    labels_removed: Option<Vec<GmailHistoryLabelChange>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailHistoryMessageItem {
+    message: GmailHistoryMessageRef,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailHistoryLabelChange {
+    message: GmailHistoryMessageRef,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailHistoryMessageRef {
+    #[allow(dead_code)]
+    id: Option<String>,
+    thread_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailProfileResponse {
+    history_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailSendResponse {
+    id: String,
+    thread_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GmailApiErrorEnvelope {
+    error: GmailApiErrorDetail,
+}
+
+#[derive(Debug, Deserialize)]
+struct GmailApiErrorDetail {
+    message: Option<String>,
+}

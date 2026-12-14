@@ -1,0 +1,326 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Account, Category, Thread } from "../../../contracts";
+import {
+  ALL_ACCOUNT_ID,
+  ALL_CATEGORY_ID,
+  DEFAULT_SPLIT_CATEGORIES,
+  computeAccountUnreadCounts,
+  computeCategoryCounts,
+  createInitialInboxState,
+  filterInboxThreads,
+  inboxReducer,
+} from "../inboxState";
+import { resolveInboxShortcut } from "../useInboxShortcuts";
+import {
+  buildCommandPaletteItems,
+  filterCommandPaletteItems,
+  fuzzyMatchScore,
+} from "../commandPaletteModel";
+
+const ACCOUNTS: Account[] = [
+  {
+    id: "acc-personal",
+    provider: "gmail",
+    email: "maya@hearthdemo.dev",
+    display_name: "Personal Gmail",
+    created_at: "2026-12-14T09:00:00Z",
+    updated_at: "2026-12-14T09:00:00Z",
+  },
+  {
+    id: "acc-work",
+    provider: "gmail",
+    email: "maya@pinecone.studio",
+    display_name: "Work Gmail",
+    created_at: "2026-12-14T09:00:00Z",
+    updated_at: "2026-12-14T09:00:00Z",
+  },
+  {
+    id: "acc-outlook",
+    provider: "outlook",
+    email: "m.lin@oakridge.example",
+    display_name: "Outlook",
+    created_at: "2026-12-14T09:00:00Z",
+    updated_at: "2026-12-14T09:00:00Z",
+  },
+];
+
+const CATEGORIES: Category[] = DEFAULT_SPLIT_CATEGORIES;
+
+function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
+  return {
+    account_id: "acc-work",
+    provider_thread_id: `prov-${overrides.id}`,
+    subject: `Subject ${overrides.id}`,
+    snippet: `Snippet ${overrides.id}`,
+    participants: [{ name: "Elena Vance", email: "elena@pinecone.studio" }],
+    category_id: "important",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T10:42:00Z",
+    message_count: 1,
+    label_ids: [],
+    ai_confidence: 0.94,
+    ai_provider_id: "strix",
+    created_at: "2026-12-14T10:00:00Z",
+    updated_at: "2026-12-14T10:42:00Z",
+    ...overrides,
+  };
+}
+
+const SAMPLE_THREADS: Thread[] = [
+  makeThread({ id: "t1", account_id: "acc-work", category_id: "important", is_unread: true }),
+  makeThread({ id: "t2", account_id: "acc-personal", category_id: "important", is_unread: false }),
+  makeThread({ id: "t3", account_id: "acc-outlook", category_id: "receipts", is_unread: true }),
+  makeThread({ id: "t4", account_id: "acc-work", category_id: "needs-reply", is_unread: true }),
+  makeThread({ id: "t5", account_id: "acc-work", category_id: "important", is_archived: true }),
+];
+
+describe("Inbox filtering & optimistic archive/undo reducer", () => {
+  it("filters by account and category while excluding archived/trashed threads", () => {
+    const importantAll = filterInboxThreads(SAMPLE_THREADS, {
+      accountId: ALL_ACCOUNT_ID,
+      categoryId: "important",
+      categories: CATEGORIES,
+    });
+    expect(importantAll.map((t) => t.id)).toEqual(["t1", "t2"]);
+
+    const workAllCats = filterInboxThreads(SAMPLE_THREADS, {
+      accountId: "acc-work",
+      categoryId: ALL_CATEGORY_ID,
+      categories: CATEGORIES,
+    });
+    expect(workAllCats.map((t) => t.id)).toEqual(["t1", "t4"]);
+
+    const counts = computeCategoryCounts(SAMPLE_THREADS, CATEGORIES, ALL_ACCOUNT_ID);
+    expect(counts.important).toBe(2);
+    expect(counts.receipts).toBe(1);
+    expect(counts["needs-reply"]).toBe(1);
+    expect(counts[ALL_CATEGORY_ID]).toBe(4);
+
+    const unread = computeAccountUnreadCounts(SAMPLE_THREADS, ACCOUNTS);
+    expect(unread.totalUnread).toBe(3);
+    expect(unread.byAccount["acc-work"]).toBe(2);
+    expect(unread.byAccount["acc-outlook"]).toBe(1);
+    expect(unread.byAccount["acc-personal"]).toBe(0);
+  });
+
+  it("performs optimistic archive, advances selection, and restores cleanly on Z undo", () => {
+    let state = createInitialInboxState({
+      threads: SAMPLE_THREADS,
+      categories: CATEGORIES,
+      initialCategoryId: "important",
+    });
+    expect(state.selectedThreadId).toBe("t1");
+
+    state = inboxReducer(state, {
+      type: "OPTIMISTIC_OP",
+      localId: "loc-1",
+      threadId: "t1",
+      kind: "archive",
+      categories: CATEGORIES,
+    });
+
+    // t1 is archived immediately and selection advances to t2
+    expect(state.threads.find((t) => t.id === "t1")?.is_archived).toBe(true);
+    expect(state.selectedThreadId).toBe("t2");
+    expect(state.toast?.canUndo).toBe(true);
+    expect(state.undoStack).toHaveLength(1);
+
+    // Attach backend opId from enqueueOp
+    state = inboxReducer(state, {
+      type: "ATTACH_OP_ID",
+      localId: "loc-1",
+      opId: "op-server-123",
+    });
+    expect(state.undoStack[0].opId).toBe("op-server-123");
+
+    // Undo restores t1 and re-selects it
+    state = inboxReducer(state, { type: "APPLY_UNDO", localId: "loc-1" });
+    expect(state.threads.find((t) => t.id === "t1")?.is_archived).toBe(false);
+    expect(state.selectedThreadId).toBe("t1");
+    expect(state.undoStack).toHaveLength(0);
+    expect(state.toast?.canUndo).toBe(false);
+  });
+
+  it("supports J/K selection movement and optimistic star/unread toggles", () => {
+    let state = createInitialInboxState({
+      threads: SAMPLE_THREADS,
+      categories: CATEGORIES,
+      initialCategoryId: "important",
+    });
+    state = inboxReducer(state, { type: "MOVE_SELECTION", delta: 1, categories: CATEGORIES });
+    expect(state.selectedThreadId).toBe("t2");
+    state = inboxReducer(state, { type: "MOVE_SELECTION", delta: 1, categories: CATEGORIES });
+    expect(state.selectedThreadId).toBe("t2"); // clamped at end
+    state = inboxReducer(state, { type: "MOVE_SELECTION", delta: -1, categories: CATEGORIES });
+    expect(state.selectedThreadId).toBe("t1");
+
+    state = inboxReducer(state, {
+      type: "OPTIMISTIC_OP",
+      localId: "loc-star",
+      threadId: "t1",
+      kind: "star",
+      categories: CATEGORIES,
+    });
+    expect(state.threads.find((t) => t.id === "t1")?.is_starred).toBe(true);
+
+    state = inboxReducer(state, {
+      type: "OPTIMISTIC_OP",
+      localId: "loc-read",
+      threadId: "t1",
+      kind: "mark_read",
+      categories: CATEGORIES,
+    });
+    expect(state.threads.find((t) => t.id === "t1")?.is_unread).toBe(false);
+  });
+});
+
+describe("useInboxShortcuts resolver", () => {
+  const ctx = {
+    paletteOpen: false,
+    categories: CATEGORIES,
+    accounts: ACCOUNTS,
+  };
+
+  it("dispatches core navigation and triage keys", () => {
+    expect(resolveInboxShortcut({ key: "j" }, ctx)).toEqual({
+      type: "move_selection",
+      delta: 1,
+    });
+    expect(resolveInboxShortcut({ key: "ArrowDown" }, ctx)).toEqual({
+      type: "move_selection",
+      delta: 1,
+    });
+    expect(resolveInboxShortcut({ key: "k" }, ctx)).toEqual({
+      type: "move_selection",
+      delta: -1,
+    });
+    expect(resolveInboxShortcut({ key: "ArrowUp" }, ctx)).toEqual({
+      type: "move_selection",
+      delta: -1,
+    });
+    expect(resolveInboxShortcut({ key: "Enter" }, ctx)).toEqual({ type: "open_thread" });
+    expect(resolveInboxShortcut({ key: "e" }, ctx)).toEqual({ type: "archive" });
+    expect(resolveInboxShortcut({ key: "z" }, ctx)).toEqual({ type: "undo" });
+    expect(resolveInboxShortcut({ key: "r" }, ctx)).toEqual({ type: "reply" });
+    expect(resolveInboxShortcut({ key: "c" }, ctx)).toEqual({ type: "compose" });
+    expect(resolveInboxShortcut({ key: "s" }, ctx)).toEqual({ type: "toggle_star" });
+    expect(resolveInboxShortcut({ key: "u" }, ctx)).toEqual({ type: "toggle_unread" });
+    expect(resolveInboxShortcut({ key: "l" }, ctx)).toEqual({ type: "toggle_theme" });
+  });
+
+  it("maps bare 1-5 and 0 to split categories without conflicting with Ctrl+0..9", () => {
+    expect(resolveInboxShortcut({ key: "1" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "important",
+    });
+    expect(resolveInboxShortcut({ key: "2" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "needs-reply",
+    });
+    expect(resolveInboxShortcut({ key: "5" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "notifications",
+    });
+    expect(resolveInboxShortcut({ key: "0" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "all",
+    });
+  });
+
+  it("supports Superhuman-style Ctrl+0 and Ctrl+1..Ctrl+9 account switching", () => {
+    expect(resolveInboxShortcut({ key: "0", ctrlKey: true }, ctx)).toEqual({
+      type: "switch_account",
+      accountId: "all",
+    });
+    expect(resolveInboxShortcut({ key: "1", ctrlKey: true }, ctx)).toEqual({
+      type: "switch_account",
+      accountId: "acc-personal",
+    });
+    expect(resolveInboxShortcut({ key: "2", ctrlKey: true }, ctx)).toEqual({
+      type: "switch_account",
+      accountId: "acc-work",
+    });
+    expect(resolveInboxShortcut({ key: "3", ctrlKey: true }, ctx)).toEqual({
+      type: "switch_account",
+      accountId: "acc-outlook",
+    });
+    // Out-of-range account index is a clean no-op
+    expect(resolveInboxShortcut({ key: "4", ctrlKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "9", ctrlKey: true }, ctx)).toBeNull();
+    // Cmd+1 does NOT trigger Ctrl+1 account switch
+    expect(resolveInboxShortcut({ key: "1", metaKey: true }, ctx)).toBeNull();
+  });
+
+  it("handles Cmd+K, Ctrl+K, Cmd+,, and Escape globally, and ignores typing in inputs/contenteditable", () => {
+    const inputTarget = { tagName: "INPUT" } as unknown as EventTarget;
+    const textareaTarget = { tagName: "TEXTAREA" } as unknown as EventTarget;
+    const contentEditableTarget = {
+      tagName: "DIV",
+      isContentEditable: true,
+    } as unknown as EventTarget;
+
+    expect(resolveInboxShortcut({ key: "e", target: inputTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "j", target: textareaTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "1", target: contentEditableTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "1", ctrlKey: true, target: inputTarget }, ctx)).toBeNull();
+
+    // Global shortcuts still work
+    expect(resolveInboxShortcut({ key: "k", metaKey: true, target: inputTarget }, ctx)).toEqual({
+      type: "toggle_palette",
+    });
+    expect(resolveInboxShortcut({ key: "k", ctrlKey: true, target: textareaTarget }, ctx)).toEqual({
+      type: "toggle_palette",
+    });
+    expect(resolveInboxShortcut({ key: ",", metaKey: true, target: inputTarget }, ctx)).toEqual({
+      type: "open_settings",
+    });
+    expect(resolveInboxShortcut({ key: "r", metaKey: true, target: inputTarget }, ctx)).toEqual({
+      type: "sync_now",
+    });
+    expect(
+      resolveInboxShortcut({ key: "Escape", target: inputTarget }, { ...ctx, paletteOpen: true }),
+    ).toEqual({ type: "close_palette" });
+  });
+});
+
+describe("CommandPalette fuzzy filtering", () => {
+  it("scores exact and fuzzy matches and filters actions cleanly", () => {
+    const items = buildCommandPaletteItems({
+      selectedThread: SAMPLE_THREADS[0],
+      categories: CATEGORIES,
+      accounts: ACCOUNTS,
+      canUndo: true,
+      onArchive: vi.fn(),
+      onReply: vi.fn(),
+      onCompose: vi.fn(),
+      onToggleStar: vi.fn(),
+      onToggleUnread: vi.fn(),
+      onUndo: vi.fn(),
+      onSwitchCategory: vi.fn(),
+      onSwitchAccount: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onToggleTheme: vi.fn(),
+      onSyncNow: vi.fn(),
+    });
+
+    expect(fuzzyMatchScore("set", "Open Settings")).not.toBeNull();
+    expect(fuzzyMatchScore("xyz99", "Open Settings")).toBeNull();
+
+    const archiveMatches = filterCommandPaletteItems(items, "arch");
+    expect(archiveMatches[0]?.id).toBe("archive");
+
+    const settingsMatches = filterCommandPaletteItems(items, "what left my mac");
+    expect(settingsMatches.some((i) => i.id === "open-settings")).toBe(true);
+
+    const accountMatches = filterCommandPaletteItems(items, "outlook");
+    expect(accountMatches.some((i) => i.id === "acct-acc-outlook")).toBe(true);
+
+    const syncMatches = filterCommandPaletteItems(items, "sync now");
+    expect(syncMatches[0]?.id).toBe("sync-now");
+    expect(syncMatches[0]?.hint).toBe("⌘R");
+  });
+});
