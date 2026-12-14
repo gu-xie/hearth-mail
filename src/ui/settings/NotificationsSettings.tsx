@@ -93,7 +93,7 @@ export function NotificationsSettings({
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Notify for Categories</span>
-          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+          <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
             {selectedCategories.length} selected
           </span>
         </div>
@@ -113,7 +113,7 @@ export function NotificationsSettings({
                 <span
                   className="hearth-mono"
                   style={{
-                    fontSize: "10.5px",
+                    fontSize: "var(--text-xs)",
                     color: "var(--text-muted)",
                     marginLeft: "auto",
                   }}
@@ -129,7 +129,7 @@ export function NotificationsSettings({
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Notify for Accounts</span>
-          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+          <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
             {selectedAccounts.length === 0
               ? "All connected accounts"
               : `${selectedAccounts.length} account(s) selected`}
@@ -137,7 +137,7 @@ export function NotificationsSettings({
         </div>
 
         {accounts.length === 0 ? (
-          <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+          <div style={{ fontSize: "var(--text-md)", color: "var(--text-muted)" }}>
             No accounts connected yet. When empty, notifications apply to all
             connected accounts.
           </div>
@@ -162,7 +162,7 @@ export function NotificationsSettings({
       </div>
 
       <div className="hearth-section-card">
-        <div className="hearth-toggle-row" style={{ marginBottom: "10px" }}>
+        <div className="hearth-toggle-row" style={{ marginBottom: "var(--space-2)" }}>
           <div>
             <div className="hearth-toggle-title">Quiet Hours</div>
             <div className="hearth-toggle-desc">

@@ -1,3 +1,5 @@
+import { KeyboardHint } from "../shared/KeyboardHint";
+import { Icon } from "../shared/Icon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   filterCommandPaletteItems,
@@ -75,22 +77,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
         aria-label="Command Palette"
       >
         <div className="palette-input-wrap">
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 16 16"
-            fill="none"
-            aria-hidden="true"
-            style={{ color: "var(--text-muted)", flexShrink: 0 }}
-          >
-            <circle cx="7" cy="7" r="4.8" stroke="currentColor" strokeWidth="1.5" />
-            <path
-              d="m10.8 10.8 3.2 3.2"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
+          <Icon name="search" size={16} />
           <input
             ref={inputRef}
             className="palette-input"
@@ -104,7 +91,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
             aria-label="Search commands"
             autoComplete="off"
           />
-          <span className="kbd">ESC</span>
+          <KeyboardHint>Esc</KeyboardHint>
         </div>
 
         <div className="palette-list" role="listbox" aria-label="Commands">
@@ -125,7 +112,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
                   <span className="palette-group">{item.group}</span>
                   <span>{item.label}</span>
                 </span>
-                {item.hint && <span className="kbd">{item.hint}</span>}
+                {item.hint && <KeyboardHint>{item.hint}</KeyboardHint>}
               </button>
             ))
           )}

@@ -1,3 +1,5 @@
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useState, type KeyboardEvent } from "react";
 import { hearthApi } from "../../contracts/commands";
 import type {
@@ -219,7 +221,7 @@ export function ComposeModal({
       >
         <div className="modal-header">
           <span>New Message</span>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
             <span className="badge badge-neutral">Manual Send Only</span>
             <button
               type="button"
@@ -227,7 +229,7 @@ export function ComposeModal({
               aria-label="Close compose modal"
               onClick={() => onClose?.()}
             >
-              ✕
+              <Icon name="close" />
             </button>
           </div>
         </div>
@@ -315,7 +317,7 @@ export function ComposeModal({
         </div>
 
         <div className="ai-draft-banner">
-          <span>⚠ {AI_DRAFT_REVIEW_BANNER}</span>
+          <span className="hearth-icon-label"><Icon name="warning" /> {AI_DRAFT_REVIEW_BANNER}</span>
           <div className="ai-draft-banner-right">
             {draftResponse && (
               <span className="ai-draft-meta tabular">
@@ -351,7 +353,8 @@ export function ComposeModal({
             disabled={isGenerating || isSending}
             onClick={() => void handleGenerateAiDraft()}
           >
-            {isGenerating ? "Generating..." : "✦ Draft with AI (Review Only)"}
+            {!isGenerating && <Icon name="sparkle" />}
+            {isGenerating ? "Generating..." : "Draft with AI (Review Only)"}
           </button>
         </div>
 
@@ -385,7 +388,7 @@ export function ComposeModal({
         {awaitingConfirm && (
           <div className="ai-draft-confirm" role="alert">
             <span>
-              Confirm sending this message? Press <span className="kbd">⌘↵</span>{" "}
+              Confirm sending this message? Press <KeyboardHint>⌘↵</KeyboardHint>{" "}
               again or click Send.
             </span>
             <div className="ai-draft-actions">
@@ -415,7 +418,7 @@ export function ComposeModal({
         )}
 
         <div className="ai-draft-footer">
-          <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+          <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
             Review recipients &amp; text before pressing Send
           </span>
           <div className="ai-draft-actions">
@@ -434,7 +437,7 @@ export function ComposeModal({
               onClick={() => void handleExplicitSendClick()}
             >
               {isSending ? "Sending..." : "Send"}{" "}
-              <span className="kbd">⌘↵</span>
+              <KeyboardHint>⌘↵</KeyboardHint>
             </button>
           </div>
         </div>

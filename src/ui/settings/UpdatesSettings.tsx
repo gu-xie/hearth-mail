@@ -89,8 +89,8 @@ export function UpdatesSettings({
           role="status"
           aria-live="polite"
           style={{
-            margin: "12px 0",
-            fontSize: "12.5px",
+            margin: "var(--space-3) 0",
+            fontSize: "var(--text-md)",
             color: installError ? "var(--red)" : "var(--text-secondary)",
           }}
         >
@@ -99,7 +99,7 @@ export function UpdatesSettings({
             : describeUpdateStatus(status, config, { checking, installing })}
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
           <button
             type="button"
             className="hearth-btn"
@@ -130,7 +130,7 @@ export function UpdatesSettings({
         <p
           style={{
             margin: 0,
-            fontSize: "12.5px",
+            fontSize: "var(--text-md)",
             color: "var(--text-secondary)",
           }}
         >

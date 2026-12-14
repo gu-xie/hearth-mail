@@ -1,3 +1,5 @@
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useEffect } from "react";
 import type { UndoToastState } from "./inboxState";
 
@@ -36,7 +38,7 @@ export function UndoToast({
           title="Undo last action (Z)"
         >
           <span>Undo</span>
-          <span className="kbd">Z</span>
+          <KeyboardHint>Z</KeyboardHint>
         </button>
       )}
       {toast && (
@@ -46,7 +48,7 @@ export function UndoToast({
           onClick={onDismiss}
           aria-label="Dismiss notification"
         >
-          ×
+          <Icon name="close" />
         </button>
       )}
     </div>

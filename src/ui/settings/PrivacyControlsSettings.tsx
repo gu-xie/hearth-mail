@@ -1,3 +1,4 @@
+import { Icon } from "../shared/Icon";
 import { useState } from "react";
 import { hearthApi, type AppConfig } from "../../contracts";
 import { stripSecretsFromConfig } from "./configUtils";
@@ -180,8 +181,8 @@ export function PrivacyControlsSettings({
         </div>
         <p
           style={{
-            margin: "0 0 12px",
-            fontSize: "12.5px",
+            margin: "0 0 var(--space-3)",
+            fontSize: "var(--text-md)",
             color: "var(--text-secondary)",
           }}
         >
@@ -194,7 +195,7 @@ export function PrivacyControlsSettings({
           className="hearth-btn primary"
           onClick={onOpenNetworkLog}
         >
-          Open What Left My Mac →
+          Open What Left My Mac <Icon name="forward" />
         </button>
       </div>
 
@@ -204,8 +205,8 @@ export function PrivacyControlsSettings({
         </div>
         <p
           style={{
-            margin: "0 0 12px",
-            fontSize: "12.5px",
+            margin: "0 0 var(--space-3)",
+            fontSize: "var(--text-md)",
             color: "var(--text-secondary)",
           }}
         >
@@ -226,8 +227,8 @@ export function PrivacyControlsSettings({
           <div
             role="status"
             style={{
-              marginTop: "8px",
-              fontSize: "12px",
+              marginTop: "var(--space-2)",
+              fontSize: "var(--text-md)",
               color: "var(--text-secondary)",
             }}
           >

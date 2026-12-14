@@ -1,3 +1,4 @@
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useState } from "react";
 import type { Account, PrivacyBadge } from "../../contracts/types";
 import { ComposeModal } from "./ComposeModal";
@@ -27,17 +28,17 @@ export function ComposeView({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "10px",
+          gap: "var(--space-2)",
         }}
       >
         <div>
-          <h2 style={{ margin: 0, fontSize: "14px", fontWeight: 600 }}>
+          <h2 style={{ margin: 0, fontSize: "var(--text-lg)", fontWeight: 600 }}>
             Compose &amp; AI Drafting
           </h2>
           <p
             style={{
-              margin: "2px 0 0",
-              fontSize: "12px",
+              margin: "var(--space-0-5) 0 0",
+              fontSize: "var(--text-md)",
               color: "var(--text-secondary)",
             }}
           >
@@ -49,7 +50,7 @@ export function ComposeView({
           className="btn-triage primary"
           onClick={() => setModalOpen(true)}
         >
-          Compose <span className="kbd">C</span>
+          Compose <KeyboardHint>C</KeyboardHint>
         </button>
       </div>
 

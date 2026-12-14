@@ -148,7 +148,7 @@ export function AiDraftingSettings({
           </span>
         </div>
 
-        <div className="hearth-config-grid" style={{ marginBottom: "12px" }}>
+        <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
           <div className="hearth-config-field">
             <label
               htmlFor="drafting-active-select"
@@ -380,7 +380,7 @@ export function AiDraftingSettings({
               />
             </div>
 
-            <div className="hearth-config-grid" style={{ marginBottom: "10px" }}>
+            <div className="hearth-config-grid" style={{ marginBottom: "var(--space-2)" }}>
               <div className="hearth-config-field">
                 <label
                   htmlFor="draft-edit-id"
@@ -499,7 +499,7 @@ export function AiDraftingSettings({
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 className="hearth-btn"

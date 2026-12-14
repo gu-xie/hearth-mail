@@ -1,0 +1,56 @@
+export function HearthEmblem() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="hearth-emblem"
+    >
+      <defs>
+        <linearGradient id="hearth-wing-left" x1="3" y1="7" x2="12" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#64748b" />
+          <stop offset="100%" stopColor="#1e2432" />
+        </linearGradient>
+        <linearGradient id="hearth-wing-right" x1="21" y1="7" x2="12" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#475569" />
+          <stop offset="100%" stopColor="#151922" />
+        </linearGradient>
+        <linearGradient id="hearth-origami-flame" x1="12" y1="2.5" x2="12" y2="19.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#fb923c" />
+          <stop offset="55%" stopColor="#f59e0b" />
+          <stop offset="100%" stopColor="#ea580c" />
+        </linearGradient>
+      </defs>
+      {/* Left origami obsidian wing */}
+      <path
+        d="M3.2 8.2 12 14.5 12 19.6 5.4 15.2Z"
+        fill="url(#hearth-wing-left)"
+        stroke="rgba(255,255,255,0.16)"
+        strokeWidth="0.7"
+        strokeLinejoin="round"
+      />
+      {/* Right origami obsidian wing */}
+      <path
+        d="M20.8 8.2 12 14.5 12 19.6 18.6 15.2Z"
+        fill="url(#hearth-wing-right)"
+        stroke="rgba(255,255,255,0.12)"
+        strokeWidth="0.7"
+        strokeLinejoin="round"
+      />
+      {/* Sculpted copper-amber Origami Flame ribbon */}
+      <path
+        d="M12.2 2.8c1.4 1.6 1.5 3.3 0 4.9-1.6 1.6-1.5 3.2.2 4.6 1.2 1 1.4 2.8-.1 4.6-.4.5-.8 1.2-.8 2.3-1.2-1.6-1.8-3.3-.6-5 .9-1.2.6-2.4-.7-3.4-1.5-1.2-1.6-3.1.1-4.8 1-1 1.7-2 1.9-3.2Z"
+        fill="url(#hearth-origami-flame)"
+      />
+      <path
+        d="M12.2 7.8c1.1 1 1.4 2.2.3 3.5"
+        stroke="#fef3c7"
+        strokeWidth="0.9"
+        strokeLinecap="round"
+        opacity="0.75"
+      />
+    </svg>
+  );
+}

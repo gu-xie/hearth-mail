@@ -95,7 +95,7 @@ export function KeychainSecretControl({
         style={{
           display: "flex",
           alignItems: "center",
-          gap: "8px",
+          gap: "var(--space-2)",
           flexWrap: "wrap",
         }}
       >
@@ -108,7 +108,7 @@ export function KeychainSecretControl({
         </span>
         <span
           className="hearth-mono"
-          style={{ fontSize: "11px", color: "var(--text-muted)" }}
+          style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}
         >
           Keychain item: {effectiveKey}
         </span>
@@ -151,7 +151,7 @@ export function KeychainSecretControl({
           role="alert"
           style={{
             width: "100%",
-            fontSize: "11px",
+            fontSize: "var(--text-sm)",
             color: "var(--red)",
           }}
         >

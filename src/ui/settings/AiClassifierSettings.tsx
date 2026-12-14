@@ -244,7 +244,7 @@ export function AiClassifierSettings({
           </span>
         </div>
 
-        <div className="hearth-config-grid" style={{ marginBottom: "12px" }}>
+        <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
           <div className="hearth-config-field">
             <label
               htmlFor="classifier-active-select"
@@ -322,7 +322,7 @@ export function AiClassifierSettings({
             >
               min_confidence ({Math.round(config.classifier.min_confidence * 100)}%)
             </label>
-            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
               <input
                 id="classifier-min-confidence-range"
                 type="range"
@@ -536,9 +536,9 @@ export function AiClassifierSettings({
               style={{
                 display: "flex",
                 justifyContent: "space-between",
-                gap: "8px",
+                gap: "var(--space-2)",
                 flexWrap: "wrap",
-                marginBottom: "4px",
+                marginBottom: "var(--space-1)",
               }}
             >
               <span
@@ -569,7 +569,7 @@ export function AiClassifierSettings({
             )}
 
             {testResult.sampleDecision && (
-              <div style={{ color: "var(--text-secondary)", marginTop: "4px" }}>
+              <div style={{ color: "var(--text-secondary)", marginTop: "var(--space-1)" }}>
                 Sample DecisionResponse → label=
                 <strong>
                   "{testResult.sampleDecision.label ?? "none"}"
@@ -615,7 +615,7 @@ export function AiClassifierSettings({
               />
             </div>
 
-            <div className="hearth-config-grid" style={{ marginBottom: "10px" }}>
+            <div className="hearth-config-grid" style={{ marginBottom: "var(--space-2)" }}>
               <div className="hearth-config-field">
                 <label
                   htmlFor="clf-edit-id"
@@ -739,7 +739,7 @@ export function AiClassifierSettings({
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 className="hearth-btn"
@@ -821,7 +821,7 @@ export function AiClassifierSettings({
               />
             </div>
 
-            <div className="hearth-config-grid" style={{ marginTop: "10px" }}>
+            <div className="hearth-config-grid" style={{ marginTop: "var(--space-2)" }}>
               <div className="hearth-config-field">
                 <label
                   htmlFor="classifier-compare-primary"
