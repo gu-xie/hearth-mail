@@ -281,12 +281,12 @@ pub async fn scan(target: &ScanTarget) -> (AiDiscoveryResult, Vec<NetworkLogEntr
     // host the user didn't enter (including a public one), and that request would never reach
     // network_log. A redirect is reported as the 3xx status of the logged probe.
     // Fail closed: never fall back to a default client, which would follow redirects.
-    let Ok(client) = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    let Ok(client) = hearth_core::ai_http::build_client(
+        reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .no_proxy(),
+    )
     else {
         let result = AiDiscoveryResult {
             host: target.host.clone(),

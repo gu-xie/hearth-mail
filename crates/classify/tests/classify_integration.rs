@@ -32,6 +32,7 @@ struct MockResponseSpec {
     status: u16,
     body: String,
     delay: Duration,
+    location: Option<String>,
 }
 
 impl MockResponseSpec {
@@ -40,6 +41,7 @@ impl MockResponseSpec {
             status,
             body: val.to_string(),
             delay: Duration::ZERO,
+            location: None,
         }
     }
 
@@ -99,8 +101,9 @@ impl MockServer {
                         503 => "Service Unavailable",
                         _ => "Status",
                     };
+                    let location = resp.location.map(|url| format!("Location: {url}\r\n")).unwrap_or_default();
                     let raw = format!(
-                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n{}",
                         resp.status,
                         reason,
                         resp.body.len(),
@@ -201,11 +204,8 @@ fn sample_request(id: &str) -> DecisionRequest {
     }
 }
 
-fn client_with_cloud_alias(host: &str, addr: SocketAddr) -> Client {
-    Client::builder()
-        .resolve(host, addr)
-        .build()
-        .expect("build reqwest client with resolve override")
+fn client_with_cloud_alias(host: &str, addr: SocketAddr) -> reqwest::ClientBuilder {
+    Client::builder().resolve(host, addr)
 }
 
 fn base_config(active: &str, fallback: Vec<&str>, profiles: Vec<(&str, ClassifierProfile)>) -> AppConfig {
@@ -275,7 +275,7 @@ async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
 
     let router = ClassifierRouter::from_database(cfg, secrets, db.clone())
         .unwrap()
-        .with_http_client(client_with_cloud_alias("api.jev.test", server.addr))
+        .with_http_builder(client_with_cloud_alias("api.jev.test", server.addr))
         .unwrap();
 
     let outcome: ClassificationOutcome = router.classify(sample_request("req-jev-1")).await.unwrap();
@@ -327,7 +327,7 @@ async fn jev_supports_configurable_systemone_path_and_requires_secret() {
     let sink = Arc::new(hearth_classify::InMemoryNetworkLogSink::new());
 
     let cloud_url = format!("http://api.jev.test:{}", server.addr.port());
-    let provider = JevProvider::with_client(
+    let provider = JevProvider::with_http_builder(
         "jev-sys1",
         Some(cloud_url),
         None,
@@ -568,6 +568,77 @@ async fn fallback_triggers_on_500_and_logs_both_requests() {
 }
 
 #[tokio::test]
+async fn redirect_is_logged_and_triggers_fallback_without_contacting_target() {
+    let target = MockServer::start(|_| MockResponseSpec::json(200, json!({}))).await;
+    let target_url = target.base_url();
+    let failing_primary = MockServer::start(move |_| MockResponseSpec {
+        location: Some(target_url.clone()),
+        ..MockResponseSpec::json(307, json!({}))
+    })
+    .await;
+    let healthy_fallback = MockServer::start(|_| {
+        MockResponseSpec::json(
+            200,
+            json!({
+                "label": "important",
+                "confidence": 0.92,
+                "scores": [{ "label": "important", "probability": 0.92 }]
+            }),
+        )
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+
+    let cfg = base_config(
+        "primary",
+        vec!["backup"],
+        vec![
+            (
+                "primary",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(failing_primary.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "backup",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(healthy_fallback.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+        ],
+    );
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+    let outcome = router.classify(sample_request("req-fb-redirect")).await.unwrap();
+    assert!(outcome.used_fallback);
+    assert_eq!(outcome.attempted_profiles, vec!["primary", "backup"]);
+    assert_eq!(outcome.response.provider_id, "backup");
+    assert_eq!(outcome.assigned_category.as_deref(), Some("important"));
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 2);
+    let primary_log = logs.iter().find(|l| l.provider_id == "primary").unwrap();
+    assert_eq!(primary_log.status_code, Some(307));
+    assert_eq!(primary_log.host, "127.0.0.1");
+    assert_eq!(
+        primary_log.error.as_deref(),
+        Some("HTTP 307 redirect was not followed")
+    );
+    assert!(target.requests().is_empty());
+    let backup_log = logs.iter().find(|l| l.provider_id == "backup").unwrap();
+    assert_eq!(backup_log.status_code, Some(200));
+    assert_eq!(backup_log.error, None);
+}
+
+#[tokio::test]
 async fn fallback_triggers_on_timeout_and_records_timeout_in_network_log() {
     let slow_primary = MockServer::start(|_| {
         MockResponseSpec::json(200, json!({ "label": "important", "confidence": 0.9 }))
@@ -695,7 +766,7 @@ async fn local_only_mode_blocks_cloud_profile_before_any_network_call() {
 
     let router = ClassifierRouter::from_database(cfg, secrets.clone(), db.clone())
         .unwrap()
-        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .with_http_builder(client_with_cloud_alias("api.jev.test", cloud_server.addr))
         .unwrap();
 
     let err = router.classify(sample_request("req-local-only-1")).await.unwrap_err();
@@ -736,7 +807,7 @@ async fn local_only_mode_blocks_cloud_profile_before_any_network_call() {
 
     let router2 = ClassifierRouter::from_database(fallback_cfg, secrets, db.clone())
         .unwrap()
-        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .with_http_builder(client_with_cloud_alias("api.jev.test", cloud_server.addr))
         .unwrap();
     let err2 = router2
         .classify(sample_request("req-local-only-2"))
@@ -789,7 +860,7 @@ async fn ask_before_cloud_fallback_blocks_unapproved_and_logs_user_approved_when
     // 1. Default approver denies -> structured CloudFallbackApprovalRequired, 0 cloud requests.
     let router_deny = ClassifierRouter::from_database(cfg.clone(), secrets.clone(), db.clone())
         .unwrap()
-        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .with_http_builder(client_with_cloud_alias("api.jev.test", cloud_server.addr))
         .unwrap();
 
     let deny_err = router_deny
@@ -813,7 +884,7 @@ async fn ask_before_cloud_fallback_blocks_unapproved_and_logs_user_approved_when
 
     let router_allow = ClassifierRouter::from_database(cfg, secrets, db.clone())
         .unwrap()
-        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .with_http_builder(client_with_cloud_alias("api.jev.test", cloud_server.addr))
         .unwrap()
         .with_cloud_fallback_approver(approver);
 

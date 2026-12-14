@@ -132,9 +132,7 @@ impl OpenAiCompatibleDraftProvider {
         } else {
             timeout
         };
-        let client = reqwest::Client::builder()
-            .timeout(effective_timeout)
-            .build()
+        let client = hearth_core::ai_http::build_client(reqwest::Client::builder().timeout(effective_timeout))
             .map_err(|e| HearthError::Provider {
                 provider: provider_id.clone(),
                 message: format!("failed to build HTTP client: {e}"),
@@ -382,7 +380,8 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
         let bytes_received = resp_bytes.len() as u64;
 
         if !status.is_success() {
-            let err_msg = format!("HTTP {} from drafting endpoint", status.as_u16());
+            let err_msg = hearth_core::ai_http::redirect_error(status)
+                .unwrap_or_else(|| format!("HTTP {} from drafting endpoint", status.as_u16()));
             self.network_log.record(build_draft_network_log_entry(
                 &self.provider_id,
                 "POST",
@@ -535,7 +534,8 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
             let msg = format!("HTTP {} from health check", status.as_u16());
             (HealthStatus::Degraded, Some(msg.clone()), Some(msg))
         } else {
-            let msg = format!("HTTP {} from health check", status.as_u16());
+            let msg = hearth_core::ai_http::redirect_error(status)
+                .unwrap_or_else(|| format!("HTTP {} from health check", status.as_u16()));
             (HealthStatus::Unavailable, Some(msg.clone()), Some(msg))
         };
 

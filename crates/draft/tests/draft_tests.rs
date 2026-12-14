@@ -29,6 +29,7 @@ struct MockHttpResponse {
     status_line: String,
     body: String,
     delay: Duration,
+    location: Option<String>,
 }
 
 impl MockHttpResponse {
@@ -37,6 +38,7 @@ impl MockHttpResponse {
             status_line: "200 OK".to_string(),
             body: body.to_string(),
             delay: Duration::ZERO,
+            location: None,
         }
     }
 
@@ -45,6 +47,7 @@ impl MockHttpResponse {
             status_line: status_line.to_string(),
             body: body.to_string(),
             delay: Duration::ZERO,
+            location: None,
         }
     }
 
@@ -145,8 +148,9 @@ async fn spawn_mock_server(
                     tokio::time::sleep(next_resp.delay).await;
                 }
 
+                let location = next_resp.location.map(|url| format!("Location: {url}\r\n")).unwrap_or_default();
                 let raw = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n{}",
                     next_resp.status_line,
                     next_resp.body.len(),
                     next_resp.body
@@ -703,4 +707,36 @@ fn leaves_device_strictly_computed_from_endpoint_url() {
     // Ensure unused helper constructors compile cleanly.
     let _ = DenyCloudFallbackApprover;
     let _ = AllowCloudFallbackApprover;
+}
+
+#[tokio::test]
+async fn drafting_logs_redirect_without_contacting_target() {
+    let (target_url, target_requests) = spawn_mock_server(vec![]).await;
+    let (base_url, _) = spawn_mock_server(vec![MockHttpResponse {
+        location: Some(target_url),
+        ..MockHttpResponse::status("307 Temporary Redirect", "")
+    }])
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "local",
+        base_url,
+        "test-model",
+        None,
+        Duration::from_secs(5),
+        Arc::new(InMemorySecretStore::new()),
+        sqlite_network_log_sink(db.clone()),
+    )
+    .unwrap();
+
+    let error = provider.draft(sample_draft_request(None)).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 307 redirect was not followed"));
+    assert!(target_requests.lock().unwrap().is_empty());
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].host, "127.0.0.1");
+    assert_eq!(logs[0].status_code, Some(307));
+    assert_eq!(logs[0].error.as_deref(), Some("HTTP 307 redirect was not followed"));
 }
