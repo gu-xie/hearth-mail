@@ -305,7 +305,7 @@ export function SettingsPanel({
       data-theme={resolvedThemeAttr}
       aria-label="Hearth Mail Settings"
     >
-      <header className="hearth-settings-topbar">
+      <header className="hearth-settings-topbar" data-tauri-drag-region>
         <div className="hearth-settings-topbar-left">
           <button
             type="button"

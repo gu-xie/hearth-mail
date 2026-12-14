@@ -210,6 +210,8 @@
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-hairline, rgba(255, 255, 255, 0.075));
   vertical-align: middle;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .hearth-net-table tbody tr:last-child td {

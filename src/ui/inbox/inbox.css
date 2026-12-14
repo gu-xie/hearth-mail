@@ -138,35 +138,18 @@ html[data-theme="light"],
   display: flex;
   flex-direction: column;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .titlebar {
   height: 44px;
-  padding: 0 14px;
+  padding: 0 14px 0 78px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   border-bottom: 1px solid var(--border-hairline);
-}
-
-.traffic-lights {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.tl {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-}
-.tl-close {
-  background: #ff5f57;
-}
-.tl-min {
-  background: #febc2e;
-}
-.tl-max {
-  background: #28c840;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .brand-tag {
@@ -413,6 +396,8 @@ html[data-theme="light"],
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .list-title-group {
@@ -521,31 +506,36 @@ html[data-theme="light"],
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 6px 8px;
+  padding: 6px 6px;
   border-bottom: 1px solid var(--border-hairline);
   overflow-x: auto;
   scrollbar-width: none;
   flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .split-tabs::-webkit-scrollbar {
   display: none;
 }
 
 .split-tab {
-  height: 25px;
-  padding: 0 8px;
+  height: 24px;
+  padding: 0 5px;
   border: none;
   background: transparent;
   border-radius: var(--radius-sm);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
   transition: background var(--dur-fast) var(--ease-snappy),
     color var(--dur-fast) var(--ease-snappy);
 }
@@ -561,11 +551,11 @@ html[data-theme="light"],
 }
 .split-tab .tab-num {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   color: var(--text-muted);
 }
 .split-tab .tab-cnt {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -579,6 +569,8 @@ html[data-theme="light"],
   overflow-y: auto;
   min-height: 0;
   position: relative;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .thread-row {

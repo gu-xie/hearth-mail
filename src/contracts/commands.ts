@@ -43,6 +43,7 @@ export const HEARTH_COMMANDS = {
   SET_PROVIDER_SECRET: "set_provider_secret",
   HAS_PROVIDER_SECRET: "has_provider_secret",
   DELETE_PROVIDER_SECRET: "delete_provider_secret",
+  SET_ZOOM: "set_zoom",
 } as const;
 
 export const hearthApi = {
@@ -115,4 +116,7 @@ export const hearthApi = {
 
   deleteProviderSecret: (itemKey: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.DELETE_PROVIDER_SECRET, { itemKey }),
+
+  setZoom: (factor: number): Promise<number> =>
+    invoke(HEARTH_COMMANDS.SET_ZOOM, { factor }),
 };
