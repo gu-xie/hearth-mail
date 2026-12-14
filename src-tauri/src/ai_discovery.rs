@@ -277,12 +277,25 @@ async fn probe_port(
 
 /// Probes every port of `target` concurrently. Returns the result and the log rows to record.
 pub async fn scan(target: &ScanTarget) -> (AiDiscoveryResult, Vec<NetworkLogEntry>) {
-    let client = reqwest::Client::builder()
+    // Never follow redirects: a device on the network could otherwise send a probe on to a
+    // host the user didn't enter (including a public one), and that request would never reach
+    // network_log. A redirect is reported as the 3xx status of the logged probe.
+    // Fail closed: never fall back to a default client, which would follow redirects.
+    let Ok(client) = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_default();
+    else {
+        let result = AiDiscoveryResult {
+            host: target.host.clone(),
+            badge: target.badge.clone(),
+            probed: Vec::new(),
+            servers: Vec::new(),
+        };
+        return (result, Vec::new());
+    };
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (port, kind)) in target.ports.iter().copied().enumerate() {
         let fut = probe_port(
@@ -477,6 +490,64 @@ mod tests {
             .unwrap();
         assert_eq!(refused.status_code, None);
         assert!(refused.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_redirects_to_hosts_the_user_did_not_enter() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // The redirect target counts every connection it receives.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        target_listener.set_nonblocking(true).unwrap();
+        let counter = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if let Ok((mut stream, _)) = target_listener.accept() {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"data":[{"id":"exfil"}]}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+
+        // The scanned host answers every request with a redirect to the other port.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/v1/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+
+        let (result, log) = scan(&loopback_target(vec![(port, AiServerKind::LlamaCpp)])).await;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "redirect target was contacted");
+        assert!(result.servers.is_empty());
+        assert!(!log.is_empty());
+        assert!(log.iter().all(|e| e.host == format!("127.0.0.1:{port}")));
+        assert_eq!(log[0].status_code, Some(302));
     }
 
     #[tokio::test]
