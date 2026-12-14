@@ -47,13 +47,14 @@ impl MockHttpServer {
     where
         F: Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static,
     {
-        Self::start_with_location(responder, None).await
+        Self::start_with_redirect(responder, None).await
     }
 
-    async fn start_with_location<F>(responder: F, location: Option<String>) -> Self
+    async fn start_with_redirect<F>(responder: F, location: Option<String>) -> Self
     where
         F: Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static,
     {
+        let stall_body = location.is_some();
         let location_header = location
             .map(|url| format!("Location: {url}\r\n"))
             .unwrap_or_default();
@@ -86,12 +87,16 @@ impl MockHttpServer {
                             500 => "Internal Server Error",
                             _ => "Status",
                         };
-                        let reply = format!(
-                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location_header}Connection: close\r\n\r\n{body}",
+                        let headers = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location_header}Connection: close\r\n\r\n",
                             body.len()
                         );
-                        let _ = stream.write_all(reply.as_bytes()).await;
-                        let _ = stream.flush().await;
+                        let _ = stream.write_all(headers.as_bytes()).await;
+                        if stall_body {
+                            let _ = stream.read(&mut [0]).await;
+                        } else {
+                            let _ = stream.write_all(body.as_bytes()).await;
+                        }
                     }
                 });
             }
@@ -1171,7 +1176,7 @@ async fn start_oauth_flow_without_any_client_explains_how_to_import() {
 #[tokio::test]
 async fn gmail_oauth_does_not_follow_token_endpoint_redirects() {
     let target = MockHttpServer::start(|_| (500, "{}".to_string())).await;
-    let primary = MockHttpServer::start_with_location(
+    let primary = MockHttpServer::start_with_redirect(
         |_| (307, "{}".to_string()),
         Some(target.base_url.clone()),
     )
@@ -1187,14 +1192,20 @@ async fn gmail_oauth_does_not_follow_token_endpoint_redirects() {
         db.clone(),
     );
 
-    assert!(provider
-        .exchange_code("mock", "synthetic-code", "synthetic-verifier", "http://127.0.0.1/")
-        .await
-        .is_err());
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        provider.exchange_code("mock", "synthetic-code", "synthetic-verifier", "http://127.0.0.1/"),
+    )
+    .await
+    .expect("OAuth should return without waiting for the redirect body")
+    .unwrap_err();
+    assert!(error.to_string().contains("HTTP 307 redirect was not followed"));
     assert_eq!(primary.requests().len(), 1);
     assert!(target.requests().is_empty());
     let logs = db.list_network_log(10).unwrap();
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].status_code, Some(307));
     assert_eq!(logs[0].host, "127.0.0.1");
+    assert_eq!(logs[0].bytes_received, 0);
+    assert_eq!(logs[0].error.as_deref(), Some("HTTP 307 redirect was not followed"));
 }
