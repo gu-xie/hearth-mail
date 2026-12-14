@@ -155,7 +155,7 @@ export function AiClassifierSettings({
       candidateProfile.kind !== "off" &&
       !getClassifierProfilePrivacyBadge(candidateProfile)
     ) {
-      setEditorError("Enter a valid URL (e.g., http://127.0.0.1:11434 or https://api.jev.ai).");
+      setEditorError("Enter a valid URL (e.g., http://127.0.0.1:11434 or https://api.typesafe.ai).");
       return;
     }
 
@@ -339,7 +339,7 @@ export function AiClassifierSettings({
             </div>
             <div className="hearth-toggle-desc">
               Prompts before escalating classification from local/LAN profiles to
-              an external host such as <code className="hearth-mono">api.jev.ai</code>.
+              an external host such as <code className="hearth-mono">api.typesafe.ai</code>.
             </div>
           </div>
           <button

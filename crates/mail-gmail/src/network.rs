@@ -75,6 +75,7 @@ impl NetworkLogSink for InMemoryNetworkLogSink {
 pub(crate) struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub retry_after_secs: Option<u64>,
 }
 
 pub(crate) struct LoggedRequest<'a> {
@@ -157,6 +158,12 @@ pub(crate) async fn execute_logged_request(
             }
 
             let status = status.as_u16();
+            let retry_after_secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|secs| secs.min(60));
             match resp.bytes().await {
                 Ok(bytes) => {
                     let bytes_received = bytes.len() as u64;
@@ -183,6 +190,7 @@ pub(crate) async fn execute_logged_request(
                     Ok(HttpResponse {
                         status,
                         body: bytes.to_vec(),
+                        retry_after_secs,
                     })
                 }
                 Err(err) => {

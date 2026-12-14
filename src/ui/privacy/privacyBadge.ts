@@ -6,7 +6,26 @@ import type {
   PrivacyScope,
 } from "../../contracts";
 
-export const DEFAULT_JEV_BASE_URL = "https://api.jev.ai";
+export const DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai";
+const LEGACY_JEV_HOSTS = new Set(["api.jev.ai"]);
+
+/**
+ * Resolves the effective URL for a `kind = "jev"` profile, upgrading unset or legacy
+ * placeholder `api.jev.ai` URLs to TypeSafe's live `https://api.typesafe.ai` endpoint.
+ */
+export function resolveJevBaseUrl(baseUrl?: string | null): string {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed) return DEFAULT_JEV_BASE_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (LEGACY_JEV_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return DEFAULT_JEV_BASE_URL;
+    }
+  } catch {
+    // Let downstream validation handle malformed URLs.
+  }
+  return trimmed;
+}
 
 /**
  * Privacy badge for the rule-only `off` provider that makes zero network requests.
@@ -262,9 +281,7 @@ export function getClassifierProfilePrivacyBadge(
     return offlinePrivacyBadge();
   }
   if (profile.kind === "jev") {
-    return safeClassifyEndpointPrivacy(
-      profile.base_url?.trim() || DEFAULT_JEV_BASE_URL,
-    );
+    return safeClassifyEndpointPrivacy(resolveJevBaseUrl(profile.base_url));
   }
   return safeClassifyEndpointPrivacy(profile.base_url);
 }
@@ -292,7 +309,7 @@ export function getClassifierProfileEffectiveUrl(
     return null;
   }
   if (profile.kind === "jev") {
-    return profile.base_url?.trim() || DEFAULT_JEV_BASE_URL;
+    return resolveJevBaseUrl(profile.base_url);
   }
   return profile.base_url?.trim() || null;
 }

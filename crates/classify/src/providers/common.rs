@@ -85,6 +85,26 @@ pub(crate) async fn check_remote_health(
     }
 }
 
+pub(crate) fn extract_error_detail(body: &[u8]) -> Option<String> {
+    let val = serde_json::from_slice::<Value>(body).ok()?;
+    val.get("detail")
+        .and_then(|d| {
+            d.as_str()
+                .map(ToString::to_string)
+                .or_else(|| d.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+        })
+        .or_else(|| {
+            val.get("error").and_then(|e| {
+                e.as_str()
+                    .map(ToString::to_string)
+                    .or_else(|| e.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+            })
+        })
+        .or_else(|| val.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn map_health_response(status_code: u16, body: &[u8]) -> (HealthStatus, String) {
     if (200..300).contains(&status_code) {
         if let Ok(json) = serde_json::from_slice::<Value>(body) {
@@ -107,15 +127,17 @@ fn map_health_response(status_code: u16, body: &[u8]) -> (HealthStatus, String) 
     } else if status_code == 429 {
         (HealthStatus::Degraded, "HTTP 429 rate limited".to_string())
     } else if status_code == 401 || status_code == 403 {
-        (
-            HealthStatus::Unavailable,
-            format!("Authentication failed (HTTP {status_code})"),
-        )
+        let msg = match extract_error_detail(body) {
+            Some(detail) => format!("Authentication failed (HTTP {status_code}): {detail}"),
+            None => format!("Authentication failed (HTTP {status_code})"),
+        };
+        (HealthStatus::Unavailable, msg)
     } else {
-        (
-            HealthStatus::Unavailable,
-            format!("Health check returned HTTP {status_code}"),
-        )
+        let msg = match extract_error_detail(body) {
+            Some(detail) => format!("Health check returned HTTP {status_code}: {detail}"),
+            None => format!("Health check returned HTTP {status_code}"),
+        };
+        (HealthStatus::Unavailable, msg)
     }
 }
 
@@ -144,6 +166,74 @@ pub(crate) fn parse_jev_value(
     let obj = val.as_object().ok_or_else(|| {
         HearthError::Serialization("decision response JSON must be an object".to_string())
     })?;
+
+    // Parse TypeSafe System One response format:
+    // `{ "model": "jev-1.14.0", "answers": { "category": { "type": "choice", "choice": "...", "probabilities": {...}, "confidence": 0.97 } } }`
+    if !obj.contains_key("label") && !obj.contains_key("scores") {
+        if let Some(answers) = obj.get("answers").and_then(|v| v.as_object()) {
+            let answer_val = answers
+                .get("category")
+                .or_else(|| answers.values().next())
+                .and_then(|v| v.as_object());
+            if let Some(ans) = answer_val {
+                let top_model = obj
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(default_model);
+                let scores = parse_scores(ans.get("probabilities").or_else(|| ans.get("scores")))?;
+                let mut label = ans
+                    .get("choice")
+                    .or_else(|| ans.get("label"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let mut confidence = ans.get("confidence").and_then(|v| v.as_f64());
+
+                if label.is_none() && !scores.is_empty() {
+                    if let Some(best) = scores
+                        .iter()
+                        .max_by(|a, b| a.probability.total_cmp(&b.probability))
+                    {
+                        label = Some(best.label.clone());
+                        if confidence.is_none() {
+                            confidence = Some(best.probability);
+                        }
+                    }
+                }
+
+                let confidence = confidence.unwrap_or_else(|| {
+                    if let Some(ref chosen) = label {
+                        scores
+                            .iter()
+                            .find(|s| s.label == *chosen)
+                            .map(|s| s.probability)
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    }
+                });
+                if !confidence.is_finite() {
+                    return Err(HearthError::Serialization(
+                        "decision confidence is not a finite number".to_string(),
+                    ));
+                }
+                return Ok(DecisionResponse {
+                    request_id: req.request_id.clone(),
+                    provider_id: provider_id.to_string(),
+                    model: top_model.to_string(),
+                    label,
+                    confidence: confidence.clamp(0.0, 1.0),
+                    scores,
+                    raw_score: ans.get("raw_score").and_then(|v| v.as_f64()),
+                    latency_ms: obj
+                        .get("latency_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(measured_latency_ms),
+                    leaves_device,
+                });
+            }
+        }
+    }
 
     // Unwrap nested envelopes (`result`, `decision`, `data`) if present and top-level has no label/scores.
     for wrapper_key in ["result", "decision", "data"] {

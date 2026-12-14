@@ -283,7 +283,7 @@ pub fn build_authorize_url(
         .append_pair("code_challenge", code_challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent");
+        .append_pair("prompt", "select_account consent");
     Ok(url.into())
 }
 

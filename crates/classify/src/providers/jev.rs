@@ -1,23 +1,26 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use hearth_core::config::DEFAULT_JEV_BASE_URL;
+use hearth_core::config::resolve_jev_base_url;
 use hearth_core::{
     DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError, ProviderHealth,
     Result, SecretStore,
 };
 use reqwest::Client;
+use serde_json::{json, Value};
 
 use crate::http::{execute_logged_request, join_endpoint_url};
 use crate::network_log::{privacy_badge_for_url, NetworkLogSink};
 use crate::providers::common::{
-    check_remote_health, parse_native_jev_response, read_optional_secret, RemoteDecisionPayload,
+    check_remote_health, extract_error_detail, parse_native_jev_response, read_optional_secret,
+    RemoteDecisionPayload,
 };
 
 pub const DEFAULT_JEV_DECIDE_PATH: &str = "/v1/decide";
 pub const DEFAULT_JEV_SYSTEMONE_PATH: &str = "/v1/systemone";
-pub const DEFAULT_JEV_HEALTH_PATH: &str = "/health";
+pub const DEFAULT_JEV_HEALTH_PATH: &str = "/v1/models";
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14";
 pub const DEFAULT_JEV_KEYCHAIN_ITEM: &str = "hearth.jev";
 
@@ -80,12 +83,12 @@ impl JevProvider {
         network_log: Arc<dyn NetworkLogSink>,
         client: Client,
     ) -> Result<Self> {
-        let base_url = base_url.unwrap_or_else(|| DEFAULT_JEV_BASE_URL.to_string());
+        let base_url = resolve_jev_base_url(base_url.as_deref()).to_string();
         let badge = privacy_badge_for_url(&base_url)?;
         Ok(Self {
             id: id.into(),
             base_url,
-            decide_path: DEFAULT_JEV_DECIDE_PATH.to_string(),
+            decide_path: DEFAULT_JEV_SYSTEMONE_PATH.to_string(),
             health_path: DEFAULT_JEV_HEALTH_PATH.to_string(),
             model: model.unwrap_or_else(|| DEFAULT_JEV_MODEL.to_string()),
             keychain_item: keychain_item.or_else(|| Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())),
@@ -132,17 +135,37 @@ impl DecisionProvider for JevProvider {
         .ok_or_else(|| HearthError::SecretStore("missing Jev API key".to_string()))?;
 
         let url = join_endpoint_url(&self.base_url, &self.decide_path)?;
-        let payload = RemoteDecisionPayload {
-            request_id: &req.request_id,
-            task: req.task,
-            question: &req.question,
-            input_text: &req.input_text,
-            labels: &req.labels,
-            context: &req.context,
-            model: Some(&self.model),
+        let body = if url.path().ends_with("/v1/systemone") {
+            let mut criteria: BTreeMap<&str, Value> = BTreeMap::new();
+            for label in &req.labels {
+                criteria.insert(label.as_str(), Value::String(label.clone()));
+            }
+            let payload = json!({
+                "model": self.model,
+                "state": req.input_text,
+                "questions": {
+                    "category": {
+                        "type": "choice",
+                        "instructions": req.question,
+                        "criteria": criteria,
+                    }
+                }
+            });
+            serde_json::to_vec(&payload)
+                .map_err(|e| HearthError::Serialization(format!("failed to encode request: {e}")))?
+        } else {
+            let payload = RemoteDecisionPayload {
+                request_id: &req.request_id,
+                task: req.task,
+                question: &req.question,
+                input_text: &req.input_text,
+                labels: &req.labels,
+                context: &req.context,
+                model: Some(&self.model),
+            };
+            serde_json::to_vec(&payload)
+                .map_err(|e| HearthError::Serialization(format!("failed to encode request: {e}")))?
         };
-        let body = serde_json::to_vec(&payload)
-            .map_err(|e| HearthError::Serialization(format!("failed to encode request: {e}")))?;
 
         let resp = execute_logged_request(
             &self.client,
@@ -156,9 +179,14 @@ impl DecisionProvider for JevProvider {
         .await?;
 
         if !(200..300).contains(&resp.status) {
+            let detail = extract_error_detail(&resp.body);
+            let message = match detail {
+                Some(msg) => format!("Jev API returned HTTP {}: {msg}", resp.status),
+                None => format!("Jev API returned HTTP {}", resp.status),
+            };
             return Err(HearthError::Provider {
                 provider: self.id.clone(),
-                message: format!("Jev API returned HTTP {}", resp.status),
+                message,
             });
         }
 

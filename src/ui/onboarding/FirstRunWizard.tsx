@@ -118,10 +118,27 @@ export function FirstRunWizard({
     initialClientStatus ?? null,
   );
   const [skippedGmail, setSkippedGmail] = useState(false);
+  const [sessionAccounts, setSessionAccounts] = useState<Account[]>([]);
   const [direction, setDirection] = useState<"forward" | "back">("forward");
   const [hasMoved, setHasMoved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const mergedAccounts = useMemo(() => {
+    const list: Account[] = [...accounts];
+    for (const acc of sessionAccounts) {
+      if (!list.some((existing) => existing.id === acc.id)) {
+        list.push(acc);
+      }
+    }
+    return list;
+  }, [accounts, sessionAccounts]);
+
+  const handleAccountConnected = useCallback((account: Account) => {
+    setSessionAccounts((prev) =>
+      prev.some((existing) => existing.id === account.id) ? prev : [...prev, account],
+    );
+  }, []);
 
   useEffect(() => {
     if (initialClientStatus || clientStatus !== null || step === "oauth") return;
@@ -276,9 +293,10 @@ export function FirstRunWizard({
 
               {step === "gmail" && (
                 <GmailStep
-                  accounts={accounts}
+                  accounts={mergedAccounts}
                   api={gmailSetupApi}
                   clientStatus={clientStatus}
+                  onAccountConnected={handleAccountConnected}
                   onBack={() => moveTo("oauth")}
                   onManageOAuth={() => moveTo("oauth")}
                   onContinue={() => {
@@ -333,7 +351,7 @@ export function FirstRunWizard({
               {step === "check" && (
                 <CheckStep
                   config={workingConfig}
-                  accounts={accounts}
+                  accounts={mergedAccounts}
                   api={preflightApi}
                   busy={busy}
                   onBack={() => moveTo("general")}
@@ -432,6 +450,7 @@ function GmailStep({
   accounts,
   api,
   clientStatus,
+  onAccountConnected,
   onBack,
   onManageOAuth,
   onContinue,
@@ -440,12 +459,19 @@ function GmailStep({
   accounts: readonly Account[];
   api: GmailSetupApi;
   clientStatus: GmailOAuthClientStatus | null;
+  onAccountConnected: (account: Account) => void;
   onBack: () => void;
   onManageOAuth: () => void;
   onContinue: () => void;
   onSkipGmail: () => void;
 }) {
   const gmail = useGmailConnect(api);
+  useEffect(() => {
+    if (gmail.account) {
+      onAccountConnected(gmail.account);
+    }
+  }, [gmail.account, onAccountConnected]);
+
   const connected: Account[] = [...accounts];
   if (gmail.account && !connected.some((a) => a.id === gmail.account?.id)) {
     connected.push(gmail.account);
@@ -466,8 +492,8 @@ function GmailStep({
           Sign in to Gmail
         </h1>
         <p className="hearth-page-sub">
-          Authorize Hearth Mail in your browser. Mail syncs straight from Google to this Mac, and
-          your OAuth tokens stay in macOS Keychain.
+          Authorize one or more Gmail accounts in your browser. Mail syncs straight from Google to
+          this Mac, and your OAuth tokens stay in macOS Keychain.
         </p>
       </div>
 
@@ -497,19 +523,11 @@ function GmailStep({
         <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(1)}>
           <div className="hearth-section-head">
             <span className="hearth-section-title">
-              {connected.length === 1 ? "Connected mailbox" : "Connected mailboxes"}
+              {connected.length === 1
+                ? "Connected mailbox"
+                : `Connected mailboxes (${connected.length})`}
             </span>
-            <div className="hearth-gmail-status-actions">
-              <span className="hearth-badge badge-mac">Ready to sync</span>
-              <button
-                type="button"
-                className="hearth-btn small"
-                disabled={!clientReady || signingIn}
-                onClick={() => void gmail.connect()}
-              >
-                {signingIn ? connectLabel : "Add another account"}
-              </button>
-            </div>
+            <span className="hearth-badge badge-mac">Ready to sync</span>
           </div>
           <ul className="hearth-account-list">
             {connected.map((a) => (
@@ -521,6 +539,15 @@ function GmailStep({
               </li>
             ))}
           </ul>
+          <button
+            type="button"
+            className="hearth-add-account-btn"
+            disabled={!clientReady || signingIn}
+            onClick={() => void gmail.connect()}
+          >
+            <Icon name="mail" size={14} />
+            <span>{signingIn ? connectLabel : "Add another account"}</span>
+          </button>
           {gmail.phase === "waiting" && (
             <div role="status" className="hearth-alert-banner hearth-gmail-banner">
               Finish signing in in your browser. Hearth Mail is listening on 127.0.0.1 for
@@ -1334,6 +1361,10 @@ function CheckStep({
   const classifierSummary = useMemo(() => describeConfiguredClassifier(config), [config]);
   const draftingSummary = useMemo(() => describeConfiguredDrafting(config), [config]);
   const accountCheck = checks.find((c) => c.id === "account");
+  const syncCheck = checks.find((c) => c.id === "sync");
+  const accountReady = accountCheck?.status === "ok";
+  const syncRetryingInBg = !running && accountReady && syncCheck?.status === "fail";
+  const canOpenInbox = !running && !busy && (passed || accountReady);
   const mailDetail =
     accounts.length > 0
       ? accounts.map((a) => a.email).join(", ")
@@ -1424,6 +1455,12 @@ function CheckStep({
             </li>
           ))}
         </ul>
+        {syncRetryingInBg && (
+          <div role="status" className="hearth-alert-banner hearth-gmail-banner">
+            Your mailbox is connected. You can open Hearth Mail now — background sync will retry
+            automatically.
+          </div>
+        )}
       </div>
 
       <div className="hearth-first-run-actions">
@@ -1438,7 +1475,7 @@ function CheckStep({
         >
           Run again
         </button>
-        {!running && !passed && accountCheck?.status !== "ok" && (
+        {!running && !accountReady && (
           <button type="button" className="hearth-btn" disabled={busy} onClick={onFinish}>
             Open without mail
           </button>
@@ -1446,7 +1483,7 @@ function CheckStep({
         <button
           type="button"
           className="hearth-btn primary"
-          disabled={!passed || busy}
+          disabled={!canOpenInbox}
           onClick={onFinish}
         >
           {busy ? "Saving…" : "Open Hearth Mail"}

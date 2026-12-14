@@ -425,7 +425,7 @@ describe("first-run wizard: rendering", () => {
     expect(html).not.toContain("Add one in Settings");
     expect(html).toContain("Jev Cloud");
     expect(html).toContain("Recommended");
-    expect(html).toContain("Sends email text to api.jev.ai");
+    expect(html).toContain("Sends email text to api.typesafe.ai");
     expect(html).toContain("On this Mac / Local Network");
     expect(html).toContain("No AI sorting");
 
@@ -621,6 +621,47 @@ describe("first-run wizard: interactive 5-step flow", () => {
     });
 
     expect(savedConfigs[2].onboarding.completed).toBe(true);
+    expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it("enables Open Hearth Mail when an account is connected even if first sync hits a transient error", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+
+    const onFinish = vi.fn();
+
+    await act(async () => {
+      root!.render(
+        <FirstRunWizard
+          config={DEFAULT_APP_CONFIG}
+          accounts={[account]}
+          initialStep="check"
+          onSaveConfig={saveEcho}
+          onFinish={onFinish}
+          onExploreDemo={noop}
+          gmailSetupApi={browserGmailSetupApi}
+          preflightApi={api({
+            triggerSync: async () => {
+              throw new Error(
+                "provider error (gmail): Gmail API returned HTTP 403: Quota exceeded",
+              );
+            },
+          })}
+          secretApi={makeSecretApi()}
+        />,
+      );
+    });
+
+    expect(document.body.textContent).toContain("background sync will retry automatically");
+    const openBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Open Hearth Mail",
+    ) as HTMLButtonElement;
+    expect(openBtn).toBeTruthy();
+    expect(openBtn.disabled).toBe(false);
+    await act(async () => {
+      openBtn.click();
+    });
     expect(onFinish).toHaveBeenCalledTimes(1);
   });
 
