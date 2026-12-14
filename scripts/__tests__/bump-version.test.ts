@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -253,5 +254,21 @@ describe("updateManifestVersions", () => {
     expect(() => updateManifestVersions(dir, "0.2.0")).toThrow(
       /\[workspace\.package\]/
     );
+  });
+});
+
+describe("module import from node -e", () => {
+  it("does not crash when argv[1] is a commit subject rather than a file path", () => {
+    const script = path.resolve(__dirname, "../bump-version.mjs");
+    const out = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `import(${JSON.stringify(script)}).then(m => console.log(m.shouldSkipRelease(process.argv[1]) ? 'true' : 'false'))`,
+        "ci: auto-version bump and macOS GitHub Releases on merge to main",
+      ],
+      { encoding: "utf8" }
+    );
+    expect(out.trim()).toBe("false");
   });
 });

@@ -342,9 +342,20 @@ function main() {
   );
 }
 
-const isCliEntrypoint =
-  process.argv[1] &&
-  pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url;
+// True only when this file is the script node was launched with. process.argv[1] may be an
+// arbitrary non-path argument (e.g. `node -e "import('./scripts/bump-version.mjs')..." "<subject>"`
+// in the release workflow), so a non-existent path must mean "imported as a module", not a crash.
+function detectCliEntrypoint() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return pathToFileURL(fs.realpathSync(entry)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+
+const isCliEntrypoint = detectCliEntrypoint();
 
 if (isCliEntrypoint) {
   main();
