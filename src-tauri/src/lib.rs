@@ -80,10 +80,14 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&zoom_in)
         .item(&zoom_out)
         .item(&zoom_reset)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
         .build()?;
 
     let window_menu = SubmenuBuilder::new(app, "Window")
         .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::maximize(app, None)?)
+        .separator()
         .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
 

@@ -288,7 +288,9 @@ export function App() {
     [tauri, accounts, refreshInboxData],
   );
 
-  // Global Cmd+, opens Settings, Cmd+R triggers sync, and Cmd+=/-/0 controls zoom (leaving Ctrl+0 for All Accounts)
+  // Global Cmd+, opens Settings and Cmd+R triggers sync. Cmd+=/-/0 zoom is handled here only in the
+  // browser: inside Tauri the native View menu accelerators own it (emitting hearth://zoom), so
+  // handling it here too would step the zoom twice per keypress. Ctrl+0 stays All Accounts.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -298,20 +300,20 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
-      } else if (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "=" || e.key === "+")) {
+      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
-      } else if (e.metaKey && !e.ctrlKey && !e.altKey && e.key === "-") {
+      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "-") {
         e.preventDefault();
         setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
-      } else if (e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
+      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
         e.preventDefault();
         setZoomFactor(1);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSyncNow]);
+  }, [tauri, handleSyncNow]);
 
   const draftPrivacyBadge = useMemo(() => {
     const activeProfile = config.drafting.profiles[config.drafting.active];
