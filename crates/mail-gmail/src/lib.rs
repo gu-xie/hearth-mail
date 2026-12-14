@@ -90,7 +90,7 @@ pub struct GmailSyncDetails {
 #[derive(Clone)]
 pub struct GmailProvider {
     config: GmailConfig,
-    http: reqwest::Client,
+    http: std::result::Result<reqwest::Client, String>,
     secrets: Arc<dyn SecretStore>,
     network_log: Arc<dyn NetworkLogSink>,
 }
@@ -119,8 +119,11 @@ impl GmailProvider {
     ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|error| {
+                format!("Failed to configure Gmail HTTP client: {}", error.without_url())
+            });
         Self {
             config,
             http,
@@ -136,6 +139,13 @@ impl GmailProvider {
         db: Database,
     ) -> Self {
         Self::with_dependencies(config, secrets, Arc::new(DatabaseNetworkLogSink::new(db)))
+    }
+
+    fn http_client(&self) -> Result<&reqwest::Client> {
+        self.http.as_ref().map_err(|message| HearthError::Provider {
+            provider: self.id().to_string(),
+            message: message.clone(),
+        })
     }
 
     pub fn config(&self) -> &GmailConfig {
@@ -216,7 +226,7 @@ impl GmailProvider {
     ) -> Result<OAuthTokens> {
         let client = self.require_oauth_client()?;
         oauth::exchange_code(
-            &self.http,
+            self.http_client()?,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             self.id(),
@@ -235,7 +245,7 @@ impl GmailProvider {
     pub async fn refresh_access_token(&self, account_id: &str) -> Result<OAuthTokens> {
         let client = self.require_oauth_client()?;
         oauth::refresh_access_token(
-            &self.http,
+            self.http_client()?,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             self.id(),
@@ -631,7 +641,7 @@ impl GmailProvider {
     ) -> Result<HttpResponse> {
         let token = self.valid_access_token(&account.id).await?;
         let resp = execute_logged_request(
-            &self.http,
+            self.http_client()?,
             self.network_log.as_ref(),
             LoggedRequest {
                 provider_id: self.id(),
@@ -648,7 +658,7 @@ impl GmailProvider {
         if resp.status == 401 && self.has_refresh_token(&account.id)? {
             let refreshed = self.refresh_access_token(&account.id).await?;
             return execute_logged_request(
-                &self.http,
+                self.http_client()?,
                 self.network_log.as_ref(),
                 LoggedRequest {
                     provider_id: self.id(),

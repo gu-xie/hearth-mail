@@ -1,9 +1,9 @@
 //! Built-in auto-updater.
 //!
-//! Network transparency (Hard Rule #4): the updater contacts exactly one user-approved destination,
-//! [`UPDATE_ENDPOINT`], sends no identifiers beyond the plugin's generic `User-Agent`, and every
-//! check and download is recorded in `network_log` with `purpose = external_approved` and
-//! `user_approved = true`. While `privacy.local_only_mode` is on, nothing is requested at all.
+//! Checks start at [`UPDATE_ENDPOINT`], and downloads start at this repository's GitHub release
+//! URLs. Both can follow redirects to GitHub's release asset hosts. Each check and download is
+//! recorded in `network_log` with `purpose = external_approved` and `user_approved = true`.
+//! While `privacy.local_only_mode` is on, nothing is requested at all.
 //!
 //! Installing is never automatic: [`install_update`] only runs when the user clicks
 //! "Download & Restart", and the frontend relaunches the app afterwards.
@@ -22,9 +22,57 @@ use hearth_core::{AppConfig, NetworkLogEntry, NetworkLogPurpose};
 use crate::events::{NetworkLoggedEvent, EVENT_NETWORK_LOGGED, EVENT_UPDATE_STATUS};
 use crate::state::AppState;
 
-/// The only URL the update check ever requests.
+/// The fixed starting URL for update checks.
 pub const UPDATE_ENDPOINT: &str =
     "https://github.com/gu-xie/hearth-mail/releases/latest/download/latest.json";
+
+const RELEASE_DOWNLOAD_PATH: &str = "/gu-xie/hearth-mail/releases/download/";
+const MAX_UPDATE_REDIRECTS: usize = 5;
+
+fn is_https_update_url(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn is_release_download_url(url: &url::Url) -> bool {
+    is_https_update_url(url)
+        && url.host_str() == Some("github.com")
+        && url.path().starts_with(RELEASE_DOWNLOAD_PATH)
+        && url.query().is_none()
+}
+
+fn is_update_redirect_allowed(url: &url::Url) -> bool {
+    is_release_download_url(url)
+        || (is_https_update_url(url)
+            && matches!(
+                url.host_str(),
+                Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")
+            ))
+}
+
+fn configure_update_client(builder: updater_reqwest::ClientBuilder) -> updater_reqwest::ClientBuilder {
+    // The plugin applies this hook to both manifest checks and artifact downloads.
+    builder
+        .https_only(true)
+        .redirect(updater_reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > MAX_UPDATE_REDIRECTS {
+                attempt.error("Too many GitHub update redirects")
+            } else if is_update_redirect_allowed(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("GitHub update redirected outside approved release destinations")
+            }
+        }))
+}
+
+fn summarize_update_error(error: tauri_plugin_updater::Error) -> String {
+    match error {
+        tauri_plugin_updater::Error::Reqwest(error) => error.without_url().to_string(),
+        error => error.to_string(),
+    }
+}
 
 /// `provider_id` recorded in `network_log` for updater traffic.
 pub const UPDATER_PROVIDER_ID: &str = "hearth-updater";
@@ -215,9 +263,16 @@ impl UpdateSource for TauriUpdateSource<'_> {
             .endpoints(vec![endpoint])
             .map_err(|e| e.to_string())?
             .timeout(Duration::from_secs(30))
+            .configure_client(configure_update_client)
             .build()
             .map_err(|e| e.to_string())?;
-        let found = updater.check().await.map_err(|e| e.to_string())?;
+        let found = updater.check().await.map_err(summarize_update_error)?;
+        if found
+            .as_ref()
+            .is_some_and(|update| !is_release_download_url(&update.download_url))
+        {
+            return Err("Update manifest points outside Hearth Mail GitHub releases".to_string());
+        }
         let meta = found.as_ref().map(|u| AvailableUpdate {
             version: u.version.clone(),
             notes: u.body.clone(),
@@ -328,7 +383,7 @@ pub async fn install_update(
     let outcome = update
         .download_and_install(|chunk, _total| received += chunk as u64, || {})
         .await
-        .map_err(|e| e.to_string());
+        .map_err(summarize_update_error);
 
     let entry = updater_network_log_entry(
         &download_url,
@@ -374,6 +429,35 @@ mod tests {
     fn test_state() -> AppState {
         let dir = std::env::temp_dir().join(format!("hearth-updater-test-{}", uuid::Uuid::new_v4()));
         AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), dir.join("config.toml"))
+    }
+
+    #[test]
+    fn updater_limits_release_urls_and_redirect_destinations() {
+        let release = url::Url::parse(
+            "https://github.com/gu-xie/hearth-mail/releases/download/v0.4.0/hearth.app.tar.gz",
+        )
+        .unwrap();
+        assert!(is_release_download_url(&release));
+        assert!(is_update_redirect_allowed(&release));
+        for host in ["objects.githubusercontent.com", "release-assets.githubusercontent.com"] {
+            let asset = url::Url::parse(&format!("https://{host}/asset?signature=synthetic")).unwrap();
+            assert!(!is_release_download_url(&asset));
+            assert!(is_update_redirect_allowed(&asset));
+        }
+
+        for rejected in [
+            "http://release-assets.githubusercontent.com/asset",
+            "https://release-assets.githubusercontent.com:8443/asset",
+            "https://name@objects.githubusercontent.com/asset",
+            "https://objects.githubusercontent.com.example.test/asset",
+            "https://github.com/other/hearth-mail/releases/download/v1/asset",
+            "https://github.com/gu-xie/hearth-mail/releases/tag/v0.4.0",
+            "https://github.com/gu-xie/hearth-mail/releases/download/v1/asset?redirect=example",
+        ] {
+            let url = url::Url::parse(rejected).unwrap();
+            assert!(!is_release_download_url(&url), "{rejected}");
+            assert!(!is_update_redirect_allowed(&url), "{rejected}");
+        }
     }
 
     #[test]

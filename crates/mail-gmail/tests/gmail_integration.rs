@@ -47,6 +47,16 @@ impl MockHttpServer {
     where
         F: Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static,
     {
+        Self::start_with_location(responder, None).await
+    }
+
+    async fn start_with_location<F>(responder: F, location: Option<String>) -> Self
+    where
+        F: Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static,
+    {
+        let location_header = location
+            .map(|url| format!("Location: {url}\r\n"))
+            .unwrap_or_default();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind mock server");
@@ -63,6 +73,7 @@ impl MockHttpServer {
                 };
                 let reqs_inner = Arc::clone(&reqs_clone);
                 let resp_fn = Arc::clone(&responder);
+                let location_header = location_header.clone();
                 tokio::spawn(async move {
                     if let Some(req) = read_http_request(&mut stream).await {
                         let (status, body) = resp_fn(&req);
@@ -76,7 +87,7 @@ impl MockHttpServer {
                             _ => "Status",
                         };
                         let reply = format!(
-                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location_header}Connection: close\r\n\r\n{body}",
                             body.len()
                         );
                         let _ = stream.write_all(reply.as_bytes()).await;
@@ -1154,4 +1165,36 @@ async fn start_oauth_flow_without_any_client_explains_how_to_import() {
     );
     let err = provider.start_oauth_flow().await.err().unwrap().to_string();
     assert!(err.contains("Accounts & Connections"));
+}
+
+
+#[tokio::test]
+async fn gmail_oauth_does_not_follow_token_endpoint_redirects() {
+    let target = MockHttpServer::start(|_| (500, "{}".to_string())).await;
+    let primary = MockHttpServer::start_with_location(
+        |_| (307, "{}".to_string()),
+        Some(target.base_url.clone()),
+    )
+    .await;
+    let db = Database::open_in_memory().unwrap();
+    let provider = GmailProvider::from_database(
+        GmailConfig {
+            oauth_token_url: format!("{}/token", primary.base_url),
+            client_id: "synthetic-client-id".to_string(),
+            ..GmailConfig::default()
+        },
+        Arc::new(InMemorySecretStore::new()),
+        db.clone(),
+    );
+
+    assert!(provider
+        .exchange_code("mock", "synthetic-code", "synthetic-verifier", "http://127.0.0.1/")
+        .await
+        .is_err());
+    assert_eq!(primary.requests().len(), 1);
+    assert!(target.requests().is_empty());
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].status_code, Some(307));
+    assert_eq!(logs[0].host, "127.0.0.1");
 }

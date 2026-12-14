@@ -30,5 +30,7 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-tauri-plugin-updater = "2"
+# The updater's configure_client hook exposes its reqwest version.
+tauri-plugin-updater = "~2.14.1"
+updater-reqwest = { package = "reqwest", version = "0.13", default-features = false }
 tauri-plugin-process = "2"
