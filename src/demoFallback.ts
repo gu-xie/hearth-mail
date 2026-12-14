@@ -1,0 +1,293 @@
+import type {
+  Account,
+  AppConfig,
+  DraftRequest,
+  DraftResponse,
+  FetchedThread,
+  NetworkLogEntry,
+  Operation,
+  SendMessageRequest,
+  SendResult,
+  Thread,
+} from "./contracts/types";
+import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "./ui/inbox";
+import { DEFAULT_APP_CONFIG } from "./ui/settings";
+
+const NOW_ISO = "2026-12-14T12:30:00Z";
+
+export const BROWSER_DEMO_ACCOUNTS: Account[] = [
+  {
+    id: "acc-demo-personal",
+    provider: "gmail",
+    email: "alex.morgan@hearth-demo.example",
+    display_name: "Alex Morgan (Personal)",
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+  },
+  {
+    id: "acc-demo-work",
+    provider: "gmail",
+    email: "alex@northstar-demo.example",
+    display_name: "Alex Morgan (Work)",
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+  },
+];
+
+export const BROWSER_DEMO_THREADS: Thread[] = [
+  {
+    id: "thr-demo-1",
+    account_id: "acc-demo-work",
+    provider_thread_id: "p-demo-1",
+    subject: "Q4 Architecture Review — Sync Latency Budget",
+    snippet:
+      "Can you confirm whether the 150ms SQLite target holds for multi-account sync?",
+    participants: [
+      { name: "Maya Lin", email: "maya.lin@northstar-demo.example" },
+      { name: "Alex Morgan", email: "alex@northstar-demo.example" },
+    ],
+    category_id: "cat-needs-reply",
+    is_unread: true,
+    is_starred: true,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T12:18:00Z",
+    message_count: 2,
+    label_ids: ["INBOX", "UNREAD", "STARRED"],
+    ai_confidence: 0.93,
+    ai_provider_id: "local",
+    created_at: "2026-12-14T09:30:00Z",
+    updated_at: "2026-12-14T12:18:00Z",
+  },
+  {
+    id: "thr-demo-2",
+    account_id: "acc-demo-work",
+    provider_thread_id: "p-demo-2",
+    subject: "Release Sign-Off: Mac Build v0.1.0 Checklist",
+    snippet:
+      "Notarization dry-run passed; only the final Dock icon asset verification remains.",
+    participants: [
+      { name: "Devon Park", email: "devon.park@northstar-demo.example" },
+      { name: "Alex Morgan", email: "alex@northstar-demo.example" },
+    ],
+    category_id: "cat-important",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T11:42:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.95,
+    ai_provider_id: "local",
+    created_at: "2026-12-14T11:42:00Z",
+    updated_at: "2026-12-14T11:42:00Z",
+  },
+  {
+    id: "thr-demo-3",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-3",
+    subject: "Receipt: Cedar Ridge Roasters Order #4821",
+    snippet: "Total charged: $28.50 — Single-origin beans shipped via Ground.",
+    participants: [
+      {
+        name: "Cedar Ridge Billing",
+        email: "billing@cedarridge-demo.example",
+      },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "cat-receipts",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T10:30:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.98,
+    ai_provider_id: "local",
+    created_at: "2026-12-14T10:30:00Z",
+    updated_at: "2026-12-14T10:30:00Z",
+  },
+  {
+    id: "thr-demo-4",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-4",
+    subject: "Local-First Weekly #112: Fast SQLite & Zero-Cloud AI",
+    snippet:
+      "This week: keeping user data on your Mac, deterministic ops queues, and clean keyboard triage.",
+    participants: [
+      {
+        name: "Local-First Weekly",
+        email: "digest@localfirst-demo.example",
+      },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "cat-newsletters",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T07:30:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.91,
+    ai_provider_id: "local",
+    created_at: "2026-12-14T07:30:00Z",
+    updated_at: "2026-12-14T07:30:00Z",
+  },
+  {
+    id: "thr-demo-5",
+    account_id: "acc-demo-work",
+    provider_thread_id: "p-demo-5",
+    subject: "[CI] hearth-mail workspace suite passed (148 checks)",
+    snippet:
+      "All workspace unit and integration checks completed cleanly on macOS arm64.",
+    participants: [
+      { name: "Build Runner", email: "ci@northstar-demo.example" },
+      { name: "Alex Morgan", email: "alex@northstar-demo.example" },
+    ],
+    category_id: "cat-notifications",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T05:30:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.96,
+    ai_provider_id: "local",
+    created_at: "2026-12-14T05:30:00Z",
+    updated_at: "2026-12-14T05:30:00Z",
+  },
+];
+
+export const BROWSER_DEMO_FETCHED: Record<string, FetchedThread> =
+  Object.fromEntries(
+    BROWSER_DEMO_THREADS.map((thread) => [
+      thread.id,
+      {
+        thread,
+        labels: [],
+        messages: [
+          {
+            id: `msg-${thread.id}`,
+            thread_id: thread.id,
+            account_id: thread.account_id,
+            provider_message_id: `p-msg-${thread.id}`,
+            from_addr: thread.participants[0] ?? {
+              name: "Sender",
+              email: "sender@hearth-demo.example",
+            },
+            to_addrs: thread.participants.slice(1),
+            cc_addrs: [],
+            bcc_addrs: [],
+            subject: thread.subject,
+            snippet: thread.snippet,
+            body_text: thread.snippet,
+            body_html: null,
+            sent_at: thread.last_message_at,
+            is_unread: thread.is_unread,
+            is_draft: false,
+            has_attachments: false,
+            headers_json: null,
+            label_ids: thread.label_ids,
+            created_at: thread.created_at,
+          },
+        ],
+      },
+    ]),
+  );
+
+export const BROWSER_DEMO_CATEGORIES = DEFAULT_SPLIT_CATEGORIES;
+
+export const BROWSER_DEMO_CONFIG: AppConfig = DEFAULT_APP_CONFIG;
+
+export const BROWSER_DEMO_NETWORK_LOG: NetworkLogEntry[] = [];
+
+export function createBrowserFallbackInboxApi(): InboxApiAdapter {
+  let seq = 0;
+  return {
+    enqueueOp: async (req) => {
+      seq += 1;
+      const now = new Date().toISOString();
+      const op: Operation = {
+        id: `browser-op-${seq}`,
+        account_id: req.account_id,
+        thread_id: req.thread_id,
+        message_id: req.message_id ?? null,
+        kind: req.kind,
+        payload_json: req.payload_json ?? null,
+        status: "pending",
+        attempts: 0,
+        max_attempts: 5,
+        last_error: null,
+        undo_of_op_id: null,
+        available_at: now,
+        created_at: now,
+        updated_at: now,
+      };
+      return op;
+    },
+    undoOp: async (opId) => {
+      const now = new Date().toISOString();
+      return {
+        id: opId,
+        account_id: BROWSER_DEMO_ACCOUNTS[0].id,
+        thread_id: BROWSER_DEMO_THREADS[0].id,
+        message_id: null,
+        kind: "unarchive",
+        payload_json: null,
+        status: "undone",
+        attempts: 0,
+        max_attempts: 5,
+        last_error: null,
+        undo_of_op_id: null,
+        available_at: now,
+        created_at: now,
+        updated_at: now,
+      };
+    },
+    getThread: async (threadId) => {
+      const found = BROWSER_DEMO_FETCHED[threadId];
+      if (!found) {
+        throw new Error(`Thread '${threadId}' not found`);
+      }
+      return found;
+    },
+  };
+}
+
+export async function browserFallbackGenerateDraft(
+  req: DraftRequest,
+): Promise<DraftResponse> {
+  return {
+    request_id: req.request_id,
+    provider_id: "browser-demo",
+    model: "demo-review-only",
+    subject_suggestion: null,
+    body_text: `Thanks for the note regarding "${req.prompt.slice(0, 48)}". Happy to confirm the details on our side — let me know if anything else is needed.`,
+    latency_ms: 12,
+    leaves_device: false,
+  };
+}
+
+export async function browserFallbackSendMessage(
+  req: SendMessageRequest,
+): Promise<SendResult> {
+  if (req.user_confirmed_send !== true) {
+    throw new Error(
+      "sendMessage requires explicit user_confirmed_send === true",
+    );
+  }
+  return {
+    provider_message_id: `browser-sent-${Date.now()}`,
+    provider_thread_id: req.thread_id ?? `browser-thr-${Date.now()}`,
+    sent_at: new Date().toISOString(),
+  };
+}

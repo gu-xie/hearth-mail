@@ -92,6 +92,7 @@ export interface BuildPaletteItemsOptions {
   onSwitchAccount: (accountId: string) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  onSyncNow?: () => void;
 }
 
 export function buildCommandPaletteItems(
@@ -198,6 +199,14 @@ export function buildCommandPaletteItems(
       keywords: `${acct.email} ${acct.provider}`,
       run: () => opts.onSwitchAccount(acct.id),
     })),
+    {
+      id: "sync-now",
+      label: "Sync now (⌘R)",
+      group: "App",
+      hint: "⌘R",
+      keywords: "refresh sync fetch mail",
+      run: () => opts.onSyncNow?.(),
+    },
     {
       id: "open-settings",
       label: "Open Settings (AI, Privacy & Network Log)",

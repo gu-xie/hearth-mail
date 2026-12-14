@@ -53,6 +53,8 @@ export interface SplitInboxViewProps {
   dense?: boolean;
   isLoadingList?: boolean;
   isLoadingThread?: boolean;
+  isSyncing?: boolean;
+  lastSyncedAt?: string | null;
   shortcutsEnabled?: boolean;
   enableTauriEvents?: boolean;
   api?: InboxApiAdapter;
@@ -62,54 +64,63 @@ export interface SplitInboxViewProps {
   onReply?: (thread: Thread) => void;
   onOpenThread?: (thread: Thread) => void;
   onThemeChange?: (theme: InboxTheme) => void;
+  onSyncNow?: (accountId: string) => void;
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
 }
 
 function HearthEmblem() {
   return (
     <svg
-      width="18"
-      height="18"
+      width="20"
+      height="20"
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
       className="hearth-emblem"
     >
       <defs>
-        <linearGradient id="hearth-obsidian-frame" x1="2" y1="3" x2="22" y2="21" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#6366f1" />
-          <stop offset="100%" stopColor="#4338ca" />
+        <linearGradient id="hearth-wing-left" x1="3" y1="7" x2="12" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#64748b" />
+          <stop offset="100%" stopColor="#1e2432" />
         </linearGradient>
-        <linearGradient id="hearth-ember-core" x1="12" y1="7" x2="12" y2="18" gradientUnits="userSpaceOnUse">
+        <linearGradient id="hearth-wing-right" x1="21" y1="7" x2="12" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#475569" />
+          <stop offset="100%" stopColor="#151922" />
+        </linearGradient>
+        <linearGradient id="hearth-origami-flame" x1="12" y1="2.5" x2="12" y2="19.5" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#fb923c" />
-          <stop offset="100%" stopColor="#f59e0b" />
+          <stop offset="55%" stopColor="#f59e0b" />
+          <stop offset="100%" stopColor="#ea580c" />
         </linearGradient>
       </defs>
-      {/* Geometric obsidian envelope frame */}
-      <rect
-        x="2.25"
-        y="4.25"
-        width="19.5"
-        height="15.5"
-        rx="4"
-        fill="rgba(99, 102, 241, 0.14)"
-        stroke="url(#hearth-obsidian-frame)"
-        strokeWidth="1.6"
-      />
-      {/* Envelope fold lines */}
+      {/* Left origami obsidian wing */}
       <path
-        d="M3.5 6.5 12 12.6 20.5 6.5"
-        stroke="url(#hearth-obsidian-frame)"
-        strokeWidth="1.5"
-        strokeLinecap="round"
+        d="M3.2 8.2 12 14.5 12 19.6 5.4 15.2Z"
+        fill="url(#hearth-wing-left)"
+        stroke="rgba(255,255,255,0.16)"
+        strokeWidth="0.7"
         strokeLinejoin="round"
       />
-      {/* Glowing ember core */}
+      {/* Right origami obsidian wing */}
       <path
-        d="M12 8.2c1.6 1.85 2.9 3.35 2.9 5.15a2.9 2.9 0 1 1-5.8 0c0-1.8 1.3-3.3 2.9-5.15Z"
-        fill="url(#hearth-ember-core)"
+        d="M20.8 8.2 12 14.5 12 19.6 18.6 15.2Z"
+        fill="url(#hearth-wing-right)"
+        stroke="rgba(255,255,255,0.12)"
+        strokeWidth="0.7"
+        strokeLinejoin="round"
       />
-      <circle cx="12" cy="14" r="1.05" fill="#fef3c7" />
+      {/* Sculpted copper-amber Origami Flame ribbon */}
+      <path
+        d="M12.2 2.8c1.4 1.6 1.5 3.3 0 4.9-1.6 1.6-1.5 3.2.2 4.6 1.2 1 1.4 2.8-.1 4.6-.4.5-.8 1.2-.8 2.3-1.2-1.6-1.8-3.3-.6-5 .9-1.2.6-2.4-.7-3.4-1.5-1.2-1.6-3.1.1-4.8 1-1 1.7-2 1.9-3.2Z"
+        fill="url(#hearth-origami-flame)"
+      />
+      <path
+        d="M12.2 7.8c1.1 1 1.4 2.2.3 3.5"
+        stroke="#fef3c7"
+        strokeWidth="0.9"
+        strokeLinecap="round"
+        opacity="0.75"
+      />
     </svg>
   );
 }
@@ -167,6 +178,8 @@ export function SplitInboxView({
   dense = false,
   isLoadingList = false,
   isLoadingThread = false,
+  isSyncing = false,
+  lastSyncedAt = null,
   shortcutsEnabled = true,
   enableTauriEvents = false,
   api = defaultInboxApi,
@@ -176,6 +189,7 @@ export function SplitInboxView({
   onReply,
   onOpenThread,
   onThemeChange,
+  onSyncNow,
   renderReplySlot,
 }: SplitInboxViewProps) {
   const resolvedCategories = useMemo(
@@ -302,6 +316,12 @@ export function SplitInboxView({
     },
     [selectedFetchedThread, fetchedThreadsById, loadedFetchedMap, api],
   );
+
+  useEffect(() => {
+    if (selectedThread) {
+      loadThreadDetails(selectedThread);
+    }
+  }, [selectedThread, loadThreadDetails]);
 
   const runOptimisticOp = useCallback(
     (thread: Thread, kind: OpKind, payload?: Record<string, unknown> | null) => {
@@ -440,6 +460,10 @@ export function SplitInboxView({
     dispatch({ type: "TOGGLE_THEME" });
   }, []);
 
+  const handleSyncNow = useCallback(() => {
+    onSyncNow?.(state.accountId);
+  }, [onSyncNow, state.accountId]);
+
   useInboxShortcuts({
     enabled: shortcutsEnabled,
     paletteOpen: state.paletteOpen,
@@ -461,6 +485,7 @@ export function SplitInboxView({
     onClosePalette: () => dispatch({ type: "SET_PALETTE_OPEN", open: false }),
     onOpenSettings: handleOpenSettings,
     onToggleTheme: handleToggleTheme,
+    onSyncNow: handleSyncNow,
   });
 
   const paletteItems = useMemo(() => {
@@ -479,6 +504,7 @@ export function SplitInboxView({
       onSwitchAccount: handleSwitchAccount,
       onOpenSettings: handleOpenSettings,
       onToggleTheme: handleToggleTheme,
+      onSyncNow: handleSyncNow,
     });
     return [...builtIn, ...extraPaletteItems];
   }, [
@@ -496,6 +522,7 @@ export function SplitInboxView({
     handleSwitchAccount,
     handleOpenSettings,
     handleToggleTheme,
+    handleSyncNow,
     extraPaletteItems,
   ]);
 
@@ -735,6 +762,10 @@ export function SplitInboxView({
             <span>
               <span className="kbd">⌘K</span>
             </span>
+            <span>Sync Now</span>
+            <span>
+              <span className="kbd">⌘R</span>
+            </span>
             <span>Settings</span>
             <span>
               <span className="kbd">⌘,</span>
@@ -780,15 +811,44 @@ export function SplitInboxView({
                 {visibleThreads.length === 1 ? "" : "s"}
               </span>
             </div>
-            <button
-              type="button"
-              className="cmd-trigger"
-              onClick={() => dispatch({ type: "SET_PALETTE_OPEN", open: true })}
-              title="Open Command Palette (⌘K)"
-            >
-              <span>Command</span>
-              <span className="kbd">⌘K</span>
-            </button>
+            <div className="list-topbar-actions">
+              <button
+                type="button"
+                className={`sync-btn ${isSyncing ? "is-syncing" : ""}`}
+                onClick={handleSyncNow}
+                aria-label="Sync now"
+                title={
+                  lastSyncedAt
+                    ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · Sync now (⌘R)`
+                    : "Sync now (⌘R)"
+                }
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.75v2.4h-2.4"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="cmd-trigger"
+                onClick={() => dispatch({ type: "SET_PALETTE_OPEN", open: true })}
+                title="Open Command Palette (⌘K)"
+              >
+                <span>Command</span>
+                <span className="kbd">⌘K</span>
+              </button>
+            </div>
           </div>
 
           <div className="split-tabs" role="tablist" aria-label="Split Inbox Categories">

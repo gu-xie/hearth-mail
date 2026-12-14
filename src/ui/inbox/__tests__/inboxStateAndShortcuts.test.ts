@@ -278,6 +278,9 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: ",", metaKey: true, target: inputTarget }, ctx)).toEqual({
       type: "open_settings",
     });
+    expect(resolveInboxShortcut({ key: "r", metaKey: true, target: inputTarget }, ctx)).toEqual({
+      type: "sync_now",
+    });
     expect(
       resolveInboxShortcut({ key: "Escape", target: inputTarget }, { ...ctx, paletteOpen: true }),
     ).toEqual({ type: "close_palette" });
@@ -301,6 +304,7 @@ describe("CommandPalette fuzzy filtering", () => {
       onSwitchAccount: vi.fn(),
       onOpenSettings: vi.fn(),
       onToggleTheme: vi.fn(),
+      onSyncNow: vi.fn(),
     });
 
     expect(fuzzyMatchScore("set", "Open Settings")).not.toBeNull();
@@ -314,5 +318,9 @@ describe("CommandPalette fuzzy filtering", () => {
 
     const accountMatches = filterCommandPaletteItems(items, "outlook");
     expect(accountMatches.some((i) => i.id === "acct-acc-outlook")).toBe(true);
+
+    const syncMatches = filterCommandPaletteItems(items, "sync now");
+    expect(syncMatches[0]?.id).toBe("sync-now");
+    expect(syncMatches[0]?.hint).toBe("⌘R");
   });
 });

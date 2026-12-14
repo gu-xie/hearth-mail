@@ -1,11 +1,15 @@
 pub mod commands;
 pub mod events;
+pub mod fake_provider;
+pub mod smoke;
 pub mod state;
+pub mod storage;
+pub mod sync_scheduler;
 
-use std::path::PathBuf;
+use std::sync::Arc;
 
-use hearth_core::{default_config_path, Database, APP_SUPPORT_DIR_NAME};
 use state::AppState;
+use tauri::{Manager, WindowEvent};
 
 pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_accounts",
@@ -30,28 +34,73 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "delete_provider_secret",
 ];
 
-fn resolve_db_path() -> PathBuf {
-    dirs_fallback_data_dir()
-        .join(APP_SUPPORT_DIR_NAME)
-        .join("hearth-mail.sqlite3")
-}
-
-fn dirs_fallback_data_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Application Support"))
-        .unwrap_or_else(|| PathBuf::from("."))
+fn is_smoke_test_requested() -> bool {
+    let flag = std::env::args().any(|arg| arg == "--smoke-test");
+    let env = std::env::var("HEARTH_SMOKE_TEST")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    flag || env
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let config_path = default_config_path().unwrap_or_else(|_| PathBuf::from("config.toml"));
-    let db_path = resolve_db_path();
-    let db = Database::open_file(&db_path).expect("failed to initialize Hearth Mail SQLite database");
-    let app_state = AppState::new(db, AppState::default_keychain(), config_path)
-        .expect("failed to initialize Hearth Mail state");
+    if is_smoke_test_requested() {
+        let rt = tokio::runtime::Runtime::new().expect("failed to start tokio runtime for smoke test");
+        let code = rt.block_on(async {
+            let db_path = state::resolve_db_path();
+            let cfg_path = state::resolve_config_path();
+            let db = match hearth_core::Database::open_file(&db_path) {
+                Ok(db) => db,
+                Err(err) => {
+                    eprintln!("smoke test failed opening database: {err}");
+                    return 1;
+                }
+            };
+            let secrets = std::sync::Arc::new(hearth_core::InMemorySecretStore::new());
+            let app_state = match AppState::with_mode(db, secrets, cfg_path, true) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("smoke test failed initializing AppState: {err}");
+                    return 1;
+                }
+            };
+            match smoke::run_smoke_test(app_state).await {
+                Ok(report) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report)
+                            .unwrap_or_else(|_| "{\"status\":\"ok\"}".to_string())
+                    );
+                    0
+                }
+                Err(err) => {
+                    eprintln!("smoke test failed: {err}");
+                    1
+                }
+            }
+        });
+        std::process::exit(code);
+    }
+
+    let app_state = AppState::from_env().expect("failed to initialize Hearth Mail state");
+    let scheduler_state = app_state.clone();
 
     tauri::Builder::default()
         .manage(app_state)
+        .setup(move |app| {
+            let sink: Arc<dyn commands::HearthEventSink> =
+                Arc::new(commands::TauriEventSink::new(app.handle().clone()));
+            let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
+            app.manage(scheduler);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Focused(focused) = event {
+                if let Some(scheduler) = window.try_state::<sync_scheduler::SyncScheduler>() {
+                    scheduler.try_send(sync_scheduler::SyncTrigger::WindowFocused(*focused));
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_accounts,
             commands::start_oauth_login,
@@ -82,7 +131,12 @@ pub fn run() {
 mod tests {
     use super::*;
     use crate::commands::{validate_send_request, SendMessageRequest};
-    use hearth_core::{EmailAddress, HearthError, InMemorySecretStore};
+    use hearth_core::{
+        AppConfig, ClassifierProfile, ClassifierProfileKind, EmailAddress, HearthError,
+        InMemorySecretStore, NetworkLogPurpose,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
     use std::sync::Arc;
 
     #[test]
@@ -150,5 +204,110 @@ mod tests {
         for e in events {
             assert!(e.starts_with("hearth://"));
         }
+    }
+
+    #[tokio::test]
+    async fn end_to_end_smoke_test_with_mock_jev_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock jev listener");
+        let addr = listener.local_addr().unwrap();
+
+        let server_handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+
+                let body = if first_line.contains("/v1/chat/completions") {
+                    serde_json::json!({
+                        "id": "chatcmpl-mock",
+                        "model": "qwen2.5:7b",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "Thanks for the update — the 150ms SQLite target holds for multi-account sync."
+                            },
+                            "finish_reason": "stop"
+                        }]
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "request_id": "mock-req",
+                        "provider_id": "mock-jev",
+                        "model": "clef-flash",
+                        "label": "needs-reply",
+                        "confidence": 0.94,
+                        "scores": [
+                            { "label": "needs-reply", "probability": 0.94 },
+                            { "label": "important", "probability": 0.06 }
+                        ],
+                        "raw_score": null,
+                        "latency_ms": 12,
+                        "leaves_device": false
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-smoke-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        cfg.drafting.active = "local".to_string();
+        cfg.drafting.profiles.insert(
+            "local".to_string(),
+            hearth_core::DraftProfile {
+                kind: hearth_core::DraftProfileKind::OpenaiCompatible,
+                base_url: Some(format!("http://{addr}/v1")),
+                model: Some("qwen2.5:7b".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_demo_for_test(cfg_path);
+        let report = smoke::run_smoke_test(state.clone()).await.expect("smoke test succeeds");
+
+        assert_eq!(report.status, "ok");
+        assert_eq!(report.accounts_synced, 2);
+        assert!(report.threads_synced >= 6);
+        assert_eq!(report.classified_label.as_deref(), Some("needs-reply"));
+        assert!(report.network_log_classify_entries >= 1);
+        assert!(report.archived_then_restored);
+        assert!(report.draft_length > 0);
+        assert!(report.manual_send_guard_verified);
+        assert_eq!(report.op_queue_send_rows, 0);
+        assert_eq!(report.network_log_send_rows, 0);
+
+        let logs = state.db.list_network_log(20).unwrap();
+        assert!(logs.iter().any(|e| e.purpose == NetworkLogPurpose::Classify));
+        assert!(logs.iter().any(|e| e.purpose == NetworkLogPurpose::Draft));
+
+        drop(server_handle);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

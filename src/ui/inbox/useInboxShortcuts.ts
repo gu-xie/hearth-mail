@@ -29,6 +29,7 @@ export type InboxShortcutAction =
   | { type: "toggle_star" }
   | { type: "toggle_unread" }
   | { type: "toggle_theme" }
+  | { type: "sync_now" }
   | { type: "switch_category"; categoryId: string }
   | { type: "switch_account"; accountId: string };
 
@@ -100,6 +101,11 @@ export function resolveInboxShortcut(
   // Global: Cmd+, / Ctrl+, opens dedicated Settings panel
   if (hasCmdOrCtrl && !hasAlt && key === ",") {
     return { type: "open_settings" };
+  }
+
+  // Global: Cmd+R / Ctrl+R triggers Sync Now (must preventDefault so webview never reloads)
+  if (hasCmdOrCtrl && !hasAlt && lower === "r") {
+    return { type: "sync_now" };
   }
 
   // Global: Escape
@@ -194,6 +200,7 @@ export interface UseInboxShortcutsOptions {
   onClosePalette: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  onSyncNow?: () => void;
   onEscape?: () => void;
 }
 
@@ -218,6 +225,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onClosePalette,
     onOpenSettings,
     onToggleTheme,
+    onSyncNow,
     onEscape,
   } = options;
 
@@ -296,6 +304,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onToggleTheme();
           break;
+        case "sync_now":
+          event.preventDefault();
+          onSyncNow?.();
+          break;
         case "switch_category":
           event.preventDefault();
           onSwitchCategory(action.categoryId);
@@ -329,6 +341,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onClosePalette,
     onOpenSettings,
     onToggleTheme,
+    onSyncNow,
     onEscape,
   ]);
 }

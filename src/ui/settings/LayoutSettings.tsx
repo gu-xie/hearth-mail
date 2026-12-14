@@ -31,6 +31,7 @@ function getShortcutItems(shortcutMap: string): ShortcutItem[] {
     { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
     { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
     { action: "Command Palette", keys: ["⌘K", "/"] },
+    { action: "Sync Now / Force Refresh", keys: ["⌘R"] },
     { action: "Toggle Light/Dark & Settings", keys: ["L", "⌘,"] },
   ];
 
