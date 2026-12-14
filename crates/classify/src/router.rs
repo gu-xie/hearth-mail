@@ -191,7 +191,7 @@ impl ClassifierRouter {
         secret_store: Arc<dyn SecretStore>,
         network_log: Arc<dyn NetworkLogSink>,
     ) -> ClassifyResult<Self> {
-        Self::with_client(config, secret_store, network_log, Client::new())
+        Self::with_client(config, secret_store, network_log, crate::http::build_client(Client::builder())?)
     }
 
     pub fn from_database(
@@ -203,7 +203,7 @@ impl ClassifierRouter {
         Self::new(config, secret_store, sink)
     }
 
-    pub fn with_client(
+    fn with_client(
         config: AppConfig,
         secret_store: Arc<dyn SecretStore>,
         network_log: Arc<dyn NetworkLogSink>,
@@ -253,7 +253,8 @@ impl ClassifierRouter {
         self
     }
 
-    pub fn with_http_client(self, client: Client) -> ClassifyResult<Self> {
+    pub fn with_http_builder(self, builder: reqwest::ClientBuilder) -> ClassifyResult<Self> {
+        let client = crate::http::build_client(builder)?;
         let mut rebuilt = Self::with_client(
             self.config,
             self.secret_store,

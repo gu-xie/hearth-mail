@@ -19,7 +19,7 @@ Hearth Mail is a Mac-first desktop email client (Tauri 2 + Rust + TypeScript/Rea
    - Tests use `InMemorySecretStore` and synthetic fixtures only.
    - The Gmail OAuth "Desktop app" client (imported from Google Cloud's `client_secret_*.json` or a pasted Client ID) is stored only in Keychain item `hearth.gmail.oauth_client` (`{"client_id","client_secret"?,"project_id"?}`). The UI only ever sees a masked `GmailOAuthClientStatus`. The legacy `HEARTH_GMAIL_CLIENT_ID` / `HEARTH_GMAIL_CLIENT_SECRET` env vars are a fallback used only when that Keychain item is absent.
 3. **No telemetry, analytics, or crash reporting:** Hearth Mail never phones home.
-4. **Network transparency & approval:** Any network call other than the user's configured mail and AI providers requires explicit user approval, and every remote call is recorded in `network_log`.
+4. **Network transparency & approval:** Any network call other than the user's configured mail and AI providers requires explicit user approval, and every remote call is recorded in `network_log`. AI discovery, classification, and drafting clients do not follow HTTP redirects. The log records the configured endpoint and its 3xx response.
    - The built-in updater is the one approved exception: it requests only `https://github.com/gu-xie/hearth-mail/releases/latest/download/latest.json` (no templated version/target/arch, no identifiers) and the signed `.app.tar.gz` that manifest names. Every check and download is logged with `purpose: external_approved`, `user_approved: true`, `provider_id: hearth-updater`. Nothing is requested while `privacy.local_only_mode` is on. Updates install only from an explicit user click (`install_update`), never automatically.
 
 ---

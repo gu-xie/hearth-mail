@@ -200,6 +200,13 @@ impl Drop for PendingNetworkLog {
     }
 }
 
+pub(crate) fn build_client(builder: reqwest::ClientBuilder) -> Result<Client> {
+    hearth_core::ai_http::build_client(builder).map_err(|err| HearthError::Provider {
+        provider: "classifier".to_string(),
+        message: format!("failed to build HTTP client: {}", err.without_url()),
+    })
+}
+
 pub(crate) async fn execute_logged_request(
     client: &Client,
     sink: &Arc<dyn NetworkLogSink>,
@@ -250,7 +257,15 @@ pub(crate) async fn execute_logged_request(
         }
     };
 
-    let status = response.status().as_u16();
+    let status = response.status();
+    if let Some(message) = hearth_core::ai_http::redirect_error(status) {
+        pending.finish(Some(status.as_u16()), 0, Some(message.clone()));
+        return Err(HearthError::Provider {
+            provider: provider_id.to_string(),
+            message,
+        });
+    }
+    let status = status.as_u16();
     let body = match response.bytes().await {
         Ok(b) => b.to_vec(),
         Err(err) => {

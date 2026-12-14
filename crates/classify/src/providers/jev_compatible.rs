@@ -43,18 +43,31 @@ impl JevCompatibleProvider {
         secret_store: Arc<dyn SecretStore>,
         network_log: Arc<dyn NetworkLogSink>,
     ) -> Result<Self> {
-        Self::with_client(
+        Self::with_http_builder(
             id,
             base_url,
             model,
             keychain_item,
             secret_store,
             network_log,
-            Client::new(),
+            Client::builder(),
         )
     }
 
-    pub fn with_client(
+    pub fn with_http_builder(
+        id: impl Into<String>,
+        base_url: impl Into<String>,
+        model: Option<String>,
+        keychain_item: Option<String>,
+        secret_store: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self> {
+        let client = crate::http::build_client(builder)?;
+        Self::with_client(id, base_url, model, keychain_item, secret_store, network_log, client)
+    }
+
+    pub(crate) fn with_client(
         id: impl Into<String>,
         base_url: impl Into<String>,
         model: Option<String>,
