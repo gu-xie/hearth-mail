@@ -21,6 +21,7 @@ hearth-mail-outlook = { path = "../crates/mail-outlook" }
 hearth-classify = { path = "../crates/classify" }
 hearth-draft = { path = "../crates/draft" }
 chrono.workspace = true
+reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

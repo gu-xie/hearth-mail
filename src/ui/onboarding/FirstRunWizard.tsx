@@ -5,6 +5,8 @@ import type {
   GmailOAuthClientStatus,
   PrivacyScope,
 } from "../../contracts";
+import { AiServerDiscovery } from "./AiServerDiscovery";
+import { defaultAiDiscoveryApi, type AiDiscoveryApi } from "./aiDiscovery";
 import { GmailClientSetup } from "./GmailClientSetup";
 import { defaultGmailSetupApi, errorMessage, type GmailSetupApi } from "./gmailSetup";
 import {
@@ -13,6 +15,7 @@ import {
   currentAiMode,
   initialPreflightChecks,
   markOnboardingCompleted,
+  modeOfProfile,
   preflightPassed,
   runPreflight,
   tauriPreflightApi,
@@ -50,6 +53,7 @@ export interface FirstRunWizardProps {
   onExploreDemo: () => void;
   gmailSetupApi?: GmailSetupApi;
   preflightApi?: PreflightApi;
+  aiDiscoveryApi?: AiDiscoveryApi;
   initialStep?: FirstRunStep;
   /** Initial OAuth client status (tests / SSR). */
   initialClientStatus?: GmailOAuthClientStatus;
@@ -67,6 +71,7 @@ export function FirstRunWizard({
   onExploreDemo,
   gmailSetupApi = defaultGmailSetupApi(),
   preflightApi = tauriPreflightApi,
+  aiDiscoveryApi = defaultAiDiscoveryApi(),
   initialStep = "ai",
   initialClientStatus,
 }: FirstRunWizardProps) {
@@ -140,6 +145,11 @@ export function FirstRunWizard({
             <AiStep
               config={config}
               busy={busy}
+              discoveryApi={aiDiscoveryApi}
+              onSaveDiscovered={async (next) => {
+                setError(null);
+                await onSaveConfig(next);
+              }}
               onContinue={(mode, localOnly) => {
                 let next: AppConfig;
                 try {
@@ -182,10 +192,14 @@ export function FirstRunWizard({
 function AiStep({
   config,
   busy,
+  discoveryApi,
+  onSaveDiscovered,
   onContinue,
 }: {
   config: AppConfig;
   busy: boolean;
+  discoveryApi: AiDiscoveryApi;
+  onSaveDiscovered: (next: AppConfig) => Promise<void>;
   onContinue: (mode: AiMode, localOnly: boolean) => void;
 }) {
   const options = useMemo(() => aiModeOptions(config), [config]);
@@ -239,6 +253,22 @@ function AiStep({
             </button>
           );
         })}
+      </div>
+
+      <div className="hearth-section-card">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">Find an AI server</span>
+        </div>
+        <AiServerDiscovery
+          config={config}
+          api={discoveryApi}
+          onApply={async (next, use, profileId) => {
+            await onSaveDiscovered(next);
+            const profile = next.classifier.profiles[profileId];
+            const found = use === "classification" && profile ? modeOfProfile(profile) : null;
+            if (found) setMode(found);
+          }}
+        />
       </div>
 
       <div className="hearth-section-card">

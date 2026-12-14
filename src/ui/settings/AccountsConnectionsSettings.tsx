@@ -1,9 +1,11 @@
 import { useState } from "react";
-import type { Account, GmailOAuthClientStatus } from "../../contracts";
+import type { Account, AppConfig, GmailOAuthClientStatus } from "../../contracts";
 import {
+  AiServerDiscovery,
   GmailClientSetup,
   defaultGmailSetupApi,
   useGmailConnect,
+  type AiDiscoveryApi,
   type GmailSetupApi,
 } from "../onboarding";
 
@@ -12,12 +14,19 @@ export interface AccountsConnectionsSettingsProps {
   gmailSetupApi?: GmailSetupApi;
   /** Initial OAuth client status (tests / SSR). */
   initialClientStatus?: GmailOAuthClientStatus;
+  /** With both set, the tab also shows AI server discovery. */
+  config?: AppConfig;
+  onConfigChange?: (next: AppConfig) => void;
+  aiDiscoveryApi?: AiDiscoveryApi;
 }
 
 export function AccountsConnectionsSettings({
   accounts,
   gmailSetupApi = defaultGmailSetupApi(),
   initialClientStatus,
+  config,
+  onConfigChange,
+  aiDiscoveryApi,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
     initialClientStatus ?? null,
@@ -30,7 +39,8 @@ export function AccountsConnectionsSettings({
     <div>
       <h1 className="hearth-page-h1">Accounts &amp; Connections</h1>
       <p className="hearth-page-sub">
-        Your mail accounts and the Google OAuth client they sign in with. Client
+        Your mail accounts, the Google OAuth client they sign in with, and the AI
+        servers Hearth Mail can use. Client
         credentials and tokens live only in the macOS Keychain, never in{" "}
         <code className="hearth-mono">config.toml</code>.
       </p>
@@ -91,6 +101,19 @@ export function AccountsConnectionsSettings({
           onStatusChange={setClientStatus}
         />
       </div>
+
+      {config && onConfigChange && (
+        <div className="hearth-section-card">
+          <div className="hearth-section-head">
+            <span className="hearth-section-title">AI servers on this Mac &amp; your network</span>
+          </div>
+          <AiServerDiscovery
+            config={config}
+            api={aiDiscoveryApi}
+            onApply={(next) => onConfigChange(next)}
+          />
+        </div>
+      )}
     </div>
   );
 }

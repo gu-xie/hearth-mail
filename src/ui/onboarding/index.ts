@@ -44,3 +44,14 @@ export {
   type PreflightCheck,
   type PreflightStatus,
 } from "./firstRun";
+export { AiServerDiscovery, type AiServerDiscoveryProps } from "./AiServerDiscovery";
+export {
+  applyDiscoveredServer,
+  browserAiDiscoveryApi,
+  defaultAiDiscoveryApi,
+  defaultModelFor,
+  describeDiscovery,
+  tauriAiDiscoveryApi,
+  type AiDiscoveryApi,
+  type DiscoveryUse,
+} from "./aiDiscovery";

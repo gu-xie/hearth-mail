@@ -402,3 +402,85 @@
   font-weight: 600;
   cursor: pointer;
 }
+
+/* AI server discovery */
+
+.hearth-ai-discovery {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hearth-ai-discovery-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hearth-ai-discovery-host {
+  display: flex;
+  flex: 1;
+  min-width: 240px;
+  gap: 6px;
+}
+
+.hearth-ai-discovery-host .hearth-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.hearth-ai-discovery-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.hearth-ai-server-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hearth-ai-server-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.hearth-ai-server-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hearth-ai-server-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.hearth-ai-server-url {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hearth-ai-server-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hearth-ai-server-actions select {
+  flex: 1;
+  min-width: 160px;
+}

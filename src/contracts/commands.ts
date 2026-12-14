@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
+  AiDiscoveryResult,
   AppConfig,
   Category,
   ClassifyThreadRequest,
@@ -54,6 +55,7 @@ export const HEARTH_COMMANDS = {
   SET_GMAIL_OAUTH_CLIENT: "set_gmail_oauth_client",
   CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
   OPEN_EXTERNAL_URL: "open_external_url",
+  DISCOVER_AI_SERVERS: "discover_ai_servers",
 } as const;
 
 export const hearthApi = {
@@ -174,4 +176,11 @@ export const hearthApi = {
   /** Opens Google sign-in or a Google Cloud Console page in the browser (allow-listed). */
   openExternalUrl: (url: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.OPEN_EXTERNAL_URL, { url }),
+
+  /**
+   * Scans this Mac (no host) or one LAN host for Ollama / LM Studio / llama.cpp / vLLM and lists
+   * their models. Public hosts are refused; every probe is recorded in the network log.
+   */
+  discoverAiServers: (host?: string | null): Promise<AiDiscoveryResult> =>
+    invoke(HEARTH_COMMANDS.DISCOVER_AI_SERVERS, { host: host?.trim() || null }),
 };

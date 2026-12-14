@@ -410,7 +410,11 @@ export function SettingsPanel({
         <main className="hearth-settings-content">
           <div className="hearth-settings-content-inner">
             {activeTab === "accounts" && (
-              <AccountsConnectionsSettings accounts={accounts} />
+              <AccountsConnectionsSettings
+                accounts={accounts}
+                config={config}
+                onConfigChange={handleConfigChange}
+              />
             )}
 
             {activeTab === "classification" && (
