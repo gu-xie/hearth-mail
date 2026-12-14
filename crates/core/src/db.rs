@@ -454,10 +454,28 @@ mod tests {
             created_at: Utc::now(),
         };
         db.insert_network_log(&entry).unwrap();
+        let oauth_json = serde_json::to_value(NetworkLogPurpose::OAuth).unwrap();
+        assert_eq!(oauth_json, "oauth");
+        let oauth_entry = NetworkLogEntry {
+            id: "net-2".to_string(),
+            purpose: NetworkLogPurpose::OAuth,
+            provider_id: "gmail".to_string(),
+            method: "POST".to_string(),
+            host: "oauth2.googleapis.com".to_string(),
+            path: "/token".to_string(),
+            status_code: Some(200),
+            bytes_sent: 120,
+            bytes_received: 512,
+            duration_ms: 85,
+            user_approved: true,
+            error: None,
+            created_at: Utc::now(),
+        };
+        db.insert_network_log(&oauth_entry).unwrap();
+
         let rows = db.list_network_log(10).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].provider_id, "strix");
-        assert_eq!(rows[0].host, "10.110.30.99");
-        assert_eq!(rows[0].purpose, NetworkLogPurpose::Classify);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "strix"));
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::OAuth && r.provider_id == "gmail"));
     }
 }

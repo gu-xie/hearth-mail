@@ -334,6 +334,7 @@ pub enum NetworkLogPurpose {
     MailSync,
     MailMutation,
     MailSend,
+    #[serde(rename = "oauth")]
     OAuth,
     Classify,
     Draft,
