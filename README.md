@@ -141,11 +141,11 @@ Environment overrides:
 
 ### Continuous Integration
 
-GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs three fast, cached parallel jobs on every `pull_request` and `push` to `main`:
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs three fast jobs on every `pull_request` and `push` to `main`:
 
 - **`frontend`** (`ubuntu-latest`): `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, `pnpm build` (with pnpm store caching).
-- **`rust-macos`** (`macos-latest`): `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` (with `Swatinem/rust-cache@v2`).
-- **`tauri-smoke-macos`** (`macos-latest`): installs prebuilt `tauri-cli`, runs `cargo tauri build`, and executes `"./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test` under `HEARTH_DEMO_MODE=1`.
+- **`rust-macos`** (`[self-hosted, macOS, hearth-mail-mac]`): `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
+- **`tauri-smoke-macos`** (`[self-hosted, macOS, hearth-mail-mac]`): `pnpm install --frozen-lockfile`, `cargo tauri build`, and `"./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test` under `HEARTH_DEMO_MODE=1`.
 
 ---
 

@@ -46,15 +46,20 @@ jobs:
 
   rust-macos:
     name: Rust macOS (clippy & workspace tests)
-    runs-on: macos-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, hearth-mail-mac]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Configure local toolchain PATH
+        run: |
+          echo "/Users/guxie/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Verify Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -64,27 +69,23 @@ jobs:
 
   tauri-smoke-macos:
     name: Tauri macOS Build & Smoke Test
-    runs-on: macos-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, hearth-mail-mac]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
+      - name: Configure local toolchain PATH
+        run: |
+          echo "/Users/guxie/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install tauri-cli
-        uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
+      - name: Verify local build tools
+        run: |
+          rustc --version
+          cargo --version
+          cargo tauri --version
+          node --version
+          pnpm --version
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -98,4 +99,6 @@ jobs:
           HEARTH_DB_PATH: ${{ runner.temp }}/hearth-ci-smoke.db
           HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-ci-smoke.toml
         run: |
+          rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
           "./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
+          rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
