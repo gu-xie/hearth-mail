@@ -210,7 +210,7 @@
 .hearth-first-run-steps li {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   flex: 1;
   min-width: 0;
 }
@@ -222,7 +222,7 @@
 .hearth-step-connector {
   flex: 1;
   height: 1px;
-  min-width: 12px;
+  min-width: 8px;
   background: var(--border-strong);
   transition: background var(--dur-mid) var(--ease-out);
 }
@@ -353,6 +353,42 @@ button.hearth-step-pill:hover:not(:disabled) {
 }
 
 .hearth-wizard-step-head .hearth-page-sub {
+  margin-bottom: 0;
+}
+
+/* Gmail OAuth status pill on Step 2 */
+
+.hearth-oauth-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-1) var(--space-3);
+  margin-bottom: var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  font-size: var(--text-md);
+  color: var(--text-secondary);
+}
+
+.hearth-oauth-status-pill-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 500;
+}
+
+.hearth-oauth-pill-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--green);
+}
+
+.hearth-gmail-banner {
+  margin-top: var(--space-3);
   margin-bottom: 0;
 }
 

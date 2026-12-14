@@ -46,16 +46,22 @@ const BADGE_CLASS: Record<PrivacyScope, string> = {
   external_host: "badge-cloud",
 };
 
-export type FirstRunStep = "mail" | "classifier" | "general" | "check";
-export type InitialFirstRunStep = FirstRunStep | "ai";
+export type FirstRunStep = "oauth" | "gmail" | "classifier" | "general" | "check";
+export type InitialFirstRunStep = FirstRunStep | "mail" | "ai";
 
-export function normalizeFirstRunStep(step?: InitialFirstRunStep): FirstRunStep {
-  if (!step) return "mail";
+export function normalizeFirstRunStep(
+  step?: InitialFirstRunStep,
+  initialClientStatus?: GmailOAuthClientStatus,
+): FirstRunStep {
+  if (!step || step === "mail") {
+    return initialClientStatus?.configured ? "gmail" : "oauth";
+  }
   return step === "ai" ? "classifier" : step;
 }
 
 const STEPS: ReadonlyArray<{ id: FirstRunStep; label: string }> = [
-  { id: "mail", label: "Mail" },
+  { id: "oauth", label: "Google OAuth" },
+  { id: "gmail", label: "Sign in" },
   { id: "classifier", label: "Classifier" },
   { id: "general", label: "Intelligence" },
   { id: "check", label: "Ready" },
@@ -84,8 +90,8 @@ export interface FirstRunWizardProps {
 }
 
 /**
- * First-run setup: 1. Mail Connectivity → 2. AI Classifier (Jev Cloud first) →
- * 3. General Intelligence → 4. Ready & Health Check.
+ * First-run setup: 1. Google OAuth → 2. Sign in to Gmail → 3. AI Classifier (Jev Cloud first) →
+ * 4. General Intelligence → 5. Ready & Health Check.
  */
 export function FirstRunWizard({
   config,
@@ -97,7 +103,7 @@ export function FirstRunWizard({
   preflightApi = tauriPreflightApi,
   aiDiscoveryApi = defaultAiDiscoveryApi(),
   secretApi = defaultSecretApi(),
-  initialStep = "mail",
+  initialStep,
   initialClientStatus,
 }: FirstRunWizardProps) {
   const [workingConfig, setWorkingConfig] = useState<AppConfig>(config);
@@ -105,11 +111,31 @@ export function FirstRunWizard({
     setWorkingConfig(config);
   }, [config]);
 
-  const [step, setStep] = useState<FirstRunStep>(() => normalizeFirstRunStep(initialStep));
+  const [step, setStep] = useState<FirstRunStep>(() =>
+    normalizeFirstRunStep(initialStep, initialClientStatus),
+  );
+  const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
+    initialClientStatus ?? null,
+  );
+  const [skippedGmail, setSkippedGmail] = useState(false);
   const [direction, setDirection] = useState<"forward" | "back">("forward");
   const [hasMoved, setHasMoved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialClientStatus || clientStatus !== null || step === "oauth") return;
+    let active = true;
+    gmailSetupApi
+      .getStatus()
+      .then((s) => {
+        if (active) setClientStatus(s);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [gmailSetupApi, initialClientStatus, clientStatus, step]);
 
   const moveTo = useCallback(
     (next: FirstRunStep) => {
@@ -230,14 +256,39 @@ export function FirstRunWizard({
               className={hasMoved ? "hearth-step-enter" : undefined}
               data-direction={hasMoved ? direction : undefined}
             >
-              {step === "mail" && (
-                <MailStep
+              {step === "oauth" && (
+                <OAuthStep
+                  api={gmailSetupApi}
+                  clientStatus={clientStatus}
+                  initialClientStatus={initialClientStatus}
+                  onClientStatusChange={setClientStatus}
+                  onContinue={() => {
+                    setSkippedGmail(false);
+                    moveTo("gmail");
+                  }}
+                  onSkipMail={() => {
+                    setSkippedGmail(true);
+                    moveTo("classifier");
+                  }}
+                  onExploreDemo={onExploreDemo}
+                />
+              )}
+
+              {step === "gmail" && (
+                <GmailStep
                   accounts={accounts}
                   api={gmailSetupApi}
-                  initialClientStatus={initialClientStatus}
-                  onContinue={() => moveTo("classifier")}
-                  onSkipMail={() => moveTo("classifier")}
-                  onExploreDemo={onExploreDemo}
+                  clientStatus={clientStatus}
+                  onBack={() => moveTo("oauth")}
+                  onManageOAuth={() => moveTo("oauth")}
+                  onContinue={() => {
+                    setSkippedGmail(false);
+                    moveTo("classifier");
+                  }}
+                  onSkipGmail={() => {
+                    setSkippedGmail(false);
+                    moveTo("classifier");
+                  }}
                 />
               )}
 
@@ -247,7 +298,7 @@ export function FirstRunWizard({
                   busy={busy}
                   discoveryApi={aiDiscoveryApi}
                   secretApi={secretApi}
-                  onBack={() => moveTo("mail")}
+                  onBack={() => moveTo(skippedGmail ? "oauth" : "gmail")}
                   onSaveDiscovered={async (next) => {
                     setError(null);
                     const saved = await onSaveConfig(next);
@@ -297,34 +348,27 @@ export function FirstRunWizard({
   );
 }
 
-function MailStep({
-  accounts,
+function OAuthStep({
   api,
+  clientStatus,
   initialClientStatus,
+  onClientStatusChange,
   onContinue,
   onSkipMail,
   onExploreDemo,
 }: {
-  accounts: readonly Account[];
   api: GmailSetupApi;
+  clientStatus: GmailOAuthClientStatus | null;
   initialClientStatus?: GmailOAuthClientStatus;
+  onClientStatusChange: (status: GmailOAuthClientStatus) => void;
   onContinue: () => void;
   onSkipMail: () => void;
   onExploreDemo: () => void;
 }) {
-  const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
-    initialClientStatus ?? null,
-  );
-  const gmail = useGmailConnect(api);
-  const connected: Account[] = [...accounts];
-  if (gmail.account && !connected.some((a) => a.id === gmail.account?.id)) {
-    connected.push(gmail.account);
-  }
   const clientReady = clientStatus?.configured ?? false;
-  const signingIn = gmail.phase === "starting" || gmail.phase === "waiting";
 
   return (
-    <section aria-labelledby="first-run-mail">
+    <section aria-labelledby="first-run-oauth">
       <div className="hearth-wizard-hero hearth-hero-animate">
         <div className="hearth-hero-emblem-wrap" aria-hidden="true">
           <span className="hearth-hero-glow" />
@@ -332,20 +376,140 @@ function MailStep({
             <HearthEmblem />
           </span>
         </div>
-        <h1 id="first-run-mail" className="hearth-page-h1 hearth-hero-title">
-          Connect your inbox
+        <h1 id="first-run-oauth" className="hearth-page-h1 hearth-hero-title">
+          Set up Google OAuth
         </h1>
         <p className="hearth-page-sub hearth-hero-sub">
           Hearth Mail signs in with your own Google OAuth client, so mail travels straight from
-          Google to this Mac. Credentials and tokens stay in your macOS Keychain.
+          Google to this Mac. Credentials stay in your macOS Keychain.
         </p>
       </div>
 
+      <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(0)}>
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">Google OAuth client (Desktop app)</span>
+          {clientReady && <span className="hearth-badge badge-mac">Ready</span>}
+        </div>
+        {clientReady && (
+          <div role="status" className="hearth-alert-banner green">
+            {clientStatus?.source === "env"
+              ? "Google OAuth client ready from environment."
+              : "Google OAuth client ready in Keychain."}
+          </div>
+        )}
+        <GmailClientSetup
+          api={api}
+          initialStatus={clientStatus ?? initialClientStatus}
+          checklistOpen={false}
+          onStatusChange={onClientStatusChange}
+        />
+      </div>
+
+      <div className="hearth-first-run-actions hearth-first-run-actions-split">
+        <div className="hearth-first-run-secondary-actions">
+          <button type="button" className="hearth-link-btn" onClick={onSkipMail}>
+            Skip mail for now
+          </button>
+          <button type="button" className="hearth-link-btn" onClick={onExploreDemo}>
+            Explore demo inbox
+          </button>
+        </div>
+        <button
+          type="button"
+          className="hearth-btn primary"
+          disabled={!clientReady}
+          onClick={onContinue}
+        >
+          Continue to Gmail sign-in
+          <Icon name="forward" size={14} />
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function GmailStep({
+  accounts,
+  api,
+  clientStatus,
+  onBack,
+  onManageOAuth,
+  onContinue,
+  onSkipGmail,
+}: {
+  accounts: readonly Account[];
+  api: GmailSetupApi;
+  clientStatus: GmailOAuthClientStatus | null;
+  onBack: () => void;
+  onManageOAuth: () => void;
+  onContinue: () => void;
+  onSkipGmail: () => void;
+}) {
+  const gmail = useGmailConnect(api);
+  const connected: Account[] = [...accounts];
+  if (gmail.account && !connected.some((a) => a.id === gmail.account?.id)) {
+    connected.push(gmail.account);
+  }
+  const clientReady = clientStatus?.configured ?? false;
+  const signingIn = gmail.phase === "starting" || gmail.phase === "waiting";
+  const connectLabel =
+    gmail.phase === "starting"
+      ? "Opening Google…"
+      : gmail.phase === "waiting"
+        ? "Waiting for Google…"
+        : "Connect Gmail";
+
+  return (
+    <section aria-labelledby="first-run-gmail">
+      <div className="hearth-wizard-step-head hearth-hero-animate">
+        <h1 id="first-run-gmail" className="hearth-page-h1">
+          Sign in to Gmail
+        </h1>
+        <p className="hearth-page-sub">
+          Authorize Hearth Mail in your browser. Mail syncs straight from Google to this Mac, and
+          your OAuth tokens stay in macOS Keychain.
+        </p>
+      </div>
+
+      <div className="hearth-oauth-status-pill hearth-stagger-item" style={staggerStyle(0)}>
+        <span className="hearth-oauth-status-pill-text">
+          {clientReady ? (
+            <>
+              <span className="hearth-oauth-pill-check" aria-hidden="true">
+                <Icon name="check" size={14} />
+              </span>
+              <span>
+                {clientStatus?.source === "env"
+                  ? "Google OAuth client from environment"
+                  : "Google OAuth client in Keychain"}
+              </span>
+            </>
+          ) : (
+            <span>Google OAuth client not configured yet</span>
+          )}
+        </span>
+        <button type="button" className="hearth-link-btn" onClick={onManageOAuth}>
+          {clientReady ? "Manage" : "Set up"}
+        </button>
+      </div>
+
       {connected.length > 0 ? (
-        <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(0)}>
+        <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(1)}>
           <div className="hearth-section-head">
-            <span className="hearth-section-title">Connected mailbox</span>
-            <span className="hearth-badge badge-mac">Ready to sync</span>
+            <span className="hearth-section-title">
+              {connected.length === 1 ? "Connected mailbox" : "Connected mailboxes"}
+            </span>
+            <div className="hearth-gmail-status-actions">
+              <span className="hearth-badge badge-mac">Ready to sync</span>
+              <button
+                type="button"
+                className="hearth-btn small"
+                disabled={!clientReady || signingIn}
+                onClick={() => void gmail.connect()}
+              >
+                {signingIn ? connectLabel : "Add another account"}
+              </button>
+            </div>
           </div>
           <ul className="hearth-account-list">
             {connected.map((a) => (
@@ -357,72 +521,69 @@ function MailStep({
               </li>
             ))}
           </ul>
+          {gmail.phase === "waiting" && (
+            <div role="status" className="hearth-alert-banner hearth-gmail-banner">
+              Finish signing in in your browser. Hearth Mail is listening on 127.0.0.1 for
+              Google's redirect.
+            </div>
+          )}
+          {gmail.phase === "failed" && gmail.error && (
+            <div role="alert" className="hearth-alert-banner red hearth-gmail-banner">
+              {gmail.error}
+            </div>
+          )}
         </div>
       ) : (
-        <>
-          <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(0)}>
-            <div className="hearth-section-head">
-              <span className="hearth-section-title">1. Google OAuth client (Desktop app)</span>
-            </div>
-            <GmailClientSetup
-              api={api}
-              initialStatus={initialClientStatus}
-              onStatusChange={setClientStatus}
-            />
+        <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(1)}>
+          <div className="hearth-section-head">
+            <span className="hearth-section-title">Gmail account</span>
+            <button
+              type="button"
+              className="hearth-btn primary"
+              disabled={!clientReady || signingIn}
+              onClick={() => void gmail.connect()}
+            >
+              {connectLabel}
+            </button>
           </div>
-
-          <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(1)}>
-            <div className="hearth-section-head">
-              <span className="hearth-section-title">2. Sign in to Gmail</span>
-              <button
-                type="button"
-                className="hearth-btn small primary"
-                disabled={!clientReady || signingIn}
-                onClick={() => void gmail.connect()}
-              >
-                {gmail.phase === "waiting" ? "Waiting for Google…" : "Connect Gmail"}
-              </button>
+          <p className="hearth-toggle-desc">
+            {clientReady
+              ? "Opens Google's sign-in page in your browser. Come back here when it says you can close the tab."
+              : "Set up your Google OAuth client first so Hearth Mail can sign in."}
+          </p>
+          {gmail.phase === "waiting" && (
+            <div role="status" className="hearth-alert-banner hearth-gmail-banner">
+              Finish signing in in your browser. Hearth Mail is listening on 127.0.0.1 for
+              Google's redirect.
             </div>
-            <p className="hearth-toggle-desc">
-              {clientReady
-                ? "Opens Google's sign-in page in your browser. Come back here when it says you can close the tab."
-                : "Import your OAuth client above first."}
-            </p>
-            {gmail.phase === "waiting" && (
-              <div role="status" className="hearth-alert-banner">
-                Finish signing in in your browser. Hearth Mail is listening on 127.0.0.1 for
-                Google's redirect.
-              </div>
-            )}
-            {gmail.phase === "failed" && gmail.error && (
-              <div role="alert" className="hearth-alert-banner red">
-                {gmail.error}
-              </div>
-            )}
-          </div>
-        </>
+          )}
+          {gmail.phase === "failed" && gmail.error && (
+            <div role="alert" className="hearth-alert-banner red hearth-gmail-banner">
+              {gmail.error}
+            </div>
+          )}
+        </div>
       )}
 
       <div className="hearth-first-run-actions hearth-first-run-actions-split">
-        {connected.length === 0 ? (
-          <div className="hearth-first-run-secondary-actions">
-            <button type="button" className="hearth-link-btn" onClick={onSkipMail}>
+        <div className="hearth-first-run-secondary-actions">
+          <button type="button" className="hearth-btn" onClick={onBack}>
+            Back
+          </button>
+          {connected.length === 0 && (
+            <button type="button" className="hearth-link-btn" onClick={onSkipGmail}>
               Skip for now
             </button>
-            <button type="button" className="hearth-link-btn" onClick={onExploreDemo}>
-              Explore demo inbox
-            </button>
-          </div>
-        ) : (
-          <span />
-        )}
+          )}
+        </div>
         <button
           type="button"
           className="hearth-btn primary"
           disabled={connected.length === 0}
           onClick={onContinue}
         >
-          Continue to AI Classifier
+          Continue to Classifier
+          <Icon name="forward" size={14} />
         </button>
       </div>
     </section>

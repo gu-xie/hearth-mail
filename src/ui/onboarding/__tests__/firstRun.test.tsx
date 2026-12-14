@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, AppConfig } from "../../../contracts";
+import type { Account, AppConfig, GmailOAuthClientStatus } from "../../../contracts";
 import { DEFAULT_APP_CONFIG, stripSecretsFromConfig } from "../../settings";
 import {
   EMPTY_GMAIL_CLIENT_STATUS,
@@ -33,6 +33,14 @@ const account: Account = {
   display_name: null,
   created_at: "2026-12-14T00:00:00Z",
   updated_at: "2026-12-14T00:00:00Z",
+};
+
+const configuredClientStatus: GmailOAuthClientStatus = {
+  configured: true,
+  source: "keychain",
+  client_id_hint: "0000…apps.googleusercontent.com",
+  has_client_secret: true,
+  project_id: "hearth-test",
 };
 
 const noop = () => {};
@@ -72,8 +80,13 @@ describe("first-run wizard: when to show it", () => {
     });
   });
 
-  it("normalizes legacy initialStep='ai' to 'classifier' and defaults to 'mail'", () => {
-    expect(normalizeFirstRunStep()).toBe("mail");
+  it("normalizes legacy initialStep='mail' and 'ai' with client status awareness", () => {
+    expect(normalizeFirstRunStep()).toBe("oauth");
+    expect(normalizeFirstRunStep("mail")).toBe("oauth");
+    expect(normalizeFirstRunStep("mail", EMPTY_GMAIL_CLIENT_STATUS)).toBe("oauth");
+    expect(normalizeFirstRunStep("mail", configuredClientStatus)).toBe("gmail");
+    expect(normalizeFirstRunStep("oauth", configuredClientStatus)).toBe("oauth");
+    expect(normalizeFirstRunStep("gmail")).toBe("gmail");
     expect(normalizeFirstRunStep("ai")).toBe("classifier");
     expect(normalizeFirstRunStep("classifier")).toBe("classifier");
     expect(normalizeFirstRunStep("general")).toBe("general");
@@ -321,36 +334,79 @@ describe("first-run wizard: rendering", () => {
       />,
     );
 
-  it("starts on Mail Connectivity with hero emblem, 4-step stepper, and skip routes", () => {
+  it("starts on Step 1 (Google OAuth) with collapsed checklist, 5-step stepper, and no Connect Gmail button", () => {
     const html = render();
-    expect(html).toContain("Connect your inbox");
+    expect(html).toContain("Set up Google OAuth");
     expect(html).toContain("hearth-emblem");
     expect(html).toContain("client_secret_….json");
-    expect(html).toMatch(/disabled="">Connect Gmail/);
-    expect(html).toContain("Continue to AI Classifier");
-    expect(html).toContain("Skip for now");
+    expect(html).toContain("Show the Google Cloud checklist (about 5 minutes)");
+    expect(html).not.toContain("hearth-checklist-steps");
+    expect(html).not.toContain("Connect Gmail");
+    expect(html).toMatch(/disabled="">Continue to Gmail sign-in/);
+    expect(html).toContain("Skip mail for now");
     expect(html).toContain("Explore demo inbox");
     expect(html).toContain("Explore the demo inbox");
     expect(html).toContain("Skip setup");
     expect(html).toContain("data-tauri-drag-region");
     expect(html).toContain('aria-current="step"');
 
-    // Step order: Mail -> Classifier -> Intelligence -> Ready
-    const mailPos = html.indexOf(">Mail<");
+    // Step order: Google OAuth -> Sign in -> Classifier -> Intelligence -> Ready
+    const oauthPos = html.indexOf(">Google OAuth<");
+    const signInPos = html.indexOf(">Sign in<");
     const classifierPos = html.indexOf(">Classifier<");
     const intelPos = html.indexOf(">Intelligence<");
     const readyPos = html.indexOf(">Ready<");
-    expect(mailPos).toBeGreaterThan(-1);
-    expect(classifierPos).toBeGreaterThan(mailPos);
+    expect(oauthPos).toBeGreaterThan(-1);
+    expect(signInPos).toBeGreaterThan(oauthPos);
+    expect(classifierPos).toBeGreaterThan(signInPos);
     expect(intelPos).toBeGreaterThan(classifierPos);
     expect(readyPos).toBeGreaterThan(intelPos);
   });
 
-  it("lists connected accounts and enables Continue to AI Classifier", () => {
-    const html = render({ accounts: [account] });
-    expect(html).toContain("someone@example.test");
+  it("shows green ready state on Step 1 (oauth) when client is configured", () => {
+    const html = render({
+      initialStep: "oauth",
+      initialClientStatus: configuredClientStatus,
+    });
+    expect(html).toContain("Set up Google OAuth");
+    expect(html).toContain("Google OAuth client ready in Keychain");
+    expect(html).not.toMatch(/disabled="">Continue to Gmail sign-in/);
+  });
+
+  it("renders Step 2 (Sign in to Gmail) with OAuth pill, Manage link, and Connect Gmail", () => {
+    const html = render({
+      initialStep: "gmail",
+      initialClientStatus: configuredClientStatus,
+    });
+    expect(html).toContain("Sign in to Gmail");
+    expect(html).toContain("Google OAuth client in Keychain");
+    expect(html).toContain("Manage");
+    expect(html).not.toMatch(/disabled="">Connect Gmail/);
+    expect(html).toContain("Skip for now");
+    expect(html).toMatch(/disabled="">Continue to Classifier/);
     expect(html).not.toContain("hearth-dropzone");
-    expect(html).not.toMatch(/disabled="">Continue to AI Classifier/);
+  });
+
+  it("lists connected accounts on Step 2 (gmail) with Add another account and enables Continue to Classifier", () => {
+    const html = render({
+      initialStep: "gmail",
+      initialClientStatus: configuredClientStatus,
+      accounts: [account],
+    });
+    expect(html).toContain("someone@example.test");
+    expect(html).toContain("Add another account");
+    expect(html).not.toContain("Skip for now");
+    expect(html).not.toContain("hearth-dropzone");
+    expect(html).not.toMatch(/disabled="">Continue to Classifier/);
+  });
+
+  it("supports backwards-compatible initialStep='mail' by starting on Sign in when client is configured", () => {
+    const html = render({
+      initialStep: "mail",
+      initialClientStatus: configuredClientStatus,
+    });
+    expect(html).toContain("Sign in to Gmail");
+    expect(html).toContain("Connect Gmail");
   });
 
   it("renders AI Classifier with Jev Cloud first and zero dead Settings-only cards", () => {
@@ -406,7 +462,7 @@ describe("first-run wizard: rendering", () => {
   });
 });
 
-describe("first-run wizard: interactive 4-step flow", () => {
+describe("first-run wizard: interactive 5-step flow", () => {
   let root: ReturnType<typeof createRoot> | null = null;
 
   afterEach(() => {
@@ -418,7 +474,7 @@ describe("first-run wizard: interactive 4-step flow", () => {
     vi.unstubAllGlobals();
   });
 
-  it("walks Mail -> Classifier (Jev Keychain) -> General Intelligence -> Health Check without leaking secrets", async () => {
+  it("walks Google OAuth -> Sign in -> Classifier (Jev Keychain) -> General Intelligence -> Health Check without leaking secrets", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="app"></div>';
     root = createRoot(document.getElementById("app")!);
@@ -432,34 +488,71 @@ describe("first-run wizard: interactive 4-step flow", () => {
         <FirstRunWizard
           config={DEFAULT_APP_CONFIG}
           accounts={[account]}
+          initialStep="oauth"
           onSaveConfig={async (cfg) => {
             savedConfigs.push(cfg);
             return cfg;
           }}
           onFinish={onFinish}
           onExploreDemo={noop}
-          gmailSetupApi={browserGmailSetupApi}
+          gmailSetupApi={{
+            ...browserGmailSetupApi,
+            getStatus: async () => configuredClientStatus,
+          }}
           preflightApi={api()}
           secretApi={makeSecretApi({
             hasProviderSecret: async () => true,
             setProviderSecret,
           })}
-          initialClientStatus={EMPTY_GMAIL_CLIENT_STATUS}
         />,
       );
     });
 
-    // Step 1: Mail -> no step animation yet
+    // Step 1: Google OAuth -> no step animation yet, checklist collapsed, ready banner shown
     expect(document.querySelector(".hearth-step-enter")).toBeNull();
-    const toClassifier = [...document.querySelectorAll("button")].find(
-      (b) => b.textContent?.trim() === "Continue to AI Classifier",
+    expect(document.querySelector(".hearth-checklist-steps")).toBeNull();
+    expect(document.body.textContent).toContain("Google OAuth client ready in Keychain");
+
+    const toSignIn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Continue to Gmail sign-in"),
+    )!;
+    expect(toSignIn.disabled).toBe(false);
+    await act(async () => {
+      toSignIn.click();
+    });
+
+    // Step 2: Sign in to Gmail
+    let stepEl = document.querySelector(".hearth-step-enter");
+    expect(stepEl?.getAttribute("data-direction")).toBe("forward");
+    expect(document.querySelector("h1")?.textContent).toContain("Sign in to Gmail");
+    expect(document.body.textContent).toContain("Google OAuth client in Keychain");
+    expect(document.body.textContent).toContain("someone@example.test");
+
+    // Manage link returns to Step 1 (oauth) with direction='back' and doesn't auto-yank away
+    const manageBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Manage",
+    )!;
+    await act(async () => {
+      manageBtn.click();
+    });
+    expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("back");
+    expect(document.querySelector("h1")?.textContent).toContain("Set up Google OAuth");
+
+    // Continue forward back to Step 2 (gmail) and then Step 3 (classifier)
+    await act(async () => {
+      [...document.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Continue to Gmail sign-in"))!
+        .click();
+    });
+    const toClassifier = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Continue to Classifier"),
     )!;
     await act(async () => {
       toClassifier.click();
     });
 
-    // Step 2: Classifier (Jev Cloud default + Stored in Keychain)
-    const stepEl = document.querySelector(".hearth-step-enter");
+    // Step 3: Classifier (Jev Cloud default + Stored in Keychain)
+    stepEl = document.querySelector(".hearth-step-enter");
     expect(stepEl?.getAttribute("data-direction")).toBe("forward");
     expect(document.body.textContent).toContain("Stored in Keychain");
 
@@ -487,7 +580,7 @@ describe("first-run wizard: interactive 4-step flow", () => {
     expect(savedConfigs[0].classifier.active).toBe("jev");
     expect(JSON.stringify(savedConfigs[0])).not.toContain("jev-secret-xyz");
 
-    // Step 3: General Intelligence -> select Cloud OpenAI-Compatible API and save secret
+    // Step 4: General Intelligence -> select Cloud OpenAI-Compatible API and save secret
     const cloudDraftRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
       el.textContent?.includes("Cloud OpenAI-Compatible API"),
     ) as HTMLButtonElement;
@@ -518,7 +611,7 @@ describe("first-run wizard: interactive 4-step flow", () => {
     expect(savedConfigs[1].drafting.active).toBe("cloud");
     expect(JSON.stringify(savedConfigs[1])).not.toContain("sk-test-secret-999");
 
-    // Step 4: Health Check passes -> Open Hearth Mail completes onboarding
+    // Step 5: Health Check passes -> Open Hearth Mail completes onboarding
     const openBtn = [...document.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Open Hearth Mail",
     ) as HTMLButtonElement;
@@ -529,6 +622,48 @@ describe("first-run wizard: interactive 4-step flow", () => {
 
     expect(savedConfigs[2].onboarding.completed).toBe(true);
     expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it("jumps from Step 1 (oauth) to Step 3 (classifier) on Skip mail for now and returns to oauth on Back", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+
+    await act(async () => {
+      root!.render(
+        <FirstRunWizard
+          config={DEFAULT_APP_CONFIG}
+          accounts={[]}
+          onSaveConfig={saveEcho}
+          onFinish={noop}
+          onExploreDemo={noop}
+          gmailSetupApi={browserGmailSetupApi}
+          preflightApi={api()}
+          secretApi={makeSecretApi()}
+          initialClientStatus={EMPTY_GMAIL_CLIENT_STATUS}
+        />,
+      );
+    });
+
+    const skipMail = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Skip mail for now",
+    )!;
+    await act(async () => {
+      skipMail.click();
+    });
+
+    expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Classifier");
+    expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("forward");
+
+    const backBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Back",
+    )!;
+    await act(async () => {
+      backBtn.click();
+    });
+
+    expect(document.querySelector("h1")?.textContent).toContain("Set up Google OAuth");
+    expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("back");
   });
 
   it("navigates back with data-direction='back' and enforces local-only mode", async () => {
