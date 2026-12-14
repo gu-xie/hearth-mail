@@ -1,3 +1,112 @@
-.hearth-step-enter { animation: hearth-step-enter var(--dur-context) var(--ease-out); }
-@keyframes hearth-step-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-@media (prefers-reduced-motion: reduce) { .hearth-step-enter { animation: none; } }
+@keyframes hearthFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hearthStepForward {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hearthStepBack {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hearthCardPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes hearthRevealExpand {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hearthCheckPop {
+  from {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes hearthFadeOnly {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.hearth-hero-animate {
+  animation: hearthFadeUp 260ms var(--ease-out) both;
+}
+
+.hearth-step-enter {
+  animation: hearthStepForward 240ms var(--ease-out) both;
+}
+
+.hearth-step-enter[data-direction="back"] {
+  animation-name: hearthStepBack;
+}
+
+.hearth-stagger-item {
+  animation: hearthCardPopIn 240ms var(--ease-out) both;
+  animation-delay: calc(var(--stagger, 0) * 55ms);
+}
+
+.hearth-reveal-panel {
+  animation: hearthRevealExpand 200ms var(--ease-out) both;
+}
+
+.hearth-preflight-check {
+  animation: hearthCheckPop 220ms var(--ease-spring) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hearth-hero-animate,
+  .hearth-step-enter,
+  .hearth-step-enter[data-direction="back"],
+  .hearth-stagger-item,
+  .hearth-reveal-panel,
+  .hearth-preflight-check {
+    animation: hearthFadeOnly 120ms linear both;
+    animation-delay: 0ms;
+    transform: none;
+  }
+}

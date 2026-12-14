@@ -45,6 +45,25 @@ const shapes = {
   close: <path d="m6 6 12 12M18 6 6 18" />,
   back: <path d="m10 5-7 7 7 7M3 12h18" />,
   forward: <path d="m14 5 7 7-7 7M21 12H3" />,
+  sidebar: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </>
+  ),
+  paneList: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M12 4v16" />
+    </>
+  ),
+  popout: (
+    <>
+      <path d="M14 4h6v6" />
+      <path d="M10 14 20 4" />
+      <path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4" />
+    </>
+  ),
 };
 
 export function Icon({

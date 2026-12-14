@@ -129,6 +129,12 @@ export function ComposeModal({
   }, !!(initialTo || initialCc || initialBcc || initialSubject || initialBody));
 
   useEffect(() => {
+    if (!accountId && !initialAccountId && accounts.length > 0) {
+      setAccountId(accounts[0].id);
+    }
+  }, [accountId, initialAccountId, accounts]);
+
+  useEffect(() => {
     activeDraftIdRef.current = draftId;
     const key = loadOrCreateIdempotencyKey(draftId);
     idempotencyKeyRef.current = key;
@@ -445,10 +451,16 @@ export function ComposeModal({
           <span>New Message</span>
           <div style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
       {onPopout && draftId && (
-        <button type="button" className="btn-triage"
+        <button
+          type="button"
+          className="btn-triage btn-popout"
+          title="Open in New Window"
+          aria-label="Pop out message into new window"
           disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
-          onClick={() => void localDraft.handoff((key) => onPopout(key, accountId))}>
-          Open in New Window
+          onClick={() => void localDraft.handoff((key) => onPopout(key, accountId))}
+        >
+          <Icon name="popout" size={14} />
+          <span>Pop out</span>
         </button>
       )}
             <span className="badge badge-neutral">Manual Send Only</span>

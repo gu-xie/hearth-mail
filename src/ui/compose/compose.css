@@ -83,6 +83,21 @@
   cursor: not-allowed;
 }
 
+.btn-popout {
+  padding: 0 var(--space-2);
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.btn-popout:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
 .btn-icon {
   width: 24px;
   height: 24px;
@@ -138,12 +153,30 @@
 /* AI Draft Review Card (HARD RULE #1: REVIEW-ONLY, explicit Send) */
 .ai-draft-card {
   margin-top: var(--space-3);
-  border: 1px solid var(--accent-outline);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   border-radius: var(--radius-md);
   overflow: hidden;
   box-shadow: var(--shadow-card);
+  transition: box-shadow var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy);
   animation: hearthSlideIn var(--dur-mid) var(--ease-snappy);
+}
+
+.reply-draft-header {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.reply-draft-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 @keyframes hearthSlideIn {
@@ -257,8 +290,16 @@
   transition: border-color var(--dur-fast) var(--ease-snappy);
 }
 
-.ai-draft-instruction-input:focus {
-  border-color: var(--accent);
+.ai-draft-instruction-input:focus,
+.ai-draft-instruction-input:focus-visible {
+  outline: 1px solid transparent;
+  border-color: var(--border-strong);
+  box-shadow: var(--focus-ring);
+}
+
+.ghost-editor-wrap {
+  position: relative;
+  background: var(--bg-input);
 }
 
 .ai-draft-editor {
@@ -273,6 +314,80 @@
   font-size: var(--text-base);
   line-height: var(--leading-relaxed);
   resize: vertical;
+}
+
+.ai-draft-editor:focus,
+.ai-draft-editor:focus-visible {
+  outline: 1px solid transparent;
+  box-shadow: none;
+}
+
+.ghost-editor-wrap .ai-draft-editor {
+  position: relative;
+  z-index: 1;
+  display: block;
+  background: transparent;
+}
+
+.ghost-editor-wrap.has-ghost .ai-draft-editor {
+  padding-bottom: var(--space-12);
+}
+
+.ghost-editor-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  padding: var(--space-3) var(--space-3);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-relaxed);
+  color: var(--text-muted);
+  opacity: 0.72;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ghost-editor-wrap.has-ghost .ghost-editor-overlay {
+  padding-bottom: var(--space-12);
+}
+
+.ghost-editor-loading {
+  font-style: italic;
+}
+
+.ghost-hint-pill {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+  color: var(--text-muted);
+}
+
+.ghost-hint-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  pointer-events: none;
+}
+
+.ghost-accept-btn {
+  height: auto;
+  padding: var(--space-0-5) var(--space-2);
+  font-size: var(--text-sm);
+  border-radius: var(--radius-pill);
 }
 
 .ai-draft-footer {
@@ -431,11 +546,21 @@
 .form-input {
   flex: 1;
   min-width: 0;
+  margin: 0;
+  padding: 0;
   border: none;
   background: transparent;
-  font-family: var(--font-sans);
+  font-family: inherit;
   font-size: var(--text-base);
+  line-height: var(--leading-normal);
   color: var(--text-primary);
+}
+
+select.form-input,
+.ai-draft-card .form-input {
+  font-family: inherit;
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
 }
 
 .compose-shell {

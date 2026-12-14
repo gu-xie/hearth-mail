@@ -2,7 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AppConfig, ClassifierProfile, DraftProfile } from "../../../contracts";
+import { EMPTY_GMAIL_CLIENT_STATUS, browserGmailSetupApi } from "../../onboarding";
+import { SelfAliasesSettings } from "../SelfAliasesSettings";
 import {
+  AccountsConnectionsSettings,
   DEFAULT_APP_CONFIG,
   KeychainSecretControl,
   LayoutSettings,
@@ -208,15 +211,19 @@ describe("SettingsPanel SSR smoke tests", () => {
       }),
     );
     expect(html).toContain("Back to Inbox");
+    expect(html).toContain("General");
+    expect(html).toContain("Privacy &amp; App");
     expect(html).toContain(">AI<");
     expect(html).not.toContain("AI Classification");
     expect(html).not.toContain("AI Drafting");
     expect(html).toContain("Classifier");
     expect(html).toContain("General Intelligence");
     expect(html).toContain("Notifications");
-    expect(html).toContain("Layout &amp; Shortcuts");
-    expect(html).toContain("Privacy &amp; Controls");
+    expect(html).toContain("Appearance &amp; Shortcuts");
+    expect(html).toContain(">Privacy<");
     expect(html).toContain("What Left My Mac");
+    expect(html).toContain("Updates");
+    expect(html.slice(0, html.indexOf("</header>"))).not.toContain("config.toml");
     expect(html).toContain("Stays on this Mac");
     expect(html).toContain("Stays on your network");
     expect(html).toContain("Sends email text to api.jev.ai");
@@ -313,6 +320,41 @@ describe("SettingsPanel SSR smoke tests", () => {
     );
     expect(unsetHtml).toContain("Not set");
     expect(unsetHtml).toContain("Save to Keychain");
+  });
+
+  it("compartments OAuth setup, aliases, and diagnostics cleanly in Accounts & Connections", () => {
+    const unconfiguredHtml = renderToStaticMarkup(
+      createElement(AccountsConnectionsSettings, {
+        accounts: [],
+        gmailSetupApi: browserGmailSetupApi,
+        initialClientStatus: EMPTY_GMAIL_CLIENT_STATUS,
+        config: DEFAULT_APP_CONFIG,
+        onConfigChange: () => {},
+        onRerunSetup: async () => "opened" as const,
+      }),
+    );
+    expect(unconfiguredHtml).toContain('<details class="hearth-embedded-disclosure" open="">');
+    expect(unconfiguredHtml).not.toContain("hearth-checklist-steps");
+    expect(unconfiguredHtml).toContain("Connection diagnostics");
+    expect(unconfiguredHtml).toContain("Re-run first-run setup");
+
+    const configuredHtml = renderToStaticMarkup(
+      createElement(AccountsConnectionsSettings, {
+        accounts: [],
+        gmailSetupApi: browserGmailSetupApi,
+        initialClientStatus: {
+          ...EMPTY_GMAIL_CLIENT_STATUS,
+          configured: true,
+          source: "keychain",
+        },
+        aliasesSection: createElement(SelfAliasesSettings),
+      }),
+    );
+    expect(configuredHtml).toContain('<details class="hearth-embedded-disclosure">');
+    expect(configuredHtml).toContain("Stored in Keychain");
+    expect(configuredHtml).toContain("Manage");
+    expect(configuredHtml).toContain('<details class="hearth-disclosure-card">');
+    expect(configuredHtml).toContain("Your other email addresses");
   });
 });
 

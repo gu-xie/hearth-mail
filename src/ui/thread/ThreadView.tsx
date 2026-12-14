@@ -166,11 +166,6 @@ export function ThreadView({
     }
   };
 
-  const confidencePct =
-    typeof activeThread.ai_confidence === "number"
-      ? Math.round(activeThread.ai_confidence * 100)
-      : null;
-
   const defaultActions = (
     <div className="reader-bottom-actions">
       <button
@@ -274,7 +269,7 @@ export function ThreadView({
             <h1 className="thread-subject-title">
               {activeThread.subject || "(No subject)"}
             </h1>
-            {(category || activeThread.category_id || confidencePct !== null) && (
+            {(category || activeThread.category_id) && (
               <div
                 className="thread-ai-pill"
                 title={
@@ -288,14 +283,6 @@ export function ThreadView({
                   style={{ background: categoryColor }}
                 />
                 <span>{categoryName}</span>
-                {confidencePct !== null && (
-                  <span className="tabular" style={{ color: "var(--text-muted)" }}>
-                    {confidencePct}%
-                    {activeThread.ai_provider_id
-                      ? ` · ${activeThread.ai_provider_id}`
-                      : ""}
-                  </span>
-                )}
               </div>
             )}
           </div>

@@ -3,9 +3,21 @@ import {
   type Account,
   type AppConfig,
   type ClassifierProfile,
+  type DraftProfile,
   type PrivacyBadge,
 } from "../../contracts";
-import { getClassifierProfilePrivacyBadge } from "../privacy/privacyBadge";
+import {
+  DEFAULT_JEV_BASE_URL,
+  getClassifierProfilePrivacyBadge,
+  getDraftProfilePrivacyBadge,
+  offlinePrivacyBadge,
+  safeClassifyEndpointPrivacy,
+} from "../privacy/privacyBadge";
+import {
+  defaultKeychainItemForProfile,
+  stripSecretsFromConfig,
+} from "../settings/configUtils";
+import { isTauriRuntime } from "./gmailSetup";
 
 /** Where AI sorting runs. Each mode maps to one existing classifier profile. */
 export type AiMode = "this_mac" | "network" | "cloud" | "off";
@@ -34,15 +46,19 @@ export function modeOfProfile(profile: ClassifierProfile): AiMode | null {
   }
 }
 
-/** Profile ids tried first for each mode, so the stock `local` / `strix` / `jev` / `off` win. */
+/** Profile ids tried first for each mode, so the stock `jev` / `local` / `strix` / `off` win. */
 const PREFERRED_PROFILE: Record<AiMode, string> = {
+  cloud: "jev",
   this_mac: "local",
   network: "strix",
-  cloud: "jev",
   off: "off",
 };
 
 const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
+  cloud: {
+    title: "Jev Cloud",
+    detail: "Sends email text to Jev for sorting. API key stays in macOS Keychain.",
+  },
   this_mac: {
     title: "On this Mac",
     detail: "Ollama, LM Studio or llama.cpp running locally. Nothing leaves your Mac.",
@@ -51,17 +67,13 @@ const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
     title: "On my network",
     detail: "An AI server on your LAN. Mail text stays on your network.",
   },
-  cloud: {
-    title: "Jev cloud",
-    detail: "Sends email text to Jev for sorting. Needs a Jev API key.",
-  },
   off: {
     title: "No AI sorting",
     detail: "Keep the Split Inbox manual. You can turn AI on later in Settings.",
   },
 };
 
-export const AI_MODES: readonly AiMode[] = ["this_mac", "network", "cloud", "off"];
+export const AI_MODES: readonly AiMode[] = ["cloud", "this_mac", "network", "off"];
 
 /** Finds the classifier profile that backs a mode: the active one if it fits, else the stock id, else the first match. */
 export function profileForMode(config: AppConfig, mode: AiMode): string | null {
@@ -129,6 +141,427 @@ export function applyAiMode(
   };
 }
 
+/** Keychain secret operations used in onboarding; swappable for tests and browser preview. */
+export interface SecretApi {
+  hasProviderSecret: (itemKey: string) => Promise<boolean>;
+  setProviderSecret: (itemKey: string, value: string) => Promise<void>;
+}
+
+export const tauriSecretApi: SecretApi = {
+  hasProviderSecret: (itemKey) => hearthApi.hasProviderSecret(itemKey),
+  setProviderSecret: (itemKey, value) => hearthApi.setProviderSecret(itemKey, value),
+};
+
+export const browserSecretApi: SecretApi = {
+  hasProviderSecret: async () => false,
+  setProviderSecret: async () => {
+    throw new Error("Keychain storage is available in the Hearth Mail desktop app.");
+  },
+};
+
+export function defaultSecretApi(): SecretApi {
+  return isTauriRuntime() ? tauriSecretApi : browserSecretApi;
+}
+
+/** 3-option classifier choice in the 4-step wizard (Jev Cloud first). */
+export type ClassifierChoice = "cloud" | "local" | "off";
+
+export const DEFAULT_LOCAL_CLASSIFIER_URL = "http://127.0.0.1:11434";
+export const DEFAULT_LOCAL_CLASSIFIER_MODEL = "clef-flash";
+export const DEFAULT_JEV_MODEL = "jev-1.14";
+
+export function jevClassifierProfileInfo(config: AppConfig): {
+  profileId: string;
+  profile: ClassifierProfile;
+  badge: PrivacyBadge;
+  keychainItem: string;
+} {
+  const profiles = config.classifier.profiles;
+  const activeId = config.classifier.active;
+  const activeProfile = profiles[activeId];
+  const profileId =
+    activeProfile?.kind === "jev"
+      ? activeId
+      : profiles.jev?.kind === "jev"
+        ? "jev"
+        : Object.keys(profiles)
+            .sort()
+            .find((id) => profiles[id].kind === "jev") ?? "jev";
+  const existing = profiles[profileId];
+  const profile: ClassifierProfile = existing ?? {
+    kind: "jev",
+    base_url: null,
+    model: DEFAULT_JEV_MODEL,
+    keychain_item: "hearth.jev",
+  };
+  const badge =
+    getClassifierProfilePrivacyBadge(profile) ??
+    safeClassifyEndpointPrivacy(DEFAULT_JEV_BASE_URL)!;
+  const keychainItem = profile.keychain_item?.trim() || "hearth.jev";
+  return { profileId, profile, badge, keychainItem };
+}
+
+export function initialClassifierLocalInputs(config: AppConfig): {
+  profileId: string;
+  baseUrl: string;
+  model: string;
+} {
+  const profiles = config.classifier.profiles;
+  const isLocalOrLan = (p: ClassifierProfile | undefined): boolean => {
+    if (!p || p.kind === "off" || p.kind === "jev") return false;
+    const badge = getClassifierProfilePrivacyBadge(p);
+    return badge ? !badge.is_cloud : false;
+  };
+
+  const activeId = config.classifier.active;
+  const preferredId = isLocalOrLan(profiles[activeId])
+    ? activeId
+    : isLocalOrLan(profiles.local)
+      ? "local"
+      : Object.keys(profiles)
+          .sort()
+          .find((id) => isLocalOrLan(profiles[id])) ?? "local";
+  const chosen = profiles[preferredId];
+  return {
+    profileId: preferredId,
+    baseUrl: chosen?.base_url?.trim() || DEFAULT_LOCAL_CLASSIFIER_URL,
+    model: chosen?.model?.trim() || DEFAULT_LOCAL_CLASSIFIER_MODEL,
+  };
+}
+
+export function defaultClassifierChoice(config: AppConfig): ClassifierChoice {
+  const active = config.classifier.profiles[config.classifier.active];
+  if (config.privacy.local_only_mode) {
+    return active?.kind === "off" ? "off" : "local";
+  }
+  if (!active) return "cloud";
+  if (active.kind === "off") return "off";
+  if (active.kind === "jev") return "cloud";
+  const badge = getClassifierProfilePrivacyBadge(active);
+  if (badge?.is_cloud) return "cloud";
+  // Untouched fresh install defaults to recommending Jev Cloud first.
+  if (!config.onboarding?.completed && config.classifier.active === "local") {
+    return "cloud";
+  }
+  return "local";
+}
+
+export interface ClassifierChoiceInput {
+  choice: ClassifierChoice;
+  localOnly: boolean;
+  localProfileId?: string;
+  localBaseUrl?: string;
+  localModel?: string;
+}
+
+/**
+ * Applies the Step 2 AI Classifier selection and local-only toggle cleanly to `[classifier]`
+ * and `[privacy]`. Guarantees zero secrets in `AppConfig` and creates/updates missing profiles
+ * so every option works right inside the wizard.
+ */
+export function applyClassifierChoice(
+  config: AppConfig,
+  input: ClassifierChoiceInput,
+): AppConfig {
+  const profiles = { ...config.classifier.profiles };
+  const existingOffId = Object.keys(profiles).find((id) => profiles[id].kind === "off");
+  const offId = existingOffId ?? "off";
+  if (!existingOffId) {
+    profiles.off = { kind: "off", base_url: null, model: null, keychain_item: null };
+  }
+
+  let nextActive = offId;
+  let fallback: string[] = [];
+
+  if (input.choice === "cloud") {
+    if (input.localOnly) {
+      throw new Error("Local-only mode blocks cloud AI. Pick another option or turn it off.");
+    }
+    const jev = jevClassifierProfileInfo(config);
+    profiles[jev.profileId] = {
+      kind: "jev",
+      base_url: jev.profile.base_url ?? null,
+      model: jev.profile.model ?? DEFAULT_JEV_MODEL,
+      keychain_item: jev.keychainItem,
+    };
+    nextActive = jev.profileId;
+    fallback = offId !== nextActive ? [offId] : [];
+  } else if (input.choice === "local") {
+    const defaults = initialClassifierLocalInputs(config);
+    const targetId = input.localProfileId?.trim() || defaults.profileId || "local";
+    const existing = profiles[targetId];
+    const baseUrl = (input.localBaseUrl ?? defaults.baseUrl).trim();
+    const badge = safeClassifyEndpointPrivacy(baseUrl);
+    if (!badge) {
+      throw new Error(
+        "Enter a valid local or LAN endpoint URL (for example, http://127.0.0.1:11434).",
+      );
+    }
+    if (input.localOnly && badge.is_cloud) {
+      throw new Error(
+        "Local-only mode blocks cloud endpoints. Use a Mac or LAN address, or turn off local-only mode.",
+      );
+    }
+    const model = (input.localModel ?? defaults.model).trim();
+    if (!model) {
+      throw new Error("Enter a model name for your classifier server.");
+    }
+    profiles[targetId] = {
+      kind: existing?.kind === "logprob" ? "logprob" : "jev_compatible",
+      base_url: baseUrl,
+      model,
+      keychain_item: existing?.keychain_item ?? null,
+    };
+    nextActive = targetId;
+    fallback = offId !== nextActive ? [offId] : [];
+  } else {
+    nextActive = offId;
+    fallback = [];
+  }
+
+  const compare = config.classifier.compare;
+  return stripSecretsFromConfig({
+    ...config,
+    classifier: {
+      ...config.classifier,
+      active: nextActive,
+      fallback,
+      compare: compare ? { ...compare, enabled: false } : compare,
+      profiles,
+    },
+    privacy: {
+      ...config.privacy,
+      local_only_mode: input.localOnly,
+    },
+  });
+}
+
+/** 3-option General Intelligence (drafting) choice in Step 3. */
+export type DraftingChoice = "local" | "cloud" | "off";
+
+export const DEFAULT_LOCAL_DRAFT_URL = "http://127.0.0.1:11434/v1";
+export const DEFAULT_LOCAL_DRAFT_MODEL = "qwen2.5:7b";
+export const DEFAULT_CLOUD_DRAFT_URL = "https://api.openai.com/v1";
+export const DEFAULT_CLOUD_DRAFT_MODEL = "gpt-4o-mini";
+
+export function defaultDraftingChoice(config: AppConfig): DraftingChoice {
+  const active = config.drafting.profiles[config.drafting.active];
+  if (!active || active.kind === "off") return "off";
+  const badge = getDraftProfilePrivacyBadge(active);
+  if (badge?.is_cloud) {
+    return config.privacy.local_only_mode ? "local" : "cloud";
+  }
+  return "local";
+}
+
+export function initialDraftingInputs(config: AppConfig): {
+  localProfileId: string;
+  localBaseUrl: string;
+  localModel: string;
+  cloudProfileId: string;
+  cloudBaseUrl: string;
+  cloudModel: string;
+  cloudKeychainItem: string;
+} {
+  const profiles = config.drafting.profiles;
+  const activeId = config.drafting.active;
+  const active = profiles[activeId];
+
+  const isLocal = (p: DraftProfile | undefined): boolean => {
+    if (!p || p.kind === "off") return false;
+    const badge = getDraftProfilePrivacyBadge(p);
+    return badge ? !badge.is_cloud : false;
+  };
+  const isCloud = (p: DraftProfile | undefined): boolean => {
+    if (!p || p.kind === "off") return false;
+    const badge = getDraftProfilePrivacyBadge(p);
+    return Boolean(badge?.is_cloud);
+  };
+
+  const localProfileId = isLocal(active)
+    ? activeId
+    : isLocal(profiles.local)
+      ? "local"
+      : Object.keys(profiles)
+          .sort()
+          .find((id) => isLocal(profiles[id])) ?? "local";
+  const localProf = profiles[localProfileId];
+
+  const cloudProfileId = isCloud(active)
+    ? activeId
+    : isCloud(profiles.cloud)
+      ? "cloud"
+      : Object.keys(profiles)
+          .sort()
+          .find((id) => isCloud(profiles[id])) ?? "cloud";
+  const cloudProf = profiles[cloudProfileId];
+
+  return {
+    localProfileId,
+    localBaseUrl: localProf?.base_url?.trim() || DEFAULT_LOCAL_DRAFT_URL,
+    localModel: localProf?.model?.trim() || DEFAULT_LOCAL_DRAFT_MODEL,
+    cloudProfileId,
+    cloudBaseUrl: cloudProf?.base_url?.trim() || DEFAULT_CLOUD_DRAFT_URL,
+    cloudModel: cloudProf?.model?.trim() || DEFAULT_CLOUD_DRAFT_MODEL,
+    cloudKeychainItem:
+      cloudProf?.keychain_item?.trim() ||
+      defaultKeychainItemForProfile("drafting", cloudProfileId),
+  };
+}
+
+export interface DraftingChoiceInput {
+  choice: DraftingChoice;
+  localProfileId?: string;
+  localBaseUrl?: string;
+  localModel?: string;
+  cloudProfileId?: string;
+  cloudBaseUrl?: string;
+  cloudModel?: string;
+  cloudKeychainItem?: string;
+}
+
+/**
+ * Applies Step 3 General Intelligence (`[drafting]`) settings cleanly without ever writing
+ * secrets into `AppConfig`.
+ */
+export function applyDraftingChoice(
+  config: AppConfig,
+  input: DraftingChoiceInput,
+): AppConfig {
+  const profiles = { ...config.drafting.profiles };
+  const existingOffId = Object.keys(profiles).find((id) => profiles[id].kind === "off");
+  const offId = existingOffId ?? "off";
+  if (!existingOffId) {
+    profiles.off = { kind: "off", base_url: null, model: null, keychain_item: null };
+  }
+
+  let nextActive = offId;
+  let fallback: string[] = [];
+  const defaults = initialDraftingInputs(config);
+
+  if (input.choice === "local") {
+    const targetId = input.localProfileId?.trim() || defaults.localProfileId || "local";
+    const baseUrl = (input.localBaseUrl ?? defaults.localBaseUrl).trim();
+    const badge = safeClassifyEndpointPrivacy(baseUrl);
+    if (!badge) {
+      throw new Error(
+        "Enter a valid local or LAN OpenAI-compatible URL (for example, http://127.0.0.1:11434/v1).",
+      );
+    }
+    if (config.privacy.local_only_mode && badge.is_cloud) {
+      throw new Error(
+        "Local-only mode blocks cloud endpoints. Use a Mac or LAN address, or select Off.",
+      );
+    }
+    const model = (input.localModel ?? defaults.localModel).trim();
+    if (!model) {
+      throw new Error("Enter a model name for your local or LAN drafting server.");
+    }
+    profiles[targetId] = {
+      kind: "openai_compatible",
+      base_url: baseUrl,
+      model,
+      keychain_item: profiles[targetId]?.keychain_item ?? null,
+    };
+    nextActive = targetId;
+    fallback = offId !== nextActive ? [offId] : [];
+  } else if (input.choice === "cloud") {
+    if (config.privacy.local_only_mode) {
+      throw new Error(
+        "Local-only mode blocks cloud APIs. Turn off local-only mode in AI Classifier to use a cloud endpoint.",
+      );
+    }
+    const targetId = input.cloudProfileId?.trim() || defaults.cloudProfileId || "cloud";
+    const baseUrl = (input.cloudBaseUrl ?? defaults.cloudBaseUrl).trim();
+    const badge = safeClassifyEndpointPrivacy(baseUrl);
+    if (!badge) {
+      throw new Error(
+        "Enter a valid OpenAI-compatible endpoint URL (for example, https://api.openai.com/v1).",
+      );
+    }
+    const model = (input.cloudModel ?? defaults.cloudModel).trim();
+    if (!model) {
+      throw new Error("Enter a model name for your cloud drafting endpoint.");
+    }
+    const keychainItem =
+      input.cloudKeychainItem?.trim() ||
+      defaultKeychainItemForProfile("drafting", targetId);
+    profiles[targetId] = {
+      kind: "openai_compatible",
+      base_url: baseUrl,
+      model,
+      keychain_item: keychainItem,
+    };
+    nextActive = targetId;
+    fallback = offId !== nextActive ? [offId] : [];
+  } else {
+    nextActive = offId;
+    fallback = [];
+  }
+
+  return stripSecretsFromConfig({
+    ...config,
+    drafting: {
+      ...config.drafting,
+      active: nextActive,
+      fallback,
+      profiles,
+    },
+  });
+}
+
+export function describeConfiguredClassifier(config: AppConfig): {
+  title: string;
+  detail: string;
+  badge: PrivacyBadge;
+} {
+  const id = config.classifier.active;
+  const profile = config.classifier.profiles[id];
+  if (!profile || profile.kind === "off") {
+    return {
+      title: "Off (manual)",
+      detail: "Split Inbox uses local rules only",
+      badge: offlinePrivacyBadge(),
+    };
+  }
+  const badge =
+    getClassifierProfilePrivacyBadge(profile) ?? offlinePrivacyBadge();
+  const title =
+    profile.kind === "jev"
+      ? "Jev Cloud"
+      : badge.scope === "on_this_mac"
+        ? `Local (${id})`
+        : badge.scope === "on_your_network"
+          ? `LAN (${id})`
+          : `Cloud (${id})`;
+  const detail = profile.model ? `${profile.model} · ${badge.host}` : badge.host;
+  return { title, detail, badge };
+}
+
+export function describeConfiguredDrafting(config: AppConfig): {
+  title: string;
+  detail: string;
+  badge: PrivacyBadge;
+} {
+  const id = config.drafting.active;
+  const profile = config.drafting.profiles[id];
+  if (!profile || profile.kind === "off") {
+    return {
+      title: "Off (manual)",
+      detail: "Draft replies manually",
+      badge: offlinePrivacyBadge(),
+    };
+  }
+  const badge = getDraftProfilePrivacyBadge(profile) ?? offlinePrivacyBadge();
+  const title = badge.is_cloud
+    ? "Cloud OpenAI-compatible"
+    : badge.scope === "on_your_network"
+      ? `LAN (${id})`
+      : `Local (${id})`;
+  const detail = profile.model ? `${profile.model} · ${badge.host}` : badge.host;
+  return { title, detail, badge };
+}
+
 export function markOnboardingCompleted(config: AppConfig): AppConfig {
   return { ...config, onboarding: { ...config.onboarding, completed: true } };
 }
@@ -147,7 +580,7 @@ export function shouldShowFirstRun(
 export type PreflightStatus = "pending" | "ok" | "warn" | "fail";
 
 export interface PreflightCheck {
-  id: "account" | "sync" | "classifier";
+  id: "account" | "sync" | "classifier" | "drafting";
   title: string;
   status: PreflightStatus;
   detail: string;
@@ -160,19 +593,22 @@ export interface PreflightApi {
   checkClassifierHealth: (
     profileId: string,
   ) => Promise<{ status: string; message?: string | null; latency_ms?: number | null }>;
+  hasProviderSecret?: (itemKey: string) => Promise<boolean>;
 }
 
 export const tauriPreflightApi: PreflightApi = {
   listAccounts: () => hearthApi.listAccounts(),
   triggerSync: (id) => hearthApi.triggerSync(id),
   checkClassifierHealth: (id) => hearthApi.checkClassifierHealth(id),
+  hasProviderSecret: (itemKey) => hearthApi.hasProviderSecret(itemKey),
 };
 
 export function initialPreflightChecks(): PreflightCheck[] {
   return [
     { id: "account", title: "Mail account", status: "pending", detail: "Checking…" },
     { id: "sync", title: "First sync", status: "pending", detail: "Waiting…" },
-    { id: "classifier", title: "AI sorting", status: "pending", detail: "Waiting…" },
+    { id: "classifier", title: "AI Classifier", status: "pending", detail: "Waiting…" },
+    { id: "drafting", title: "General Intelligence", status: "pending", detail: "Waiting…" },
   ];
 }
 
@@ -181,8 +617,8 @@ function message(err: unknown): string {
 }
 
 /**
- * Runs the three live checks in order and reports each result as it lands. A missing account or
- * failed sync is `fail`; an unreachable AI server is only `warn`, because mail works without it.
+ * Runs the live checks in order and reports each result as it lands. A missing account or
+ * failed sync is `fail`; unreachable or unkeyed AI profiles are `warn`, because mail works without them.
  */
 export async function runPreflight(
   api: PreflightApi,
@@ -208,7 +644,7 @@ export async function runPreflight(
     set("sync", "pending", "Syncing…");
     try {
       const results = await Promise.all(accounts.map((a) => api.triggerSync(a.id)));
-      const total = results.reduce((n, r) => n + (r.threads_upserted), 0);
+      const total = results.reduce((n, r) => n + r.threads_upserted, 0);
       set("sync", "ok", `${total} ${total === 1 ? "thread" : "threads"} synced`);
     } catch (err) {
       set("sync", "fail", message(err));
@@ -242,12 +678,49 @@ export async function runPreflight(
       set("classifier", "warn", message(err));
     }
   }
+
+  const draftId = config.drafting.active;
+  const draftProfile = config.drafting.profiles[draftId];
+  if (!draftProfile || draftProfile.kind === "off") {
+    set("drafting", "ok", "Drafting manually (AI off).");
+  } else {
+    const badge = getDraftProfilePrivacyBadge(draftProfile);
+    if (config.privacy.local_only_mode && badge?.is_cloud) {
+      set("drafting", "warn", `${draftId} is blocked by local-only mode.`);
+    } else if (draftProfile.keychain_item && api.hasProviderSecret) {
+      try {
+        const hasKey = await api.hasProviderSecret(draftProfile.keychain_item);
+        if (hasKey) {
+          set(
+            "drafting",
+            "ok",
+            `${draftProfile.model ?? draftId} · Keychain ready (${badge?.label ?? draftId}).`,
+          );
+        } else {
+          set(
+            "drafting",
+            "warn",
+            `${draftId} needs an API key saved in Keychain before drafting.`,
+          );
+        }
+      } catch (err) {
+        set("drafting", "warn", message(err));
+      }
+    } else {
+      set(
+        "drafting",
+        "ok",
+        `${draftProfile.model ?? draftId} · ${badge?.label ?? draftProfile.base_url ?? draftId}.`,
+      );
+    }
+  }
+
   return checks;
 }
 
 /** Ready to open the inbox once the account and first sync passed. */
 export function preflightPassed(checks: readonly PreflightCheck[]): boolean {
   return checks
-    .filter((c) => c.id !== "classifier")
+    .filter((c) => c.id !== "classifier" && c.id !== "drafting")
     .every((c) => c.status === "ok");
 }

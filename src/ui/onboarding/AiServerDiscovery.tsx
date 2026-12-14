@@ -29,6 +29,8 @@ export interface AiServerDiscoveryProps {
   api?: AiDiscoveryApi;
   /** Results to show initially (tests / SSR). */
   initialResult?: AiDiscoveryResult;
+  /** Restricts the per-server action button to one role (e.g. inside a wizard step). */
+  useFilter?: DiscoveryUse;
 }
 
 /**
@@ -40,6 +42,7 @@ export function AiServerDiscovery({
   onApply,
   api = defaultAiDiscoveryApi(),
   initialResult,
+  useFilter,
 }: AiServerDiscoveryProps) {
   const [host, setHost] = useState("");
   const [scanning, setScanning] = useState<"mac" | "host" | null>(null);
@@ -141,6 +144,7 @@ export function AiServerDiscovery({
                 key={server.base_url}
                 server={server}
                 initialModel={defaultModelFor(config, server)}
+                useFilter={useFilter}
                 onUse={(model, what) => void use(server, model, what)}
               />
             ))}
@@ -154,14 +158,18 @@ export function AiServerDiscovery({
 function ServerRow({
   server,
   initialModel,
+  useFilter,
   onUse,
 }: {
   server: DiscoveredAiServer;
   initialModel: string | null;
+  useFilter?: DiscoveryUse;
   onUse: (model: string, use: DiscoveryUse) => void;
 }) {
   const [model, setModel] = useState<string>(initialModel ?? "");
   const hasModels = server.models.length > 0;
+  const showSorting = !useFilter || useFilter === "classification";
+  const showDrafting = !useFilter || useFilter === "drafting";
 
   return (
     <li className="hearth-ai-server-row">
@@ -188,22 +196,26 @@ function ServerRow({
               </option>
             ))}
           </select>
-          <button
-            type="button"
-            className="hearth-btn small"
-            disabled={!model}
-            onClick={() => onUse(model, "classification")}
-          >
-            Use for sorting
-          </button>
-          <button
-            type="button"
-            className="hearth-btn small"
-            disabled={!model}
-            onClick={() => onUse(model, "drafting")}
-          >
-            Use for drafting
-          </button>
+          {showSorting && (
+            <button
+              type="button"
+              className="hearth-btn small"
+              disabled={!model}
+              onClick={() => onUse(model, "classification")}
+            >
+              Use for sorting
+            </button>
+          )}
+          {showDrafting && (
+            <button
+              type="button"
+              className="hearth-btn small"
+              disabled={!model}
+              onClick={() => onUse(model, "drafting")}
+            >
+              Use for drafting
+            </button>
+          )}
         </div>
       ) : (
         <p className="hearth-toggle-desc">

@@ -218,7 +218,7 @@ describe("ThreadView sanitization & SSR smoke tests", () => {
 
     expect(html).toContain("Q1 Architecture Sign-off");
     expect(html).toContain("Important");
-    expect(html).toContain("96%");
+    expect(html).not.toContain("96%");
     expect(html).toContain("strix");
     expect(html).toContain("Elena Vance");
     expect(html).toContain("Maya Lin");

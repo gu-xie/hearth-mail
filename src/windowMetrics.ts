@@ -19,7 +19,7 @@ export function useWindowMetrics(tauri: boolean, zoom: number) {
       }
       if (!active || current !== generation) return;
       const style = document.documentElement.style;
-      style.setProperty("--titlebar-inset", fullscreen ? "0px" : `${78 / zoom}px`);
+      style.setProperty("--titlebar-inset", fullscreen ? "0px" : `${88 / zoom}px`);
       style.setProperty("--hairline", `${1 / (scale * zoom)}px`);
     };
     void update();

@@ -329,54 +329,77 @@ export function SettingsPanel({
         ? "dark"
         : undefined;
 
-  const tabs: ReadonlyArray<{
+  type TabItem = {
     id: NormalizedSettingsTabId;
     label: string;
+    icon: "mail" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
     meta: string;
+  };
+
+  const tabGroups: ReadonlyArray<{
+    label: string;
+    tabs: ReadonlyArray<TabItem>;
   }> = [
     {
-      id: "accounts",
-      label: "Accounts & Connections",
-      meta: String(accounts.length),
+      label: "General",
+      tabs: [
+        {
+          id: "accounts",
+          label: "Accounts & Connections",
+          icon: "mail",
+          meta: String(accounts.length),
+        },
+        {
+          id: "ai",
+          label: "AI",
+          icon: "sparkle",
+          meta:
+            config.classifier.active === config.drafting.active
+              ? config.classifier.active
+              : `${config.classifier.active} · ${config.drafting.active}`,
+        },
+        {
+          id: "notifications",
+          label: "Notifications",
+          icon: "settings",
+          meta: config.notifications.enabled ? "On" : "Off",
+        },
+        {
+          id: "layout",
+          label: "Appearance & Shortcuts",
+          icon: "sun",
+          meta: config.layout.theme,
+        },
+      ],
     },
     {
-      id: "ai",
-      label: "AI",
-      meta:
-        config.classifier.active === config.drafting.active
-          ? config.classifier.active
-          : `${config.classifier.active} · ${config.drafting.active}`,
-    },
-    {
-      id: "notifications",
-      label: "Notifications",
-      meta: config.notifications.enabled ? "On" : "Off",
-    },
-    {
-      id: "layout",
-      label: "Layout & Shortcuts",
-      meta: config.layout.theme,
-    },
-    {
-      id: "privacy_controls",
-      label: "Privacy & Controls",
-      meta: config.privacy.local_only_mode ? "Local" : "Std",
-    },
-    {
-      id: "updates",
-      label: "Updates",
-      meta: config.privacy.local_only_mode
-        ? "Off"
-        : updateStatus?.status === "available"
-          ? "New"
-          : (config.updates?.auto_check ?? true)
-            ? "Auto"
-            : "Manual",
-    },
-    {
-      id: "network_log",
-      label: "What Left My Mac",
-      meta: String(networkEntries.length),
+      label: "Privacy & App",
+      tabs: [
+        {
+          id: "privacy_controls",
+          label: "Privacy",
+          icon: "lock",
+          meta: config.privacy.local_only_mode ? "Local" : "Std",
+        },
+        {
+          id: "network_log",
+          label: "What Left My Mac",
+          icon: "server",
+          meta: String(networkEntries.length),
+        },
+        {
+          id: "updates",
+          label: "Updates",
+          icon: "sync",
+          meta: config.privacy.local_only_mode
+            ? "Off"
+            : updateStatus?.status === "available"
+              ? "New"
+              : (config.updates?.auto_check ?? true)
+                ? "Auto"
+                : "Manual",
+        },
+      ],
     },
   ];
 
@@ -390,7 +413,7 @@ export function SettingsPanel({
         <div className="hearth-settings-topbar-left">
           <button
             type="button"
-            className="hearth-btn"
+            className="hearth-btn hearth-topbar-back"
             onClick={() => onClose?.()}
             aria-label="Close Settings and return to inbox"
           >
@@ -408,17 +431,13 @@ export function SettingsPanel({
             </span>
           ) : saveState === "saving" ? (
             <span className="hearth-badge hearth-badge-neutral">
-              Saving config.toml...
+              Saving…
             </span>
           ) : saveState === "saved" ? (
             <span className="hearth-badge badge-mac">Saved</span>
           ) : saveState === "error" && saveError ? (
             <span className="hearth-badge hearth-badge-error">{saveError}</span>
-          ) : (
-            <span className="hearth-badge hearth-badge-neutral hearth-mono">
-              config.toml
-            </span>
-          )}
+          ) : null}
 
           {!autoSave && (
             <button
@@ -438,36 +457,42 @@ export function SettingsPanel({
           className="hearth-settings-subnav"
           aria-label="Settings sections"
         >
-          <div className="hearth-nav-label">Preferences</div>
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`hearth-settings-tab ${
-                activeTab === tab.id ? "active" : ""
-              }`}
-              aria-current={activeTab === tab.id ? "page" : undefined}
-              onClick={() => setActiveTab(tab.id)}
+          {tabGroups.map((group, groupIdx) => (
+            <div
+              key={group.label}
+              className={`hearth-nav-group${groupIdx > 0 ? " hearth-nav-group-spaced" : ""}`}
             >
-              <span>{tab.label}</span>
-              <span className="hearth-count-pill">{tab.meta}</span>
-            </button>
+              <div className="hearth-nav-label">{group.label}</div>
+              {group.tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`hearth-settings-tab ${
+                    activeTab === tab.id ? "active" : ""
+                  }`}
+                  aria-current={activeTab === tab.id ? "page" : undefined}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <Icon name={tab.icon} size={14} />
+                  <span className="hearth-settings-tab-label">{tab.label}</span>
+                  <span className="hearth-count-pill">{tab.meta}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
         <main className="hearth-settings-content">
           <div className="hearth-settings-content-inner">
             {activeTab === "accounts" && (
-              <>
-                <AccountsConnectionsSettings
-                  accounts={accounts}
-                  config={config}
-                  onConfigChange={handleConfigChange}
-                  onAccountsChanged={onAccountsChanged}
-                  onRerunSetup={onRerunSetup}
-                />
-                <SelfAliasesSettings />
-              </>
+              <AccountsConnectionsSettings
+                accounts={accounts}
+                config={config}
+                onConfigChange={handleConfigChange}
+                onAccountsChanged={onAccountsChanged}
+                onRerunSetup={onRerunSetup}
+                aliasesSection={<SelfAliasesSettings />}
+              />
             )}
 
             {activeTab === "ai" && (

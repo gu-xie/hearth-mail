@@ -7,7 +7,7 @@ import { ComposeModal } from "../ComposeModal";
 import { ReplyDraftCard } from "../ReplyDraftCard";
 import { localDraftId, readLocalDraft } from "../localDraftStore";
 import { loadOrCreateIdempotencyKey } from "../sendSafety";
-import type { DraftResponse, SendResult } from "../../../contracts/types";
+import type { DraftResponse, Message, PrivacyBadge, SendResult } from "../../../contracts/types";
 
 const response: DraftResponse = { request_id: "r", provider_id: "local", model: "model", body_text: "AI text", latency_ms: 1, leaves_device: false };
 let container: HTMLDivElement;
@@ -271,6 +271,356 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     await settle();
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1][1]).toBe(key);
+  });
+
+  it("renders a prominent Pop-out button in ReplyDraftCard header and hands off the draft on click", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const { acquireDraft } = await import("../localDraftStore");
+    const draftId = localDraftId(true, "acc-demo-work", "thr-demo-1");
+    const onPopout = vi.fn(async (key: string, _accountId: string) => {
+      await acquireDraft(key, "popout-window");
+    });
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        draftId={draftId}
+        accountId="acc-demo-work"
+        threadId="thr-demo-1"
+        subject="Q4 Architecture Review"
+        to={[{ name: "Maya Lin", email: "maya.lin@northstar-demo.example" }]}
+        onPopout={onPopout}
+      />,
+    ));
+    await settle();
+
+    const header = container.querySelector(".reply-draft-header");
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain("Reply Draft");
+
+    const modeSelect = container.querySelector<HTMLSelectElement>("#reply-mode")!;
+    await act(async () => {
+      modeSelect.value = "replyAll";
+      modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(header?.textContent).toContain("Reply All Draft");
+
+    const popoutBtn = header?.querySelector<HTMLButtonElement>("button.btn-popout");
+    expect(popoutBtn).not.toBeNull();
+    expect(popoutBtn?.textContent).toContain("Pop out");
+    expect(popoutBtn?.getAttribute("title")).toBe("Open in New Window");
+    expect(popoutBtn?.getAttribute("aria-label")).toBe("Pop out reply draft into new window");
+
+    await edit(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Hand off reply text");
+    await act(async () => { popoutBtn!.click(); });
+    await settle();
+
+    expect(onPopout).toHaveBeenCalledWith(draftId, "acc-demo-work");
+    const handoffRead = await acquireDraft<{ body: string; mode: string }>(draftId, "third-window");
+    expect(handoffRead.acquired).toBe(false);
+    const read = await (await import("../localDraftStore")).readLocalDraft<{ body: string; mode: string }>(draftId);
+    expect(read).toMatchObject({ body: "Hand off reply text", mode: "replyAll" });
+  });
+
+  it("auto-triggers ghost draft on Reply / Reply All when empty & local, and accepts via Tab without sending", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const draftId = localDraftId(false, "acc-local", "thr-ghost-1");
+    let resolveFirst!: (value: DraftResponse) => void;
+    let resolveSecond!: (value: DraftResponse) => void;
+    const generate = vi.fn()
+      .mockImplementationOnce(() => new Promise<DraftResponse>((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise<DraftResponse>((r) => { resolveSecond = r; }));
+    const send = vi.fn(async () => undefined);
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
+
+    const renderCard = (mode: "reply" | "replyAll", actionSeq: number) => (
+      <ReplyDraftCard
+        draftId={draftId}
+        accountId="acc-local"
+        threadId="thr-ghost-1"
+        subject="Tuesday Sync"
+        to={[{ email: "sam@example.com" }]}
+        initialMode={mode}
+        actionSeq={actionSeq}
+        privacyBadge={localBadge}
+        onGenerateDraft={generate}
+        onSend={send}
+      />
+    );
+
+    await act(async () => root.render(renderCard("reply", 1)));
+    await settle();
+
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".ghost-editor-loading")?.textContent).toContain("Drafting suggested reply…");
+    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    expect(editor.disabled).toBe(false);
+
+    await act(async () => resolveFirst({
+      ...response,
+      body_text: "Tuesday at 10am works for me.",
+    }));
+
+    expect(container.querySelector(".ghost-editor-loading")).toBeNull();
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Tuesday at 10am works for me.");
+    expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Tab");
+    expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Esc");
+    expect(container.querySelector(".ghost-accept-btn")?.textContent).toBe("Accept");
+    expect(editor.value).toBe("");
+    expect(editor.placeholder).toBe("");
+    expect(send).not.toHaveBeenCalled();
+
+    // Switching via actionSeq to replyAll while still empty triggers once for replyAll
+    await act(async () => root.render(renderCard("replyAll", 2)));
+    await settle();
+    expect(generate).toHaveBeenCalledTimes(2);
+    await act(async () => resolveSecond({
+      ...response,
+      body_text: "Copying everyone — Tuesday at 10am works.",
+    }));
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Copying everyone — Tuesday at 10am works.");
+
+    // Tab accepts ghost text into bodyText with caret at end and persists locally without sending
+    editor.focus();
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    await settle();
+
+    expect(editor.value).toBe("Copying everyone — Tuesday at 10am works.");
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+    expect(container.querySelector(".ghost-hint-pill")).toBeNull();
+    expect(document.activeElement).toBe(editor);
+    expect(editor.selectionStart).toBe(editor.value.length);
+    expect(send).not.toHaveBeenCalled();
+    expect(await readLocalDraft<{ body: string }>(draftId)).toMatchObject({
+      body: "Copying everyone — Tuesday at 10am works.",
+    });
+  });
+
+  it("cancels or clears ghost text when the user types before or after resolution", async () => {
+    let resolvePending!: (value: DraftResponse) => void;
+    const generatePending = vi.fn(() => new Promise<DraftResponse>((r) => { resolvePending = r; }));
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-race-1"
+        subject="Race"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
+        onGenerateDraft={generatePending}
+      />,
+    ));
+
+    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    await edit(editor, "My own words");
+    await act(async () => resolvePending({ ...response, body_text: "Stale ghost draft" }));
+
+    expect(editor.value).toBe("My own words");
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+
+    // Now test typing after ghost draft has arrived
+    const generateReady = vi.fn(async () => ({ ...response, body_text: "Suggested ghost" }));
+    await act(async () => { root.unmount(); root = createRoot(container); });
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-race-2"
+        subject="After"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
+        onGenerateDraft={generateReady}
+      />,
+    ));
+    await settle();
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Suggested ghost");
+
+    const editor2 = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    await edit(editor2, "User typed");
+    expect(editor2.value).toBe("User typed");
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+  });
+
+  it("dismisses ghost draft on first Esc without collapsing, then collapses on second Esc", async () => {
+    const generate = vi.fn(async () => ({ ...response, body_text: "Ghost suggestion" }));
+    const onCollapse = vi.fn();
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-esc"
+        subject="Esc Test"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
+        onGenerateDraft={generate}
+        onCollapse={onCollapse}
+      />,
+    ));
+    await settle();
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Ghost suggestion");
+
+    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+    expect(container.querySelector(".ai-draft-editor")).not.toBeNull();
+    expect(onCollapse).not.toHaveBeenCalled();
+
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Resume reply");
+  });
+
+  it("does not auto-draft on Cloud profiles before explicit click, while keeping manual Generate AI Draft intact", async () => {
+    const generate = vi.fn(async () => ({ ...response, body_text: "Cloud manual draft", leaves_device: true }));
+    const cloudBadge: PrivacyBadge = {
+      scope: "external_host",
+      host: "api.example.com",
+      label: "Sends email text to api.example.com",
+      leaves_device: true,
+      is_cloud: true,
+    };
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-cloud"
+        threadId="thr-cloud"
+        subject="Confidential"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={cloudBadge}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+
+    expect(generate).not.toHaveBeenCalled();
+    expect(container.querySelector(".ghost-editor-loading")).toBeNull();
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+
+    await click("Generate AI Draft");
+    expect(generate).not.toHaveBeenCalled();
+    await click("Generate draft");
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Cloud manual draft");
+    await click("Replace");
+    expect(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!.value).toBe("Cloud manual draft");
+  });
+
+  it("does not auto-trigger ghost draft in Forward mode or when a draft body already exists", async () => {
+    const generate = vi.fn(async () => ({ ...response, body_text: "Should not run" }));
+    const msg: Message = {
+      id: "m-fwd",
+      thread_id: "thr-fwd",
+      account_id: "acc-local",
+      provider_message_id: "pm-fwd",
+      from_addr: { name: "Sam", email: "sam@example.com" },
+      to_addrs: [{ email: "me@example.com" }],
+      cc_addrs: [],
+      bcc_addrs: [],
+      subject: "Quarterly Notes",
+      snippet: "Notes",
+      body_text: "Original body",
+      body_html: null,
+      sent_at: "2026-12-14T10:00:00Z",
+      is_unread: false,
+      is_draft: false,
+      has_attachments: false,
+      headers_json: null,
+      label_ids: [],
+      created_at: "2026-12-14T10:00:00Z",
+    };
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-fwd"
+        subject="Quarterly Notes"
+        to={[]}
+        initialMode="forward"
+        message={msg}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+    expect(generate).not.toHaveBeenCalled();
+
+    // Non-empty existing draft also skips auto-draft
+    await act(async () => { root.unmount(); root = createRoot(container); });
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-existing"
+        subject="Existing"
+        to={[{ email: "sam@example.com" }]}
+        initialBody="Already started typing"
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("fails closed while privacyBadge is null and only auto-drafts once a local privacyBadge resolves", async () => {
+    const generate = vi.fn(async () => ({ ...response, body_text: "Deferred local ghost" }));
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-fail-closed"
+        subject="Fail Closed"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={null}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+    expect(generate).not.toHaveBeenCalled();
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-fail-closed"
+        subject="Fail Closed"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Deferred local ghost");
   });
 
 });

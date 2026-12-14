@@ -67,8 +67,12 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     );
 
     // Dark theme default + Hearth emblem + native macOS titlebar drag regions (no fake HTML traffic lights)
-    expect(html).toContain('role="tablist" aria-label="Split Inbox Categories"');
-    expect(html).toContain('class="split-tab-indicator" aria-hidden="true"');
+    expect(html).not.toContain("category-navigation");
+    expect(html).not.toContain("split-tabs");
+    expect(html).not.toContain("More ▾");
+    expect(html).toContain('aria-label="Toggle inbox categories"');
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('aria-current="page"');
     expect(html).toContain('class="thread-selection-marker" aria-hidden="true"');
     expect(html).toContain('data-theme="dark"');
     expect(html).not.toContain("traffic-lights");
@@ -82,12 +86,20 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(html).toContain("⌃1");
     expect(html).toContain("⌃2");
 
-    // Split inbox tabs 1-5 + 0 All
+    // Sidebar Inbox categories 1-5 + 0 Inbox (Other omitted when no unclassified threads exist)
     expect(html).toContain("Important");
     expect(html).toContain("Needs Reply");
     expect(html).toContain("Newsletters");
     expect(html).toContain("Receipts");
     expect(html).toContain("Notifications");
+    expect(html).not.toContain('title="Other');
+
+    // No AI confidence score pills on thread rows
+    expect(html).not.toContain("ai-conf-pill");
+    expect(html).not.toContain("94%");
+
+    // Active category shown cleanly in list topbar
+    expect(html).toContain('class="list-title" title="Important">Important<');
 
     // Single Settings button in sidebar footer
     expect(html).toContain("Settings");
@@ -101,7 +113,18 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     const renderedRows = (html.match(/data-thread-id="/g) ?? []).length;
     expect(renderedRows).toBeGreaterThan(0);
     expect(renderedRows).toBeLessThan(30);
-    expect(html).toContain("10500 loaded threads");
+    expect(html).toContain('aria-label="10500 loaded threads"');
+    expect(html).toContain(">10500<");
+
+    // Compact topbar icon buttons and command palette trigger (no raw Unicode or verbose labels)
+    expect(html).not.toContain("☰");
+    expect(html).not.toContain("◧");
+    expect(html).toContain('aria-label="Collapse sidebar"');
+    expect(html).toContain('aria-label="Search mail"');
+    expect(html).toContain('aria-label="Hide thread list"');
+    expect(html).toContain('aria-label="Sync now"');
+    expect(html).toContain('aria-label="Open Command Palette (⌘K)"');
+    expect(html).not.toContain("<span>Command</span>");
   });
 
   it("renders light theme, empty state, CommandPalette, and UndoToast cleanly", () => {
@@ -148,6 +171,66 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     );
     expect(toastHtml).toContain("Undo");
     expect(toastHtml).toContain("Archived");
+  });
+
+  it("uses singular/plural accessible labels on compact topbar thread count badges and icon controls", () => {
+    const oneHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={makeThreads(1)}
+        accounts={ACCOUNTS}
+        initialCategoryId="important"
+      />,
+    );
+    expect(oneHtml).toContain('aria-label="1 loaded thread"');
+    expect(oneHtml).toContain(">1<");
+
+    const moreHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={makeThreads(2)}
+        accounts={ACCOUNTS}
+        initialCategoryId="important"
+        hasOlderThreads
+      />,
+    );
+    expect(moreHtml).toContain('aria-label="2 loaded threads · more available"');
+    expect(moreHtml).toContain(">2+<");
+  });
+
+  it("shows Other in sidebar when unclassified threads exist and updates topbar title for Inbox/account/Other", () => {
+    const unclassified = { ...makeThreads(1)[0], id: "u-1", category_id: null };
+    const allInboxHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialCategoryId="all"
+      />,
+    );
+    expect(allInboxHtml).toContain("Other");
+    expect(allInboxHtml).toContain('class="list-title" title="Inbox">Inbox<');
+
+    const accountHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialAccountId="acc-personal"
+        initialCategoryId="all"
+      />,
+    );
+    expect(accountHtml).toContain('class="list-title" title="Personal Gmail">Personal Gmail<');
+
+    const otherHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialCategoryId="__other__"
+      />,
+    );
+    expect(otherHtml).toContain('class="list-title" title="Other">Other<');
   });
 });
 

@@ -244,8 +244,8 @@ export function AiClassifierSettings({
         <>
           <h1 className="hearth-page-h1">AI Classification</h1>
           <p className="hearth-page-sub">
-            Configure classifier providers, fallback order, confidence thresholds, and
-            Keychain credentials. Privacy badges are computed strictly from each
+            Configure classifier providers, fallback order, and Keychain
+            credentials. Privacy badges are computed strictly from each
             endpoint URL—never user-selected. Mirrors{" "}
             <code className="hearth-mono">[classifier]</code> in{" "}
             <code className="hearth-mono">config.toml</code>.
@@ -329,60 +329,6 @@ export function AiClassifierSettings({
                 }
               }}
             />
-          </div>
-
-          <div
-            className="hearth-config-field"
-            style={{ gridColumn: "1 / -1" }}
-          >
-            <label
-              htmlFor="classifier-min-confidence-range"
-              className="hearth-config-field-label"
-            >
-              min_confidence ({Math.round(config.classifier.min_confidence * 100)}%)
-            </label>
-            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
-              <input
-                id="classifier-min-confidence-range"
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                style={{ flex: 1 }}
-                value={config.classifier.min_confidence}
-                onChange={(e) =>
-                  onChange({
-                    ...config,
-                    classifier: {
-                      ...config.classifier,
-                      min_confidence: Number(e.target.value),
-                    },
-                  })
-                }
-              />
-              <input
-                type="number"
-                aria-label="min_confidence numeric value"
-                min={0}
-                max={1}
-                step={0.05}
-                className="hearth-input hearth-tabular"
-                style={{ width: "86px" }}
-                value={config.classifier.min_confidence}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v >= 0 && v <= 1) {
-                    onChange({
-                      ...config,
-                      classifier: {
-                        ...config.classifier,
-                        min_confidence: v,
-                      },
-                    });
-                  }
-                }}
-              />
-            </div>
           </div>
         </div>
 

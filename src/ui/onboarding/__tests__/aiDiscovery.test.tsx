@@ -206,7 +206,11 @@ describe("AI server discovery: rendering", () => {
 
     const wizard = renderToStaticMarkup(
       <FirstRunWizard
-        config={DEFAULT_APP_CONFIG}
+        config={{
+          ...DEFAULT_APP_CONFIG,
+          privacy: { ...DEFAULT_APP_CONFIG.privacy, local_only_mode: true },
+        }}
+        initialStep="classifier"
         accounts={[]}
         onSaveConfig={async (c) => c}
         onFinish={() => {}}

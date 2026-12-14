@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import { App } from "../App";
 import { hearthApi, type Account, type FetchedThread, type Message, type SendMessageRequest, type Thread } from "../contracts";
-import { BROWSER_DEMO_CATEGORIES, BROWSER_DEMO_CONFIG } from "../demoFallback";
+import { BROWSER_DEMO_ACCOUNTS, BROWSER_DEMO_CATEGORIES, BROWSER_DEMO_CONFIG, BROWSER_DEMO_THREADS } from "../demoFallback";
 import { defaultInboxApi, type InboxApiAdapter } from "../ui/inbox";
+import { localDraftId, readLocalDraft } from "../ui/compose/localDraftStore";
 import { saveSelfAliases } from "../ui/compose/selfAliases";
+import { openPopout } from "../ui/popout/popout";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
@@ -15,6 +17,10 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ label: "main", listen: async () => () => {} }),
 }));
+vi.mock("../ui/popout/popout", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../ui/popout/popout")>();
+  return { ...actual, openPopout: vi.fn().mockResolvedValue(undefined) };
+});
 
 async function settleUntil(done: () => boolean) {
   const deadline = Date.now() + 2500;
@@ -126,9 +132,11 @@ it("resumes a collapsed reply via R and announces a simulated send after closing
   try {
     await act(async () => root.render(<App />));
     await act(async () => {
-      const all = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-        .find((tab) => tab.textContent?.includes("All"));
-      all!.click();
+      const all =
+        host.querySelector<HTMLButtonElement>(".nav-inbox-btn") ??
+        Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+          .find((tab) => tab.textContent?.includes("All"));
+      all?.click();
     });
     expect(host.querySelector(".reader-bottom-actions")).not.toBeNull();
     await press("r");
@@ -151,6 +159,39 @@ it("resumes a collapsed reply via R and announces a simulated send after closing
     await press("r");
     await settleUntil(() => !!host.querySelector(".ai-draft-editor:enabled"));
     expect(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")?.value).toBe("");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("auto-generates ghost reply text in demo reply flow and accepts it with Tab without sending", async () => {
+  localStorage.clear();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<App />));
+    await settleUntil(() => !!host.querySelector(".message-card"));
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+    });
+    await settleUntil(() => !!host.querySelector(".ghost-editor-text"));
+
+    const editor = host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const ghostText = host.querySelector(".ghost-editor-text")!.textContent!;
+    expect(ghostText.length).toBeGreaterThan(0);
+    expect(editor.value).toBe("");
+
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    expect(editor.value).toBe(ghostText);
+    expect(host.querySelector(".ghost-editor-text")).toBeNull();
+    expect(host.querySelector(".sent-notice")).toBeNull();
   } finally {
     act(() => root.unmount());
     host.remove();
@@ -201,8 +242,10 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     vi.spyOn(defaultInboxApi as Required<InboxApiAdapter>, "getThread").mockImplementation(async (id: string) => fetchedById[id]);
     await act(async () => { root.render(<App />); });
     await act(async () => {
-      const all = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-        .find((tab) => tab.textContent?.includes("All"));
+      const all =
+        host.querySelector<HTMLButtonElement>(".nav-inbox-btn") ??
+        Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+          .find((tab) => tab.textContent?.includes("All"));
       all?.click();
     });
     await settleUntil(() => !!host.querySelector(".message-card"));
@@ -450,6 +493,71 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       subject: "From Account Two",
       body_text: "Hello from two",
       user_confirmed_send: true,
+    });
+  });
+
+  it("enables Pop-out on ReplyDraftCard and ComposeModal in native Tauri even when viewing the Demo Inbox", async () => {
+    vi.mocked(hearthApi.listAccounts).mockResolvedValue([]);
+    vi.spyOn(hearthApi, "listThreads").mockResolvedValue([]);
+    vi.mocked(hearthApi.getConfig).mockResolvedValue({
+      ...BROWSER_DEMO_CONFIG,
+      onboarding: { ...BROWSER_DEMO_CONFIG.onboarding, completed: false },
+    });
+    vi.mocked(openPopout).mockClear();
+
+    await act(async () => { root.render(<App />); });
+    await settleUntil(() => !!Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes("Explore the demo inbox")));
+
+    const exploreBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+      .find((b) => b.textContent?.includes("Explore the demo inbox"))!;
+    await act(async () => { exploreBtn.click(); });
+
+    await settleUntil(() => !!host.querySelector(".app-frame .hearth-demo-banner"));
+    expect(host.querySelector(".app-frame .app-shell")).not.toBeNull();
+
+    await act(async () => {
+      const all =
+        host.querySelector<HTMLButtonElement>(".nav-inbox-btn") ??
+        Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+          .find((tab) => tab.textContent?.includes("All"));
+      all?.click();
+    });
+    await settleUntil(() => !!host.querySelector(".message-card"));
+
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+    });
+    await settleUntil(() => !!host.querySelector(".reply-draft-header .btn-popout"));
+
+    const replyPopoutBtn = host.querySelector<HTMLButtonElement>(".reply-draft-header .btn-popout")!;
+    expect(replyPopoutBtn.textContent).toContain("Pop out");
+    await editInput(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Demo reply handoff");
+    await act(async () => { replyPopoutBtn.click(); });
+    await settleUntil(() => vi.mocked(openPopout).mock.calls.length === 1);
+
+    const selectedId = host.querySelector<HTMLElement>(".thread-row.selected")?.getAttribute("data-thread-id");
+    const demoThread = BROWSER_DEMO_THREADS.find((t) => t.id === selectedId) ?? BROWSER_DEMO_THREADS[1];
+    expect(openPopout).toHaveBeenCalledWith({ kind: "reply", id: demoThread.id, accountId: demoThread.account_id });
+    expect(await readLocalDraft<{ body: string }>(localDraftId(true, demoThread.account_id, demoThread.id))).toMatchObject({
+      body: "Demo reply handoff",
+    });
+
+    await act(async () => { host.querySelector<HTMLButtonElement>(".btn-compose")!.click(); });
+    await settleUntil(() => !!host.querySelector("#compose-body:enabled") && !!host.querySelector(".compose-modal .btn-popout:enabled"));
+    const composePopoutBtn = host.querySelector<HTMLButtonElement>(".compose-modal .btn-popout")!;
+    expect(composePopoutBtn.textContent).toContain("Pop out");
+    await editInput(host.querySelector<HTMLTextAreaElement>("#compose-body")!, "Demo compose handoff");
+    await act(async () => { composePopoutBtn.click(); });
+    await settleUntil(() => vi.mocked(openPopout).mock.calls.length === 2);
+
+    const demoDraftId = localDraftId(true, BROWSER_DEMO_ACCOUNTS[0].id);
+    expect(openPopout).toHaveBeenLastCalledWith({
+      kind: "compose",
+      id: demoDraftId,
+      accountId: BROWSER_DEMO_ACCOUNTS[0].id,
+    });
+    expect(await readLocalDraft<{ bodyText: string }>(demoDraftId)).toMatchObject({
+      bodyText: "Demo compose handoff",
     });
   });
 });

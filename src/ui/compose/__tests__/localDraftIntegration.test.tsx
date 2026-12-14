@@ -88,7 +88,8 @@ it("hands off the latest text before opening and excludes a competing window", a
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(body, "Latest");
       body.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const move = Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Open in New Window"))!;
+    const move = Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Pop out"))!;
+    expect(move.title).toBe("Open in New Window");
     await act(async () => move.click());
     await settle();
     expect(open).toHaveBeenCalledWith(id, "a");
@@ -108,7 +109,7 @@ it("reclaims editing on a failed window launch", async () => {
     await act(async () => root.render(<ComposeModal isOpen draftId={id} accounts={[]} initialAccountId="a"
       initialBody="Preserve" onPopout={async () => { throw new Error("Window unavailable"); }} />));
     await settle();
-    await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Open in New Window"))!.click());
+    await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Pop out"))!.click());
     await settle();
     expect(host.textContent).toContain("Continue editing here");
     expect(host.querySelector<HTMLTextAreaElement>("#compose-body:enabled")?.value).toBe("Preserve");

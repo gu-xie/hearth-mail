@@ -222,48 +222,14 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                let remaining = app
-                    .webview_windows()
-                    .keys()
-                    .filter(|label| *label != window.label())
-                    .count();
-                let in_flight = window
-                    .try_state::<AppState>()
-                    .and_then(|s| hearth_core::count_in_flight_send_intents(&s.db).ok())
-                    .unwrap_or(0);
-                // The inbox owns the operation queue and Undo for every pop-out.
-                let popout_open = app
-                    .webview_windows()
-                    .keys()
-                    .any(|label| lifecycle::is_popout_label(label));
-                if remaining == 0
-                    && lifecycle::quit_guard_for_pending_sends(in_flight).should_prevent_quit()
+                popout::remember_geometry(window);
+                #[cfg(target_os = "macos")]
+                if lifecycle::close_action(window.label()) == lifecycle::CloseAction::HideMainWindow
                 {
-                    // HEA-25 / HEA-35: never silently drop an in-flight send when closing the last window.
+                    // HEA-42: keep Hearth Mail running in the background so SyncScheduler
+                    // continues syncing mail; clicking the Dock icon re-shows the window.
                     api.prevent_close();
-                } else if lifecycle::prevent_close_and_minimize(window.label(), popout_open) {
-                    api.prevent_close();
-                    let _ = window.minimize();
-                } else {
-                    popout::remember_geometry(window);
-                }
-            }
-            // HEA-35: on macOS the process would otherwise outlive its last
-            // window, lingering with a live menu bar and sync scheduler.
-            if let WindowEvent::Destroyed = event {
-                let app = window.app_handle();
-                let remaining = app
-                    .webview_windows()
-                    .keys()
-                    .filter(|label| *label != window.label())
-                    .count();
-                let in_flight = window
-                    .try_state::<AppState>()
-                    .and_then(|s| hearth_core::count_in_flight_send_intents(&s.db).ok())
-                    .unwrap_or(0);
-                if lifecycle::can_exit_on_destroy(remaining, in_flight) {
-                    app.exit(0);
+                    let _ = window.hide();
                 }
             }
             if let WindowEvent::Focused(focused) = event {
@@ -312,8 +278,41 @@ pub fn run() {
             ai_discovery::discover_ai_servers,
             connections_health::get_connections_health,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Hearth Mail");
+        .build(tauri::generate_context!())
+        .expect("error while building Hearth Mail")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                if let Some(main) = app_handle.get_webview_window("main") {
+                    let main_visible = main.is_visible().unwrap_or(false);
+                    if lifecycle::should_restore_main_on_reopen(has_visible_windows, main_visible) {
+                        let _ = main.unminimize();
+                        let _ = main.show();
+                        let _ = main.set_focus();
+                    }
+                }
+            }
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    let in_flight = app_handle
+                        .try_state::<AppState>()
+                        .and_then(|s| hearth_core::count_in_flight_send_intents(&s.db).ok())
+                        .unwrap_or(0);
+                    if lifecycle::quit_guard_for_pending_sends(in_flight).should_prevent_quit() {
+                        api.prevent_exit();
+                        if let Some(main) = app_handle.get_webview_window("main") {
+                            let _ = main.unminimize();
+                            let _ = main.show();
+                            let _ = main.set_focus();
+                        }
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]

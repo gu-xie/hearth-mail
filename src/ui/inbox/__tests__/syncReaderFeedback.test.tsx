@@ -58,7 +58,10 @@ it("distinguishes loaded threads from total when older threads are available", (
       hasOlderThreads
     />,
   ));
-  expect(document.body.textContent).toContain("1 loaded thread · more available");
+  const badge = document.querySelector(".list-title-group .badge");
+  expect(badge?.textContent).toBe("1+");
+  expect(badge?.getAttribute("aria-label")).toBe("1 loaded thread · more available");
+  expect(badge?.getAttribute("title")).toBe("1 loaded thread · more available");
   expect(document.body.textContent).toContain("Counts show loaded mail");
 });
 

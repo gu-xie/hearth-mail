@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import "./connectionMotion.css";
 import type {
   Account,
@@ -39,6 +39,8 @@ export interface AccountsConnectionsSettingsProps {
   /** Called after an account is removed so the inbox can refresh. */
   onAccountsChanged?: () => void;
   onRerunSetup?: () => Promise<"opened" | "accounts">;
+  /** Optional aliases disclosure card rendered cleanly between Mail accounts and Diagnostics. */
+  aliasesSection?: ReactNode;
 }
 
 const TONE_CLASS: Record<HealthTone, string> = {
@@ -47,6 +49,16 @@ const TONE_CLASS: Record<HealthTone, string> = {
   error: "error",
   neutral: "neutral",
 };
+
+function overallHealthTone(
+  chips: ReadonlyArray<{ tone: HealthTone }>,
+  healthError: string | null,
+): HealthTone {
+  if (healthError || chips.some((c) => c.tone === "error")) return "error";
+  if (chips.some((c) => c.tone === "warn")) return "warn";
+  if (chips.some((c) => c.tone === "ok")) return "ok";
+  return "neutral";
+}
 
 export function AccountsConnectionsSettings({
   accounts,
@@ -59,13 +71,28 @@ export function AccountsConnectionsSettings({
   initialHealth,
   onAccountsChanged,
   onRerunSetup,
+  aliasesSection,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
     initialClientStatus ?? null,
   );
+  const [oauthOpen, setOauthOpen] = useState<boolean>(
+    !(initialClientStatus?.configured ?? false),
+  );
+  const [oauthTouched, setOauthTouched] = useState(false);
   const gmail = useGmailConnect(gmailSetupApi);
   const clientReady = clientStatus?.configured ?? false;
   const gmailAccounts = accounts.filter((a) => a.provider === "gmail");
+
+  const handleClientStatusChange = useCallback(
+    (next: GmailOAuthClientStatus) => {
+      setClientStatus(next);
+      if (!oauthTouched) {
+        setOauthOpen(!next.configured);
+      }
+    },
+    [oauthTouched],
+  );
 
   const api = useMemo(
     () => connectionsApi ?? defaultConnectionsApi(accounts, config),
@@ -120,6 +147,25 @@ export function AccountsConnectionsSettings({
 
   const byId = accountHealthById(health);
   const chips = health ? summarizeHealth(health) : [];
+  const healthTone = overallHealthTone(chips, healthError);
+  const healthSummary = healthError
+    ? "Could not read connection health"
+    : !health
+      ? "Checking…"
+      : chips
+          .filter((c) => c.tone !== "neutral" || c.id === "mail")
+          .map((c) => c.value)
+          .join(" · ");
+  const oauthLabel = clientReady
+    ? clientStatus?.source === "env"
+      ? "From environment"
+      : "Stored in Keychain"
+    : "Not set up";
+  const oauthTone: HealthTone = clientReady
+    ? clientStatus?.source === "env"
+      ? "warn"
+      : "ok"
+    : "neutral";
 
   const remove = async (accountId: string) => {
     setActionError(null);
@@ -153,63 +199,10 @@ export function AccountsConnectionsSettings({
     <div>
       <h1 className="hearth-page-h1">Accounts &amp; Connections</h1>
       <p className="hearth-page-sub">
-        Your mail accounts, the Google OAuth client they sign in with, and the AI
-        servers Hearth Mail can use. Client credentials and tokens live only in the
-        macOS Keychain, never in <code className="hearth-mono">config.toml</code>.
+        Mail accounts, Google OAuth credentials, and local AI discovery. Tokens
+        stay in macOS Keychain, never in{" "}
+        <code className="hearth-mono">config.toml</code>.
       </p>
-
-      {onRerunSetup && <div className="hearth-section-card">
-        <div className="hearth-section-head"><span className="hearth-section-title">First-run setup</span></div>
-        <p className="hearth-toggle-desc">Reset setup to run the first-run wizard again.</p>
-        {confirmSetup ? <div>
-          <p>Reset first-run setup? Existing accounts and their data will not be removed.</p>
-          <button type="button" className="hearth-btn primary" disabled={resettingSetup} onClick={() => void rerunSetup()}>{resettingSetup ? "Resetting…" : "Confirm reset"}</button>{" "}
-          <button type="button" className="hearth-btn" disabled={resettingSetup} onClick={() => { setConfirmSetup(false); setSetupError(null); }}>Cancel</button>
-        </div> : <button type="button" className="hearth-btn" onClick={() => { setConfirmSetup(true); setSetupMessage(null); }}>Re-run first-run setup</button>}
-        {setupMessage && <div role="status" className="hearth-alert-banner">{setupMessage}</div>}
-        {setupError && <div role="alert" className="hearth-alert-banner red">{setupError}</div>}
-      </div>}
-
-      <div className="hearth-health-bar" role="status" aria-label="Connection health">
-        {chips.map((chip) => (
-          <div key={chip.id} className={`hearth-health-chip ${TONE_CLASS[chip.tone]}`}>
-            <span className="hearth-health-dot" aria-hidden="true" />
-            <span className="hearth-health-label">{chip.label}</span>
-            <span className="hearth-health-value">{chip.value}</span>
-          </div>
-        ))}
-        {!health && !healthError && <span className="hearth-toggle-desc">Checking…</span>}
-        {healthError && (
-          <span className="hearth-toggle-desc">Could not read connection health: {healthError}</span>
-        )}
-        <div className="hearth-health-actions">
-          {health?.classifier && !health.classifier.off && (
-            <button
-              type="button"
-              className="hearth-btn small"
-              disabled={aiCheck === "checking"}
-              onClick={() => void testAi()}
-            >
-              {aiCheck === "checking" ? "Testing…" : "Test sorting server"}
-            </button>
-          )}
-          <button type="button" className="hearth-btn small" onClick={() => void reload()}>
-            Refresh
-          </button>
-        </div>
-      </div>
-      {aiCheck && aiCheck !== "checking" && (
-        <div
-          role="status"
-          className={`hearth-alert-banner hearth-connection-result ${aiCheck.status === "healthy" ? "green" : "amber"}`}
-        >
-          {aiCheck.status === "healthy"
-            ? `${aiCheck.provider_id} answered${
-                aiCheck.latency_ms != null ? ` in ${aiCheck.latency_ms} ms` : ""
-              }.`
-            : `${aiCheck.provider_id}: ${aiCheck.message ?? aiCheck.status}`}
-        </div>
-      )}
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
@@ -224,21 +217,30 @@ export function AccountsConnectionsSettings({
           </button>
         </div>
         {gmailAccounts.length === 0 ? (
-          <p className="hearth-toggle-desc">
+          <p className="hearth-toggle-desc hearth-accounts-empty">
             {clientReady
               ? "No Gmail account yet. Connect Gmail opens Google's sign-in page in your browser."
-              : "Import your Google OAuth client below first."}
+              : "Set up your Google OAuth client below first to connect Gmail."}
           </p>
         ) : (
           <ul className="hearth-account-list">
             {gmailAccounts.map((a) => {
               const h = byId.get(a.id);
               const signedOut = h?.token === "expired" || h?.token === "missing";
+              const dotTone: HealthTone = h?.needs_attention
+                ? "error"
+                : h
+                  ? tokenTone(h.token)
+                  : "neutral";
               return (
                 <li
                   key={a.id}
                   className={`hearth-account-row${h?.needs_attention ? " attention" : ""}`}
                 >
+                  <span
+                    className={`hearth-status-dot ${TONE_CLASS[dotTone]}`}
+                    aria-hidden="true"
+                  />
                   <div className="hearth-account-main">
                     <span className="hearth-account-email">{a.email}</span>
                     {h && <span className="hearth-account-detail">{h.detail}</span>}
@@ -301,49 +303,218 @@ export function AccountsConnectionsSettings({
           </ul>
         )}
         {actionError && (
-          <div role="alert" className="hearth-alert-banner red">
+          <div role="alert" className="hearth-alert-banner red hearth-utility-banner">
             {actionError}
           </div>
         )}
         {gmail.phase === "waiting" && (
-          <div role="status" className="hearth-alert-banner">
+          <div role="status" className="hearth-alert-banner hearth-utility-banner">
             Finish signing in in your browser. Hearth Mail is listening on 127.0.0.1 for
             Google's redirect.
           </div>
         )}
         {gmail.phase === "connected" && gmail.account && (
-          <div role="status" className="hearth-alert-banner green">
+          <div role="status" className="hearth-alert-banner green hearth-utility-banner">
             Connected {gmail.account.email}. The first sync is starting.
           </div>
         )}
         {gmail.phase === "failed" && gmail.error && (
-          <div role="alert" className="hearth-alert-banner red">
+          <div role="alert" className="hearth-alert-banner red hearth-utility-banner">
             {gmail.error}
           </div>
         )}
+
+        <details
+          className="hearth-embedded-disclosure"
+          open={oauthOpen}
+          onToggle={(e) => {
+            setOauthTouched(true);
+            setOauthOpen(e.currentTarget.open);
+          }}
+        >
+          <summary className="hearth-disclosure-summary">
+            <span className="hearth-disclosure-main">
+              <span
+                className={`hearth-status-dot ${TONE_CLASS[oauthTone]}`}
+                aria-hidden="true"
+              />
+              <span className="hearth-disclosure-title">
+                Google OAuth client (Desktop app)
+              </span>
+              <span className="hearth-disclosure-meta">{oauthLabel}</span>
+            </span>
+            <span className="hearth-disclosure-end">
+              <span className="hearth-disclosure-action">
+                {clientReady ? (oauthOpen ? "Hide" : "Manage") : oauthOpen ? "Hide" : "Set up"}
+              </span>
+              <span className="hearth-chevron" aria-hidden="true" />
+            </span>
+          </summary>
+          <div className="hearth-disclosure-body">
+            <GmailClientSetup
+              api={gmailSetupApi}
+              initialStatus={initialClientStatus}
+              checklistOpen={false}
+              onStatusChange={handleClientStatusChange}
+            />
+          </div>
+        </details>
       </div>
 
-      <div className="hearth-section-card">
-        <div className="hearth-section-head">
-          <span className="hearth-section-title">Google OAuth client (Desktop app)</span>
-        </div>
-        <GmailClientSetup
-          api={gmailSetupApi}
-          initialStatus={initialClientStatus}
-          onStatusChange={setClientStatus}
-        />
-      </div>
+      {aliasesSection}
+
+      <div className="hearth-subsection-label">Diagnostics &amp; setup</div>
 
       {config && onConfigChange && (
-        <div className="hearth-section-card">
-          <div className="hearth-section-head">
-            <span className="hearth-section-title">AI servers on this Mac &amp; your network</span>
+        <details className="hearth-disclosure-card">
+          <summary className="hearth-disclosure-summary">
+            <span className="hearth-disclosure-main">
+              <span className="hearth-disclosure-title">
+                AI servers on this Mac &amp; your network
+              </span>
+              <span className="hearth-disclosure-meta">
+                Local &amp; LAN discovery
+              </span>
+            </span>
+            <span className="hearth-disclosure-end">
+              <span className="hearth-disclosure-action">Discover</span>
+              <span className="hearth-chevron" aria-hidden="true" />
+            </span>
+          </summary>
+          <div className="hearth-disclosure-body">
+            <AiServerDiscovery
+              config={config}
+              api={aiDiscoveryApi}
+              onApply={(next) => onConfigChange(next)}
+            />
           </div>
-          <AiServerDiscovery
-            config={config}
-            api={aiDiscoveryApi}
-            onApply={(next) => onConfigChange(next)}
-          />
+        </details>
+      )}
+
+      <details className="hearth-disclosure-card" aria-label="Connection health">
+        <summary className="hearth-disclosure-summary">
+          <span className="hearth-disclosure-main">
+            <span
+              className={`hearth-status-dot ${TONE_CLASS[healthTone]}`}
+              aria-hidden="true"
+            />
+            <span className="hearth-disclosure-title">Connection diagnostics</span>
+            <span className="hearth-disclosure-meta hearth-diagnostics-summary">
+              {healthSummary}
+            </span>
+          </span>
+          <span className="hearth-disclosure-end">
+            <span className="hearth-disclosure-action">Details</span>
+            <span className="hearth-chevron" aria-hidden="true" />
+          </span>
+        </summary>
+        <div className="hearth-disclosure-body">
+          <div className="hearth-health-bar" role="status">
+            {chips.map((chip) => (
+              <div key={chip.id} className={`hearth-health-chip ${TONE_CLASS[chip.tone]}`}>
+                <span className="hearth-health-dot" aria-hidden="true" />
+                <span className="hearth-health-label">{chip.label}</span>
+                <span className="hearth-health-value">{chip.value}</span>
+              </div>
+            ))}
+            {!health && !healthError && <span className="hearth-toggle-desc">Checking…</span>}
+            {healthError && (
+              <span className="hearth-toggle-desc">
+                Could not read connection health: {healthError}
+              </span>
+            )}
+            <div className="hearth-health-actions">
+              {health?.classifier && !health.classifier.off && (
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  disabled={aiCheck === "checking"}
+                  onClick={() => void testAi()}
+                >
+                  {aiCheck === "checking" ? "Testing…" : "Test sorting server"}
+                </button>
+              )}
+              <button type="button" className="hearth-btn small" onClick={() => void reload()}>
+                Refresh
+              </button>
+            </div>
+          </div>
+          {aiCheck && aiCheck !== "checking" && (
+            <div
+              role="status"
+              className={`hearth-alert-banner hearth-connection-result hearth-utility-banner ${
+                aiCheck.status === "healthy" ? "green" : "amber"
+              }`}
+            >
+              {aiCheck.status === "healthy"
+                ? `${aiCheck.provider_id} answered${
+                    aiCheck.latency_ms != null ? ` in ${aiCheck.latency_ms} ms` : ""
+                  }.`
+                : `${aiCheck.provider_id}: ${aiCheck.message ?? aiCheck.status}`}
+            </div>
+          )}
+        </div>
+      </details>
+
+      {onRerunSetup && (
+        <div className="hearth-utility-card">
+          <div className="hearth-utility-row">
+            <div className="hearth-utility-main">
+              <div className="hearth-utility-title">First-run setup</div>
+              <div className="hearth-utility-desc">
+                Reset setup to run the onboarding wizard again.
+              </div>
+            </div>
+            {confirmSetup ? (
+              <div className="hearth-utility-confirm">
+                <button
+                  type="button"
+                  className="hearth-btn small primary"
+                  disabled={resettingSetup}
+                  onClick={() => void rerunSetup()}
+                >
+                  {resettingSetup ? "Resetting…" : "Confirm reset"}
+                </button>
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  disabled={resettingSetup}
+                  onClick={() => {
+                    setConfirmSetup(false);
+                    setSetupError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="hearth-btn small"
+                onClick={() => {
+                  setConfirmSetup(true);
+                  setSetupMessage(null);
+                }}
+              >
+                Re-run first-run setup
+              </button>
+            )}
+          </div>
+          {confirmSetup && (
+            <p className="hearth-utility-note">
+              Reset first-run setup? Existing accounts and their data will not be removed.
+            </p>
+          )}
+          {setupMessage && (
+            <div role="status" className="hearth-alert-banner hearth-utility-banner">
+              {setupMessage}
+            </div>
+          )}
+          {setupError && (
+            <div role="alert" className="hearth-alert-banner red hearth-utility-banner">
+              {setupError}
+            </div>
+          )}
         </div>
       )}
     </div>

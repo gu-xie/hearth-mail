@@ -20,7 +20,7 @@
         "titleBarStyle": "Overlay",
         "trafficLightPosition": {
           "x": 16,
-          "y": 14
+          "y": 22
         },
         "hiddenTitle": true,
         "dragDropEnabled": false
