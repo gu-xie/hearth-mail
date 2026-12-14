@@ -1,0 +1,984 @@
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hearth_classify::{
+    privacy_badge_for_url, ClassificationOutcome, ClassifierRouter, ClassifyError,
+    CloudFallbackPrompt, CompareReport, FnCloudFallbackApprover, InMemoryCompareTelemetrySink,
+    JevCompatibleProvider, JevProvider, LogprobProvider, OffProvider, DEFAULT_JEV_SYSTEMONE_PATH,
+};
+use hearth_core::{
+    AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
+    ClassifierProfileKind, Database, DecisionProvider, DecisionRequest, DecisionTaskKind,
+    HealthStatus, HearthError, InMemorySecretStore, NetworkLogPurpose, PrivacyConfig,
+    PrivacyScope, SecretStore,
+};
+use reqwest::Client;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+#[derive(Debug, Clone)]
+struct RecordedHttpRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: String,
+}
+
+#[derive(Clone)]
+struct MockResponseSpec {
+    status: u16,
+    body: String,
+    delay: Duration,
+}
+
+impl MockResponseSpec {
+    fn json(status: u16, val: Value) -> Self {
+        Self {
+            status,
+            body: val.to_string(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+}
+
+struct MockServer {
+    addr: SocketAddr,
+    requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl MockServer {
+    async fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&RecordedHttpRequest) -> MockResponseSpec + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock tcp listener");
+        let addr = listener.local_addr().expect("mock local_addr");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let reqs_clone = Arc::clone(&requests);
+        let handler = Arc::new(handler);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let reqs = Arc::clone(&reqs_clone);
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let Some(parsed) = read_http_request(&mut stream).await else {
+                        return;
+                    };
+                    reqs.lock().unwrap().push(parsed.clone());
+                    let resp = handler(&parsed);
+                    if !resp.delay.is_zero() {
+                        tokio::time::sleep(resp.delay).await;
+                    }
+                    let reason = match resp.status {
+                        200 => "OK",
+                        401 => "Unauthorized",
+                        404 => "Not Found",
+                        429 => "Too Many Requests",
+                        500 => "Internal Server Error",
+                        503 => "Service Unavailable",
+                        _ => "Status",
+                    };
+                    let raw = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp.status,
+                        reason,
+                        resp.body.len(),
+                        resp.body
+                    );
+                    let _ = stream.write_all(raw.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        Self {
+            addr,
+            requests,
+            handle,
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.addr.port())
+    }
+
+    fn requests(&self) -> Vec<RecordedHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<RecordedHttpRequest> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+
+    let headers_raw = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = headers_raw.split("\r\n");
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+
+    let mut content_length = 0usize;
+    let mut authorization = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name_lower = name.trim().to_ascii_lowercase();
+            let val = value.trim().to_string();
+            if name_lower == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            } else if name_lower == "authorization" {
+                authorization = Some(val);
+            }
+        }
+    }
+
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+
+    let body_end = (header_end + content_length).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
+
+    Some(RecordedHttpRequest {
+        method,
+        path,
+        authorization,
+        body,
+    })
+}
+
+fn sample_request(id: &str) -> DecisionRequest {
+    DecisionRequest {
+        request_id: id.to_string(),
+        task: DecisionTaskKind::Choice,
+        question: "Which inbox category fits this email?".to_string(),
+        input_text: "From: billing@example.invalid\nSubject: Synthetic Invoice #1042".to_string(),
+        labels: vec![
+            "important".to_string(),
+            "needs-reply".to_string(),
+            "newsletters".to_string(),
+            "receipts".to_string(),
+            "notifications".to_string(),
+        ],
+        context: None,
+    }
+}
+
+fn client_with_cloud_alias(host: &str, addr: SocketAddr) -> Client {
+    Client::builder()
+        .resolve(host, addr)
+        .build()
+        .expect("build reqwest client with resolve override")
+}
+
+fn base_config(active: &str, fallback: Vec<&str>, profiles: Vec<(&str, ClassifierProfile)>) -> AppConfig {
+    let mut map = BTreeMap::new();
+    for (k, v) in profiles {
+        map.insert(k.to_string(), v);
+    }
+    AppConfig {
+        classifier: ClassifierConfig {
+            active: active.to_string(),
+            fallback: fallback.into_iter().map(ToString::to_string).collect(),
+            timeout_ms: 1500,
+            min_confidence: 0.6,
+            ask_before_cloud_fallback: true,
+            compare: None,
+            profiles: map,
+        },
+        privacy: PrivacyConfig {
+            local_only_mode: false,
+            ask_before_cloud_fallback: true,
+        },
+        ..AppConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/v1/decide" => MockResponseSpec::json(
+            200,
+            json!({
+                "request_id": "req-jev-1",
+                "model": "jev-1.14",
+                "label": "receipts",
+                "confidence": 0.94,
+                "scores": [
+                    { "label": "receipts", "probability": 0.94 },
+                    { "label": "notifications", "probability": 0.06 }
+                ]
+            }),
+        ),
+        _ => MockResponseSpec::json(404, json!({ "error": "not found" })),
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets
+        .set_secret("hearth.jev", "synthetic-jev-token")
+        .unwrap();
+    let db = Database::open_in_memory().unwrap();
+
+    // `api.jev.test` resolves to `server.addr`, while URL privacy badge classifies it strictly as external cloud.
+    let cloud_url = format!("http://api.jev.test:{}", server.addr.port());
+    let cfg = base_config(
+        "jev",
+        vec![],
+        vec![(
+            "jev",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Jev,
+                base_url: Some(cloud_url),
+                model: Some("jev-1.14".to_string()),
+                keychain_item: Some("hearth.jev".to_string()),
+            },
+        )],
+    );
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone())
+        .unwrap()
+        .with_http_client(client_with_cloud_alias("api.jev.test", server.addr))
+        .unwrap();
+
+    let outcome: ClassificationOutcome = router.classify(sample_request("req-jev-1")).await.unwrap();
+    assert_eq!(outcome.response.label.as_deref(), Some("receipts"));
+    assert!((outcome.response.confidence - 0.94).abs() < 1e-6);
+    assert!(outcome.response.leaves_device);
+    assert_eq!(outcome.assigned_category.as_deref(), Some("receipts"));
+    assert_eq!(outcome.privacy_badge.scope, PrivacyScope::ExternalHost);
+    assert!(outcome.privacy_badge.is_cloud);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].path, "/v1/decide");
+    assert_eq!(
+        reqs[0].authorization.as_deref(),
+        Some("Bearer synthetic-jev-token")
+    );
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].purpose, NetworkLogPurpose::Classify);
+    assert_eq!(logs[0].provider_id, "jev");
+    assert_eq!(logs[0].method, "POST");
+    assert_eq!(logs[0].host, "api.jev.test");
+    assert_eq!(logs[0].path, "/v1/decide");
+    assert_eq!(logs[0].status_code, Some(200));
+    assert!(logs[0].bytes_sent > 0);
+    assert!(logs[0].bytes_received > 0);
+    assert_eq!(logs[0].error, None);
+}
+
+#[tokio::test]
+async fn jev_supports_configurable_systemone_path_and_requires_secret() {
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/v1/systemone" => MockResponseSpec::json(
+            200,
+            json!({
+                "label": "important",
+                "confidence": 0.88,
+                "scores": { "important": 0.88, "notifications": 0.12 }
+            }),
+        ),
+        _ => MockResponseSpec::json(404, json!({})),
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = Arc::new(hearth_classify::InMemoryNetworkLogSink::new());
+
+    let cloud_url = format!("http://api.jev.test:{}", server.addr.port());
+    let provider = JevProvider::with_client(
+        "jev-sys1",
+        Some(cloud_url),
+        None,
+        Some("hearth.jev".to_string()),
+        secrets.clone(),
+        sink.clone(),
+        client_with_cloud_alias("api.jev.test", server.addr),
+    )
+    .unwrap()
+    .with_decide_path(DEFAULT_JEV_SYSTEMONE_PATH);
+
+    assert!(provider.leaves_device());
+    // Missing secret fails cleanly before HTTP call.
+    let err = provider.decide(sample_request("r-missing")).await.unwrap_err();
+    assert!(matches!(err, HearthError::SecretStore(_)));
+    assert!(server.requests().is_empty());
+
+    secrets.set_secret("hearth.jev", "synthetic-sys1").unwrap();
+    let resp = provider.decide(sample_request("r-ok")).await.unwrap();
+    assert_eq!(resp.label.as_deref(), Some("important"));
+    assert!(resp.leaves_device);
+    assert_eq!(server.requests()[0].path, "/v1/systemone");
+    assert_eq!(sink.entries().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn jev_compatible_hits_systemone_on_loopback_and_parses_wrappers() {
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/v1/systemone" => MockResponseSpec::json(
+            200,
+            json!({
+                "label": "newsletters",
+                "confidence": 0.85,
+                "scores": [{ "label": "newsletters", "probability": 0.85 }]
+            }),
+        ),
+        "/v1/chat/completions" => MockResponseSpec::json(
+            200,
+            json!({
+                "model": "qwen2.5",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "```json\n{\"label\": \"receipts\", \"confidence\": 0.91}\n```"
+                    }
+                }]
+            }),
+        ),
+        "/api/chat" => MockResponseSpec::json(
+            200,
+            json!({
+                "model": "clef-flash",
+                "message": {
+                    "role": "assistant",
+                    "content": "{\"label\": \"needs-reply\", \"confidence\": 0.77}"
+                },
+                "done": true
+            }),
+        ),
+        _ => MockResponseSpec::json(404, json!({})),
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+
+    let cfg = base_config(
+        "local",
+        vec![],
+        vec![(
+            "local",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(server.base_url()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        )],
+    );
+
+    let router = ClassifierRouter::from_database(cfg, secrets.clone(), db.clone()).unwrap();
+    let outcome = router.classify(sample_request("req-compat-1")).await.unwrap();
+    assert!(!outcome.response.leaves_device);
+    assert!(!outcome.privacy_badge.is_cloud);
+    assert_eq!(outcome.privacy_badge.scope, PrivacyScope::OnThisMac);
+    assert_eq!(outcome.response.label.as_deref(), Some("newsletters"));
+    assert_eq!(outcome.assigned_category.as_deref(), Some("newsletters"));
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].path, "/v1/systemone");
+    assert_eq!(reqs[0].authorization, None);
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].host, "127.0.0.1");
+    assert_eq!(logs[0].path, "/v1/systemone");
+    assert_eq!(logs[0].status_code, Some(200));
+
+    // Also test OpenAI & Ollama wrappers directly on JevCompatibleProvider.
+    let sink = Arc::new(hearth_classify::InMemoryNetworkLogSink::new());
+    let openai_compat = JevCompatibleProvider::new(
+        "openai-local",
+        server.base_url(),
+        Some("qwen2.5".to_string()),
+        None,
+        secrets.clone(),
+        sink.clone(),
+    )
+    .unwrap()
+    .with_decide_path("/v1/chat/completions");
+    let openai_resp = openai_compat
+        .decide(sample_request("req-openai"))
+        .await
+        .unwrap();
+    assert_eq!(openai_resp.label.as_deref(), Some("receipts"));
+    assert!((openai_resp.confidence - 0.91).abs() < 1e-6);
+
+    let ollama_compat = JevCompatibleProvider::new(
+        "ollama-local",
+        server.base_url(),
+        Some("clef-flash".to_string()),
+        None,
+        secrets,
+        sink.clone(),
+    )
+    .unwrap()
+    .with_decide_path("/api/chat");
+    let ollama_resp = ollama_compat
+        .decide(sample_request("req-ollama"))
+        .await
+        .unwrap();
+    assert_eq!(ollama_resp.label.as_deref(), Some("needs-reply"));
+    assert!(!ollama_resp.leaves_device);
+    assert_eq!(sink.entries().unwrap().len(), 2);
+
+    // Privacy badge from LAN URL must compute leaves_device = true, is_cloud = false.
+    let lan_badge = privacy_badge_for_url("http://10.110.30.99:8081").unwrap();
+    assert!(lan_badge.leaves_device);
+    assert!(!lan_badge.is_cloud);
+}
+
+#[tokio::test]
+async fn off_and_logprob_providers_behave_per_contract() {
+    let off = OffProvider::new();
+    assert!(!off.leaves_device());
+    let health = off.health().await.unwrap();
+    assert_eq!(health.status, HealthStatus::Disabled);
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let cfg = base_config(
+        "off",
+        vec![],
+        vec![(
+            "off",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Off,
+                base_url: None,
+                model: None,
+                keychain_item: None,
+            },
+        )],
+    );
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+    let outcome = router.classify(sample_request("req-off")).await.unwrap();
+    assert!(!outcome.response.leaves_device);
+    assert_eq!(outcome.assigned_category, None);
+    assert!(db.list_network_log(10).unwrap().is_empty());
+
+    let tc_health = router.test_connection("off").await.unwrap();
+    assert_eq!(tc_health.status, HealthStatus::Disabled);
+
+    let logprob = LogprobProvider::default();
+    let err = logprob.decide(sample_request("req-lp")).await.unwrap_err();
+    assert!(matches!(err, HearthError::Unsupported(_)));
+}
+
+#[tokio::test]
+async fn fallback_triggers_on_500_and_logs_both_requests() {
+    let failing_primary =
+        MockServer::start(|_| MockResponseSpec::json(500, json!({ "error": "boom" }))).await;
+    let healthy_fallback = MockServer::start(|_| {
+        MockResponseSpec::json(
+            200,
+            json!({
+                "label": "important",
+                "confidence": 0.92,
+                "scores": [{ "label": "important", "probability": 0.92 }]
+            }),
+        )
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+
+    let cfg = base_config(
+        "primary",
+        vec!["backup"],
+        vec![
+            (
+                "primary",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(failing_primary.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "backup",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(healthy_fallback.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+        ],
+    );
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+    let outcome = router.classify(sample_request("req-fb-500")).await.unwrap();
+    assert!(outcome.used_fallback);
+    assert_eq!(outcome.attempted_profiles, vec!["primary", "backup"]);
+    assert_eq!(outcome.response.provider_id, "backup");
+    assert_eq!(outcome.assigned_category.as_deref(), Some("important"));
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 2);
+    let primary_log = logs.iter().find(|l| l.provider_id == "primary").unwrap();
+    assert_eq!(primary_log.status_code, Some(500));
+    assert!(primary_log.error.is_some());
+    let backup_log = logs.iter().find(|l| l.provider_id == "backup").unwrap();
+    assert_eq!(backup_log.status_code, Some(200));
+    assert_eq!(backup_log.error, None);
+}
+
+#[tokio::test]
+async fn fallback_triggers_on_timeout_and_records_timeout_in_network_log() {
+    let slow_primary = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "important", "confidence": 0.9 }))
+            .with_delay(Duration::from_millis(300))
+    })
+    .await;
+    let fast_fallback = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "receipts", "confidence": 0.88 }))
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+
+    let mut cfg = base_config(
+        "slow",
+        vec!["fast"],
+        vec![
+            (
+                "slow",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(slow_primary.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "fast",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(fast_fallback.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+        ],
+    );
+    cfg.classifier.timeout_ms = 50;
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+    let outcome = router.classify(sample_request("req-timeout")).await.unwrap();
+    assert!(outcome.used_fallback);
+    assert_eq!(outcome.response.provider_id, "fast");
+    assert_eq!(outcome.assigned_category.as_deref(), Some("receipts"));
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 2);
+    let slow_log = logs.iter().find(|l| l.provider_id == "slow").unwrap();
+    assert_eq!(slow_log.status_code, None);
+    assert!(slow_log.error.as_deref().unwrap_or("").contains("timed out"));
+    let fast_log = logs.iter().find(|l| l.provider_id == "fast").unwrap();
+    assert_eq!(fast_log.status_code, Some(200));
+}
+
+#[tokio::test]
+async fn min_confidence_threshold_controls_assigned_category() {
+    let server = MockServer::start(|req| {
+        if req.body.contains("low-conf") {
+            MockResponseSpec::json(200, json!({ "label": "receipts", "confidence": 0.59 }))
+        } else {
+            MockResponseSpec::json(200, json!({ "label": "receipts", "confidence": 0.60 }))
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+    let cfg = base_config(
+        "local",
+        vec![],
+        vec![(
+            "local",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(server.base_url()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        )],
+    );
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db).unwrap();
+
+    let mut low_req = sample_request("req-low");
+    low_req.input_text = "low-conf".to_string();
+    let low_outcome = router.classify(low_req).await.unwrap();
+    assert_eq!(low_outcome.response.label.as_deref(), Some("receipts"));
+    assert_eq!(low_outcome.assigned_category, None);
+
+    let mut ok_req = sample_request("req-ok");
+    ok_req.input_text = "high-conf".to_string();
+    let ok_outcome = router.classify(ok_req).await.unwrap();
+    assert_eq!(ok_outcome.assigned_category.as_deref(), Some("receipts"));
+}
+
+#[tokio::test]
+async fn local_only_mode_blocks_cloud_profile_before_any_network_call() {
+    let cloud_server = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "receipts", "confidence": 0.99 }))
+    })
+    .await;
+    let failing_local =
+        MockServer::start(|_| MockResponseSpec::json(500, json!({ "error": "down" }))).await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.jev", "synthetic-tok").unwrap();
+    let db = Database::open_in_memory().unwrap();
+
+    let cloud_url = format!("http://api.jev.test:{}", cloud_server.addr.port());
+    let mut cfg = base_config(
+        "jev",
+        vec![],
+        vec![(
+            "jev",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Jev,
+                base_url: Some(cloud_url.clone()),
+                model: Some("jev-1.14".to_string()),
+                keychain_item: Some("hearth.jev".to_string()),
+            },
+        )],
+    );
+    cfg.privacy.local_only_mode = true;
+
+    let router = ClassifierRouter::from_database(cfg, secrets.clone(), db.clone())
+        .unwrap()
+        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .unwrap();
+
+    let err = router.classify(sample_request("req-local-only-1")).await.unwrap_err();
+    assert!(matches!(
+        err,
+        ClassifyError::LocalOnlyModeBlocked { ref profile_id, ref host }
+            if profile_id == "jev" && host == "api.jev.test"
+    ));
+    assert!(cloud_server.requests().is_empty());
+    assert!(db.list_network_log(10).unwrap().is_empty());
+
+    // Also verify cloud fallback is blocked in `local_only_mode` when local primary fails.
+    let mut fallback_cfg = base_config(
+        "local",
+        vec!["jev"],
+        vec![
+            (
+                "local",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(failing_local.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "jev",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::Jev,
+                    base_url: Some(cloud_url),
+                    model: Some("jev-1.14".to_string()),
+                    keychain_item: Some("hearth.jev".to_string()),
+                },
+            ),
+        ],
+    );
+    fallback_cfg.privacy.local_only_mode = true;
+
+    let router2 = ClassifierRouter::from_database(fallback_cfg, secrets, db.clone())
+        .unwrap()
+        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .unwrap();
+    let err2 = router2
+        .classify(sample_request("req-local-only-2"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err2, ClassifyError::LocalOnlyModeBlocked { .. }));
+    assert!(cloud_server.requests().is_empty());
+    assert_eq!(db.list_network_log(10).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn ask_before_cloud_fallback_blocks_unapproved_and_logs_user_approved_when_approved() {
+    let failing_local =
+        MockServer::start(|_| MockResponseSpec::json(500, json!({ "error": "down" }))).await;
+    let cloud_server = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "important", "confidence": 0.93 }))
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.jev", "synthetic-tok").unwrap();
+    let db = Database::open_in_memory().unwrap();
+
+    let cloud_url = format!("http://api.jev.test:{}", cloud_server.addr.port());
+    let cfg = base_config(
+        "local",
+        vec!["jev"],
+        vec![
+            (
+                "local",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(failing_local.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "jev",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::Jev,
+                    base_url: Some(cloud_url),
+                    model: Some("jev-1.14".to_string()),
+                    keychain_item: Some("hearth.jev".to_string()),
+                },
+            ),
+        ],
+    );
+
+    // 1. Default approver denies -> structured CloudFallbackApprovalRequired, 0 cloud requests.
+    let router_deny = ClassifierRouter::from_database(cfg.clone(), secrets.clone(), db.clone())
+        .unwrap()
+        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .unwrap();
+
+    let deny_err = router_deny
+        .classify(sample_request("req-cloud-deny"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        deny_err,
+        ClassifyError::CloudFallbackApprovalRequired { ref profile_id, ref host }
+            if profile_id == "jev" && host == "api.jev.test"
+    ));
+    assert!(cloud_server.requests().is_empty());
+
+    // 2. Approver grants permission -> cloud fallback runs and logs `user_approved = true`.
+    let seen_prompt = Arc::new(Mutex::new(None::<CloudFallbackPrompt>));
+    let seen_prompt_clone = Arc::clone(&seen_prompt);
+    let approver = Arc::new(FnCloudFallbackApprover::new(move |prompt| {
+        *seen_prompt_clone.lock().unwrap() = Some(prompt.clone());
+        true
+    }));
+
+    let router_allow = ClassifierRouter::from_database(cfg, secrets, db.clone())
+        .unwrap()
+        .with_http_client(client_with_cloud_alias("api.jev.test", cloud_server.addr))
+        .unwrap()
+        .with_cloud_fallback_approver(approver);
+
+    let outcome = router_allow
+        .classify(sample_request("req-cloud-allow"))
+        .await
+        .unwrap();
+    assert!(outcome.used_fallback);
+    assert_eq!(outcome.assigned_category.as_deref(), Some("important"));
+
+    let prompt = seen_prompt.lock().unwrap().clone().unwrap();
+    assert_eq!(prompt.active_profile_id, "local");
+    assert_eq!(prompt.fallback_profile_id, "jev");
+    assert_eq!(prompt.host, "api.jev.test");
+
+    assert_eq!(cloud_server.requests().len(), 1);
+    let logs = db.list_network_log(10).unwrap();
+    let jev_log = logs.iter().find(|l| l.provider_id == "jev").unwrap();
+    assert!(jev_log.user_approved);
+    assert_eq!(jev_log.status_code, Some(200));
+}
+
+#[tokio::test]
+async fn compare_mode_runs_both_profiles_reports_agreement_latencies_and_logs_both() {
+    let primary_srv = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "receipts", "confidence": 0.91 }))
+            .with_delay(Duration::from_millis(5))
+    })
+    .await;
+    let secondary_srv = MockServer::start(|req| {
+        if req.body.contains("disagree") {
+            MockResponseSpec::json(200, json!({ "label": "important", "confidence": 0.82 }))
+                .with_delay(Duration::from_millis(25))
+        } else {
+            MockResponseSpec::json(200, json!({ "label": "receipts", "confidence": 0.87 }))
+                .with_delay(Duration::from_millis(25))
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+    let compare_sink = Arc::new(InMemoryCompareTelemetrySink::new());
+
+    let mut cfg = base_config(
+        "primary",
+        vec![],
+        vec![
+            (
+                "primary",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(primary_srv.base_url()),
+                    model: Some("clef-flash".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "secondary",
+                ClassifierProfile {
+                    kind: ClassifierProfileKind::JevCompatible,
+                    base_url: Some(secondary_srv.base_url()),
+                    model: Some("clef-alt".to_string()),
+                    keychain_item: None,
+                },
+            ),
+        ],
+    );
+    cfg.classifier.compare = Some(ClassifierCompareConfig {
+        enabled: true,
+        primary: "primary".to_string(),
+        secondary: "secondary".to_string(),
+    });
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone())
+        .unwrap()
+        .with_compare_telemetry_sink(compare_sink.clone());
+
+    assert!(router.is_compare_enabled());
+
+    let agree_report: CompareReport = router.compare(sample_request("cmp-agree")).await.unwrap();
+    assert!(agree_report.agreed);
+    assert_eq!(agree_report.primary_response.label.as_deref(), Some("receipts"));
+    assert_eq!(agree_report.secondary_response.label.as_deref(), Some("receipts"));
+    assert!(agree_report.secondary_latency_ms >= agree_report.primary_latency_ms);
+    assert_eq!(
+        agree_report.latency_delta_ms,
+        agree_report.secondary_latency_ms as i64 - agree_report.primary_latency_ms as i64
+    );
+
+    let mut disagree_req = sample_request("cmp-disagree");
+    disagree_req.input_text = "disagree case".to_string();
+    let disagree_report = router.compare(disagree_req).await.unwrap();
+    assert!(!disagree_report.agreed);
+    assert_eq!(disagree_report.primary_response.label.as_deref(), Some("receipts"));
+    assert_eq!(disagree_report.secondary_response.label.as_deref(), Some("important"));
+
+    let telemetry = compare_sink.events();
+    assert_eq!(telemetry.len(), 2);
+    assert!(telemetry[0].agreed);
+    assert!(!telemetry[1].agreed);
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 4);
+    assert_eq!(
+        logs.iter().filter(|l| l.provider_id == "primary").count(),
+        2
+    );
+    assert_eq!(
+        logs.iter().filter(|l| l.provider_id == "secondary").count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn test_connection_checks_health_and_sample_decision_and_logs_both() {
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/health") => MockResponseSpec::json(200, json!({ "status": "ok" })),
+        ("POST", "/v1/systemone") => MockResponseSpec::json(
+            200,
+            json!({
+                "label": "receipts",
+                "confidence": 0.95,
+                "scores": [{ "label": "receipts", "probability": 0.95 }]
+            }),
+        ),
+        _ => MockResponseSpec::json(404, json!({})),
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+    let cfg = base_config(
+        "local",
+        vec![],
+        vec![(
+            "local",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(server.base_url()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        )],
+    );
+
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+    let report = router.test_connection_detailed("local").await.unwrap();
+    assert_eq!(report.health.status, HealthStatus::Healthy);
+    assert!(report.health.latency_ms.is_some());
+    assert!(report
+        .health
+        .message
+        .as_deref()
+        .unwrap_or("")
+        .contains("receipts"));
+    assert_eq!(
+        report.sample_response.as_ref().and_then(|r| r.label.as_deref()),
+        Some("receipts")
+    );
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(logs.iter().any(|l| l.method == "GET" && l.path == "/health"));
+    assert!(logs
+        .iter()
+        .any(|l| l.method == "POST" && l.path == "/v1/systemone"));
+}
