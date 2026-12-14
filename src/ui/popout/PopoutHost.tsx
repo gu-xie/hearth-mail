@@ -185,29 +185,57 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     setLastOp(id);
     triageChannel.current.postMessage({ type: "triage", id, threadId: thread.thread.id, kind } satisfies TriageMessage);
   };
+  const windowTitle =
+    route.kind === "compose"
+      ? "New Message"
+      : route.kind === "reply"
+        ? `Re: ${thread?.thread.subject || "Reply"}`
+        : thread?.thread.subject || "Thread";
+
+  const handleTitlebarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement).closest("button, a, input, select")) return;
+    void getCurrentWindow().startDragging().catch(() => {});
+  };
+
+  const titlebar = (
+    <header
+      className="popout-titlebar"
+      data-tauri-drag-region
+      onMouseDown={handleTitlebarMouseDown}
+    >
+      <span className="popout-title" data-tauri-drag-region>
+        {windowTitle}
+      </span>
+    </header>
+  );
+
   if (route.kind === "compose") return <div className="popout-host">
-    {error && <p role="alert">{error}</p>}
-    <ComposeModal
-      closeRef={closeRef}
-      onDiscard={() => { sent.current = true; }}
-      privacyBadge={privacyBadge}
-      isOpen
-      draftId={route.id}
-      accounts={accounts}
-      initialAccountId={route.accountId}
-      onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
-      onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
-      onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
-      onCheckSent={isDemoFallback ? async (idempotency_key) => ({
-        idempotency_key,
-        status: "failed",
-        found_in_sent: false,
-        provider_message_id: null,
-        error_message: "Demo mode: no email was sent.",
-      }) : undefined}
-      onClose={close}
-      onSent={() => { sent.current = true; close(); }}
-    />
+    {titlebar}
+    <div className="popout-body">
+      {error && <p role="alert">{error}</p>}
+      <ComposeModal
+        closeRef={closeRef}
+        onDiscard={() => { sent.current = true; }}
+        privacyBadge={privacyBadge}
+        isOpen
+        draftId={route.id}
+        accounts={accounts}
+        initialAccountId={route.accountId}
+        onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
+        onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
+        onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
+        onCheckSent={isDemoFallback ? async (idempotency_key) => ({
+          idempotency_key,
+          status: "failed",
+          found_in_sent: false,
+          provider_message_id: null,
+          error_message: "Demo mode: no email was sent.",
+        }) : undefined}
+        onClose={close}
+        onSent={() => { sent.current = true; close(); }}
+      />
+    </div>
   </div>;
   const demoPrivacyBadge: PrivacyBadge = {
     scope: "on_this_mac",
@@ -222,8 +250,11 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
   const account = accounts.find((a) => a.id === thread?.thread.account_id);
   const message = thread?.messages[thread.messages.length - 1];
   return <div className="popout-host">
-    {error && <p role="alert">{error}</p>}
-    {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={effectivePrivacyBadge} autoDraftOnOpen={isDemoFallback || configLoaded} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
-    {lastOp && <button type="button" onClick={undo}>Undo</button>}
+    {titlebar}
+    <div className="popout-body">
+      {error && <p role="alert">{error}</p>}
+      {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={effectivePrivacyBadge} autoDraftOnOpen={isDemoFallback || configLoaded} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
+      {lastOp && <button type="button" onClick={undo}>Undo</button>}
+    </div>
   </div>;
 }

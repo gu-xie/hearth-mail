@@ -14,7 +14,7 @@ import { localDraftId } from "../../compose/localDraftStore";
 
 const composeModalSpy = vi.hoisted(() => vi.fn((_props: Record<string, unknown>) => null));
 const replyDraftCardSpy = vi.hoisted(() => vi.fn((_props: Record<string, unknown>) => null));
-const nativeWindow = vi.hoisted(() => ({ listen: vi.fn().mockResolvedValue(() => {}), setTitle: vi.fn().mockResolvedValue(undefined), onCloseRequested: vi.fn().mockResolvedValue(() => {}), close: vi.fn().mockResolvedValue(undefined) }));
+const nativeWindow = vi.hoisted(() => ({ listen: vi.fn().mockResolvedValue(() => {}), setTitle: vi.fn().mockResolvedValue(undefined), onCloseRequested: vi.fn().mockResolvedValue(() => {}), close: vi.fn().mockResolvedValue(undefined), startDragging: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => nativeWindow }));
 vi.mock("../../../windowMetrics", () => ({ useWindowMetrics: vi.fn() }));
 vi.mock("../../../contracts", async (importOriginal) => {
@@ -113,6 +113,14 @@ it("falls back to demo accounts and demo handlers when popping out compose with 
       onSend: browserFallbackSendMessage,
       onSendWithIdempotency: browserFallbackSendMessage,
     });
+
+    const titlebar = element.querySelector<HTMLElement>(".popout-titlebar[data-tauri-drag-region]");
+    expect(titlebar).not.toBeNull();
+    expect(titlebar?.textContent).toContain("New Message");
+    await act(async () => {
+      titlebar!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    expect(nativeWindow.startDragging).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }

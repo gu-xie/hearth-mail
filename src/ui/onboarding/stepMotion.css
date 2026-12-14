@@ -90,7 +90,8 @@
   animation-delay: calc(var(--stagger, 0) * 55ms);
 }
 
-.hearth-reveal-panel {
+.hearth-reveal-panel,
+.hearth-checklist-steps {
   animation: hearthRevealExpand 200ms var(--ease-out) both;
 }
 
@@ -104,6 +105,7 @@
   .hearth-step-enter[data-direction="back"],
   .hearth-stagger-item,
   .hearth-reveal-panel,
+  .hearth-checklist-steps,
   .hearth-preflight-check {
     animation: hearthFadeOnly 120ms linear both;
     animation-delay: 0ms;
