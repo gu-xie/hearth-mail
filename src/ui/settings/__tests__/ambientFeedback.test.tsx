@@ -27,12 +27,12 @@ it("shows real connection progress and failure before animating its result", asy
   expect(document.querySelector('[role="status"].hearth-connection-result')?.textContent).toContain("offline");
 });
 
-it("animates a setup step only after navigation", () => {
-  act(() => root.render(<FirstRunWizard config={DEFAULT_APP_CONFIG} accounts={[]} initialStep="mail"
+it("animates a setup step only after navigation", async () => {
+  act(() => root.render(<FirstRunWizard config={DEFAULT_APP_CONFIG} accounts={[]} initialStep="classifier"
     gmailSetupApi={browserGmailSetupApi} onSaveConfig={async (config) => config} onFinish={vi.fn()} onExploreDemo={vi.fn()} />));
   expect(document.querySelector(".hearth-step-enter")).toBeNull();
   const back = Array.from(document.querySelectorAll("button")).find((button) => button.textContent === "Back")!;
-  act(() => back.click());
-  expect(document.querySelector(".hearth-step-enter h1")?.textContent).toContain("AI");
-  expect(document.querySelector('[aria-current="step"]')?.textContent).toContain("AI");
+  await act(async () => back.click());
+  expect(document.querySelector(".hearth-step-enter h1")?.textContent).toContain("Connect your inbox");
+  expect(document.querySelector('[aria-current="step"]')?.textContent).toContain("Mail");
 });

@@ -1,27 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type {
   Account,
   AppConfig,
   GmailOAuthClientStatus,
   PrivacyScope,
 } from "../../contracts";
+import { offlinePrivacyBadge, safeClassifyEndpointPrivacy } from "../privacy/privacyBadge";
+import { HearthEmblem } from "../shared/HearthEmblem";
+import { Icon } from "../shared/Icon";
 import { AiServerDiscovery } from "./AiServerDiscovery";
 import { defaultAiDiscoveryApi, type AiDiscoveryApi } from "./aiDiscovery";
 import { GmailClientSetup } from "./GmailClientSetup";
 import { defaultGmailSetupApi, errorMessage, type GmailSetupApi } from "./gmailSetup";
 import {
-  aiModeOptions,
-  applyAiMode,
-  currentAiMode,
+  applyClassifierChoice,
+  applyDraftingChoice,
+  defaultClassifierChoice,
+  defaultDraftingChoice,
+  defaultSecretApi,
+  describeConfiguredClassifier,
+  describeConfiguredDrafting,
+  initialClassifierLocalInputs,
+  initialDraftingInputs,
   initialPreflightChecks,
+  jevClassifierProfileInfo,
   markOnboardingCompleted,
-  modeOfProfile,
   preflightPassed,
   runPreflight,
   tauriPreflightApi,
-  type AiMode,
+  type ClassifierChoice,
+  type DraftingChoice,
   type PreflightApi,
   type PreflightCheck,
+  type SecretApi,
 } from "./firstRun";
 import { useGmailConnect } from "./useGmailConnect";
 import "../privacy/privacy.css";
@@ -35,13 +46,24 @@ const BADGE_CLASS: Record<PrivacyScope, string> = {
   external_host: "badge-cloud",
 };
 
-export type FirstRunStep = "ai" | "mail" | "check";
+export type FirstRunStep = "mail" | "classifier" | "general" | "check";
+export type InitialFirstRunStep = FirstRunStep | "ai";
+
+export function normalizeFirstRunStep(step?: InitialFirstRunStep): FirstRunStep {
+  if (!step) return "mail";
+  return step === "ai" ? "classifier" : step;
+}
 
 const STEPS: ReadonlyArray<{ id: FirstRunStep; label: string }> = [
-  { id: "ai", label: "AI & privacy" },
-  { id: "mail", label: "Mail account" },
-  { id: "check", label: "Health check" },
+  { id: "mail", label: "Mail" },
+  { id: "classifier", label: "Classifier" },
+  { id: "general", label: "Intelligence" },
+  { id: "check", label: "Ready" },
 ];
+
+function staggerStyle(index: number): CSSProperties {
+  return { "--stagger": index } as CSSProperties;
+}
 
 export interface FirstRunWizardProps {
   config: AppConfig;
@@ -55,14 +77,15 @@ export interface FirstRunWizardProps {
   gmailSetupApi?: GmailSetupApi;
   preflightApi?: PreflightApi;
   aiDiscoveryApi?: AiDiscoveryApi;
-  initialStep?: FirstRunStep;
+  secretApi?: SecretApi;
+  initialStep?: InitialFirstRunStep;
   /** Initial OAuth client status (tests / SSR). */
   initialClientStatus?: GmailOAuthClientStatus;
 }
 
 /**
- * First-run setup: pick where AI sorting runs, connect Gmail, then a live pre-flight check.
- * Skippable at every step, either to an empty inbox or to the demo inbox.
+ * First-run setup: 1. Mail Connectivity → 2. AI Classifier (Jev Cloud first) →
+ * 3. General Intelligence → 4. Ready & Health Check.
  */
 export function FirstRunWizard({
   config,
@@ -73,17 +96,39 @@ export function FirstRunWizard({
   gmailSetupApi = defaultGmailSetupApi(),
   preflightApi = tauriPreflightApi,
   aiDiscoveryApi = defaultAiDiscoveryApi(),
-  initialStep = "ai",
+  secretApi = defaultSecretApi(),
+  initialStep = "mail",
   initialClientStatus,
 }: FirstRunWizardProps) {
-  const [step, setStep] = useState<FirstRunStep>(initialStep);
+  const [workingConfig, setWorkingConfig] = useState<AppConfig>(config);
+  useEffect(() => {
+    setWorkingConfig(config);
+  }, [config]);
+
+  const [step, setStep] = useState<FirstRunStep>(() => normalizeFirstRunStep(initialStep));
+  const [direction, setDirection] = useState<"forward" | "back">("forward");
   const [hasMoved, setHasMoved] = useState(false);
-  const moveTo = (next: FirstRunStep) => { setHasMoved(true); setStep(next); };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const moveTo = useCallback(
+    (next: FirstRunStep) => {
+      const currentIdx = STEPS.findIndex((s) => s.id === step);
+      const nextIdx = STEPS.findIndex((s) => s.id === next);
+      setDirection(nextIdx < currentIdx ? "back" : "forward");
+      setHasMoved(true);
+      setError(null);
+      setStep(next);
+    },
+    [step],
+  );
+
   const themeAttr =
-    config.layout.theme === "light" ? "light" : config.layout.theme === "dark" ? "dark" : undefined;
+    workingConfig.layout.theme === "light"
+      ? "light"
+      : workingConfig.layout.theme === "dark"
+        ? "dark"
+        : undefined;
   const stepIndex = STEPS.findIndex((s) => s.id === step);
 
   const save = useCallback(
@@ -91,7 +136,8 @@ export function FirstRunWizard({
       setBusy(true);
       setError(null);
       try {
-        await onSaveConfig(next);
+        const saved = await onSaveConfig(next);
+        setWorkingConfig(saved ?? next);
         then();
       } catch (err) {
         setError(errorMessage(err));
@@ -103,14 +149,19 @@ export function FirstRunWizard({
   );
 
   const finish = useCallback(
-    () => void save(markOnboardingCompleted(config), onFinish),
-    [save, config, onFinish],
+    () => void save(markOnboardingCompleted(workingConfig), onFinish),
+    [save, workingConfig, onFinish],
   );
 
   return (
-    <div className="hearth-settings-root hearth-first-run" data-theme={themeAttr} data-palette={config.layout.palette}>
+    <div
+      className="hearth-settings-root hearth-first-run"
+      data-theme={themeAttr}
+      data-palette={workingConfig.layout.palette}
+    >
       <header className="hearth-settings-topbar" data-tauri-drag-region>
         <div className="hearth-settings-topbar-left">
+          <HearthEmblem />
           <span className="hearth-settings-topbar-title">Set up Hearth Mail</span>
         </div>
         <div className="hearth-settings-topbar-right">
@@ -124,69 +175,121 @@ export function FirstRunWizard({
       </header>
 
       <main className="hearth-first-run-body">
-        <div className="hearth-first-run-inner">
-          <ol className="hearth-first-run-steps" aria-label="Setup steps">
-            {STEPS.map((s, i) => (
-              <li
-                key={s.id}
-                className={i === stepIndex ? "current" : i < stepIndex ? "done" : undefined}
-                aria-current={i === stepIndex ? "step" : undefined}
-              >
-                <span className="hearth-first-run-step-num">{i + 1}</span>
-                {s.label}
-              </li>
-            ))}
-          </ol>
+        <div className="hearth-wizard-stage">
+          <div className="hearth-wizard-card">
+            <nav aria-label="Setup progress" className="hearth-wizard-stepper-wrap">
+              <ol className="hearth-first-run-steps" aria-label="Setup steps">
+                {STEPS.map((s, i) => {
+                  const isCurrent = i === stepIndex;
+                  const isDone = i < stepIndex;
+                  const cls = isCurrent ? "current" : isDone ? "done" : undefined;
+                  return (
+                    <li
+                      key={s.id}
+                      className={cls}
+                      aria-current={isCurrent ? "step" : undefined}
+                    >
+                      {i > 0 && (
+                        <span
+                          className={`hearth-step-connector${i <= stepIndex ? " active" : ""}`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {isDone ? (
+                        <button
+                          type="button"
+                          className="hearth-step-pill"
+                          disabled={busy}
+                          onClick={() => moveTo(s.id)}
+                        >
+                          <span className="hearth-first-run-step-num">
+                            <Icon name="check" size={14} />
+                          </span>
+                          <span>{s.label}</span>
+                        </button>
+                      ) : (
+                        <span className="hearth-step-pill">
+                          <span className="hearth-first-run-step-num">{i + 1}</span>
+                          <span>{s.label}</span>
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
 
-          {error && (
-            <div role="alert" className="hearth-alert-banner red">
-              {error}
+            {error && (
+              <div role="alert" className="hearth-alert-banner red">
+                {error}
+              </div>
+            )}
+
+            <div
+              key={step}
+              className={hasMoved ? "hearth-step-enter" : undefined}
+              data-direction={hasMoved ? direction : undefined}
+            >
+              {step === "mail" && (
+                <MailStep
+                  accounts={accounts}
+                  api={gmailSetupApi}
+                  initialClientStatus={initialClientStatus}
+                  onContinue={() => moveTo("classifier")}
+                  onSkipMail={() => moveTo("classifier")}
+                  onExploreDemo={onExploreDemo}
+                />
+              )}
+
+              {step === "classifier" && (
+                <ClassifierStep
+                  config={workingConfig}
+                  busy={busy}
+                  discoveryApi={aiDiscoveryApi}
+                  secretApi={secretApi}
+                  onBack={() => moveTo("mail")}
+                  onSaveDiscovered={async (next) => {
+                    setError(null);
+                    const saved = await onSaveConfig(next);
+                    setWorkingConfig(saved ?? next);
+                  }}
+                  onSaveAndContinue={async (next) => {
+                    await save(next, () => moveTo("general"));
+                  }}
+                  onError={setError}
+                />
+              )}
+
+              {step === "general" && (
+                <GeneralStep
+                  config={workingConfig}
+                  busy={busy}
+                  discoveryApi={aiDiscoveryApi}
+                  secretApi={secretApi}
+                  onBack={() => moveTo("classifier")}
+                  onSaveDiscovered={async (next) => {
+                    setError(null);
+                    const saved = await onSaveConfig(next);
+                    setWorkingConfig(saved ?? next);
+                  }}
+                  onSaveAndContinue={async (next) => {
+                    await save(next, () => moveTo("check"));
+                  }}
+                  onError={setError}
+                />
+              )}
+
+              {step === "check" && (
+                <CheckStep
+                  config={workingConfig}
+                  accounts={accounts}
+                  api={preflightApi}
+                  busy={busy}
+                  onBack={() => moveTo("general")}
+                  onFinish={finish}
+                />
+              )}
             </div>
-          )}
-
-          <div key={step} className={hasMoved ? "hearth-step-enter" : undefined}>
-          {step === "ai" && (
-            <AiStep
-              config={config}
-              busy={busy}
-              discoveryApi={aiDiscoveryApi}
-              onSaveDiscovered={async (next) => {
-                setError(null);
-                await onSaveConfig(next);
-              }}
-              onContinue={(mode, localOnly) => {
-                let next: AppConfig;
-                try {
-                  next = applyAiMode(config, mode, localOnly);
-                } catch (err) {
-                  setError(errorMessage(err));
-                  return;
-                }
-                void save(next, () => moveTo("mail"));
-              }}
-            />
-          )}
-
-          {step === "mail" && (
-            <MailStep
-              accounts={accounts}
-              api={gmailSetupApi}
-              initialClientStatus={initialClientStatus}
-              onBack={() => moveTo("ai")}
-              onContinue={() => moveTo("check")}
-              onExploreDemo={onExploreDemo}
-            />
-          )}
-
-          {step === "check" && (
-            <CheckStep
-              config={config}
-              api={preflightApi}
-              busy={busy}
-              onBack={() => moveTo("mail")}
-              onFinish={finish}
-            />
-          )}
           </div>
         </div>
       </main>
@@ -194,139 +297,19 @@ export function FirstRunWizard({
   );
 }
 
-function AiStep({
-  config,
-  busy,
-  discoveryApi,
-  onSaveDiscovered,
-  onContinue,
-}: {
-  config: AppConfig;
-  busy: boolean;
-  discoveryApi: AiDiscoveryApi;
-  onSaveDiscovered: (next: AppConfig) => Promise<void>;
-  onContinue: (mode: AiMode, localOnly: boolean) => void;
-}) {
-  const options = useMemo(() => aiModeOptions(config), [config]);
-  const [mode, setMode] = useState<AiMode>(() => currentAiMode(config) ?? "this_mac");
-  const [localOnly, setLocalOnly] = useState<boolean>(config.privacy.local_only_mode);
-
-  return (
-    <section aria-labelledby="first-run-ai">
-      <h1 id="first-run-ai" className="hearth-page-h1">
-        Where should AI sorting run?
-      </h1>
-      <p className="hearth-page-sub">
-        Hearth Mail sorts new mail into the Split Inbox. Pick where that happens; the badge shows
-        exactly where your mail text goes. You can change this any time in Settings.
-      </p>
-
-      <div className="hearth-first-run-options" role="radiogroup" aria-label="AI sorting">
-        {options.map((opt) => {
-          const disabled = !opt.profileId || (localOnly && opt.mode === "cloud");
-          const selected = mode === opt.mode;
-          return (
-            <button
-              key={opt.mode}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              disabled={disabled}
-              className={`hearth-first-run-option${selected ? " selected" : ""}`}
-              onClick={() => setMode(opt.mode)}
-            >
-              <span className="hearth-first-run-option-head">
-                <span className="hearth-first-run-option-title">{opt.title}</span>
-                {opt.badge && opt.mode !== "off" && (
-                  <span className={`hearth-badge ${BADGE_CLASS[opt.badge.scope]}`}>
-                    {opt.badge.label}
-                  </span>
-                )}
-              </span>
-              <span className="hearth-first-run-option-detail">
-                {!opt.profileId
-                  ? "No profile for this yet. Add one in Settings → AI Classification."
-                  : localOnly && opt.mode === "cloud"
-                    ? "Blocked by local-only mode."
-                    : opt.detail}
-              </span>
-              {opt.profileId && opt.badge && opt.mode !== "off" && (
-                <span className="hearth-first-run-option-host hearth-mono">
-                  {opt.profileId} · {opt.badge.host}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="hearth-section-card">
-        <div className="hearth-section-head">
-          <span className="hearth-section-title">Find an AI server</span>
-        </div>
-        <AiServerDiscovery
-          config={config}
-          api={discoveryApi}
-          onApply={async (next, use, profileId) => {
-            await onSaveDiscovered(next);
-            const profile = next.classifier.profiles[profileId];
-            const found = use === "classification" && profile ? modeOfProfile(profile) : null;
-            if (found) setMode(found);
-          }}
-        />
-      </div>
-
-      <div className="hearth-section-card">
-        <div className="hearth-toggle-row">
-          <div>
-            <div className="hearth-toggle-title">Local-only mode</div>
-            <div className="hearth-toggle-desc">
-              Block every cloud AI call. Only this Mac and your local network are allowed, and
-              automatic update checks are paused.
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={localOnly}
-            aria-label="Local-only mode"
-            className={`hearth-switch ${localOnly ? "on" : ""}`}
-            onClick={() => {
-              const next = !localOnly;
-              setLocalOnly(next);
-              if (next && mode === "cloud") setMode("this_mac");
-            }}
-          />
-        </div>
-      </div>
-
-      <div className="hearth-first-run-actions">
-        <button
-          type="button"
-          className="hearth-btn primary"
-          disabled={busy}
-          onClick={() => onContinue(mode, localOnly)}
-        >
-          {busy ? "Saving…" : "Continue"}
-        </button>
-      </div>
-    </section>
-  );
-}
-
 function MailStep({
   accounts,
   api,
   initialClientStatus,
-  onBack,
   onContinue,
+  onSkipMail,
   onExploreDemo,
 }: {
   accounts: readonly Account[];
   api: GmailSetupApi;
   initialClientStatus?: GmailOAuthClientStatus;
-  onBack: () => void;
   onContinue: () => void;
+  onSkipMail: () => void;
   onExploreDemo: () => void;
 }) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
@@ -342,18 +325,27 @@ function MailStep({
 
   return (
     <section aria-labelledby="first-run-mail">
-      <h1 id="first-run-mail" className="hearth-page-h1">
-        Connect your Gmail
-      </h1>
-      <p className="hearth-page-sub">
-        Hearth Mail signs in with your own Google OAuth client, so mail goes straight from Google
-        to this Mac. The client and your tokens are kept only in the macOS Keychain.
-      </p>
+      <div className="hearth-wizard-hero hearth-hero-animate">
+        <div className="hearth-hero-emblem-wrap" aria-hidden="true">
+          <span className="hearth-hero-glow" />
+          <span className="hearth-hero-emblem-ring">
+            <HearthEmblem />
+          </span>
+        </div>
+        <h1 id="first-run-mail" className="hearth-page-h1 hearth-hero-title">
+          Connect your inbox
+        </h1>
+        <p className="hearth-page-sub hearth-hero-sub">
+          Hearth Mail signs in with your own Google OAuth client, so mail travels straight from
+          Google to this Mac. Credentials and tokens stay in your macOS Keychain.
+        </p>
+      </div>
 
       {connected.length > 0 ? (
-        <div className="hearth-section-card">
+        <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(0)}>
           <div className="hearth-section-head">
-            <span className="hearth-section-title">Connected</span>
+            <span className="hearth-section-title">Connected mailbox</span>
+            <span className="hearth-badge badge-mac">Ready to sync</span>
           </div>
           <ul className="hearth-account-list">
             {connected.map((a) => (
@@ -368,7 +360,7 @@ function MailStep({
         </div>
       ) : (
         <>
-          <div className="hearth-section-card">
+          <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(0)}>
             <div className="hearth-section-head">
               <span className="hearth-section-title">1. Google OAuth client (Desktop app)</span>
             </div>
@@ -379,7 +371,7 @@ function MailStep({
             />
           </div>
 
-          <div className="hearth-section-card">
+          <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(1)}>
             <div className="hearth-section-head">
               <span className="hearth-section-title">2. Sign in to Gmail</span>
               <button
@@ -411,14 +403,18 @@ function MailStep({
         </>
       )}
 
-      <div className="hearth-first-run-actions">
-        <button type="button" className="hearth-btn" onClick={onBack}>
-          Back
-        </button>
-        {connected.length === 0 && (
-          <button type="button" className="hearth-btn" onClick={onExploreDemo}>
-            Not now — explore the demo inbox
-          </button>
+      <div className="hearth-first-run-actions hearth-first-run-actions-split">
+        {connected.length === 0 ? (
+          <div className="hearth-first-run-secondary-actions">
+            <button type="button" className="hearth-link-btn" onClick={onSkipMail}>
+              Skip for now
+            </button>
+            <button type="button" className="hearth-link-btn" onClick={onExploreDemo}>
+              Explore demo inbox
+            </button>
+          </div>
+        ) : (
+          <span />
         )}
         <button
           type="button"
@@ -426,7 +422,705 @@ function MailStep({
           disabled={connected.length === 0}
           onClick={onContinue}
         >
-          Continue
+          Continue to AI Classifier
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function ClassifierStep({
+  config,
+  busy,
+  discoveryApi,
+  secretApi,
+  onBack,
+  onSaveDiscovered,
+  onSaveAndContinue,
+  onError,
+}: {
+  config: AppConfig;
+  busy: boolean;
+  discoveryApi: AiDiscoveryApi;
+  secretApi: SecretApi;
+  onBack: () => void;
+  onSaveDiscovered: (next: AppConfig) => Promise<void>;
+  onSaveAndContinue: (next: AppConfig) => Promise<void>;
+  onError: (msg: string | null) => void;
+}) {
+  const jevInfo = useMemo(() => jevClassifierProfileInfo(config), [config]);
+  const localDefaults = useMemo(() => initialClassifierLocalInputs(config), [config]);
+
+  const [localOnly, setLocalOnly] = useState<boolean>(config.privacy.local_only_mode);
+  const [choice, setChoice] = useState<ClassifierChoice>(() => defaultClassifierChoice(config));
+
+  const [jevHasSecret, setJevHasSecret] = useState<boolean>(false);
+  const [jevApiKey, setJevApiKey] = useState("");
+  const [savingSecret, setSavingSecret] = useState(false);
+  const [secretNotice, setSecretNotice] = useState<string | null>(null);
+
+  const [localProfileId, setLocalProfileId] = useState(localDefaults.profileId);
+  const [localBaseUrl, setLocalBaseUrl] = useState(localDefaults.baseUrl);
+  const [localModel, setLocalModel] = useState(localDefaults.model);
+
+  useEffect(() => {
+    let active = true;
+    void secretApi
+      .hasProviderSecret(jevInfo.keychainItem)
+      .then((exists) => {
+        if (active) setJevHasSecret(exists);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [secretApi, jevInfo.keychainItem]);
+
+  const localBadge = useMemo(() => safeClassifyEndpointPrivacy(localBaseUrl), [localBaseUrl]);
+  const offBadge = useMemo(() => offlinePrivacyBadge(), []);
+
+  const saveJevKey = async (): Promise<boolean> => {
+    const trimmed = jevApiKey.trim();
+    if (!trimmed) return true;
+    setSavingSecret(true);
+    setSecretNotice(null);
+    onError(null);
+    try {
+      await secretApi.setProviderSecret(jevInfo.keychainItem, trimmed);
+      setJevApiKey("");
+      setJevHasSecret(true);
+      setSecretNotice("API key saved to macOS Keychain.");
+      return true;
+    } catch (err) {
+      onError(errorMessage(err));
+      return false;
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
+  const handleContinue = async () => {
+    onError(null);
+    if (choice === "cloud" && !localOnly && jevApiKey.trim()) {
+      const ok = await saveJevKey();
+      if (!ok) return;
+    }
+    try {
+      const next = applyClassifierChoice(config, {
+        choice,
+        localOnly,
+        localProfileId,
+        localBaseUrl,
+        localModel,
+      });
+      await onSaveAndContinue(next);
+    } catch (err) {
+      onError(errorMessage(err));
+    }
+  };
+
+  return (
+    <section aria-labelledby="first-run-classifier">
+      <div className="hearth-wizard-step-head hearth-hero-animate">
+        <h1 id="first-run-classifier" className="hearth-page-h1">
+          Choose your AI Classifier
+        </h1>
+        <p className="hearth-page-sub">
+          Hearth Mail sorts new mail into the Split Inbox. Pick where that runs—the badge shows
+          exactly where your mail text goes.
+        </p>
+      </div>
+
+      <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="AI Classifier">
+        {/* 1. Jev Cloud — highlighted recommended default */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "cloud" && !localOnly ? " selected" : ""
+          }${localOnly ? " disabled" : ""}`}
+          style={staggerStyle(0)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "cloud" && !localOnly}
+            disabled={localOnly}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("cloud")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-wizard-option-title-group">
+                <span className="hearth-first-run-option-title">Jev Cloud</span>
+                {!localOnly && <span className="hearth-recommended-pill">Recommended</span>}
+              </span>
+              <span className={`hearth-badge ${BADGE_CLASS[jevInfo.badge.scope]}`}>
+                {jevInfo.badge.label}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              {localOnly
+                ? "Blocked by local-only mode. Turn off local-only mode below to use Jev Cloud."
+                : "Fast, zero-setup Split Inbox sorting hosted by Jev. Your API key is stored only in macOS Keychain."}
+            </span>
+            <span className="hearth-first-run-option-host hearth-mono">
+              {jevInfo.profileId} · {jevInfo.badge.host}
+            </span>
+          </button>
+
+          {choice === "cloud" && !localOnly && (
+            <div className="hearth-reveal-panel">
+              <div className="hearth-wizard-keychain-head">
+                <span
+                  className={`hearth-badge ${jevHasSecret ? "badge-mac" : "hearth-badge-neutral"}`}
+                >
+                  {jevHasSecret ? "Stored in Keychain" : "Optional API key"}
+                </span>
+                <span className="hearth-first-run-option-host hearth-mono">
+                  Keychain item: {jevInfo.keychainItem}
+                </span>
+              </div>
+              <div className="hearth-wizard-inline-form">
+                <input
+                  type="password"
+                  className="hearth-input"
+                  aria-label="Jev API key"
+                  autoComplete="off"
+                  placeholder={
+                    jevHasSecret
+                      ? "Replace Jev API key in Keychain…"
+                      : "Enter Jev API key (Keychain only)…"
+                  }
+                  value={jevApiKey}
+                  disabled={busy || savingSecret}
+                  onChange={(e) => setJevApiKey(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  disabled={busy || savingSecret || !jevApiKey.trim()}
+                  onClick={() => void saveJevKey()}
+                >
+                  {savingSecret ? "Saving…" : "Save to Keychain"}
+                </button>
+              </div>
+              {secretNotice && (
+                <div role="status" className="hearth-wizard-inline-note">
+                  {secretNotice}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 2. On this Mac / Local Network */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "local" ? " selected" : ""
+          }`}
+          style={staggerStyle(1)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "local"}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("local")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">
+                On this Mac / Local Network
+              </span>
+              <span
+                className={`hearth-badge ${
+                  localBadge ? BADGE_CLASS[localBadge.scope] : "hearth-badge-neutral"
+                }`}
+              >
+                {localBadge ? localBadge.label : "Enter endpoint URL"}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              Run Ollama, LM Studio, llama.cpp, or vLLM locally or on your LAN.
+            </span>
+            <span className="hearth-first-run-option-host hearth-mono">
+              {localProfileId} · {localBadge?.host ?? localBaseUrl}
+            </span>
+          </button>
+
+          {choice === "local" && (
+            <div className="hearth-reveal-panel">
+              <div className="hearth-wizard-field-grid">
+                <label className="hearth-wizard-field">
+                  <span className="hearth-config-field-label">Endpoint URL</span>
+                  <input
+                    type="text"
+                    className="hearth-input hearth-mono"
+                    aria-label="Local or LAN classifier endpoint URL"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="http://127.0.0.1:11434"
+                    value={localBaseUrl}
+                    onChange={(e) => setLocalBaseUrl(e.target.value)}
+                  />
+                </label>
+                <label className="hearth-wizard-field">
+                  <span className="hearth-config-field-label">Model</span>
+                  <input
+                    type="text"
+                    className="hearth-input hearth-mono"
+                    aria-label="Local or LAN classifier model"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="clef-flash"
+                    value={localModel}
+                    onChange={(e) => setLocalModel(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="hearth-wizard-discovery-box">
+                <div className="hearth-wizard-discovery-title">Find an AI server</div>
+                <AiServerDiscovery
+                  config={config}
+                  api={discoveryApi}
+                  useFilter="classification"
+                  onApply={async (next, use, profileId) => {
+                    await onSaveDiscovered(next);
+                    if (use === "classification") {
+                      const prof = next.classifier.profiles[profileId];
+                      if (prof) {
+                        setLocalProfileId(profileId);
+                        if (prof.base_url) setLocalBaseUrl(prof.base_url);
+                        if (prof.model) setLocalModel(prof.model);
+                      }
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 3. No AI sorting */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "off" ? " selected" : ""
+          }`}
+          style={staggerStyle(2)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "off"}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("off")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">No AI sorting</span>
+              <span className={`hearth-badge ${BADGE_CLASS[offBadge.scope]}`}>
+                {offBadge.label}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              Keep the Split Inbox manual with local rules only. You can turn AI on later in
+              Settings.
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="hearth-section-card hearth-local-only-card hearth-stagger-item"
+        style={staggerStyle(3)}
+      >
+        <div className="hearth-toggle-row">
+          <div>
+            <div className="hearth-toggle-title">Local-only mode</div>
+            <div className="hearth-toggle-desc">
+              Block every cloud AI call. Only this Mac and your local network are allowed, and
+              automatic update checks are paused.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={localOnly}
+            aria-label="Local-only mode"
+            className={`hearth-switch ${localOnly ? "on" : ""}`}
+            onClick={() => {
+              const next = !localOnly;
+              setLocalOnly(next);
+              if (next && choice === "cloud") setChoice("local");
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="hearth-first-run-actions">
+        <button type="button" className="hearth-btn" disabled={busy || savingSecret} onClick={onBack}>
+          Back
+        </button>
+        <button
+          type="button"
+          className="hearth-btn primary"
+          disabled={busy || savingSecret}
+          onClick={() => void handleContinue()}
+        >
+          {busy ? "Saving…" : "Continue to General Intelligence"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function GeneralStep({
+  config,
+  busy,
+  discoveryApi,
+  secretApi,
+  onBack,
+  onSaveDiscovered,
+  onSaveAndContinue,
+  onError,
+}: {
+  config: AppConfig;
+  busy: boolean;
+  discoveryApi: AiDiscoveryApi;
+  secretApi: SecretApi;
+  onBack: () => void;
+  onSaveDiscovered: (next: AppConfig) => Promise<void>;
+  onSaveAndContinue: (next: AppConfig) => Promise<void>;
+  onError: (msg: string | null) => void;
+}) {
+  const localOnly = config.privacy.local_only_mode;
+  const defaults = useMemo(() => initialDraftingInputs(config), [config]);
+
+  const [choice, setChoice] = useState<DraftingChoice>(() => defaultDraftingChoice(config));
+
+  const [localProfileId, setLocalProfileId] = useState(defaults.localProfileId);
+  const [localBaseUrl, setLocalBaseUrl] = useState(defaults.localBaseUrl);
+  const [localModel, setLocalModel] = useState(defaults.localModel);
+
+  const [cloudBaseUrl, setCloudBaseUrl] = useState(defaults.cloudBaseUrl);
+  const [cloudModel, setCloudModel] = useState(defaults.cloudModel);
+  const [cloudHasSecret, setCloudHasSecret] = useState(false);
+  const [cloudApiKey, setCloudApiKey] = useState("");
+  const [savingSecret, setSavingSecret] = useState(false);
+  const [secretNotice, setSecretNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void secretApi
+      .hasProviderSecret(defaults.cloudKeychainItem)
+      .then((exists) => {
+        if (active) setCloudHasSecret(exists);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [secretApi, defaults.cloudKeychainItem]);
+
+  const localBadge = useMemo(() => safeClassifyEndpointPrivacy(localBaseUrl), [localBaseUrl]);
+  const cloudBadge = useMemo(() => safeClassifyEndpointPrivacy(cloudBaseUrl), [cloudBaseUrl]);
+  const offBadge = useMemo(() => offlinePrivacyBadge(), []);
+
+  const saveCloudKey = async (): Promise<boolean> => {
+    const trimmed = cloudApiKey.trim();
+    if (!trimmed) return true;
+    setSavingSecret(true);
+    setSecretNotice(null);
+    onError(null);
+    try {
+      await secretApi.setProviderSecret(defaults.cloudKeychainItem, trimmed);
+      setCloudApiKey("");
+      setCloudHasSecret(true);
+      setSecretNotice("API key saved to macOS Keychain.");
+      return true;
+    } catch (err) {
+      onError(errorMessage(err));
+      return false;
+    } finally {
+      setSavingSecret(false);
+    }
+  };
+
+  const handleContinue = async () => {
+    onError(null);
+    if (choice === "cloud" && !localOnly && cloudApiKey.trim()) {
+      const ok = await saveCloudKey();
+      if (!ok) return;
+    }
+    try {
+      const next = applyDraftingChoice(config, {
+        choice,
+        localProfileId,
+        localBaseUrl,
+        localModel,
+        cloudProfileId: defaults.cloudProfileId,
+        cloudBaseUrl,
+        cloudModel,
+        cloudKeychainItem: defaults.cloudKeychainItem,
+      });
+      await onSaveAndContinue(next);
+    } catch (err) {
+      onError(errorMessage(err));
+    }
+  };
+
+  return (
+    <section aria-labelledby="first-run-general">
+      <div className="hearth-wizard-step-head hearth-hero-animate">
+        <h1 id="first-run-general" className="hearth-page-h1">
+          Set up General Intelligence
+        </h1>
+        <p className="hearth-page-sub">
+          Choose the LLM used for reply drafting and thread assistance. Drafts are always
+          review-only—Hearth Mail never sends anything without your click.
+        </p>
+      </div>
+
+      <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="General Intelligence">
+        {/* 1. Local / LAN Server */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "local" ? " selected" : ""
+          }`}
+          style={staggerStyle(0)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "local"}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("local")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">Local / LAN Server</span>
+              <span
+                className={`hearth-badge ${
+                  localBadge ? BADGE_CLASS[localBadge.scope] : "hearth-badge-neutral"
+                }`}
+              >
+                {localBadge ? localBadge.label : "Enter endpoint URL"}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              Point drafting at Ollama, LM Studio, or an OpenAI-compatible server on this Mac or
+              your local network.
+            </span>
+            <span className="hearth-first-run-option-host hearth-mono">
+              {localProfileId} · {localModel || "model"} · {localBadge?.host ?? localBaseUrl}
+            </span>
+          </button>
+
+          {choice === "local" && (
+            <div className="hearth-reveal-panel">
+              <div className="hearth-wizard-field-grid">
+                <label className="hearth-wizard-field">
+                  <span className="hearth-config-field-label">OpenAI-compatible URL</span>
+                  <input
+                    type="text"
+                    className="hearth-input hearth-mono"
+                    aria-label="Local or LAN drafting endpoint URL"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="http://127.0.0.1:11434/v1"
+                    value={localBaseUrl}
+                    onChange={(e) => setLocalBaseUrl(e.target.value)}
+                  />
+                </label>
+                <label className="hearth-wizard-field">
+                  <span className="hearth-config-field-label">Model</span>
+                  <input
+                    type="text"
+                    className="hearth-input hearth-mono"
+                    aria-label="Local or LAN drafting model"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="qwen2.5:7b"
+                    value={localModel}
+                    onChange={(e) => setLocalModel(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="hearth-wizard-discovery-box">
+                <div className="hearth-wizard-discovery-title">Scan for a local or LAN server</div>
+                <AiServerDiscovery
+                  config={config}
+                  api={discoveryApi}
+                  useFilter="drafting"
+                  onApply={async (next, use, profileId) => {
+                    await onSaveDiscovered(next);
+                    if (use === "drafting") {
+                      const prof = next.drafting.profiles[profileId];
+                      if (prof) {
+                        setLocalProfileId(profileId);
+                        if (prof.base_url) setLocalBaseUrl(prof.base_url);
+                        if (prof.model) setLocalModel(prof.model);
+                      }
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 2. Cloud OpenAI-Compatible API */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "cloud" && !localOnly ? " selected" : ""
+          }${localOnly ? " disabled" : ""}`}
+          style={staggerStyle(1)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "cloud" && !localOnly}
+            disabled={localOnly}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("cloud")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">Cloud OpenAI-Compatible API</span>
+              <span
+                className={`hearth-badge ${
+                  cloudBadge ? BADGE_CLASS[cloudBadge.scope] : "badge-cloud"
+                }`}
+              >
+                {cloudBadge ? cloudBadge.label : "Enter endpoint URL"}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              {localOnly
+                ? "Blocked by local-only mode. Turn off local-only mode in AI Classifier to use a cloud endpoint."
+                : "Use OpenAI or any OpenAI-compatible API endpoint. Your API key is stored only in macOS Keychain."}
+            </span>
+            <span className="hearth-first-run-option-host hearth-mono">
+              {defaults.cloudProfileId} · {cloudModel || "model"} ·{" "}
+              {cloudBadge?.host ?? cloudBaseUrl}
+            </span>
+          </button>
+
+          {choice === "cloud" && !localOnly && (
+            <div className="hearth-reveal-panel">
+              <div className="hearth-wizard-field-grid">
+                <label className="hearth-wizard-field">
+                  <span className="hearth-config-field-label">Endpoint URL</span>
+                  <input
+                    type="text"
+                    className="hearth-input hearth-mono"
+                    aria-label="Cloud drafting endpoint URL"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="https://api.openai.com/v1"
+                    value={cloudBaseUrl}
+                    onChange={(e) => setCloudBaseUrl(e.target.value)}
+                  />
+                </label>
+                <label className="hearth-wizard-field">
+                  <span className="hearth-config-field-label">Model</span>
+                  <input
+                    type="text"
+                    className="hearth-input hearth-mono"
+                    aria-label="Cloud drafting model"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="gpt-4o-mini"
+                    value={cloudModel}
+                    onChange={(e) => setCloudModel(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="hearth-wizard-keychain-head">
+                <span
+                  className={`hearth-badge ${cloudHasSecret ? "badge-mac" : "hearth-badge-neutral"}`}
+                >
+                  {cloudHasSecret ? "Stored in Keychain" : "Keychain only"}
+                </span>
+                <span className="hearth-first-run-option-host hearth-mono">
+                  Keychain item: {defaults.cloudKeychainItem}
+                </span>
+              </div>
+              <div className="hearth-wizard-inline-form">
+                <input
+                  type="password"
+                  className="hearth-input"
+                  aria-label="Cloud drafting API key"
+                  autoComplete="off"
+                  placeholder={
+                    cloudHasSecret
+                      ? "Replace API key in Keychain…"
+                      : "Enter API key (Keychain only)…"
+                  }
+                  value={cloudApiKey}
+                  disabled={busy || savingSecret}
+                  onChange={(e) => setCloudApiKey(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  disabled={busy || savingSecret || !cloudApiKey.trim()}
+                  onClick={() => void saveCloudKey()}
+                >
+                  {savingSecret ? "Saving…" : "Save to Keychain"}
+                </button>
+              </div>
+              {secretNotice && (
+                <div role="status" className="hearth-wizard-inline-note">
+                  {secretNotice}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Off — draft manually */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "off" ? " selected" : ""
+          }`}
+          style={staggerStyle(2)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "off"}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("off")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-first-run-option-title">Off — draft manually</span>
+              <span className={`hearth-badge ${BADGE_CLASS[offBadge.scope]}`}>
+                {offBadge.label}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              Write replies yourself with no AI drafting calls. You can turn this on later in
+              Settings.
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div className="hearth-first-run-actions">
+        <button type="button" className="hearth-btn" disabled={busy || savingSecret} onClick={onBack}>
+          Back
+        </button>
+        <button
+          type="button"
+          className="hearth-btn primary"
+          disabled={busy || savingSecret}
+          onClick={() => void handleContinue()}
+        >
+          {busy ? "Saving…" : "Continue to Health Check"}
         </button>
       </div>
     </section>
@@ -442,12 +1136,14 @@ const STATUS_LABEL: Record<PreflightCheck["status"], string> = {
 
 function CheckStep({
   config,
+  accounts,
   api,
   busy,
   onBack,
   onFinish,
 }: {
   config: AppConfig;
+  accounts: readonly Account[];
   api: PreflightApi;
   busy: boolean;
   onBack: () => void;
@@ -474,21 +1170,93 @@ function CheckStep({
   }, [api, runId]);
 
   const passed = !running && preflightPassed(checks);
+  const classifierSummary = useMemo(() => describeConfiguredClassifier(config), [config]);
+  const draftingSummary = useMemo(() => describeConfiguredDrafting(config), [config]);
+  const accountCheck = checks.find((c) => c.id === "account");
+  const mailDetail =
+    accounts.length > 0
+      ? accounts.map((a) => a.email).join(", ")
+      : accountCheck?.status === "ok"
+        ? accountCheck.detail
+        : "Not connected yet";
 
   return (
     <section aria-labelledby="first-run-check">
-      <h1 id="first-run-check" className="hearth-page-h1">
-        Pre-flight check
-      </h1>
-      <p className="hearth-page-sub">
-        A live check of your account, the first sync and the AI server you picked.
-      </p>
+      <div className="hearth-wizard-step-head hearth-hero-animate">
+        <h1 id="first-run-check" className="hearth-page-h1">
+          Ready &amp; Health Check
+        </h1>
+        <p className="hearth-page-sub">
+          Here is your Hearth Mail setup across Mail, AI Classifier, and General Intelligence.
+        </p>
+      </div>
 
-      <div className="hearth-section-card">
+      <div className="hearth-summary-grid">
+        <div className="hearth-summary-card hearth-stagger-item" style={staggerStyle(0)}>
+          <div className="hearth-summary-card-head">
+            <span className="hearth-summary-icon">
+              <Icon name="mail" size={16} />
+            </span>
+            <span className="hearth-summary-label">Mail</span>
+          </div>
+          <div className="hearth-summary-value">
+            {accounts.length > 0 || accountCheck?.status === "ok" ? "Connected" : "Skipped"}
+          </div>
+          <div className="hearth-summary-detail">{mailDetail}</div>
+        </div>
+
+        <div className="hearth-summary-card hearth-stagger-item" style={staggerStyle(1)}>
+          <div className="hearth-summary-card-head">
+            <span className="hearth-summary-icon">
+              <Icon name="sparkle" size={16} />
+            </span>
+            <span className="hearth-summary-label">AI Classifier</span>
+          </div>
+          <div className="hearth-summary-value">{classifierSummary.title}</div>
+          <div className="hearth-summary-detail">{classifierSummary.detail}</div>
+          <span className={`hearth-badge ${BADGE_CLASS[classifierSummary.badge.scope]}`}>
+            {classifierSummary.badge.label}
+          </span>
+        </div>
+
+        <div className="hearth-summary-card hearth-stagger-item" style={staggerStyle(2)}>
+          <div className="hearth-summary-card-head">
+            <span className="hearth-summary-icon">
+              <Icon name="server" size={16} />
+            </span>
+            <span className="hearth-summary-label">General Intelligence</span>
+          </div>
+          <div className="hearth-summary-value">{draftingSummary.title}</div>
+          <div className="hearth-summary-detail">{draftingSummary.detail}</div>
+          <span className={`hearth-badge ${BADGE_CLASS[draftingSummary.badge.scope]}`}>
+            {draftingSummary.badge.label}
+          </span>
+        </div>
+      </div>
+
+      <div className="hearth-section-card hearth-stagger-item" style={staggerStyle(3)}>
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">Live preflight check</span>
+          {config.privacy.local_only_mode && (
+            <span className="hearth-badge badge-mac">Local-only mode on</span>
+          )}
+        </div>
         <ul className="hearth-preflight-list" aria-live="polite">
-          {checks.map((c) => (
-            <li key={c.id} className={`hearth-preflight-row ${c.status}`}>
-              <span className="hearth-preflight-dot" aria-hidden="true" />
+          {checks.map((c, idx) => (
+            <li
+              key={c.id}
+              className={`hearth-preflight-row ${c.status} hearth-stagger-item`}
+              style={staggerStyle(idx)}
+            >
+              <span className="hearth-preflight-indicator" aria-hidden="true">
+                {c.status === "ok" ? (
+                  <span className="hearth-preflight-check">
+                    <Icon name="check" size={14} />
+                  </span>
+                ) : (
+                  <span className="hearth-preflight-dot" />
+                )}
+              </span>
               <span className="hearth-preflight-title">{c.title}</span>
               <span className="hearth-preflight-detail">{c.detail}</span>
               <span className="hearth-preflight-status">{STATUS_LABEL[c.status]}</span>
@@ -509,13 +1277,18 @@ function CheckStep({
         >
           Run again
         </button>
+        {!running && !passed && accountCheck?.status !== "ok" && (
+          <button type="button" className="hearth-btn" disabled={busy} onClick={onFinish}>
+            Open without mail
+          </button>
+        )}
         <button
           type="button"
           className="hearth-btn primary"
           disabled={!passed || busy}
           onClick={onFinish}
         >
-          {busy ? "Saving…" : "Open my inbox"}
+          {busy ? "Saving…" : "Open Hearth Mail"}
         </button>
       </div>
     </section>
