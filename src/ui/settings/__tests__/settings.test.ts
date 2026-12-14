@@ -1,0 +1,302 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { AppConfig, ClassifierProfile, DraftProfile } from "../../../contracts";
+import {
+  DEFAULT_APP_CONFIG,
+  KeychainSecretControl,
+  SettingsPanel,
+  addFallbackItem,
+  deleteClassifierProfile,
+  deleteDraftProfile,
+  duplicateClassifierProfile,
+  duplicateDraftProfile,
+  isClassifierProfileBlockedByLocalOnly,
+  moveFallbackItem,
+  removeFallbackItem,
+  reorderFallbackList,
+  sanitizeClassifierProfile,
+  sanitizeDraftProfile,
+  stripSecretsFromConfig,
+  upsertClassifierProfile,
+  upsertDraftProfile,
+  validateAppConfig,
+} from "../index";
+
+describe("Settings profile CRUD & secret stripping", () => {
+  it("strips accidental secret fields from profiles and AppConfig (Hard Rule #2)", () => {
+    const dirtyClassifier = {
+      kind: "jev",
+      model: "jev-1.14",
+      keychain_item: "hearth.jev",
+      api_key: "sk-must-never-persist",
+      secret: "top-secret",
+      token: "oauth-token",
+    } as unknown as ClassifierProfile;
+
+    const cleanClassifier = sanitizeClassifierProfile(
+      dirtyClassifier as ClassifierProfile & Record<string, unknown>,
+    );
+    expect(cleanClassifier).toEqual({
+      kind: "jev",
+      base_url: null,
+      model: "jev-1.14",
+      keychain_item: "hearth.jev",
+    });
+    expect("api_key" in cleanClassifier).toBe(false);
+    expect("secret" in cleanClassifier).toBe(false);
+    expect("token" in cleanClassifier).toBe(false);
+
+    const dirtyDraft = {
+      kind: "openai_compatible",
+      base_url: "http://127.0.0.1:11434/v1",
+      model: "qwen2.5:7b",
+      keychain_item: "hearth.draft.local",
+      apiKey: "sk-leak",
+    } as unknown as DraftProfile;
+
+    const cleanDraft = sanitizeDraftProfile(
+      dirtyDraft as DraftProfile & Record<string, unknown>,
+    );
+    expect("apiKey" in cleanDraft).toBe(false);
+
+    const dirtyConfig: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      classifier: {
+        ...DEFAULT_APP_CONFIG.classifier,
+        profiles: {
+          ...DEFAULT_APP_CONFIG.classifier.profiles,
+          jev: dirtyClassifier,
+        },
+      },
+      drafting: {
+        ...DEFAULT_APP_CONFIG.drafting,
+        profiles: {
+          ...DEFAULT_APP_CONFIG.drafting.profiles,
+          local: dirtyDraft,
+        },
+      },
+    };
+
+    const stripped = stripSecretsFromConfig(dirtyConfig);
+    const serialized = JSON.stringify(stripped);
+    expect(serialized).not.toContain("sk-must-never-persist");
+    expect(serialized).not.toContain("top-secret");
+    expect(serialized).not.toContain("oauth-token");
+    expect(serialized).not.toContain("sk-leak");
+    expect(stripped.classifier.profiles.jev.keychain_item).toBe("hearth.jev");
+  });
+
+  it("adds, renames, duplicates, and deletes classifier profiles cleanly", () => {
+    const added = upsertClassifierProfile(DEFAULT_APP_CONFIG, "lan-backup", {
+      kind: "jev_compatible",
+      base_url: "http://192.168.1.5:8081",
+      model: "clef-flash",
+      keychain_item: null,
+    });
+    expect(added.classifier.profiles["lan-backup"]).toBeDefined();
+
+    const renamed = upsertClassifierProfile(
+      added,
+      "strix-main",
+      added.classifier.profiles.strix,
+      "strix",
+    );
+    expect(renamed.classifier.profiles.strix).toBeUndefined();
+    expect(renamed.classifier.profiles["strix-main"]).toBeDefined();
+
+    const dup = duplicateClassifierProfile(renamed, "jev");
+    expect(dup.newId).toBe("jev-copy");
+    expect(dup.config.classifier.profiles["jev-copy"].keychain_item).toBe(
+      "hearth.jev-copy",
+    );
+
+    const deleted = deleteClassifierProfile(dup.config, "local");
+    expect(deleted.classifier.profiles.local).toBeUndefined();
+    expect(deleted.classifier.active).toBe("off");
+    expect(deleted.classifier.compare?.enabled).toBe(false);
+  });
+
+  it("duplicates and deletes drafting profiles cleanly", () => {
+    const added = upsertDraftProfile(DEFAULT_APP_CONFIG, "strix", {
+      kind: "openai_compatible",
+      base_url: "http://10.110.30.99:8081/v1",
+      model: "qwen2.5-14b-instruct",
+      keychain_item: "hearth.draft.strix",
+    });
+    const dup = duplicateDraftProfile(added, "strix");
+    expect(dup.newId).toBe("strix-copy");
+    expect(dup.config.drafting.profiles["strix-copy"].keychain_item).toBe(
+      "hearth.draft.strix-copy",
+    );
+
+    const afterDelete = deleteDraftProfile(dup.config, "strix-copy");
+    expect(afterDelete.drafting.profiles["strix-copy"]).toBeUndefined();
+  });
+});
+
+describe("Fallback chain reordering & validation", () => {
+  it("reorders, moves, adds, and removes fallback items safely", () => {
+    const initial = ["strix", "local", "jev"];
+    expect(reorderFallbackList(initial, 0, 2)).toEqual([
+      "local",
+      "jev",
+      "strix",
+    ]);
+    expect(moveFallbackItem(initial, 1, -1)).toEqual(["local", "strix", "jev"]);
+    expect(moveFallbackItem(initial, 0, -1)).toEqual(initial);
+    expect(addFallbackItem(initial, "off")).toEqual([
+      "strix",
+      "local",
+      "jev",
+      "off",
+    ]);
+    expect(addFallbackItem(initial, "local")).toEqual(initial);
+    expect(removeFallbackItem(initial, 1)).toEqual(["strix", "jev"]);
+  });
+
+  it("validates AppConfig invariants and local_only_mode blocking", () => {
+    expect(validateAppConfig(DEFAULT_APP_CONFIG)).toEqual([]);
+
+    const badConfig: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      classifier: {
+        ...DEFAULT_APP_CONFIG.classifier,
+        min_confidence: 1.5,
+        active: "missing-provider",
+      },
+    };
+    const errors = validateAppConfig(badConfig);
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+
+    const localOnlyConfig: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      privacy: {
+        ...DEFAULT_APP_CONFIG.privacy,
+        local_only_mode: true,
+      },
+    };
+    expect(
+      isClassifierProfileBlockedByLocalOnly(
+        localOnlyConfig,
+        localOnlyConfig.classifier.profiles.jev,
+      ),
+    ).toBe(true);
+    expect(
+      isClassifierProfileBlockedByLocalOnly(
+        localOnlyConfig,
+        localOnlyConfig.classifier.profiles.strix,
+      ),
+    ).toBe(false);
+    expect(
+      isClassifierProfileBlockedByLocalOnly(
+        localOnlyConfig,
+        localOnlyConfig.classifier.profiles.local,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("SettingsPanel SSR smoke tests", () => {
+  it("renders 2-column SettingsPanel with all 6 sub-navigation tabs and AI Classification details", () => {
+    const html = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "classification",
+        autoSave: false,
+      }),
+    );
+    expect(html).toContain("Back to Inbox");
+    expect(html).toContain("AI Classification");
+    expect(html).toContain("AI Drafting");
+    expect(html).toContain("Notifications");
+    expect(html).toContain("Layout &amp; Shortcuts");
+    expect(html).toContain("Privacy &amp; Controls");
+    expect(html).toContain("What Left My Mac");
+    expect(html).toContain("Stays on this Mac");
+    expect(html).toContain("Stays on your network");
+    expect(html).toContain("Sends email text to api.jev.ai");
+    expect(html).toContain("Save to Keychain");
+    expect(html).toContain("Test connection");
+  });
+
+  it("renders AI Drafting tab with Manual Send Only notice", () => {
+    const html = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "drafting",
+        autoSave: false,
+      }),
+    );
+    expect(html).toContain("Manual Send Only");
+    expect(html).toContain("openai_compatible");
+    expect(html).toContain("qwen2.5:7b");
+  });
+
+  it("renders Notifications, Layout & Shortcuts (including Ctrl+0..9), and Privacy & Controls tabs", () => {
+    const notifHtml = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "notifications",
+        autoSave: false,
+      }),
+    );
+    expect(notifHtml).toContain("Quiet Hours");
+    expect(notifHtml).toContain("needs-reply");
+
+    const layoutHtml = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "layout",
+        autoSave: false,
+      }),
+    );
+    expect(layoutHtml).toContain("Ctrl+0");
+    expect(layoutHtml).toContain("Ctrl+1–9");
+    expect(layoutHtml).toContain("Split Inbox tabs");
+
+    const privacyHtml = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "privacy_controls",
+        autoSave: false,
+      }),
+    );
+    expect(privacyHtml).toContain("local_only_mode");
+    expect(privacyHtml).toContain("Open What Left My Mac");
+
+    const networkHtml = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "network_log",
+        networkEntries: [],
+        autoSave: false,
+      }),
+    );
+    expect(networkHtml).toContain("What Left My Mac");
+    expect(networkHtml).toContain("No outbound network requests recorded yet.");
+  });
+
+  it("renders KeychainSecretControl status without leaking secrets", () => {
+    const storedHtml = renderToStaticMarkup(
+      createElement(KeychainSecretControl, {
+        itemKey: "hearth.jev",
+        suggestedItemKey: "hearth.jev",
+        initialHasSecret: true,
+      }),
+    );
+    expect(storedHtml).toContain("Stored in Keychain");
+    expect(storedHtml).toContain("Remove Keychain secret");
+    expect(storedHtml).toContain("hearth.jev");
+
+    const unsetHtml = renderToStaticMarkup(
+      createElement(KeychainSecretControl, {
+        itemKey: null,
+        suggestedItemKey: "hearth.strix",
+        initialHasSecret: false,
+      }),
+    );
+    expect(unsetHtml).toContain("Not set");
+    expect(unsetHtml).toContain("Save to Keychain");
+  });
+});

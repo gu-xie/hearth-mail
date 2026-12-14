@@ -1,18 +1,63 @@
-import type { NetworkLogEntry, PrivacyBadge } from "../../contracts";
+import type { NetworkLogEntry, PrivacyBadge as PrivacyBadgeType } from "../../contracts";
+import { NetworkLogView } from "./NetworkLogView";
+import { PrivacyBadge } from "./PrivacyBadge.tsx";
+
+export {
+  DEFAULT_JEV_BASE_URL,
+  classifyEndpointPrivacy,
+  classifyHostPrivacy,
+  classifyNetworkEntryPrivacy,
+  getClassifierProfileEffectiveUrl,
+  getClassifierProfilePrivacyBadge,
+  getDraftProfilePrivacyBadge,
+  isLanHost,
+  isLoopbackHost,
+  offlinePrivacyBadge,
+  privacyScopeShortLabel,
+  safeClassifyEndpointPrivacy,
+} from "./privacyBadge";
+
+export {
+  NETWORK_LOG_PURPOSES,
+  filterNetworkLog,
+  formatByteCount,
+  formatNetworkTimestamp,
+  formatPurposeLabel,
+  mergeNetworkLogEntry,
+  summarizeNetworkLog,
+  type NetworkLogFilterOptions,
+  type NetworkLogSummary,
+  type NetworkPurposeFilter,
+  type NetworkScopeFilter,
+} from "./networkLogUtils";
+
+export {
+  PrivacyBadge,
+  UrlPrivacyBadge,
+  badgeClassForScope,
+  type PrivacyBadgeProps,
+  type UrlPrivacyBadgeProps,
+} from "./PrivacyBadge.tsx";
+
+export { NetworkLogView, type NetworkLogViewProps } from "./NetworkLogView";
 
 export interface PrivacyViewProps {
-  badge?: PrivacyBadge | null;
+  badge?: PrivacyBadgeType | null;
   entries?: NetworkLogEntry[];
 }
 
+/**
+ * Compatibility export used by the root `App.tsx` shell and standalone embedding.
+ */
 export function PrivacyView({ badge, entries = [] }: PrivacyViewProps) {
   return (
     <section aria-label="Privacy and Network Log">
-      <h2>Privacy &amp; Network Log (Phase 1E)</h2>
-      <p>
-        Badge: {badge ? badge.label : "Stays on this Mac"} ({entries.length}{" "}
-        logged requests)
-      </p>
+      {badge && (
+        <div style={{ marginBottom: "10px" }}>
+          <PrivacyBadge badge={badge} />
+        </div>
+      )}
+      <NetworkLogView entries={entries} autoSync={false} />
     </section>
   );
 }
