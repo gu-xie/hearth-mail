@@ -147,6 +147,19 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs thr
 - **`rust-macos`** (`[self-hosted, macOS, hearth-mail-mac]`): `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
 - **`tauri-smoke-macos`** (`[self-hosted, macOS, hearth-mail-mac]`): `pnpm install --frozen-lockfile`, `cargo tauri build`, and `"./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test` under `HEARTH_DEMO_MODE=1`.
 
+### Automated Releases
+
+Every merge to `main` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) on `[self-hosted, macOS, hearth-mail-mac]` to automatically version, build, smoke-test, and publish a GitHub Release:
+
+- **Conventional Commit version bumping (`scripts/bump-version.mjs`):**
+  - First release (no `v*` tag yet): uses the current manifest version (e.g. `0.1.0` → `v0.1.0`).
+  - Subsequent releases inspect commits since the latest `v*` tag:
+    - `BREAKING CHANGE` or Conventional Commit `!:` (e.g. `feat!:`, `fix(scope)!:`) → **major**
+    - `feat:` or `feat(scope):` → **minor**
+    - Anything else (`fix:`, `ci:`, `docs:`, `chore:`, etc.) → **patch**
+  - Commits starting with `chore(release):` or containing `[skip release]` are skipped automatically (manual runs are also available via `workflow_dispatch` with an optional `bump` override: `auto`, `patch`, `minor`, `major`).
+- **Lockstep manifests & artifacts:** Updates `Cargo.toml` (`[workspace.package]`), `package.json`, and `src-tauri/tauri.conf.json`, verifies `pnpm typecheck && pnpm test` and `HEARTH_DEMO_MODE=1 --smoke-test`, tags `vX.Y.Z`, and uploads `Hearth-Mail-vX.Y.Z-macos-aarch64.dmg`, `Hearth-Mail-vX.Y.Z-macos-aarch64.app.tar.gz`, and `SHA256SUMS.txt` to GitHub Releases.
+
 ---
 
 ## Connecting Your Own Gmail OAuth & AI Server
