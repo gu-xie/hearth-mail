@@ -21,10 +21,16 @@ import {
   BROWSER_DEMO_NETWORK_LOG,
   BROWSER_DEMO_THREADS,
   browserFallbackGenerateDraft,
+  browserFallbackPreflightApi,
   browserFallbackSendMessage,
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
+import {
+  DemoInboxBanner,
+  FirstRunWizard,
+  shouldShowFirstRun,
+} from "./ui/onboarding";
 import {
   ALL_ACCOUNT_ID,
   InboxWorkspace,
@@ -73,10 +79,24 @@ function readStoredZoomFactor(): number {
   }
 }
 
+type AppView = "inbox" | "settings" | "onboarding";
+
+/** Browser preview only: `?onboarding` opens the first-run wizard over the demo data. */
+function initialView(tauri: boolean): AppView {
+  if (tauri || typeof window === "undefined") return "inbox";
+  return new URLSearchParams(window.location.search).has("onboarding")
+    ? "onboarding"
+    : "inbox";
+}
+
 export function App() {
   const tauri = isTauriRuntime();
 
-  const [view, setView] = useState<"inbox" | "settings">("inbox");
+  const [view, setView] = useState<AppView>(() => initialView(tauri));
+  // Desktop app only: the sample inbox opened from the first-run wizard. It lives in memory and
+  // never touches the real database, so nothing needs cleaning up when the user connects Gmail.
+  const [demoInbox, setDemoInbox] = useState(false);
+  const showDemoData = !tauri || demoInbox;
   const [accounts, setAccounts] = useState<Account[]>(() =>
     tauri ? [] : BROWSER_DEMO_ACCOUNTS,
   );
@@ -104,8 +124,8 @@ export function App() {
   const updater = useUpdater(tauri);
 
   const browserInboxApi = useMemo(
-    () => (tauri ? defaultInboxApi : createBrowserFallbackInboxApi()),
-    [tauri],
+    () => (showDemoData ? createBrowserFallbackInboxApi() : defaultInboxApi),
+    [showDemoData],
   );
 
   const refreshInboxData = useCallback(async () => {
@@ -149,6 +169,7 @@ export function App() {
           .sort()
           .pop();
         if (latestSync) setLastSyncedAt(latestSync);
+        if (shouldShowFirstRun(cfg, accts)) setView("onboarding");
       })
       .catch(() => {
         // Keep clean fallback state if backend calls fail transiently
@@ -214,6 +235,7 @@ export function App() {
       listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
         if (!active || payload.status !== "connected" || !payload.account) return;
         const accountId = payload.account.id;
+        setDemoInbox(false);
         void refreshInboxData()
           .then(() => hearthApi.triggerSync(accountId))
           .then(() => refreshInboxData())
@@ -266,7 +288,7 @@ export function App() {
 
   const handleSyncNow = useCallback(
     async (accountId: string) => {
-      if (!tauri) {
+      if (showDemoData) {
         setIsSyncing(true);
         setTimeout(() => {
           setIsSyncing(false);
@@ -298,7 +320,7 @@ export function App() {
         setIsSyncing(false);
       }
     },
-    [tauri, accounts, refreshInboxData],
+    [showDemoData, accounts, refreshInboxData],
   );
 
   // Global Cmd+, opens Settings and Cmd+R triggers sync. Cmd+=/-/0 zoom is handled here only in the
@@ -373,22 +395,22 @@ export function App() {
 
   const handleGenerateDraft = useCallback(
     (req: DraftRequest): Promise<DraftResponse> => {
-      if (tauri) {
+      if (!showDemoData) {
         return hearthApi.generateDraft(req);
       }
       return browserFallbackGenerateDraft(req);
     },
-    [tauri],
+    [showDemoData],
   );
 
   const handleSendMessage = useCallback(
     (req: SendMessageRequest): Promise<SendResult> => {
-      if (tauri) {
+      if (!showDemoData) {
         return hearthApi.sendMessage(req);
       }
       return browserFallbackSendMessage(req);
     },
-    [tauri],
+    [showDemoData],
   );
 
   const handleExportData = useCallback(
@@ -406,6 +428,29 @@ export function App() {
     },
     [],
   );
+
+  const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
+  const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
+  const shownThreads = demoInbox ? BROWSER_DEMO_THREADS : threads;
+
+  if (view === "onboarding") {
+    return (
+      <FirstRunWizard
+        config={config}
+        accounts={accounts}
+        onSaveConfig={handleSaveConfig}
+        preflightApi={tauri ? undefined : browserFallbackPreflightApi}
+        onFinish={() => {
+          setDemoInbox(false);
+          setView("inbox");
+        }}
+        onExploreDemo={() => {
+          if (tauri) setDemoInbox(true);
+          setView("inbox");
+        }}
+      />
+    );
+  }
 
   if (view === "settings") {
     return (
@@ -432,17 +477,18 @@ export function App() {
   return (
     <>
       <InboxWorkspace
-        categories={categories}
-        threads={threads}
-        accounts={accounts}
-        fetchedThreadsById={tauri ? undefined : BROWSER_DEMO_FETCHED}
+        key={demoInbox ? "demo" : "live"}
+        categories={shownCategories}
+        threads={shownThreads}
+        accounts={shownAccounts}
+        fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
         dense={config.layout.density === "compact"}
-        isLoadingList={isLoadingList}
+        isLoadingList={isLoadingList && !demoInbox}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
         shortcutsEnabled={!composeOpen && !replyTarget}
-        enableTauriEvents={tauri}
+        enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         onOpenSettings={() => setView("settings")}
         onCompose={() => setComposeOpen(true)}
@@ -452,7 +498,7 @@ export function App() {
         renderReplySlot={(ctx) => {
           if (replyTarget?.id !== ctx.thread.id) return null;
           const acct =
-            accounts.find((a) => a.id === ctx.thread.account_id) ?? null;
+            shownAccounts.find((a) => a.id === ctx.thread.account_id) ?? null;
           const lastMsg = ctx.messages[ctx.messages.length - 1];
           const replyTo =
             ctx.thread.participants.find((p) => p.email !== acct?.email) ??
@@ -480,14 +526,16 @@ export function App() {
 
       <ComposeModal
         isOpen={composeOpen}
-        accounts={accounts}
-        initialAccountId={accounts[0]?.id ?? null}
+        accounts={shownAccounts}
+        initialAccountId={shownAccounts[0]?.id ?? null}
         privacyBadge={draftPrivacyBadge}
         onGenerateDraft={handleGenerateDraft}
         onSend={handleSendMessage}
         onClose={() => setComposeOpen(false)}
         onSent={() => setComposeOpen(false)}
       />
+
+      {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
 
       {updater.status && shouldShowUpdatePill(updater.status, config) && (
         <UpdatePill

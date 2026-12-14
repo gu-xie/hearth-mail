@@ -20,3 +20,27 @@ export {
   type GmailSetupApi,
   type GoogleCloudChecklistStep,
 } from "./gmailSetup";
+export {
+  FirstRunWizard,
+  type FirstRunStep,
+  type FirstRunWizardProps,
+} from "./FirstRunWizard";
+export { DemoInboxBanner, type DemoInboxBannerProps } from "./DemoInboxBanner";
+export {
+  AI_MODES,
+  aiModeOptions,
+  applyAiMode,
+  currentAiMode,
+  markOnboardingCompleted,
+  modeOfProfile,
+  preflightPassed,
+  profileForMode,
+  runPreflight,
+  shouldShowFirstRun,
+  tauriPreflightApi,
+  type AiMode,
+  type AiModeOption,
+  type PreflightApi,
+  type PreflightCheck,
+  type PreflightStatus,
+} from "./firstRun";

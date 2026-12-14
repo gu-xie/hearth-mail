@@ -344,6 +344,11 @@ export interface UpdatesConfig {
   auto_check: boolean;
 }
 
+export interface OnboardingConfig {
+  /** Set once the first-run wizard is finished or skipped (`[onboarding] completed`). */
+  completed: boolean;
+}
+
 export interface AppConfig {
   classifier: ClassifierConfig;
   drafting: DraftingConfig;
@@ -351,6 +356,7 @@ export interface AppConfig {
   layout: LayoutConfig;
   privacy: PrivacyConfig;
   updates: UpdatesConfig;
+  onboarding: OnboardingConfig;
 }
 
 export type UpdateCheckStatus =

@@ -27,6 +27,8 @@ pub struct AppConfig {
     pub privacy: PrivacyConfig,
     #[serde(default)]
     pub updates: UpdatesConfig,
+    #[serde(default)]
+    pub onboarding: OnboardingConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +189,18 @@ pub struct PrivacyConfig {
 pub struct UpdatesConfig {
     #[serde(default = "default_true")]
     pub auto_check: bool,
+}
+
+/// First-run setup state (`[onboarding]`).
+///
+/// `completed` is set when the user finishes (or explicitly skips) the first-run wizard, so it
+/// is not shown again. Config files from older builds have no `[onboarding]` table and default
+/// to `completed = false`; the wizard is only shown while no mail account exists either.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnboardingConfig {
+    #[serde(default)]
+    pub completed: bool,
 }
 
 impl Default for UpdatesConfig {
@@ -628,6 +642,26 @@ api_key = "should-not-be-here"
 
         let err = parse_config("[updates]\nendpoint = \"https://example.com\"\n")
             .expect_err("unknown updates fields must be rejected");
+        assert!(err.to_string().contains("failed to parse config.toml"));
+    }
+
+    #[test]
+    fn onboarding_completed_defaults_off_and_parses_explicit_value() {
+        assert!(!AppConfig::default().onboarding.completed);
+
+        // Existing config files without an [onboarding] table still parse.
+        let cfg = parse_config(SPEC_TOML).expect("spec toml should parse");
+        assert!(!cfg.onboarding.completed);
+
+        let cfg =
+            parse_config("[onboarding]\ncompleted = true\n").expect("onboarding table parses");
+        assert!(cfg.onboarding.completed);
+        let round_tripped = parse_config(&serialize_config(&cfg).expect("serialize"))
+            .expect("serialized onboarding table parses");
+        assert!(round_tripped.onboarding.completed);
+
+        let err = parse_config("[onboarding]\nstep = 2\n")
+            .expect_err("unknown onboarding fields must be rejected");
         assert!(err.to_string().contains("failed to parse config.toml"));
     }
 
