@@ -16,6 +16,17 @@ impl InMemorySecretStore {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Item keys currently stored, sorted (tests use this to prove nothing was left behind).
+    pub fn item_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .entries
+            .lock()
+            .map(|guard| guard.keys().cloned().collect())
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
 }
 
 impl SecretStore for InMemorySecretStore {

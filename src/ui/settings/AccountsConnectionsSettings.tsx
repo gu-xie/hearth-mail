@@ -1,12 +1,26 @@
-import { useState } from "react";
-import type { Account, AppConfig, GmailOAuthClientStatus } from "../../contracts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type {
+  Account,
+  AppConfig,
+  ConnectionsHealth,
+  GmailOAuthClientStatus,
+  ProviderHealth,
+} from "../../contracts";
 import {
   AiServerDiscovery,
   GmailClientSetup,
+  accountHealthById,
+  defaultConnectionsApi,
   defaultGmailSetupApi,
+  summarizeHealth,
+  syncLabel,
+  tokenLabel,
+  tokenTone,
   useGmailConnect,
   type AiDiscoveryApi,
+  type ConnectionsApi,
   type GmailSetupApi,
+  type HealthTone,
 } from "../onboarding";
 
 export interface AccountsConnectionsSettingsProps {
@@ -18,7 +32,19 @@ export interface AccountsConnectionsSettingsProps {
   config?: AppConfig;
   onConfigChange?: (next: AppConfig) => void;
   aiDiscoveryApi?: AiDiscoveryApi;
+  connectionsApi?: ConnectionsApi;
+  /** Initial health snapshot (tests / SSR); otherwise loaded from the backend. */
+  initialHealth?: ConnectionsHealth;
+  /** Called after an account is removed so the inbox can refresh. */
+  onAccountsChanged?: () => void;
 }
+
+const TONE_CLASS: Record<HealthTone, string> = {
+  ok: "ok",
+  warn: "warn",
+  error: "error",
+  neutral: "neutral",
+};
 
 export function AccountsConnectionsSettings({
   accounts,
@@ -27,6 +53,9 @@ export function AccountsConnectionsSettings({
   config,
   onConfigChange,
   aiDiscoveryApi,
+  connectionsApi,
+  initialHealth,
+  onAccountsChanged,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
     initialClientStatus ?? null,
@@ -35,15 +64,115 @@ export function AccountsConnectionsSettings({
   const clientReady = clientStatus?.configured ?? false;
   const gmailAccounts = accounts.filter((a) => a.provider === "gmail");
 
+  const api = useMemo(
+    () => connectionsApi ?? defaultConnectionsApi(accounts, config),
+    [connectionsApi, accounts, config],
+  );
+  const [health, setHealth] = useState<ConnectionsHealth | null>(initialHealth ?? null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [aiCheck, setAiCheck] = useState<ProviderHealth | "checking" | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setHealth(await api.getHealth());
+      setHealthError(null);
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : String(err));
+    }
+  }, [api]);
+
+  // Reload on mount, when accounts or config change, and after a sign-in finishes.
+  const accountKey = accounts.map((a) => `${a.id}:${a.last_sync_at ?? ""}`).join(",");
+  const configKey = config
+    ? `${config.classifier.active}|${config.drafting.active}|${config.privacy.local_only_mode}`
+    : "";
+  useEffect(() => {
+    if (initialHealth) return;
+    void reload();
+  }, [reload, initialHealth, accountKey, configKey, gmail.phase, clientStatus?.configured]);
+
+  const byId = accountHealthById(health);
+  const chips = health ? summarizeHealth(health) : [];
+
+  const remove = async (accountId: string) => {
+    setActionError(null);
+    try {
+      await api.removeAccount(accountId);
+      setConfirmRemove(null);
+      onAccountsChanged?.();
+      await reload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const testAi = async () => {
+    const profileId = health?.classifier?.profile_id;
+    if (!profileId) return;
+    setAiCheck("checking");
+    try {
+      setAiCheck(await api.checkClassifier(profileId));
+    } catch (err) {
+      setAiCheck({
+        provider_id: profileId,
+        status: "unavailable",
+        message: err instanceof Error ? err.message : String(err),
+        checked_at: new Date().toISOString(),
+      });
+    }
+  };
+
   return (
     <div>
       <h1 className="hearth-page-h1">Accounts &amp; Connections</h1>
       <p className="hearth-page-sub">
         Your mail accounts, the Google OAuth client they sign in with, and the AI
-        servers Hearth Mail can use. Client
-        credentials and tokens live only in the macOS Keychain, never in{" "}
-        <code className="hearth-mono">config.toml</code>.
+        servers Hearth Mail can use. Client credentials and tokens live only in the
+        macOS Keychain, never in <code className="hearth-mono">config.toml</code>.
       </p>
+
+      <div className="hearth-health-bar" role="status" aria-label="Connection health">
+        {chips.map((chip) => (
+          <div key={chip.id} className={`hearth-health-chip ${TONE_CLASS[chip.tone]}`}>
+            <span className="hearth-health-dot" aria-hidden="true" />
+            <span className="hearth-health-label">{chip.label}</span>
+            <span className="hearth-health-value">{chip.value}</span>
+          </div>
+        ))}
+        {!health && !healthError && <span className="hearth-toggle-desc">Checking…</span>}
+        {healthError && (
+          <span className="hearth-toggle-desc">Could not read connection health: {healthError}</span>
+        )}
+        <div className="hearth-health-actions">
+          {health?.classifier && !health.classifier.off && (
+            <button
+              type="button"
+              className="hearth-btn small"
+              disabled={aiCheck === "checking"}
+              onClick={() => void testAi()}
+            >
+              {aiCheck === "checking" ? "Testing…" : "Test sorting server"}
+            </button>
+          )}
+          <button type="button" className="hearth-btn small" onClick={() => void reload()}>
+            Refresh
+          </button>
+        </div>
+      </div>
+      {aiCheck && aiCheck !== "checking" && (
+        <div
+          role="status"
+          className={`hearth-alert-banner ${aiCheck.status === "healthy" ? "green" : "amber"}`}
+        >
+          {aiCheck.status === "healthy"
+            ? `${aiCheck.provider_id} answered${
+                aiCheck.latency_ms != null ? ` in ${aiCheck.latency_ms} ms` : ""
+              }.`
+            : `${aiCheck.provider_id}: ${aiCheck.message ?? aiCheck.status}`}
+        </div>
+      )}
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
@@ -65,13 +194,79 @@ export function AccountsConnectionsSettings({
           </p>
         ) : (
           <ul className="hearth-account-list">
-            {gmailAccounts.map((a) => (
-              <li key={a.id} className="hearth-account-row">
-                <span className="hearth-account-email">{a.email}</span>
-                <span className="hearth-badge hearth-badge-neutral">Gmail</span>
-              </li>
-            ))}
+            {gmailAccounts.map((a) => {
+              const h = byId.get(a.id);
+              const signedOut = h?.token === "expired" || h?.token === "missing";
+              return (
+                <li
+                  key={a.id}
+                  className={`hearth-account-row${h?.needs_attention ? " attention" : ""}`}
+                >
+                  <div className="hearth-account-main">
+                    <span className="hearth-account-email">{a.email}</span>
+                    {h && <span className="hearth-account-detail">{h.detail}</span>}
+                  </div>
+                  <div className="hearth-account-status">
+                    {h && (
+                      <>
+                        <span className={`hearth-health-pill ${tokenTone(h.token)}`}>
+                          {tokenLabel(h.token)}
+                        </span>
+                        <span
+                          className={`hearth-health-pill ${
+                            h.sync === "recent" ? "ok" : h.sync === "stale" ? "warn" : "neutral"
+                          }`}
+                        >
+                          {syncLabel(h.sync, h.last_sync_at)}
+                        </span>
+                      </>
+                    )}
+                    {signedOut && !h?.address_unknown && (
+                      <button
+                        type="button"
+                        className="hearth-btn small primary"
+                        disabled={!clientReady || gmail.phase === "waiting"}
+                        onClick={() => void gmail.connect()}
+                      >
+                        Reconnect
+                      </button>
+                    )}
+                    {confirmRemove === a.id ? (
+                      <>
+                        <button
+                          type="button"
+                          className="hearth-btn small danger"
+                          onClick={() => void remove(a.id)}
+                        >
+                          Remove {a.email}
+                        </button>
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          onClick={() => setConfirmRemove(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`hearth-btn small${h?.address_unknown ? " primary" : ""}`}
+                        onClick={() => setConfirmRemove(a.id)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
+        )}
+        {actionError && (
+          <div role="alert" className="hearth-alert-banner red">
+            {actionError}
+          </div>
         )}
         {gmail.phase === "waiting" && (
           <div role="status" className="hearth-alert-banner">

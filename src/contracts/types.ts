@@ -408,6 +408,55 @@ export interface AiDiscoveryResult {
   servers: DiscoveredAiServer[];
 }
 
+export type TokenHealth =
+  | "valid"
+  | "refreshable"
+  | "expired"
+  | "missing"
+  | "demo"
+  | "unsupported";
+
+export type SyncHealth = "never" | "recent" | "stale";
+
+export interface AccountHealth {
+  account_id: string;
+  email: string;
+  provider: MailProviderKind;
+  token: TokenHealth;
+  token_expires_at?: string | null;
+  sync: SyncHealth;
+  last_sync_at?: string | null;
+  /** Saved without a real mailbox address (legacy "Gmail account" placeholder). */
+  address_unknown: boolean;
+  needs_attention: boolean;
+  detail: string;
+}
+
+export interface AiEndpointHealth {
+  domain: "classification" | "drafting";
+  profile_id: string;
+  kind: string;
+  base_url?: string | null;
+  model?: string | null;
+  badge?: PrivacyBadge | null;
+  off: boolean;
+  blocked_by_local_only: boolean;
+  keychain_item?: string | null;
+  has_secret?: boolean | null;
+  needs_attention: boolean;
+  detail: string;
+}
+
+/** Offline snapshot for the Accounts & Connections health bar (`get_connections_health`). */
+export interface ConnectionsHealth {
+  accounts: AccountHealth[];
+  gmail_client: GmailOAuthClientStatus;
+  classifier?: AiEndpointHealth | null;
+  drafting?: AiEndpointHealth | null;
+  demo_mode: boolean;
+  checked_at: string;
+}
+
 /** Non-secret summary of the Gmail OAuth client (the client itself lives only in Keychain). */
 export interface GmailOAuthClientStatus {
   configured: boolean;

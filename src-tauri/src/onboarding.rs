@@ -1,6 +1,8 @@
 //! First-run onboarding support: the Gmail OAuth client import (Keychain only), finishing a
 //! Gmail sign-in, and opening allow-listed setup pages in the user's browser.
 
+use std::time::Duration;
+
 use chrono::Utc;
 use hearth_core::{Account, Database, HearthError, MailProviderKind, SecretStore};
 use hearth_mail_gmail::oauth::{load_tokens, save_tokens};
@@ -65,9 +67,43 @@ pub fn clear_gmail_client(state: &AppState) -> Result<GmailOAuthClientStatus, St
     Ok(gmail_client_status(state))
 }
 
+/// Waits before each retry of the `users/me/profile` lookup after sign-in.
+pub const PROFILE_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(400), Duration::from_millis(1200)];
+
+/// Reads the mailbox address, retrying after each delay. Returns the last error (or a "no
+/// address" error) when every attempt fails.
+async fn fetch_email_with_retry(
+    gmail: &GmailProvider,
+    account: &Account,
+    delays: &[Duration],
+) -> hearth_core::Result<String> {
+    let mut last_err = None;
+    for attempt in 0..=delays.len() {
+        if attempt > 0 {
+            tokio::time::sleep(delays[attempt - 1]).await;
+        }
+        match gmail.fetch_account_email(account).await {
+            Ok(Some(addr)) => return Ok(addr),
+            Ok(None) => {
+                last_err = Some(HearthError::Provider {
+                    provider: "gmail".to_string(),
+                    message: "Gmail did not return the mailbox address".to_string(),
+                })
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| HearthError::NotFound("Gmail mailbox address".to_string())))
+}
+
 /// Finishes a Gmail sign-in: exchanges the code, reads the mailbox address, and stores the
 /// account. Signing in again with an address that is already connected refreshes that
 /// account's Keychain tokens instead of adding a duplicate.
+///
+/// The address is the account's identity, so it is required: the profile lookup is retried,
+/// and if it still fails the sign-in fails with a clear error and nothing is saved (no
+/// placeholder account that a later sign-in could not match).
 pub async fn finish_gmail_login(
     gmail: &GmailProvider,
     db: &Database,
@@ -75,6 +111,27 @@ pub async fn finish_gmail_login(
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
+) -> hearth_core::Result<Account> {
+    finish_gmail_login_with_retry(
+        gmail,
+        db,
+        secrets,
+        code,
+        code_verifier,
+        redirect_uri,
+        &PROFILE_RETRY_DELAYS,
+    )
+    .await
+}
+
+pub async fn finish_gmail_login_with_retry(
+    gmail: &GmailProvider,
+    db: &Database,
+    secrets: &dyn SecretStore,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    retry_delays: &[Duration],
 ) -> hearth_core::Result<Account> {
     let new_id = format!("acc-gmail-{}", uuid::Uuid::new_v4());
     gmail
@@ -93,24 +150,34 @@ pub async fn finish_gmail_login(
         created_at: now,
         updated_at: now,
     };
-    let email = gmail.fetch_account_email(&account).await.ok().flatten();
-
-    if let Some(addr) = email.as_deref() {
-        let existing = db
-            .list_accounts()?
-            .into_iter()
-            .find(|a| a.provider == MailProviderKind::Gmail && a.email.eq_ignore_ascii_case(addr));
-        if let Some(mut existing) = existing {
-            let tokens = load_tokens(secrets, &new_id)?;
-            save_tokens(secrets, &existing.id, &tokens)?;
+    let email = match fetch_email_with_retry(gmail, &account, retry_delays).await {
+        Ok(addr) => addr,
+        Err(e) => {
+            // Drop the tokens stored under the unsaved id so nothing is left behind.
             let _ = secrets.delete_secret(&token_secret_key(&new_id));
-            existing.updated_at = now;
-            storage::upsert_account(db, &existing)?;
-            return Ok(existing);
+            return Err(HearthError::Provider {
+                provider: "gmail".to_string(),
+                message: format!(
+                    "Signed in to Google, but Hearth Mail could not read your Gmail address ({e}). Nothing was saved; click Connect Gmail to try again."
+                ),
+            });
         }
+    };
+
+    let existing = db
+        .list_accounts()?
+        .into_iter()
+        .find(|a| a.provider == MailProviderKind::Gmail && a.email.eq_ignore_ascii_case(&email));
+    if let Some(mut existing) = existing {
+        let tokens = load_tokens(secrets, &new_id)?;
+        save_tokens(secrets, &existing.id, &tokens)?;
+        let _ = secrets.delete_secret(&token_secret_key(&new_id));
+        existing.updated_at = now;
+        storage::upsert_account(db, &existing)?;
+        return Ok(existing);
     }
 
-    account.email = email.unwrap_or_else(|| "Gmail account".to_string());
+    account.email = email;
     account.display_name = Some(account.email.clone());
     storage::upsert_account(db, &account)?;
     Ok(account)
@@ -320,5 +387,160 @@ mod tests {
         assert_eq!(second.id, first.id);
         assert_eq!(db.list_accounts().unwrap().len(), 1);
         assert!(secrets.has_secret(&token_secret_key(&first.id)).unwrap());
+    }
+
+    /// Token requests succeed; the first `profile_failures` profile requests get a 503, then
+    /// the profile returns `email`.
+    fn spawn_flaky_profile_mock(
+        email: &'static str,
+        profile_failures: usize,
+        requests: usize,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut failures_left = profile_failures;
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let (status, body) = if req.starts_with("POST /token") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "access_token": "synthetic-access",
+                            "refresh_token": "synthetic-refresh",
+                            "expires_in": 3600,
+                            "token_type": "Bearer"
+                        })
+                        .to_string(),
+                    )
+                } else if failures_left > 0 {
+                    failures_left -= 1;
+                    (
+                        "503 Service Unavailable",
+                        serde_json::json!({ "error": { "code": 503, "message": "backendError" } })
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        serde_json::json!({ "emailAddress": email, "historyId": "1" }).to_string(),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn gmail_for(base: &str, secrets: Arc<InMemorySecretStore>) -> GmailProvider {
+        GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.to_string(),
+                oauth_token_url: format!("{base}/token"),
+                client_id: FAKE_ID.to_string(),
+                ..GmailConfig::default()
+            },
+            secrets,
+            Arc::new(InMemoryNetworkLogSink::new()),
+        )
+    }
+
+    const FAST_RETRY: [Duration; 2] = [Duration::from_millis(5), Duration::from_millis(5)];
+
+    #[tokio::test]
+    async fn finish_login_retries_a_failed_profile_lookup() {
+        // token, profile 503, profile 503, profile 200
+        let base = spawn_flaky_profile_mock("riley.chen@synthetic-mail.example", 2, 4);
+        let db = Database::open_in_memory().unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let gmail = gmail_for(&base, secrets.clone());
+
+        let account = finish_gmail_login_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c1",
+            "v1",
+            "http://127.0.0.1/cb",
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(account.email, "riley.chen@synthetic-mail.example");
+        assert_eq!(db.list_accounts().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn finish_login_fails_without_a_placeholder_and_a_later_sign_in_adds_one_account() {
+        let db = Database::open_in_memory().unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+
+        // token, then the profile fails on all three attempts.
+        let base = spawn_flaky_profile_mock("riley.chen@synthetic-mail.example", 3, 4);
+        let gmail = gmail_for(&base, secrets.clone());
+        let err = finish_gmail_login_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c1",
+            "v1",
+            "http://127.0.0.1/cb",
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("could not read your Gmail address"), "{err}");
+        assert!(err.contains("Nothing was saved"), "{err}");
+        assert!(
+            db.list_accounts().unwrap().is_empty(),
+            "no placeholder account"
+        );
+        assert!(
+            !secrets.item_keys().iter().any(|k| k.contains("acc-gmail-")),
+            "tokens for the unsaved account are removed: {:?}",
+            secrets.item_keys()
+        );
+
+        // Signing in again (profile works now) creates exactly one account, and a third
+        // sign-in updates it instead of adding another.
+        let base = spawn_google_mock("riley.chen@synthetic-mail.example", 4);
+        let gmail = gmail_for(&base, secrets.clone());
+        let first = finish_gmail_login_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c2",
+            "v2",
+            "http://127.0.0.1/cb",
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        let again = finish_gmail_login_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c3",
+            "v3",
+            "http://127.0.0.1/cb",
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.id, first.id);
+        let accounts = db.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "riley.chen@synthetic-mail.example");
     }
 }

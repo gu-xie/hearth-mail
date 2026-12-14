@@ -48,6 +48,8 @@ export interface SettingsPanelProps {
   onConfigChange?: (nextConfig: AppConfig) => void;
   onSave?: (savedConfig: AppConfig) => Promise<AppConfig | void> | void;
   onClose?: () => void;
+  /** An account was removed in Accounts & Connections. */
+  onAccountsChanged?: () => void;
   onTestClassifierConnection?: (
     profileId: string,
   ) => Promise<ClassifierConnectionTestResult>;
@@ -74,6 +76,7 @@ export function SettingsPanel({
   onConfigChange,
   onSave,
   onClose,
+  onAccountsChanged,
   onTestClassifierConnection,
   onExportData,
   autoSave = true,
@@ -414,6 +417,7 @@ export function SettingsPanel({
                 accounts={accounts}
                 config={config}
                 onConfigChange={handleConfigChange}
+                onAccountsChanged={onAccountsChanged}
               />
             )}
 
