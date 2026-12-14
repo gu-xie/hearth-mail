@@ -22,7 +22,7 @@ it("keeps physical titlebar clearance and hairlines stable and removes fullscree
   try {
     for (const zoom of [0.75, 1, 1.25, 1.5]) {
       await act(async () => root.render(<WindowProbe zoom={zoom} />));
-      expect(parseFloat(style.getPropertyValue("--titlebar-inset")) * zoom).toBeCloseTo(78);
+      expect(parseFloat(style.getPropertyValue("--titlebar-inset")) * zoom).toBeCloseTo(88);
       expect(parseFloat(style.getPropertyValue("--hairline")) * zoom * 2).toBeCloseTo(1);
     }
     metrics.isFullscreen.mockResolvedValue(true);

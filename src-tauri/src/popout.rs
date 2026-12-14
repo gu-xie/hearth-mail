@@ -101,7 +101,7 @@ pub async fn open_popout(app: AppHandle, kind: String, id: String, account_id: O
     if let Some(g) = geometry { builder = builder.inner_size(g.width, g.height).position(g.x, g.y); }
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(16.0, 14.0));
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
     builder.build().map_err(|e| e.to_string())?;
     Ok(())
 }

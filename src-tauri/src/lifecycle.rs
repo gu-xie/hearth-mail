@@ -1,19 +1,38 @@
-//! macOS quit semantics (HEA-35): the process must not outlive its last window.
+//! macOS close & quit semantics (HEA-42, superseding HEA-35):
+//! match native macOS Mail.app behavior.
 //!
-//! Closing the main window while pop-outs exist keeps the inbox alive because the
-//! inbox owns the operation queue and Undo for every pop-out. Once the last
-//! webview window is gone, the app exits instead of lingering in the background
-//! with a live menu bar and sync scheduler.
+//! - Closing the `main` window (red button / ⌘W) hides it instead of quitting so
+//!   the app stays in the Dock and `SyncScheduler` keeps syncing mail in the
+//!   background (and pop-out windows retain the inbox op-queue & Undo owner).
+//! - Clicking the Dock icon (`RunEvent::Reopen`) re-shows and focuses `main`.
+//! - Closing a pop-out window (`thread-*`, `compose-*`, `reply-*`) closes that
+//!   window normally without quitting the app.
+//! - Explicit ⌘Q / Hearth Mail → Quit exits the process cleanly, unless an
+//!   in-flight send is active (HEA-25 interlock).
 
-/// True when closing this window must be prevented and the window minimized
-/// instead: the main window while any pop-out window still needs the inbox.
-pub fn prevent_close_and_minimize(label: &str, popout_open: bool) -> bool {
-    label == "main" && popout_open
+/// Action to take when a window receives `WindowEvent::CloseRequested`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Hide the main window and keep the app running in the background for sync.
+    HideMainWindow,
+    /// Allow the window (e.g. a pop-out) to close normally.
+    CloseWindow,
 }
 
-/// True when the application should exit because no webview window remains.
-pub fn exit_on_destroy(remaining_webview_windows: usize) -> bool {
-    remaining_webview_windows == 0
+/// Decides how to handle `CloseRequested` for `label` on macOS.
+pub fn close_action(label: &str) -> CloseAction {
+    if label == "main" {
+        CloseAction::HideMainWindow
+    } else {
+        CloseAction::CloseWindow
+    }
+}
+
+/// True when `RunEvent::Reopen` (macOS Dock click) should restore and focus the
+/// main window. Always restores when no window is visible, and also brings back
+/// a hidden main window on explicit Dock click.
+pub fn should_restore_main_on_reopen(has_visible_windows: bool, main_is_visible: bool) -> bool {
+    !has_visible_windows || !main_is_visible
 }
 
 /// Pop-out windows are those whose label identifies a detached thread, compose
@@ -22,10 +41,10 @@ pub fn is_popout_label(label: &str) -> bool {
     label.starts_with("thread-") || label.starts_with("compose-") || label.starts_with("reply-")
 }
 
-/// Decision for the quit-time / last-window-close pending-send interlock (HEA-25 / HEA-35).
+/// Decision for the quit-time pending-send interlock (HEA-25 / HEA-42).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuitDecision {
-    /// No sends are in flight; quitting or closing the last window may proceed.
+    /// No sends are in flight; quitting may proceed.
     AllowQuit,
     /// One or more sends are actively in flight; warn the user and prevent silent drop.
     WarnPendingSends {
@@ -40,7 +59,7 @@ impl QuitDecision {
     }
 }
 
-/// Evaluates whether quitting must be prevented/warned when `in_flight_count` sends
+/// Evaluates whether quitting must be prevented when `in_flight_count` sends
 /// are still in progress (`hearth_core::outbox::count_in_flight_send_intents`).
 pub fn quit_guard_for_pending_sends(in_flight_count: usize) -> QuitDecision {
     if in_flight_count == 0 {
@@ -60,34 +79,23 @@ pub fn quit_guard_for_pending_sends(in_flight_count: usize) -> QuitDecision {
     }
 }
 
-/// Combines last-window exit semantics with the in-flight send interlock.
-pub fn can_exit_on_destroy(remaining_webview_windows: usize, in_flight_sends: usize) -> bool {
-    exit_on_destroy(remaining_webview_windows)
-        && !quit_guard_for_pending_sends(in_flight_sends).should_prevent_quit()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn main_window_closes_freely_when_no_popout_needs_the_inbox() {
-        assert!(!prevent_close_and_minimize("main", false));
-        assert!(prevent_close_and_minimize("main", true));
-    }
-
-    #[test]
-    fn popouts_close_freely_even_while_others_remain() {
+    fn closing_main_hides_it_for_background_sync_while_popouts_close() {
+        assert_eq!(close_action("main"), CloseAction::HideMainWindow);
         for label in ["thread-1", "compose-2", "reply-3"] {
-            assert!(!prevent_close_and_minimize(label, true));
+            assert_eq!(close_action(label), CloseAction::CloseWindow);
         }
     }
 
     #[test]
-    fn exit_only_when_the_last_window_is_gone() {
-        assert!(exit_on_destroy(0));
-        assert!(!exit_on_destroy(1));
-        assert!(!exit_on_destroy(4));
+    fn dock_reopen_restores_hidden_main_window() {
+        assert!(should_restore_main_on_reopen(false, false));
+        assert!(should_restore_main_on_reopen(true, false));
+        assert!(!should_restore_main_on_reopen(true, true));
     }
 
     #[test]
@@ -104,8 +112,6 @@ mod tests {
         let decision = quit_guard_for_pending_sends(0);
         assert_eq!(decision, QuitDecision::AllowQuit);
         assert!(!decision.should_prevent_quit());
-        assert!(can_exit_on_destroy(0, 0));
-        assert!(!can_exit_on_destroy(1, 0));
     }
 
     #[test]
@@ -133,8 +139,5 @@ mod tests {
             }
             QuitDecision::AllowQuit => panic!("expected WarnPendingSends"),
         }
-
-        assert!(!can_exit_on_destroy(0, 1));
-        assert!(!can_exit_on_destroy(0, 2));
     }
 }
