@@ -1,0 +1,82 @@
+/* Pane widths are stored separately from the current viewport's adaptive mode. */
+.sidebar, .list-pane { transition: width var(--dur-mid) var(--ease-snappy); }
+.app-shell[data-sidebar="rail"] { --rail-width: 52px; }
+.app-shell[data-sidebar="rail"] .sidebar { width: var(--rail-width); }
+.app-shell[data-sidebar="hidden"] .sidebar { width: 0; border: 0; overflow: hidden; }
+.app-shell[data-sidebar="rail"] .titlebar { padding: 0; }
+.app-shell[data-sidebar="rail"] .brand-tag { visibility: hidden; }
+.app-shell[data-sidebar="rail"] .sidebar-top-actions { flex-direction: column; align-items: center; }
+.app-shell[data-sidebar="rail"] .btn-compose { flex: none; width: 30px; justify-content: center; padding: 0; }
+.app-shell[data-sidebar="rail"] .nav-label,
+.app-shell[data-sidebar="rail"] .shortcuts-legend { display: none; }
+.app-shell[data-sidebar="rail"] .nav-item { justify-content: center; padding: 0; }
+.app-shell[data-sidebar="rail"] .settings-launch-btn { justify-content: center; padding: 0; }
+/* Clip labels visually, but keep them in accessible names. */
+.app-shell[data-sidebar="rail"] .nav-item .truncate,
+.app-shell[data-sidebar="rail"] .nav-item-right,
+.app-shell[data-sidebar="rail"] .nav-item > .count-pill,
+.app-shell[data-sidebar="rail"] .btn-compose > span,
+.app-shell[data-sidebar="rail"] .btn-compose .kbd,
+.app-shell[data-sidebar="rail"] .settings-launch-btn .nav-item-left > span,
+.app-shell[data-sidebar="rail"] .settings-launch-btn > .kbd {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: calc(-1 * var(--hairline));
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.pane-divider { position: relative; flex: 0 0 5px; cursor: col-resize; touch-action: none; outline: none; z-index: 1; }
+.pane-divider::after { content: ""; position: absolute; inset: 0 2px; background: transparent; }
+.pane-divider:hover::after, .pane-divider:focus-visible::after, .pane-divider[data-dragging]::after { background: var(--accent); }
+.pane-control { flex: none; min-width: 26px; height: 26px; padding: 0 var(--space-1-5); color: var(--text-secondary); background: var(--bg-surface); border: var(--hairline) solid var(--border-hairline); border-radius: var(--radius-sm); cursor: pointer; font: inherit; }
+.pane-control:hover, .pane-control:focus-visible { color: var(--text-primary); border-color: var(--accent); }
+.reader-wrapper { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.reader-wrapper .reader-pane { height: auto; }
+.list-pane[hidden], .reader-wrapper[hidden] { display: none; }
+.app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
+.reader-layout-controls { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-3); border-bottom: var(--hairline) solid var(--border-hairline); }
+.app-shell[data-sidebar="hidden"] .list-topbar,
+.app-shell[data-sidebar="hidden"] .reader-layout-controls { padding-left: var(--titlebar-inset); }
+.app-shell[data-sidebar="rail"] .list-topbar,
+.app-shell[data-sidebar="rail"] .reader-layout-controls { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
+.list-title-group select { min-width: 0; max-width: 120px; }
+@media (max-width: 760px) {
+  .list-pane { width: 100%; flex: 1; border-right: 0; }
+  .cmd-trigger .kbd { display: none; }
+  .reader-scroll { padding-left: var(--space-3); padding-right: var(--space-3); }
+  .hearth-settings-root { min-height: 0; }
+  .hearth-settings-subnav { flex-direction: row; overflow-x: auto; padding: var(--space-2); }
+  .hearth-settings-subnav .hearth-settings-tab { width: auto; min-width: max-content; }
+  .hearth-settings-content { padding: var(--space-4); }
+  .hearth-compose-root { padding-top: 2vh; }
+  .compose-modal { max-height: 96vh; }
+  .ai-draft-controls, .ai-draft-footer, .ai-draft-banner { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { .sidebar, .list-pane { transition: none; } }
+
+/* Reader panes can be much narrower than the window after resizing or zooming. */
+.reader-wrapper { container-type: inline-size; }
+@container (max-width: 420px) {
+  .reader-toolbar { height: auto; min-height: 44px; padding-top: var(--space-2); padding-bottom: var(--space-2); flex-wrap: wrap; }
+  .reader-toolbar .toolbar-group { flex-wrap: wrap; }
+  .thread-subject-row { flex-wrap: wrap; }
+  .msg-head { flex-wrap: wrap; }
+  .msg-from-email, .msg-recipients { overflow-wrap: anywhere; }
+}
+
+/* Percent heights track the zoomed root; viewport units stay unscaled in WebKit. */
+.app-shell, .hearth-first-run { height: 100%; }
+.list-title-group .badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-title-group { flex: 1; container-type: inline-size; }
+@container (max-width: 230px) {
+  .list-title-group .badge { display: none; }
+}
+/* Compose is mounted only while open; the inbox's generic overlay defaults to hidden. */
+.hearth-compose-root.overlay { display: flex; }
+/* Keep dialogs and their scrolling content inside the zoomed viewport. */
+.hearth-compose-root.overlay, .command-palette-overlay {
+  box-sizing: border-box;
+  height: 100%;
+  padding: var(--space-4) 0;
+}
+.hearth-compose-root .compose-modal { max-height: 100%; }
+.command-palette-overlay .command-palette { display: flex; flex-direction: column; max-height: 100%; }
+.command-palette .palette-input-wrap { flex: none; }
+.command-palette .palette-list { min-height: 0; }

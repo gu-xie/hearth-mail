@@ -1,3 +1,5 @@
+@import "./interactions.css";
+
 .hearth-icon {
   display: inline-block;
   flex: none;
@@ -47,10 +49,4 @@
   background: var(--kbd-raised-bg);
   border-color: var(--kbd-raised-border);
   color: var(--text-on-accent);
-}
-
-/* Keep the ring visible when a component already styles its focused border. */
-:where(button, input, select, textarea, a, [tabindex]):focus-visible {
-  outline: var(--focus-width) solid var(--focus-color);
-  outline-offset: var(--focus-offset);
 }

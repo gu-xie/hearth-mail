@@ -1,0 +1,3 @@
+.popout-host { height: 100vh; display: flex; flex-direction: column; background: var(--bg-canvas); }
+.popout-host > .reader-pane { flex: 1; min-height: 0; }
+.popout-host > .ai-draft-card { overflow: auto; margin-top: var(--space-12); }

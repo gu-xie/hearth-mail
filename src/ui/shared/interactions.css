@@ -1,0 +1,76 @@
+/* Shared interaction feedback. Keep selectors more specific than feature defaults. */
+:root :is(button, input, select, textarea, a, summary, [tabindex], [role="button"], [role="switch"], [role="tab"]):focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
+  /* The inset ring remains visible when a scroll container clips the outline. */
+  box-shadow: inset 0 0 0 2px var(--focus-color), var(--focus-ring);
+}
+
+:root :is(input, select, textarea):focus-visible {
+  border-color: var(--accent);
+}
+
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .split-tab, .mini-act, .hearth-btn, .tone-pill, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item):active:not(:disabled) {
+  filter: brightness(0.9);
+  transform: none;
+}
+
+:is(.nav-item, .split-tab, .tone-pill):not(.active):not(:hover):active:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .tone-pill, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
+  opacity: 1;
+  color: var(--fg-disabled);
+  background: var(--bg-disabled);
+  border-color: var(--border-strong);
+  cursor: not-allowed;
+}
+
+.btn-send-explicit.btn-send-explicit {
+  background: var(--send-bg);
+  color: var(--send-fg);
+}
+.btn-send-explicit.btn-send-explicit:disabled {
+  background: var(--bg-disabled);
+  color: var(--fg-disabled);
+}
+.btn-send-explicit.btn-send-explicit .kbd {
+  color: var(--send-fg);
+}
+.btn-send-explicit.btn-send-explicit:disabled .kbd {
+  color: var(--fg-disabled);
+}
+.btn-triage.primary .kbd,
+.btn-compose .kbd {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 20%, transparent);
+  border-color: transparent;
+}
+
+.thread-row.thread-row.selected::before { width: 3px; }
+.thread-row.thread-row .row-time { display: inline; }
+.thread-row.thread-row .row-actions-hover {
+  display: none;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+  background: linear-gradient(to right, transparent, var(--bg-surface-hover) 25%);
+}
+.thread-row.thread-row:hover .row-actions-hover,
+.thread-row.thread-row:focus-within .row-actions-hover { display: flex; }
+.thread-row.thread-row.selected .row-actions-hover {
+  background: linear-gradient(to right, transparent, var(--bg-surface-active) 25%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}

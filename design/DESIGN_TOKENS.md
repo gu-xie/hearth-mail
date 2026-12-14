@@ -69,7 +69,9 @@ The [shared stylesheet](../src/ui/shared/tokens.css) defines the runtime palette
 
 ## 4. Animation Timing & Keyboard Feel
 
-- **All micro-interactions stay under `120ms`:**
+See the [HEA-13 motion principles and UX audit](UX_AUDIT.md) for proposed timing, interruption, reduced motion and verification across surfaces.
+
+- **Current runtime timing**
   - Hover / focus / switch states: `--dur-fast` (`90ms`) with `--ease-snappy` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
   - Draft card reveal / modal pop-in / undo toast slide: `--dur-mid` (`120ms`) with `--ease-snappy`.
 - **Optimistic Triage & Undo:** Pressing `E` removes the thread immediately from the active list, advances selection to the adjacent thread, and displays a bottom-center `.toast` (`Undo Z`).

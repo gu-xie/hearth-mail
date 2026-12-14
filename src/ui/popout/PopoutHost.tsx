@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { HEARTH_EVENTS, hearthApi, listenHearthEvent, type Account, type FetchedThread, type OpKind, type PrivacyBadge } from "../../contracts";
+import { ComposeModal, ReplyDraftCard } from "../compose";
+import { localDraftId } from "../compose/localDraftStore";
+import { messageHeader, replyEnvelope } from "../compose/helpers";
+import { ThreadView } from "../thread";
+import { openTriageChannel, triageId, type TriageMessage } from "../inbox/triageChannel";
+import { isEditableEventTarget } from "../inbox/useInboxShortcuts";
+import { getDraftProfilePrivacyBadge } from "../privacy";
+import { useWindowMetrics } from "../../windowMetrics";
+import { openPopout, type PopoutRoute } from "./popout";
+import "./popout.css";
+
+export function PopoutHost({ route }: { route: PopoutRoute }) {
+  const sent = useRef(false);
+  const closeRef = useRef<null | (() => Promise<boolean>)>(null);
+  const [privacyBadge, setPrivacyBadge] = useState<PrivacyBadge | null>(null);
+  const [zoom, setZoom] = useState(() => {
+    try { const n = Number(localStorage.getItem("hearth.zoomFactor") ?? 1); return Number.isFinite(n) ? Math.max(0.75, Math.min(1.5, n)) : 1; } catch { return 1; }
+  });
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [thread, setThread] = useState<FetchedThread | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<string | null>(null);
+  errorRef.current = error;
+  const [lastOp, setLastOp] = useState<string | null>(null);
+  const lastOpRef = useRef<string | null>(null);
+  const undoPending = useRef(new Set<string>());
+  const ownOps = useRef(new Set<string>());
+  const triageChannel = useRef<BroadcastChannel | null>(null);
+  const refreshGeneration = useRef(0);
+  useWindowMetrics(true, zoom);
+  useEffect(() => { void hearthApi.setZoom(zoom).catch(() => {}); }, [zoom]);
+  useEffect(() => {
+    let active = true; let dispose: (() => void) | undefined;
+    void getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => setZoom((previous) => {
+      const next = action === "reset" ? 1 : Math.round(Math.max(0.75, Math.min(1.5, previous + (action === "in" ? 0.1 : -0.1))) * 100) / 100;
+      try { localStorage.setItem("hearth.zoomFactor", String(next)); } catch { /* unavailable */ }
+      return next;
+    })).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
+    return () => { active = false; dispose?.(); };
+  }, []);
+  useEffect(() => { void hearthApi.getConfig().then((config) => { const profile = config.drafting.profiles[config.drafting.active]; setPrivacyBadge(profile ? getDraftProfilePrivacyBadge(profile) : null); }).catch(() => {}); }, []);
+  const refresh = useCallback(() => {
+    if (route.kind === "compose") return;
+    const generation = ++refreshGeneration.current;
+    void hearthApi.getThread(route.id).then((result) => {
+      if (generation === refreshGeneration.current) setThread(result);
+    }).catch(() => {
+      if (generation === refreshGeneration.current) setError("Could not load this conversation.");
+    });
+  }, [route.kind, route.id]);
+  useEffect(() => {
+    let active = true;
+    void hearthApi.listAccounts().then((result) => { if (active) setAccounts(result); }).catch(() => { if (active) setError("Could not load accounts."); });
+    refresh();
+    return () => { active = false; refreshGeneration.current++; };
+  }, [refresh]);
+  useEffect(() => {
+    let dispose: (() => void) | undefined;
+    let active = true;
+    void listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, (event) => { if (event.thread_id === route.id) refresh(); }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
+    return () => { active = false; dispose?.(); };
+  }, [refresh, route.id]);
+  useEffect(() => {
+    const title = route.kind === "compose" ? "New Message" : thread?.thread.subject || "Thread";
+    void getCurrentWindow().setTitle(route.kind === "reply" ? `Re: ${title}` : title).catch(() => {});
+  }, [route.kind, thread]);
+  useEffect(() => {
+    if (route.kind === "thread") return;
+    let dispose: (() => void) | undefined;
+    let active = true;
+    void getCurrentWindow().onCloseRequested(async (event) => {
+      if (sent.current) return;
+      if (!closeRef.current && errorRef.current) return;
+      if (!window.confirm("Save this draft locally and close the window?")) {
+        event.preventDefault();
+        return;
+      }
+      let saved = false;
+      try { saved = closeRef.current ? await closeRef.current() : false; } catch { /* keep the window open */ }
+      if (!saved) {
+        event.preventDefault();
+        setError("Draft is busy or could not be saved. Please retry.");
+      }
+    }).then((fn) => { if (active) dispose = fn; else fn(); });
+    return () => { active = false; dispose?.(); };
+  }, [route.kind]);
+  const close = () => { void getCurrentWindow().close(); };
+  useEffect(() => {
+    if (route.kind !== "thread") return;
+    const setCurrent = (id: string | null) => { lastOpRef.current = id; setLastOp(id); };
+    const channel = openTriageChannel((message) => {
+      if (message.type === "history") setCurrent(message.latest);
+      if (message.type === "started") setCurrent(message.id);
+      if (message.type === "removed" || message.type === "error") {
+        undoPending.current.delete(message.id);
+        const owned = ownOps.current.delete(message.id);
+        const wasCurrent = lastOpRef.current === message.id;
+        if (wasCurrent) {
+          setCurrent(null);
+          channel?.postMessage({ type: "history-request" } satisfies TriageMessage);
+        }
+        if (message.type === "error" && (owned || wasCurrent)) setError("Could not update this conversation.");
+        if (owned || wasCurrent || message.type === "removed") refresh();
+      }
+      if (message.type === "settled") {
+        ownOps.current.delete(message.id);
+        if (message.threadId === route.id) refresh();
+      }
+      if (message.type === "retry") {
+        undoPending.current.delete(message.id);
+        setCurrent(message.id);
+        setError("Could not undo this action. Try again.");
+      }
+    });
+    triageChannel.current = channel;
+    channel?.postMessage({ type: "history-request" } satisfies TriageMessage);
+    return () => { channel?.close(); if (triageChannel.current === channel) triageChannel.current = null; };
+  }, [refresh, route.kind, route.id]);
+  const undo = useCallback(() => {
+    const id = lastOpRef.current;
+    if (!id || undoPending.current.has(id) || !triageChannel.current) return;
+    undoPending.current.add(id);
+    triageChannel.current.postMessage({ type: "undo", id } satisfies TriageMessage);
+  }, []);
+  useEffect(() => {
+    if (route.kind !== "thread") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== "z" || isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) return;
+      event.preventDefault();
+      undo();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [route.kind, undo]);
+  const triage = (kind: OpKind) => {
+    if (!thread || !triageChannel.current) { setError("Could not update this conversation."); return; }
+    const id = triageId();
+    ownOps.current.add(id);
+    lastOpRef.current = id;
+    setLastOp(id);
+    triageChannel.current.postMessage({ type: "triage", id, threadId: thread.thread.id, kind } satisfies TriageMessage);
+  };
+  if (route.kind === "compose") return <div className="popout-host">
+    {error && <p role="alert">{error}</p>}
+    <ComposeModal closeRef={closeRef} onDiscard={() => { sent.current = true; }} privacyBadge={privacyBadge} isOpen draftId={route.id} accounts={accounts} initialAccountId={route.accountId} onClose={close} onSent={() => { sent.current = true; close(); }} />
+  </div>;
+  const account = accounts.find((a) => a.id === thread?.thread.account_id);
+  const message = thread?.messages[thread.messages.length - 1];
+  return <div className="popout-host">
+    {error && <p role="alert">{error}</p>}
+    {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={privacyBadge} draftId={localDraftId(false, thread.thread.account_id, thread.thread.id)} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
+    {lastOp && <button type="button" onClick={undo}>Undo</button>}
+  </div>;
+}
