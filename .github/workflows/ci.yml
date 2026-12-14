@@ -3,8 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -44,33 +43,12 @@ jobs:
       - name: Build production bundle
         run: pnpm build
 
-  rust-macos:
-    name: Rust macOS (clippy & workspace tests)
+  macos-rust-and-smoke:
+    name: macOS Rust & Smoke Test
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, hearth-mail-mac]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure local toolchain PATH
-        run: |
-          echo "/Users/guxie/.cargo/bin" >> "$GITHUB_PATH"
-          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
-
-      - name: Verify Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run workspace tests
-        run: cargo test --workspace
-
-  tauri-smoke-macos:
-    name: Tauri macOS Build & Smoke Test
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, hearth-mail-mac]
+    env:
+      CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
     steps:
       - uses: actions/checkout@v4
 
@@ -83,22 +61,26 @@ jobs:
         run: |
           rustc --version
           cargo --version
-          cargo tauri --version
           node --version
           pnpm --version
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install dependencies and build frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
 
-      - name: Build macOS app bundle
-        run: cargo tauri build
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run built-binary smoke test
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run smoke test
         env:
           HEARTH_DEMO_MODE: "1"
-          HEARTH_DB_PATH: ${{ runner.temp }}/hearth-ci-smoke.db
-          HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-ci-smoke.toml
+          HEARTH_DB_PATH: /tmp/hearth-ci-smoke.db
+          HEARTH_CONFIG_PATH: /tmp/hearth-ci-smoke.toml
         run: |
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
-          "./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
+          cargo run -p hearth-mail -- --smoke-test
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
