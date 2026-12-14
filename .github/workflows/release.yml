@@ -1,8 +1,9 @@
 name: Release
 
+# Releases are cut deliberately, never on every merge: run this workflow by hand
+# (Actions → Release → Run workflow, or `gh workflow run release.yml -f bump=auto`).
+# "auto" bundles every Conventional Commit since the last tag into one version bump.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       bump:
