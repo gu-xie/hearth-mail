@@ -1,0 +1,644 @@
+import type {
+  AppConfig,
+  ClassifierProfile,
+  DraftProfile,
+  LayoutDensity,
+  ThemeMode,
+} from "../../contracts";
+import {
+  getClassifierProfilePrivacyBadge,
+  getDraftProfilePrivacyBadge,
+} from "../privacy/privacyBadge";
+
+export const DEFAULT_APP_CONFIG: AppConfig = {
+  classifier: {
+    active: "local",
+    fallback: ["off"],
+    timeout_ms: 1500,
+    min_confidence: 0.6,
+    ask_before_cloud_fallback: true,
+    compare: {
+      enabled: false,
+      primary: "local",
+      secondary: "off",
+    },
+    profiles: {
+      jev: {
+        kind: "jev",
+        base_url: null,
+        model: "jev-1.14",
+        keychain_item: "hearth.jev",
+      },
+      strix: {
+        kind: "jev_compatible",
+        base_url: "http://10.110.30.99:8081",
+        model: "clef-flash",
+        keychain_item: null,
+      },
+      local: {
+        kind: "jev_compatible",
+        base_url: "http://127.0.0.1:11434",
+        model: "clef-flash",
+        keychain_item: null,
+      },
+      off: {
+        kind: "off",
+        base_url: null,
+        model: null,
+        keychain_item: null,
+      },
+    },
+  },
+  drafting: {
+    active: "off",
+    fallback: [],
+    timeout_ms: 8000,
+    ask_before_cloud_fallback: true,
+    profiles: {
+      local: {
+        kind: "openai_compatible",
+        base_url: "http://127.0.0.1:11434/v1",
+        model: "qwen2.5:7b",
+        keychain_item: null,
+      },
+      off: {
+        kind: "off",
+        base_url: null,
+        model: null,
+        keychain_item: null,
+      },
+    },
+  },
+  notifications: {
+    enabled: true,
+    accounts: [],
+    categories: ["important", "needs-reply"],
+    quiet_hours: {
+      enabled: false,
+      start: "22:00",
+      end: "08:00",
+    },
+  },
+  layout: {
+    split_inbox: true,
+    shortcut_map: "hearth",
+    density: "comfortable",
+    theme: "system",
+  },
+  privacy: {
+    local_only_mode: false,
+    ask_before_cloud_fallback: true,
+  },
+};
+
+export const DEFAULT_CATEGORIES = [
+  { slug: "important", name: "Important" },
+  { slug: "needs-reply", name: "Needs Reply" },
+  { slug: "newsletters", name: "Newsletters" },
+  { slug: "receipts", name: "Receipts" },
+  { slug: "notifications", name: "Notifications" },
+] as const;
+
+export const SHORTCUT_MAPS = ["hearth", "superhuman", "gmail"] as const;
+export const LAYOUT_DENSITIES: readonly LayoutDensity[] = [
+  "compact",
+  "comfortable",
+  "spacious",
+];
+export const THEME_MODES: readonly ThemeMode[] = ["system", "dark", "light"];
+
+/**
+ * HARD RULE #2: Strips any accidental secret properties (`api_key`, `secret`, `token`, etc.)
+ * and keeps strictly the fields defined in `ClassifierProfile`.
+ */
+export function sanitizeClassifierProfile(
+  profile: ClassifierProfile & Record<string, unknown>,
+): ClassifierProfile {
+  const baseUrl = profile.base_url?.trim() || null;
+  const model = profile.model?.trim() || null;
+  const keychainItem = profile.keychain_item?.trim() || null;
+
+  if (profile.kind === "off") {
+    return {
+      kind: "off",
+      base_url: null,
+      model: null,
+      keychain_item: null,
+    };
+  }
+
+  return {
+    kind: profile.kind,
+    base_url: baseUrl,
+    model,
+    keychain_item: keychainItem,
+  };
+}
+
+/**
+ * HARD RULE #2: Strips any accidental secret properties and keeps strictly
+ * the fields defined in `DraftProfile`.
+ */
+export function sanitizeDraftProfile(
+  profile: DraftProfile & Record<string, unknown>,
+): DraftProfile {
+  const baseUrl = profile.base_url?.trim() || null;
+  const model = profile.model?.trim() || null;
+  const keychainItem = profile.keychain_item?.trim() || null;
+
+  if (profile.kind === "off") {
+    return {
+      kind: "off",
+      base_url: null,
+      model: null,
+      keychain_item: null,
+    };
+  }
+
+  return {
+    kind: profile.kind,
+    base_url: baseUrl,
+    model,
+    keychain_item: keychainItem,
+  };
+}
+
+/**
+ * Produces a deep-sanitized `AppConfig` guaranteed to contain no raw API keys or secrets.
+ */
+export function stripSecretsFromConfig(config: AppConfig): AppConfig {
+  const classifierProfiles: Record<string, ClassifierProfile> = {};
+  for (const [id, profile] of Object.entries(config.classifier.profiles)) {
+    classifierProfiles[id] = sanitizeClassifierProfile(
+      profile as ClassifierProfile & Record<string, unknown>,
+    );
+  }
+
+  const draftProfiles: Record<string, DraftProfile> = {};
+  for (const [id, profile] of Object.entries(config.drafting.profiles)) {
+    draftProfiles[id] = sanitizeDraftProfile(
+      profile as DraftProfile & Record<string, unknown>,
+    );
+  }
+
+  return {
+    classifier: {
+      active: config.classifier.active,
+      fallback: [...config.classifier.fallback],
+      timeout_ms: config.classifier.timeout_ms,
+      min_confidence: config.classifier.min_confidence,
+      ask_before_cloud_fallback: config.classifier.ask_before_cloud_fallback,
+      compare: config.classifier.compare
+        ? {
+            enabled: config.classifier.compare.enabled,
+            primary: config.classifier.compare.primary,
+            secondary: config.classifier.compare.secondary,
+          }
+        : null,
+      profiles: classifierProfiles,
+    },
+    drafting: {
+      active: config.drafting.active,
+      fallback: [...config.drafting.fallback],
+      timeout_ms: config.drafting.timeout_ms,
+      ask_before_cloud_fallback: config.drafting.ask_before_cloud_fallback,
+      profiles: draftProfiles,
+    },
+    notifications: {
+      enabled: config.notifications.enabled,
+      accounts: [...config.notifications.accounts],
+      categories: [...config.notifications.categories],
+      quiet_hours: {
+        enabled: config.notifications.quiet_hours.enabled,
+        start: config.notifications.quiet_hours.start,
+        end: config.notifications.quiet_hours.end,
+      },
+    },
+    layout: {
+      split_inbox: config.layout.split_inbox,
+      shortcut_map: config.layout.shortcut_map,
+      density: config.layout.density,
+      theme: config.layout.theme,
+    },
+    privacy: {
+      local_only_mode: config.privacy.local_only_mode,
+      ask_before_cloud_fallback: config.privacy.ask_before_cloud_fallback,
+    },
+  };
+}
+
+export function normalizeProfileId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function nextCopyProfileId(
+  existingIds: Iterable<string>,
+  sourceId: string,
+): string {
+  const existing = new Set(existingIds);
+  const base = `${sourceId}-copy`;
+  if (!existing.has(base)) return base;
+  let i = 2;
+  while (existing.has(`${base}-${i}`)) {
+    i += 1;
+  }
+  return `${base}-${i}`;
+}
+
+export function defaultKeychainItemForProfile(
+  domain: "classifier" | "drafting",
+  profileId: string,
+): string {
+  return domain === "classifier"
+    ? `hearth.${profileId}`
+    : `hearth.draft.${profileId}`;
+}
+
+export function reorderFallbackList(
+  list: readonly string[],
+  fromIndex: number,
+  toIndex: number,
+): string[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex < 0 ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return [...list];
+  }
+  const next = [...list];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function moveFallbackItem(
+  list: readonly string[],
+  index: number,
+  delta: -1 | 1,
+): string[] {
+  return reorderFallbackList(list, index, index + delta);
+}
+
+export function addFallbackItem(
+  list: readonly string[],
+  profileId: string,
+): string[] {
+  if (!profileId || list.includes(profileId)) {
+    return [...list];
+  }
+  return [...list, profileId];
+}
+
+export function removeFallbackItem(
+  list: readonly string[],
+  index: number,
+): string[] {
+  if (index < 0 || index >= list.length) {
+    return [...list];
+  }
+  return list.filter((_, i) => i !== index);
+}
+
+export function upsertClassifierProfile(
+  config: AppConfig,
+  profileId: string,
+  profile: ClassifierProfile,
+  originalId?: string,
+): AppConfig {
+  const id = normalizeProfileId(profileId);
+  if (!id) {
+    throw new Error("Profile ID cannot be empty");
+  }
+  const sanitized = sanitizeClassifierProfile(
+    profile as ClassifierProfile & Record<string, unknown>,
+  );
+
+  const nextProfiles = { ...config.classifier.profiles };
+  if (originalId && originalId !== id) {
+    delete nextProfiles[originalId];
+  }
+  nextProfiles[id] = sanitized;
+
+  let active = config.classifier.active;
+  let fallback = [...config.classifier.fallback];
+  let compare = config.classifier.compare
+    ? { ...config.classifier.compare }
+    : null;
+
+  if (originalId && originalId !== id) {
+    if (active === originalId) active = id;
+    fallback = fallback.map((fb) => (fb === originalId ? id : fb));
+    if (compare) {
+      if (compare.primary === originalId) compare.primary = id;
+      if (compare.secondary === originalId) compare.secondary = id;
+    }
+  }
+
+  return {
+    ...config,
+    classifier: {
+      ...config.classifier,
+      active,
+      fallback: Array.from(new Set(fallback)),
+      compare,
+      profiles: nextProfiles,
+    },
+  };
+}
+
+export function duplicateClassifierProfile(
+  config: AppConfig,
+  sourceId: string,
+): { config: AppConfig; newId: string } {
+  const source = config.classifier.profiles[sourceId];
+  if (!source) {
+    throw new Error(`Classifier profile '${sourceId}' not found`);
+  }
+  const newId = nextCopyProfileId(
+    Object.keys(config.classifier.profiles),
+    sourceId,
+  );
+  const copy = sanitizeClassifierProfile({
+    ...source,
+    keychain_item: source.keychain_item
+      ? defaultKeychainItemForProfile("classifier", newId)
+      : null,
+  });
+
+  return {
+    newId,
+    config: upsertClassifierProfile(config, newId, copy),
+  };
+}
+
+export function deleteClassifierProfile(
+  config: AppConfig,
+  profileId: string,
+): AppConfig {
+  const ids = Object.keys(config.classifier.profiles);
+  if (ids.length <= 1 && config.classifier.profiles[profileId]) {
+    throw new Error("At least one classifier profile must remain configured");
+  }
+
+  const nextProfiles = { ...config.classifier.profiles };
+  delete nextProfiles[profileId];
+
+  const remainingIds = Object.keys(nextProfiles);
+  const nextActive =
+    config.classifier.active === profileId
+      ? (remainingIds.includes("off") ? "off" : remainingIds[0] ?? "")
+      : config.classifier.active;
+
+  const nextFallback = config.classifier.fallback.filter(
+    (id) => id !== profileId,
+  );
+
+  let nextCompare = config.classifier.compare
+    ? { ...config.classifier.compare }
+    : null;
+  if (nextCompare) {
+    if (nextCompare.primary === profileId) {
+      nextCompare.primary = nextActive;
+      nextCompare.enabled = false;
+    }
+    if (nextCompare.secondary === profileId) {
+      nextCompare.secondary =
+        remainingIds.find((id) => id !== nextCompare?.primary) ?? nextActive;
+      nextCompare.enabled = false;
+    }
+  }
+
+  return {
+    ...config,
+    classifier: {
+      ...config.classifier,
+      active: nextActive,
+      fallback: nextFallback,
+      compare: nextCompare,
+      profiles: nextProfiles,
+    },
+  };
+}
+
+export function upsertDraftProfile(
+  config: AppConfig,
+  profileId: string,
+  profile: DraftProfile,
+  originalId?: string,
+): AppConfig {
+  const id = normalizeProfileId(profileId);
+  if (!id) {
+    throw new Error("Profile ID cannot be empty");
+  }
+  const sanitized = sanitizeDraftProfile(
+    profile as DraftProfile & Record<string, unknown>,
+  );
+
+  const nextProfiles = { ...config.drafting.profiles };
+  if (originalId && originalId !== id) {
+    delete nextProfiles[originalId];
+  }
+  nextProfiles[id] = sanitized;
+
+  let active = config.drafting.active;
+  let fallback = [...config.drafting.fallback];
+
+  if (originalId && originalId !== id) {
+    if (active === originalId) active = id;
+    fallback = fallback.map((fb) => (fb === originalId ? id : fb));
+  }
+
+  return {
+    ...config,
+    drafting: {
+      ...config.drafting,
+      active,
+      fallback: Array.from(new Set(fallback)),
+      profiles: nextProfiles,
+    },
+  };
+}
+
+export function duplicateDraftProfile(
+  config: AppConfig,
+  sourceId: string,
+): { config: AppConfig; newId: string } {
+  const source = config.drafting.profiles[sourceId];
+  if (!source) {
+    throw new Error(`Drafting profile '${sourceId}' not found`);
+  }
+  const newId = nextCopyProfileId(
+    Object.keys(config.drafting.profiles),
+    sourceId,
+  );
+  const copy = sanitizeDraftProfile({
+    ...source,
+    keychain_item: source.keychain_item
+      ? defaultKeychainItemForProfile("drafting", newId)
+      : null,
+  });
+
+  return {
+    newId,
+    config: upsertDraftProfile(config, newId, copy),
+  };
+}
+
+export function deleteDraftProfile(
+  config: AppConfig,
+  profileId: string,
+): AppConfig {
+  const ids = Object.keys(config.drafting.profiles);
+  if (ids.length <= 1 && config.drafting.profiles[profileId]) {
+    throw new Error("At least one drafting profile must remain configured");
+  }
+
+  const nextProfiles = { ...config.drafting.profiles };
+  delete nextProfiles[profileId];
+
+  const remainingIds = Object.keys(nextProfiles);
+  const nextActive =
+    config.drafting.active === profileId
+      ? (remainingIds.includes("off") ? "off" : remainingIds[0] ?? "")
+      : config.drafting.active;
+
+  const nextFallback = config.drafting.fallback.filter(
+    (id) => id !== profileId,
+  );
+
+  return {
+    ...config,
+    drafting: {
+      ...config.drafting,
+      active: nextActive,
+      fallback: nextFallback,
+      profiles: nextProfiles,
+    },
+  };
+}
+
+export function isClassifierProfileBlockedByLocalOnly(
+  config: AppConfig,
+  profile: ClassifierProfile,
+): boolean {
+  if (!config.privacy.local_only_mode) return false;
+  const badge = getClassifierProfilePrivacyBadge(profile);
+  return Boolean(badge?.is_cloud);
+}
+
+export function isDraftProfileBlockedByLocalOnly(
+  config: AppConfig,
+  profile: DraftProfile,
+): boolean {
+  if (!config.privacy.local_only_mode) return false;
+  const badge = getDraftProfilePrivacyBadge(profile);
+  return Boolean(badge?.is_cloud);
+}
+
+/**
+ * Validates `AppConfig` rules mirroring `validate_config` in `crates/core/src/config.rs`.
+ */
+export function validateAppConfig(config: AppConfig): string[] {
+  const errors: string[] = [];
+
+  if (
+    !Number.isFinite(config.classifier.min_confidence) ||
+    config.classifier.min_confidence < 0 ||
+    config.classifier.min_confidence > 1
+  ) {
+    errors.push("classifier.min_confidence must be between 0.0 and 1.0");
+  }
+
+  if (
+    !Number.isFinite(config.classifier.timeout_ms) ||
+    config.classifier.timeout_ms <= 0
+  ) {
+    errors.push("classifier.timeout_ms must be greater than 0");
+  }
+
+  if (
+    Object.keys(config.classifier.profiles).length > 0 &&
+    !(config.classifier.active in config.classifier.profiles)
+  ) {
+    errors.push(
+      `classifier.active '${config.classifier.active}' not found in classifier.profiles`,
+    );
+  }
+
+  for (const fb of config.classifier.fallback) {
+    if (!(fb in config.classifier.profiles)) {
+      errors.push(
+        `classifier.fallback '${fb}' not found in classifier.profiles`,
+      );
+    }
+  }
+
+  if (config.classifier.compare?.enabled) {
+    if (!(config.classifier.compare.primary in config.classifier.profiles)) {
+      errors.push(
+        `classifier.compare.primary '${config.classifier.compare.primary}' not found in classifier.profiles`,
+      );
+    }
+    if (!(config.classifier.compare.secondary in config.classifier.profiles)) {
+      errors.push(
+        `classifier.compare.secondary '${config.classifier.compare.secondary}' not found in classifier.profiles`,
+      );
+    }
+  }
+
+  for (const [id, profile] of Object.entries(config.classifier.profiles)) {
+    if (
+      (profile.kind === "jev_compatible" || profile.kind === "logprob") &&
+      !profile.base_url?.trim()
+    ) {
+      errors.push(`classifier profile '${id}' requires base_url`);
+    } else if (profile.base_url?.trim()) {
+      const badge = getClassifierProfilePrivacyBadge(profile);
+      if (!badge) {
+        errors.push(`classifier profile '${id}' has invalid base_url`);
+      }
+    }
+  }
+
+  if (
+    !Number.isFinite(config.drafting.timeout_ms) ||
+    config.drafting.timeout_ms <= 0
+  ) {
+    errors.push("drafting.timeout_ms must be greater than 0");
+  }
+
+  if (
+    Object.keys(config.drafting.profiles).length > 0 &&
+    !(config.drafting.active in config.drafting.profiles)
+  ) {
+    errors.push(
+      `drafting.active '${config.drafting.active}' not found in drafting.profiles`,
+    );
+  }
+
+  for (const fb of config.drafting.fallback) {
+    if (!(fb in config.drafting.profiles)) {
+      errors.push(`drafting.fallback '${fb}' not found in drafting.profiles`);
+    }
+  }
+
+  for (const [id, profile] of Object.entries(config.drafting.profiles)) {
+    if (profile.kind === "openai_compatible" && !profile.base_url?.trim()) {
+      errors.push(`drafting profile '${id}' requires base_url`);
+    } else if (profile.base_url?.trim()) {
+      const badge = getDraftProfilePrivacyBadge(profile);
+      if (!badge) {
+        errors.push(`drafting profile '${id}' has invalid base_url`);
+      }
+    }
+  }
+
+  return errors;
+}
