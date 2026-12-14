@@ -45,7 +45,7 @@ export function FallbackChainEditor({
     <div className="hearth-section-card">
       <div className="hearth-section-head">
         <span className="hearth-section-title">{title}</span>
-        <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+        <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
           Drag rows or use Move Up / Move Down
         </span>
       </div>
@@ -53,12 +53,12 @@ export function FallbackChainEditor({
       {fallback.length === 0 ? (
         <div
           style={{
-            padding: "10px 12px",
+            padding: "var(--space-2) var(--space-3)",
             borderRadius: "var(--radius-sm)",
             border: "1px dashed var(--border-strong)",
             color: "var(--text-muted)",
-            fontSize: "12px",
-            marginBottom: "10px",
+            fontSize: "var(--text-md)",
+            marginBottom: "var(--space-2)",
           }}
         >
           No fallback providers configured.
@@ -86,17 +86,17 @@ export function FallbackChainEditor({
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: "9px",
+                    gap: "var(--space-2)",
                     flexWrap: "wrap",
                   }}
                 >
                   <span
                     className="hearth-mono hearth-tabular"
-                    style={{ fontSize: "11px", color: "var(--text-muted)" }}
+                    style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}
                   >
                     #{idx + 1}
                   </span>
-                  <strong className="hearth-mono" style={{ fontSize: "12px" }}>
+                  <strong className="hearth-mono" style={{ fontSize: "var(--text-md)" }}>
                     {profileId}
                   </strong>
                   {meta?.model && (
@@ -111,7 +111,7 @@ export function FallbackChainEditor({
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: "4px",
+                    gap: "var(--space-1)",
                   }}
                 >
                   <button
@@ -152,8 +152,8 @@ export function FallbackChainEditor({
           style={{
             display: "flex",
             alignItems: "center",
-            gap: "8px",
-            marginTop: "8px",
+            gap: "var(--space-2)",
+            marginTop: "var(--space-2)",
           }}
         >
           <select

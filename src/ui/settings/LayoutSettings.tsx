@@ -1,3 +1,4 @@
+import { KeyboardHint } from "../shared/KeyboardHint";
 import type {
   AppConfig,
   LayoutDensity,
@@ -76,7 +77,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
       </p>
 
       <div className="hearth-section-card">
-        <div className="hearth-config-grid" style={{ marginBottom: "12px" }}>
+        <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
           <div className="hearth-config-field">
             <label
               htmlFor="layout-theme-select"
@@ -218,11 +219,9 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           {shortcuts.map((item) => (
             <div key={item.action} className="hearth-shortcut-row">
               <span>{item.action}</span>
-              <span style={{ display: "inline-flex", gap: "4px" }}>
+              <span style={{ display: "inline-flex", gap: "var(--space-1)" }}>
                 {item.keys.map((k) => (
-                  <kbd key={k} className="hearth-kbd">
-                    {k}
-                  </kbd>
+                  <KeyboardHint key={k}>{k}</KeyboardHint>
                 ))}
               </span>
             </div>

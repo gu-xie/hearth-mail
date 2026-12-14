@@ -1,3 +1,5 @@
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useState, type KeyboardEvent } from "react";
 import { hearthApi } from "../../contracts/commands";
 import type {
@@ -180,7 +182,7 @@ export function ReplyDraftCard({
       aria-label="Reply Draft Review"
     >
       <div className="ai-draft-banner">
-        <span>⚠ {AI_DRAFT_REVIEW_BANNER}</span>
+        <span className="hearth-icon-label"><Icon name="warning" /> {AI_DRAFT_REVIEW_BANNER}</span>
         <div className="ai-draft-banner-right">
           {draftResponse && (
             <span className="ai-draft-meta tabular">
@@ -217,11 +219,12 @@ export function ReplyDraftCard({
           disabled={isGenerating || isSending}
           onClick={() => void handleGenerateDraft()}
         >
+          {!isGenerating && <Icon name={draftResponse ? "sync" : "sparkle"} />}
           {isGenerating
             ? "Generating Draft..."
             : draftResponse
-              ? "↻ Regenerate AI Draft"
-              : "✦ Generate AI Draft"}
+              ? "Regenerate AI Draft"
+              : "Generate AI Draft"}
         </button>
       </div>
 
@@ -254,7 +257,7 @@ export function ReplyDraftCard({
         <div className="ai-draft-confirm" role="alert">
           <span>
             Confirm sending reply to {formatEmailAddresses(to)}? Press{" "}
-            <span className="kbd">⌘↵</span> again or click Send.
+            <KeyboardHint>⌘↵</KeyboardHint> again or click Send.
           </span>
           <div className="ai-draft-actions">
             <button
@@ -283,7 +286,7 @@ export function ReplyDraftCard({
       )}
 
       <div className="ai-draft-footer">
-        <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+        <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
           Replying as <strong>{accountEmail || accountId || "none"}</strong> to{" "}
           {formatEmailAddresses(to) || "no recipients"}
         </span>
@@ -303,7 +306,7 @@ export function ReplyDraftCard({
             onClick={() => void handleExplicitSendClick()}
           >
             {isSending ? "Sending..." : "Send"}{" "}
-            <span className="kbd">⌘↵</span>
+            <KeyboardHint>⌘↵</KeyboardHint>
           </button>
         </div>
       </div>

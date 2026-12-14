@@ -1,3 +1,5 @@
+import { KeyboardHint } from "../shared/KeyboardHint";
+import { Icon } from "../shared/Icon";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   Account,
@@ -111,34 +113,11 @@ export function ThreadView({
       <section className="reader-pane" aria-label="Thread Reader">
         <div className="reader-toolbar" data-tauri-drag-region />
         <div className="reader-empty" data-testid="thread-empty-state">
-          <svg
-            width="28"
-            height="28"
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-            style={{ opacity: 0.5 }}
-          >
-            <rect
-              x="3"
-              y="5"
-              width="18"
-              height="14"
-              rx="2"
-              stroke="currentColor"
-              strokeWidth="1.5"
-            />
-            <path
-              d="m3.5 6.5 8.5 6 8.5-6"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
+          <Icon name="mail" size={20} />
           <h3>No thread selected</h3>
           <p>
-            Select a thread or press <span className="kbd">J</span> /{" "}
-            <span className="kbd">K</span> to navigate, <span className="kbd">C</span>{" "}
+            Select a thread or press <KeyboardHint>J</KeyboardHint> /{" "}
+            <KeyboardHint>K</KeyboardHint> to navigate, <KeyboardHint>C</KeyboardHint>{" "}
             to compose.
           </p>
         </div>
@@ -198,7 +177,7 @@ export function ThreadView({
             title="Reply (R)"
           >
             <span>Reply</span>
-            <span className="kbd">R</span>
+            <KeyboardHint>R</KeyboardHint>
           </button>
           <button
             type="button"
@@ -207,7 +186,7 @@ export function ThreadView({
             title="Archive (E)"
           >
             <span>Archive</span>
-            <span className="kbd">E</span>
+            <KeyboardHint>E</KeyboardHint>
           </button>
           <button
             type="button"
@@ -216,8 +195,11 @@ export function ThreadView({
             title="Star / Unstar (S)"
             aria-pressed={activeThread.is_starred}
           >
-            <span>{activeThread.is_starred ? "★ Starred" : "☆ Star"}</span>
-            <span className="kbd">S</span>
+            <span className="hearth-icon-label">
+              <Icon name="star" />
+              {activeThread.is_starred ? "Starred" : "Star"}
+            </span>
+            <KeyboardHint>S</KeyboardHint>
           </button>
           <button
             type="button"
@@ -227,7 +209,7 @@ export function ThreadView({
             aria-pressed={activeThread.is_unread}
           >
             <span>{activeThread.is_unread ? "Mark Read" : "Mark Unread"}</span>
-            <span className="kbd">U</span>
+            <KeyboardHint>U</KeyboardHint>
           </button>
         </div>
         <div className="toolbar-group">
@@ -345,7 +327,7 @@ export function ThreadView({
                       )}
                     </div>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
                     {message.has_attachments && (
                       <span className="badge badge-neutral">Attachment</span>
                     )}
@@ -379,7 +361,7 @@ export function ThreadView({
               onClick={() => onReply?.(activeThread)}
             >
               <span>Reply with AI Draft</span>
-              <span className="kbd">R</span>
+              <KeyboardHint>R</KeyboardHint>
             </button>
             <button
               type="button"
@@ -387,7 +369,7 @@ export function ThreadView({
               onClick={() => onArchive?.(activeThread)}
             >
               <span>Archive</span>
-              <span className="kbd">E</span>
+              <KeyboardHint>E</KeyboardHint>
             </button>
           </div>
         )}

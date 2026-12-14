@@ -1,3 +1,5 @@
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   HEARTH_EVENTS,
@@ -350,8 +352,9 @@ export function SettingsPanel({
             onClick={() => onClose?.()}
             aria-label="Close Settings and return to inbox"
           >
-            <span>← Back to Inbox</span>
-            <kbd className="hearth-kbd">Esc</kbd>
+            <Icon name="back" />
+            <span>Back to Inbox</span>
+            <KeyboardHint>Esc</KeyboardHint>
           </button>
           <span className="hearth-settings-topbar-title">Settings</span>
         </div>

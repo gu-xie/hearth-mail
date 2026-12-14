@@ -1,3 +1,6 @@
+import { HearthEmblem } from "../shared/HearthEmblem";
+import { KeyboardHint } from "../shared/KeyboardHint";
+import { Icon } from "../shared/Icon";
 import {
   useCallback,
   useEffect,
@@ -66,63 +69,6 @@ export interface SplitInboxViewProps {
   onThemeChange?: (theme: InboxTheme) => void;
   onSyncNow?: (accountId: string) => void;
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
-}
-
-function HearthEmblem() {
-  return (
-    <svg
-      width="20"
-      height="20"
-      viewBox="0 0 24 24"
-      fill="none"
-      aria-hidden="true"
-      className="hearth-emblem"
-    >
-      <defs>
-        <linearGradient id="hearth-wing-left" x1="3" y1="7" x2="12" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#64748b" />
-          <stop offset="100%" stopColor="#1e2432" />
-        </linearGradient>
-        <linearGradient id="hearth-wing-right" x1="21" y1="7" x2="12" y2="20" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#475569" />
-          <stop offset="100%" stopColor="#151922" />
-        </linearGradient>
-        <linearGradient id="hearth-origami-flame" x1="12" y1="2.5" x2="12" y2="19.5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#fb923c" />
-          <stop offset="55%" stopColor="#f59e0b" />
-          <stop offset="100%" stopColor="#ea580c" />
-        </linearGradient>
-      </defs>
-      {/* Left origami obsidian wing */}
-      <path
-        d="M3.2 8.2 12 14.5 12 19.6 5.4 15.2Z"
-        fill="url(#hearth-wing-left)"
-        stroke="rgba(255,255,255,0.16)"
-        strokeWidth="0.7"
-        strokeLinejoin="round"
-      />
-      {/* Right origami obsidian wing */}
-      <path
-        d="M20.8 8.2 12 14.5 12 19.6 18.6 15.2Z"
-        fill="url(#hearth-wing-right)"
-        stroke="rgba(255,255,255,0.12)"
-        strokeWidth="0.7"
-        strokeLinejoin="round"
-      />
-      {/* Sculpted copper-amber Origami Flame ribbon */}
-      <path
-        d="M12.2 2.8c1.4 1.6 1.5 3.3 0 4.9-1.6 1.6-1.5 3.2.2 4.6 1.2 1 1.4 2.8-.1 4.6-.4.5-.8 1.2-.8 2.3-1.2-1.6-1.8-3.3-.6-5 .9-1.2.6-2.4-.7-3.4-1.5-1.2-1.6-3.1.1-4.8 1-1 1.7-2 1.9-3.2Z"
-        fill="url(#hearth-origami-flame)"
-      />
-      <path
-        d="M12.2 7.8c1.1 1 1.4 2.2.3 3.5"
-        stroke="#fef3c7"
-        strokeWidth="0.9"
-        strokeLinecap="round"
-        opacity="0.75"
-      />
-    </svg>
-  );
 }
 
 function getAccountMonogram(account: Account): string {
@@ -593,7 +539,7 @@ export function SplitInboxView({
             title="Compose (C)"
           >
             <span>Compose</span>
-            <span className="kbd">C</span>
+            <KeyboardHint>C</KeyboardHint>
           </button>
           <button
             type="button"
@@ -602,15 +548,7 @@ export function SplitInboxView({
             title="Toggle Light / Dark Theme (L)"
             aria-label="Toggle theme"
           >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="3.2" stroke="currentColor" strokeWidth="1.4" />
-              <path
-                d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-              />
-            </svg>
+            <Icon name="sun" />
           </button>
         </div>
 
@@ -624,18 +562,7 @@ export function SplitInboxView({
             onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
           >
             <span className="nav-item-left">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M2.5 3.5h11l1 6.5v2.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V10l1-6.5Z"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                />
-                <path
-                  d="M1.5 10h3.7l1 1.8h3.6l1-1.8h3.7"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                />
-              </svg>
+              <Icon name="inbox" />
               <span className="truncate">All Split Categories</span>
             </span>
             <span className="count-pill tabular">
@@ -657,7 +584,7 @@ export function SplitInboxView({
                 <span className="nav-item-left">
                   <span
                     className="dot-acct"
-                    style={{ background: cat.color ?? "#6366f1" }}
+                    style={{ background: cat.color ?? "var(--accent)" }}
                     aria-hidden="true"
                   />
                   <span className="truncate">{cat.name}</span>
@@ -681,12 +608,12 @@ export function SplitInboxView({
                 className="acct-monogram unified"
                 aria-hidden="true"
               >
-                ✦
+                <Icon name="sparkle" />
               </span>
               <span className="truncate">All Accounts</span>
             </span>
             <span className="nav-item-right">
-              <span className="kbd kbd-subtle">⌃0</span>
+              <KeyboardHint subtle>⌃0</KeyboardHint>
               <span className="count-pill tabular">
                 {accountUnread.totalUnread || ""}
               </span>
@@ -724,7 +651,7 @@ export function SplitInboxView({
                   <span className="truncate">{label}</span>
                 </span>
                 <span className="nav-item-right">
-                  {shortcut && <span className="kbd kbd-subtle">{shortcut}</span>}
+                  {shortcut && <KeyboardHint subtle>{shortcut}</KeyboardHint>}
                   <span className="count-pill tabular">{unread || ""}</span>
                 </span>
               </button>
@@ -735,35 +662,35 @@ export function SplitInboxView({
           <div className="shortcuts-legend">
             <span>Navigate</span>
             <span>
-              <span className="kbd">J</span> <span className="kbd">K</span>
+              <KeyboardHint>J</KeyboardHint> <KeyboardHint>K</KeyboardHint>
             </span>
             <span>Archive / Undo</span>
             <span>
-              <span className="kbd">E</span> <span className="kbd">Z</span>
+              <KeyboardHint>E</KeyboardHint> <KeyboardHint>Z</KeyboardHint>
             </span>
             <span>Reply / Compose</span>
             <span>
-              <span className="kbd">R</span> <span className="kbd">C</span>
+              <KeyboardHint>R</KeyboardHint> <KeyboardHint>C</KeyboardHint>
             </span>
             <span>Split Jump</span>
             <span>
-              <span className="kbd">1</span>–<span className="kbd">5</span>
+              <KeyboardHint>1</KeyboardHint>–<KeyboardHint>5</KeyboardHint>
             </span>
             <span>Switch Account</span>
             <span>
-              <span className="kbd">⌃0</span>–<span className="kbd">⌃9</span>
+              <KeyboardHint>⌃0</KeyboardHint>–<KeyboardHint>⌃9</KeyboardHint>
             </span>
             <span>Command Palette</span>
             <span>
-              <span className="kbd">⌘K</span>
+              <KeyboardHint>⌘K</KeyboardHint>
             </span>
             <span>Sync Now</span>
             <span>
-              <span className="kbd">⌘R</span>
+              <KeyboardHint>⌘R</KeyboardHint>
             </span>
             <span>Settings</span>
             <span>
-              <span className="kbd">⌘,</span>
+              <KeyboardHint>⌘,</KeyboardHint>
             </span>
           </div>
         </div>
@@ -776,21 +703,10 @@ export function SplitInboxView({
             title="Open Settings (⌘,)"
           >
             <span className="nav-item-left">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Z"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                />
-                <path
-                  d="M13.5 8c0-.4-.04-.7-.1-1l1.2-.9-1.1-2-1.4.4a5.4 5.4 0 0 0-1.6-1l-.3-1.4H7.8l-.3 1.4a5.4 5.4 0 0 0-1.6 1l-1.4-.4-1.1 2 1.2.9c-.06.3-.1.6-.1 1s.04.7.1 1l-1.2.9 1.1 2 1.4-.4c.5.4 1 .7 1.6 1l.3 1.4h2.4l.3-1.4c.6-.3 1.1-.6 1.6-1l1.4.4 1.1-2-1.2-.9c.06-.3.1-.6.1-1Z"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                />
-              </svg>
+              <Icon name="settings" />
               <span>Settings</span>
             </span>
-            <span className="kbd">⌘,</span>
+            <KeyboardHint>⌘,</KeyboardHint>
           </button>
         </div>
       </aside>
@@ -818,21 +734,7 @@ export function SplitInboxView({
                     : "Sync now (⌘R)"
                 }
               >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.75v2.4h-2.4"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                <Icon name="sync" />
               </button>
               <button
                 type="button"
@@ -841,7 +743,7 @@ export function SplitInboxView({
                 title="Open Command Palette (⌘K)"
               >
                 <span>Command</span>
-                <span className="kbd">⌘K</span>
+                <KeyboardHint>⌘K</KeyboardHint>
               </button>
             </div>
           </div>

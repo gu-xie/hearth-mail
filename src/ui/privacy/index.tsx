@@ -53,7 +53,7 @@ export function PrivacyView({ badge, entries = [] }: PrivacyViewProps) {
   return (
     <section aria-label="Privacy and Network Log">
       {badge && (
-        <div style={{ marginBottom: "10px" }}>
+        <div style={{ marginBottom: "var(--space-2)" }}>
           <PrivacyBadge badge={badge} />
         </div>
       )}

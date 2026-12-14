@@ -1,3 +1,5 @@
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { formatSenderShort, formatTimestamp } from "../thread/sanitize";
@@ -147,12 +149,12 @@ export function VirtualizedThreadList({
       <div className="thread-list" data-testid="thread-list-empty">
         <div className="empty-state">
           <div className="empty-check" aria-hidden="true">
-            ✓
+            <Icon name="check" size={20} />
           </div>
           <h4>Inbox Zero in {activeCategoryName}</h4>
           <p>
-            Switch split tabs with <span className="kbd">1</span>–
-            <span className="kbd">5</span> or press <span className="kbd">Z</span>{" "}
+            Switch split tabs with <KeyboardHint>1</KeyboardHint>–
+            <KeyboardHint>5</KeyboardHint> or press <KeyboardHint>Z</KeyboardHint>{" "}
             to undo.
           </p>
         </div>
@@ -230,7 +232,7 @@ export function VirtualizedThreadList({
                         title="Starred"
                         aria-label="Starred"
                       >
-                        ★
+                        <Icon name="star" />
                       </span>
                     )}
                   </div>
@@ -260,7 +262,7 @@ export function VirtualizedThreadList({
                         } ${thread.subject}`}
                         onClick={() => onToggleStarThread(thread)}
                       >
-                        ★
+                        <Icon name="star" />
                       </button>
                     </div>
                   </div>

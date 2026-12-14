@@ -1,3 +1,4 @@
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GmailOAuthClientStatus } from "../../contracts";
 import {
@@ -178,7 +179,7 @@ export function GmailClientSetup({
               Drop <code className="hearth-mono">client_secret_….json</code> here
             </span>
             <span className="hearth-dropzone-sub">
-              or press <kbd className="hearth-kbd">Enter</kbd> to choose the file · goes
+              or press <KeyboardHint>Enter</KeyboardHint> to choose the file · goes
               straight to Keychain
             </span>
           </button>

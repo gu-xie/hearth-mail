@@ -1,3 +1,4 @@
+import { Icon } from "../shared/Icon";
 import { useEffect, useState } from "react";
 import { hearthApi, type PrivacyBadge as PrivacyBadgeType } from "../../contracts";
 import { safeClassifyEndpointPrivacy } from "./privacyBadge";
@@ -7,90 +8,11 @@ export interface PrivacyBadgeProps {
   className?: string;
 }
 
-function ScopeIcon({ scope }: { scope: PrivacyBadgeType["scope"] }) {
-  if (scope === "on_this_mac") {
-    return (
-      <svg
-        width="11"
-        height="11"
-        viewBox="0 0 16 16"
-        fill="none"
-        aria-hidden="true"
-      >
-        <rect
-          x="3.2"
-          y="7"
-          width="9.6"
-          height="6.8"
-          rx="1.6"
-          stroke="currentColor"
-          strokeWidth="1.5"
-        />
-        <path
-          d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-  if (scope === "on_your_network") {
-    return (
-      <svg
-        width="11"
-        height="11"
-        viewBox="0 0 16 16"
-        fill="none"
-        aria-hidden="true"
-      >
-        <rect
-          x="2"
-          y="3"
-          width="12"
-          height="4"
-          rx="1.2"
-          stroke="currentColor"
-          strokeWidth="1.4"
-        />
-        <rect
-          x="2"
-          y="9"
-          width="12"
-          height="4"
-          rx="1.2"
-          stroke="currentColor"
-          strokeWidth="1.4"
-        />
-        <circle cx="4.5" cy="5" r="0.8" fill="currentColor" />
-        <circle cx="4.5" cy="11" r="0.8" fill="currentColor" />
-      </svg>
-    );
-  }
-  return (
-    <svg
-      width="11"
-      height="11"
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-    >
-      <path
-        d="M8 2.2 14 13H2L8 2.2Z"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M8 6.3v3.3"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-      />
-      <circle cx="8" cy="11.4" r="0.75" fill="currentColor" />
-    </svg>
-  );
-}
+const scopeIcons = {
+  on_this_mac: "lock",
+  on_your_network: "server",
+  external_host: "warning",
+} as const;
 
 export function badgeClassForScope(
   scope: PrivacyBadgeType["scope"],
@@ -117,7 +39,7 @@ export function PrivacyBadge({ badge, className = "" }: PrivacyBadgeProps) {
       data-scope={badge.scope}
       title={title}
     >
-      <ScopeIcon scope={badge.scope} />
+      <Icon name={scopeIcons[badge.scope]} />
       <span>{badge.label}</span>
     </span>
   );

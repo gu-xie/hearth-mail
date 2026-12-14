@@ -281,7 +281,7 @@ export function NetworkLogView({
                     <td className="hearth-mono">
                       <div>
                         <strong>{entry.method}</strong> {entry.host}
-                        <span style={{ color: "var(--text-muted, #667085)" }}>
+                        <span style={{ color: "var(--text-muted)" }}>
                           {entry.path}
                         </span>
                       </div>
@@ -314,7 +314,7 @@ export function NetworkLogView({
                         style={{
                           display: "flex",
                           alignItems: "center",
-                          gap: "6px",
+                          gap: "var(--space-1)",
                           flexWrap: "wrap",
                         }}
                       >
