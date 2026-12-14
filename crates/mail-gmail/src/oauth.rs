@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use url::Url;
 
 use crate::crypto::{generate_oauth_state, generate_pkce_s256};
-use crate::network::{execute_logged_request, NetworkLogSink};
+use crate::network::{execute_logged_request, LoggedRequest, NetworkLogSink};
 
 pub const DEFAULT_GOOGLE_OAUTH_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_GOOGLE_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -319,13 +319,15 @@ pub async fn exchange_code(
     let resp = execute_logged_request(
         client,
         sink,
-        provider_id,
-        NetworkLogPurpose::OAuth,
-        Method::POST,
-        oauth_token_url,
-        None,
-        Some("application/x-www-form-urlencoded"),
-        Some(form_body),
+        LoggedRequest {
+            provider_id,
+            purpose: NetworkLogPurpose::OAuth,
+            method: Method::POST,
+            url: oauth_token_url,
+            bearer_token: None,
+            content_type: Some("application/x-www-form-urlencoded"),
+            body: Some(form_body),
+        },
     )
     .await?;
 
@@ -385,13 +387,15 @@ pub async fn refresh_access_token(
     let resp = execute_logged_request(
         client,
         sink,
-        provider_id,
-        NetworkLogPurpose::OAuth,
-        Method::POST,
-        oauth_token_url,
-        None,
-        Some("application/x-www-form-urlencoded"),
-        Some(form_body),
+        LoggedRequest {
+            provider_id,
+            purpose: NetworkLogPurpose::OAuth,
+            method: Method::POST,
+            url: oauth_token_url,
+            bearer_token: None,
+            content_type: Some("application/x-www-form-urlencoded"),
+            body: Some(form_body),
+        },
     )
     .await?;
 

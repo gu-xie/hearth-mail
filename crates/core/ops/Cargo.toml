@@ -3,6 +3,7 @@ name = "hearth-ops"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 hearth-core = { path = ".." }

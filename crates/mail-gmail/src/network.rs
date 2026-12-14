@@ -77,19 +77,32 @@ pub(crate) struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+pub(crate) struct LoggedRequest<'a> {
+    pub provider_id: &'a str,
+    pub purpose: NetworkLogPurpose,
+    pub method: Method,
+    pub url: &'a str,
+    pub bearer_token: Option<&'a str>,
+    pub content_type: Option<&'a str>,
+    pub body: Option<Vec<u8>>,
+}
+
 /// Executes an HTTP request and guarantees a `NetworkLogEntry` is recorded without leaking
 /// tokens, authorization headers, or email bodies.
 pub(crate) async fn execute_logged_request(
     client: &reqwest::Client,
     sink: &dyn NetworkLogSink,
-    provider_id: &str,
-    purpose: NetworkLogPurpose,
-    method: Method,
-    url_str: &str,
-    bearer_token: Option<&str>,
-    content_type: Option<&str>,
-    body: Option<Vec<u8>>,
+    request: LoggedRequest<'_>,
 ) -> Result<HttpResponse> {
+    let LoggedRequest {
+        provider_id,
+        purpose,
+        method,
+        url: url_str,
+        bearer_token,
+        content_type,
+        body,
+    } = request;
     let parsed = Url::parse(url_str)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid Gmail URL '{url_str}': {e}")))?;
     let host = parsed

@@ -92,7 +92,7 @@ impl FakeMailProvider {
             .filter(|ft| ft.thread.account_id == account.id)
             .cloned()
             .collect();
-        fetched_threads.sort_by(|a, b| b.thread.last_message_at.cmp(&a.thread.last_message_at));
+        fetched_threads.sort_by_key(|a| std::cmp::Reverse(a.thread.last_message_at));
 
         let messages_upserted: usize = fetched_threads.iter().map(|t| t.messages.len()).sum();
         let result = SyncResult {

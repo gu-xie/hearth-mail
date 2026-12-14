@@ -12,7 +12,7 @@ pub const DEFAULT_JEV_BASE_URL: &str = "https://api.jev.ai";
 pub const APP_SUPPORT_DIR_NAME: &str = "Hearth Mail";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
     #[serde(default)]
@@ -174,18 +174,6 @@ pub struct PrivacyConfig {
     pub local_only_mode: bool,
     #[serde(default = "default_true")]
     pub ask_before_cloud_fallback: bool,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            classifier: ClassifierConfig::default(),
-            drafting: DraftingConfig::default(),
-            notifications: NotificationsConfig::default(),
-            layout: LayoutConfig::default(),
-            privacy: PrivacyConfig::default(),
-        }
-    }
 }
 
 impl Default for ClassifierConfig {

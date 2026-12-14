@@ -24,7 +24,7 @@ use url::Url;
 
 use crate::mime::{build_raw_send_payload, gmail_thread_to_fetched, GmailThreadResource};
 use crate::network::{
-    execute_logged_request, DatabaseNetworkLogSink, HttpResponse, NetworkLogSink,
+    execute_logged_request, DatabaseNetworkLogSink, HttpResponse, LoggedRequest, NetworkLogSink,
     NoopNetworkLogSink,
 };
 use crate::oauth::{
@@ -570,13 +570,15 @@ impl GmailProvider {
         let resp = execute_logged_request(
             &self.http,
             self.network_log.as_ref(),
-            self.id(),
-            purpose,
-            method.clone(),
-            url_str,
-            Some(&token),
-            content_type,
-            body.clone(),
+            LoggedRequest {
+                provider_id: self.id(),
+                purpose,
+                method: method.clone(),
+                url: url_str,
+                bearer_token: Some(&token),
+                content_type,
+                body: body.clone(),
+            },
         )
         .await?;
 
@@ -585,13 +587,15 @@ impl GmailProvider {
             return execute_logged_request(
                 &self.http,
                 self.network_log.as_ref(),
-                self.id(),
-                purpose,
-                method,
-                url_str,
-                Some(&refreshed.access_token),
-                content_type,
-                body,
+                LoggedRequest {
+                    provider_id: self.id(),
+                    purpose,
+                    method,
+                    url: url_str,
+                    bearer_token: Some(&refreshed.access_token),
+                    content_type,
+                    body,
+                },
             )
             .await;
         }

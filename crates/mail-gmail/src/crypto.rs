@@ -23,7 +23,7 @@ pub fn sha256(input: &[u8]) -> [u8; 32] {
     let mut state = SHA256_INIT;
 
     let bit_len = (input.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(((input.len() + 9 + 63) / 64) * 64);
+    let mut padded = Vec::with_capacity((input.len() + 9).div_ceil(64) * 64);
     padded.extend_from_slice(input);
     padded.push(0x80);
     while (padded.len() + 8) % 64 != 0 {
@@ -31,10 +31,10 @@ pub fn sha256(input: &[u8]) -> [u8; 32] {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -90,7 +90,7 @@ const BASE64URL_ALPHABET: &[u8; 64] =
 
 /// Encodes bytes using RFC 4648 base64url without `=` padding (required for PKCE & Gmail raw messages).
 pub fn base64url_encode_no_pad(input: &[u8]) -> String {
-    let mut out = String::with_capacity((input.len() * 4 + 2) / 3);
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };

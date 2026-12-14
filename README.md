@@ -10,7 +10,8 @@
 
 <p align="center">
   <a href="CONTRACTS.md">Architecture &amp; Contracts</a> ·
-  <a href="design/DESIGN_TOKENS.md">Obsidian Precision Design Tokens</a>
+  <a href="design/DESIGN_TOKENS.md">Obsidian Precision Design Tokens</a> ·
+  <a href="LICENSE">AGPL-3.0 License</a>
 </p>
 
 ---
@@ -138,17 +139,26 @@ Environment overrides:
 - `HEARTH_CONFIG_PATH`: override default `~/Library/Application Support/Hearth Mail/config.toml`
 - `HEARTH_DEMO_MODE=1`: seed synthetic multi-account threads via `FakeMailProvider` with `InMemorySecretStore`
 
+### Continuous Integration
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs three fast, cached parallel jobs on every `pull_request` and `push` to `main`:
+
+- **`frontend`** (`ubuntu-latest`): `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, `pnpm build` (with pnpm store caching).
+- **`rust-macos`** (`macos-latest`): `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` (with `Swatinem/rust-cache@v2`).
+- **`tauri-smoke-macos`** (`macos-latest`): installs prebuilt `tauri-cli`, runs `cargo tauri build`, and executes `"./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test` under `HEARTH_DEMO_MODE=1`.
+
 ---
 
 ## Connecting Your Own Gmail OAuth & AI Server
 
 ### 1. Gmail OAuth (Desktop Loopback + PKCE)
 1. In Google Cloud Console, create an **OAuth 2.0 Client ID** of type **Desktop app** and enable the **Gmail API**.
-2. Export your client ID before launching Hearth Mail (never commit credentials to the repo):
+2. On the **OAuth consent screen**, set **Publishing status** to **External / In Production (Unverified)** for personal BYO Desktop OAuth. Keeping it in *Testing* mode causes refresh tokens to expire every 7 days; publishing as *In Production (Unverified)* avoids that 7-day expiry without needing a CASA security assessment (for personal use, you simply confirm Google's unverified-app prompt once during sign-in).
+3. Export your client ID before launching Hearth Mail (never commit credentials to the repo):
    ```bash
    export HEARTH_GMAIL_CLIENT_ID="your-desktop-client-id.apps.googleusercontent.com"
    ```
-3. Launch Hearth Mail without `HEARTH_DEMO_MODE=1` and start Gmail login. Hearth Mail binds an ephemeral `127.0.0.1:<port>` loopback listener, uses PKCE (`S256`), and stores OAuth access/refresh tokens exclusively in macOS Keychain (`hearth.gmail.<account_id>.tokens`).
+4. Launch Hearth Mail without `HEARTH_DEMO_MODE=1` and start Gmail login. Hearth Mail binds an ephemeral `127.0.0.1:<port>` loopback listener, uses PKCE (`S256`), and stores OAuth access/refresh tokens exclusively in macOS Keychain (`hearth.gmail.<account_id>.tokens`).
 
 ### 2. Configuring Jev or a LAN AI Server (e.g. `10.110.30.99`)
 Open **Settings (`⌘,`)** or edit `~/Library/Application Support/Hearth Mail/config.toml`:
@@ -189,3 +199,9 @@ model = "qwen2.5-14b-instruct"
 ```
 
 Enter your Jev or cloud API key inside **Settings → AI Classification / AI Drafting**; Hearth Mail saves it directly to macOS Keychain (`com.hearthmail.app`) and never writes secrets to `config.toml`.
+
+---
+
+## License
+
+Hearth Mail is licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [`LICENSE`](LICENSE) for the full license text.
