@@ -13,6 +13,7 @@ export const HEARTH_EVENTS = {
   NETWORK_LOGGED: "hearth://network-logged",
   PROVIDER_HEALTH: "hearth://provider-health",
   CONFIG_UPDATED: "hearth://config-updated",
+  ZOOM: "hearth://zoom",
 } as const;
 
 export interface SyncProgressEvent {
@@ -51,6 +52,8 @@ export interface ConfigUpdatedEvent {
   config: AppConfig;
 }
 
+export type ZoomAction = "in" | "out" | "reset";
+
 export interface HearthEventPayloads {
   [HEARTH_EVENTS.SYNC_PROGRESS]: SyncProgressEvent;
   [HEARTH_EVENTS.THREAD_UPDATED]: ThreadUpdatedEvent;
@@ -58,6 +61,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.NETWORK_LOGGED]: NetworkLoggedEvent;
   [HEARTH_EVENTS.PROVIDER_HEALTH]: ProviderHealthEvent;
   [HEARTH_EVENTS.CONFIG_UPDATED]: ConfigUpdatedEvent;
+  [HEARTH_EVENTS.ZOOM]: ZoomAction;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(

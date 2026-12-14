@@ -256,6 +256,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `set_provider_secret` | `(item_key: String, value: String) -> ()` | `hearthApi.setProviderSecret(itemKey, value)` |
 | `has_provider_secret` | `(item_key: String) -> bool` | `hearthApi.hasProviderSecret(itemKey)` |
 | `delete_provider_secret` | `(item_key: String) -> ()` | `hearthApi.deleteProviderSecret(itemKey)` |
+| `set_zoom` | `(factor: f64) -> f64` (clamped to `0.75..=1.5`, non-finite → `1.0`) | `hearthApi.setZoom(factor)` |
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |
@@ -266,3 +267,4 @@ Computed strictly from the provider URL (never user-chosen):
 | `hearth://network-logged` | `NetworkLoggedEvent` (`entry: NetworkLogEntry`) |
 | `hearth://provider-health` | `ProviderHealthEvent` (`health: ProviderHealth`) |
 | `hearth://config-updated` | `ConfigUpdatedEvent` (`config: AppConfig`) |
+| `hearth://zoom` | `ZoomAction` (`"in"` \| `"out"` \| `"reset"`), emitted by the native View menu (⌘= / ⌘- / ⌘0) |

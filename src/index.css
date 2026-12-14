@@ -7,3 +7,14 @@ body,
   height: 100%;
   background: #090b0e;
 }
+
+button {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}

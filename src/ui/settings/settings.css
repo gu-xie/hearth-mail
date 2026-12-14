@@ -96,13 +96,15 @@ html[data-theme="light"] .hearth-settings-root,
 .hearth-settings-topbar {
   height: 44px;
   flex-shrink: 0;
-  padding: 0 16px;
+  padding: 0 16px 0 78px;
   border-bottom: 1px solid var(--border-hairline);
   background: var(--bg-list);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .hearth-settings-topbar-left {
@@ -137,6 +139,8 @@ html[data-theme="light"] .hearth-settings-root,
   display: flex;
   flex-direction: column;
   gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .hearth-nav-label {

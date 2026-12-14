@@ -91,7 +91,7 @@ export function ThreadView({
         aria-label="Thread Reader"
         aria-busy="true"
       >
-        <div className="reader-toolbar">
+        <div className="reader-toolbar" data-tauri-drag-region>
           <div className="toolbar-group">
             <span className="badge badge-neutral">Loading thread…</span>
           </div>
@@ -109,6 +109,7 @@ export function ThreadView({
   if (!thread || !activeThread) {
     return (
       <section className="reader-pane" aria-label="Thread Reader">
+        <div className="reader-toolbar" data-tauri-drag-region />
         <div className="reader-empty" data-testid="thread-empty-state">
           <svg
             width="28"
@@ -188,7 +189,7 @@ export function ThreadView({
 
   return (
     <section className="reader-pane" aria-label="Thread Reader">
-      <div className="reader-toolbar">
+      <div className="reader-toolbar" data-tauri-drag-region>
         <div className="toolbar-group">
           <button
             type="button"

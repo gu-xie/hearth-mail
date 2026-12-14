@@ -578,12 +578,7 @@ export function SplitInboxView({
     <div className="app-shell" data-theme={state.theme}>
       {/* Left Translucent macOS Sidebar — strictly Accounts, Split Inbox, Shortcuts, and single Settings button */}
       <aside className="sidebar" aria-label="Inbox Navigation">
-        <div className="titlebar">
-          <div className="traffic-lights" aria-hidden="true">
-            <span className="tl tl-close" />
-            <span className="tl tl-min" />
-            <span className="tl tl-max" />
-          </div>
+        <div className="titlebar" data-tauri-drag-region>
           <div className="brand-tag">
             <HearthEmblem />
             <span>Hearth Mail</span>
@@ -803,7 +798,7 @@ export function SplitInboxView({
       {/* Main 2-Pane Triage & Reader Area */}
       <main className="main-area">
         <section className="list-pane" aria-label="Split Inbox">
-          <div className="list-topbar">
+          <div className="list-topbar" data-tauri-drag-region>
             <div className="list-title-group">
               <span className="list-title">{activeAccountTitle}</span>
               <span className="badge badge-neutral tabular">

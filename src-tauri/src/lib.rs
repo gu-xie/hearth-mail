@@ -9,7 +9,8 @@ pub mod sync_scheduler;
 use std::sync::Arc;
 
 use state::AppState;
-use tauri::{Manager, WindowEvent};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{Emitter, Manager, WindowEvent};
 
 pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_accounts",
@@ -32,6 +33,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_provider_secret",
     "has_provider_secret",
     "delete_provider_secret",
+    "set_zoom",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -40,6 +42,65 @@ fn is_smoke_test_requested() -> bool {
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
     flag || env
+}
+
+fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    #[cfg(target_os = "macos")]
+    let app_menu = SubmenuBuilder::new(app, "Hearth Mail")
+        .item(&PredefinedMenuItem::about(app, None, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, None)?)
+        .item(&PredefinedMenuItem::hide_others(app, None)?)
+        .item(&PredefinedMenuItem::show_all(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(app, None)?)
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .build()?;
+
+    let zoom_in = MenuItemBuilder::with_id("view_zoom_in", "Zoom In")
+        .accelerator("CmdOrCtrl+=")
+        .build(app)?;
+    let zoom_out = MenuItemBuilder::with_id("view_zoom_out", "Zoom Out")
+        .accelerator("CmdOrCtrl+-")
+        .build(app)?;
+    let zoom_reset = MenuItemBuilder::with_id("view_zoom_reset", "Actual Size")
+        .accelerator("CmdOrCtrl+0")
+        .build(app)?;
+
+    let view_menu = SubmenuBuilder::new(app, "View")
+        .item(&zoom_in)
+        .item(&zoom_out)
+        .item(&zoom_reset)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::maximize(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, None)?)
+        .build()?;
+
+    let mut builder = MenuBuilder::new(app);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.item(&app_menu);
+    }
+    builder
+        .item(&edit_menu)
+        .item(&view_menu)
+        .item(&window_menu)
+        .build()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -88,11 +149,25 @@ pub fn run() {
     tauri::Builder::default()
         .manage(app_state)
         .setup(move |app| {
+            let menu = build_app_menu(app)?;
+            app.set_menu(menu)?;
+
             let sink: Arc<dyn commands::HearthEventSink> =
                 Arc::new(commands::TauriEventSink::new(app.handle().clone()));
             let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
             app.manage(scheduler);
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            let action = match event.id().as_ref() {
+                "view_zoom_in" => Some("in"),
+                "view_zoom_out" => Some("out"),
+                "view_zoom_reset" => Some("reset"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let _ = app.emit("hearth://zoom", action);
+            }
         })
         .on_window_event(|window, event| {
             if let WindowEvent::Focused(focused) = event {
@@ -122,6 +197,7 @@ pub fn run() {
             commands::set_provider_secret,
             commands::has_provider_secret,
             commands::delete_provider_secret,
+            commands::set_zoom,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hearth Mail");

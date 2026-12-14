@@ -49,6 +49,29 @@ function resolveInitialTheme(config: AppConfig): InboxTheme {
   return config.layout.theme === "light" ? "light" : "dark";
 }
 
+const ZOOM_STORAGE_KEY = "hearth.zoomFactor";
+const ZOOM_MIN = 0.75;
+const ZOOM_MAX = 1.5;
+const ZOOM_STEP = 0.1;
+
+function clampZoomFactor(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+function readStoredZoomFactor(): number {
+  if (typeof window === "undefined") return 1;
+  try {
+    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
+    if (!raw) return 1;
+    const parsed = Number.parseFloat(raw);
+    return clampZoomFactor(parsed);
+  } catch {
+    return 1;
+  }
+}
+
 export function App() {
   const tauri = isTauriRuntime();
 
@@ -72,6 +95,9 @@ export function App() {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [theme, setTheme] = useState<InboxTheme>("dark");
+  const [zoomFactor, setZoomFactor] = useState<number>(() =>
+    readStoredZoomFactor(),
+  );
   const [composeOpen, setComposeOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<Thread | null>(null);
 
@@ -182,6 +208,16 @@ export function App() {
       }),
     );
 
+    register(
+      listenHearthEvent(HEARTH_EVENTS.ZOOM, (action) => {
+        if (!active) return;
+        setZoomFactor((prev) => {
+          if (action === "reset") return 1;
+          return clampZoomFactor(prev + (action === "in" ? ZOOM_STEP : -ZOOM_STEP));
+        });
+      }),
+    );
+
     return () => {
       active = false;
       for (const unlisten of unlisteners) {
@@ -196,6 +232,24 @@ export function App() {
       document.documentElement.dataset.theme = theme;
     }
   }, [theme]);
+
+  // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(ZOOM_STORAGE_KEY, String(zoomFactor));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+    if (tauri) {
+      void hearthApi.setZoom(zoomFactor).catch(() => {});
+    } else if (typeof document !== "undefined") {
+      const style = document.documentElement.style as CSSStyleDeclaration & {
+        zoom?: string;
+      };
+      style.zoom = zoomFactor === 1 ? "" : String(zoomFactor);
+    }
+  }, [tauri, zoomFactor]);
 
   const handleSyncNow = useCallback(
     async (accountId: string) => {
@@ -234,7 +288,9 @@ export function App() {
     [tauri, accounts, refreshInboxData],
   );
 
-  // Global Cmd+, opens Settings and Cmd+R triggers sync without reloading webview
+  // Global Cmd+, opens Settings and Cmd+R triggers sync. Cmd+=/-/0 zoom is handled here only in the
+  // browser: inside Tauri the native View menu accelerators own it (emitting hearth://zoom), so
+  // handling it here too would step the zoom twice per keypress. Ctrl+0 stays All Accounts.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -244,11 +300,20 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
+      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
+      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "-") {
+        e.preventDefault();
+        setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
+      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
+        e.preventDefault();
+        setZoomFactor(1);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSyncNow]);
+  }, [tauri, handleSyncNow]);
 
   const draftPrivacyBadge = useMemo(() => {
     const activeProfile = config.drafting.profiles[config.drafting.active];

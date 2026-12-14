@@ -98,6 +98,8 @@ html[data-theme="light"] {
   justify-content: space-between;
   gap: 10px;
   flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .toolbar-group {
@@ -148,6 +150,8 @@ html[data-theme="light"] {
   flex: 1;
   overflow-y: auto;
   padding: 20px 26px 28px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .thread-header {

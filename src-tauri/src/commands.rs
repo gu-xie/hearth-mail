@@ -707,3 +707,14 @@ pub async fn delete_provider_secret(
 ) -> Result<(), String> {
     state.secrets.delete_secret(&item_key).map_err(err_str)
 }
+
+#[tauri::command]
+pub async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, String> {
+    let clamped = if factor.is_finite() {
+        factor.clamp(0.75, 1.5)
+    } else {
+        1.0
+    };
+    window.set_zoom(clamped).map_err(|e| e.to_string())?;
+    Ok(clamped)
+}

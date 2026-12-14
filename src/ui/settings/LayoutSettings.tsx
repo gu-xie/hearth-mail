@@ -32,6 +32,7 @@ function getShortcutItems(shortcutMap: string): ShortcutItem[] {
     { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
     { action: "Command Palette", keys: ["⌘K", "/"] },
     { action: "Sync Now / Force Refresh", keys: ["⌘R"] },
+    { action: "Zoom In / Out / Reset", keys: ["⌘+", "⌘-", "⌘0"] },
     { action: "Toggle Light/Dark & Settings", keys: ["L", "⌘,"] },
   ];
 

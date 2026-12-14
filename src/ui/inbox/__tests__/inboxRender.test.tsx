@@ -65,8 +65,10 @@ describe("Inbox UI SSR smoke & spec checks", () => {
       />,
     );
 
-    // Dark theme default + Hearth emblem + unique account monogram & Ctrl+0..1 hints
+    // Dark theme default + Hearth emblem + native macOS titlebar drag regions (no fake HTML traffic lights)
     expect(html).toContain('data-theme="dark"');
+    expect(html).not.toContain("traffic-lights");
+    expect(html).toContain("data-tauri-drag-region");
     expect(html).toContain("Hearth Mail");
     expect(html).toContain("hearth-emblem");
     expect(html).toContain("All Accounts");
