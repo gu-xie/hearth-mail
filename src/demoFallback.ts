@@ -1,6 +1,8 @@
 import type {
   Account,
   AppConfig,
+  AttachmentInfo,
+  AttachmentSaveResult,
   DraftRequest,
   DraftResponse,
   FetchedThread,
@@ -47,7 +49,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Maya Lin", email: "maya.lin@northstar-demo.example" },
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
-    category_id: "cat-needs-reply",
+    category_id: "needs-reply",
     is_unread: true,
     is_starred: true,
     is_archived: false,
@@ -72,7 +74,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Devon Park", email: "devon.park@northstar-demo.example" },
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
-    category_id: "cat-important",
+    category_id: "important",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -99,7 +101,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "cat-receipts",
+    category_id: "receipts",
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -127,7 +129,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "cat-newsletters",
+    category_id: "newsletters",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -152,7 +154,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Build Runner", email: "ci@northstar-demo.example" },
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
-    category_id: "cat-notifications",
+    category_id: "notifications",
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -292,6 +294,45 @@ export async function browserFallbackSendMessage(
     sent_at: new Date().toISOString(),
   };
 }
+
+export const DEMO_ATTACHMENT_UNAVAILABLE_MESSAGE =
+  "Attachments are unavailable in demo mode.";
+
+export async function browserFallbackListMessageAttachments(
+  _threadId: string,
+  _messageId: string,
+): Promise<AttachmentInfo[]> {
+  throw new Error(DEMO_ATTACHMENT_UNAVAILABLE_MESSAGE);
+}
+
+export async function browserFallbackSaveMessageAttachment(
+  _threadId: string,
+  _messageId: string,
+  _partId: string,
+  _requestId: string,
+): Promise<AttachmentSaveResult> {
+  throw new Error(DEMO_ATTACHMENT_UNAVAILABLE_MESSAGE);
+}
+
+export async function browserFallbackCancelAttachmentDownload(
+  _requestId: string,
+): Promise<void> {
+  return;
+}
+
+export async function browserFallbackOpenAttachmentInProvider(
+  _threadId: string,
+  _messageId: string,
+): Promise<void> {
+  throw new Error(DEMO_ATTACHMENT_UNAVAILABLE_MESSAGE);
+}
+
+export const browserFallbackAttachmentApi = {
+  listMessageAttachments: browserFallbackListMessageAttachments,
+  saveMessageAttachment: browserFallbackSaveMessageAttachment,
+  cancelAttachmentDownload: browserFallbackCancelAttachmentDownload,
+  openAttachmentInProvider: browserFallbackOpenAttachmentInProvider,
+};
 
 /** Browser preview of the first-run pre-flight check, answered from the demo data. */
 export const browserFallbackPreflightApi: PreflightApi = {

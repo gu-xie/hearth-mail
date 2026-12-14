@@ -24,7 +24,7 @@
 
 /* Left Translucent macOS Sidebar */
 .sidebar {
-  width: 224px;
+  width: var(--sidebar-width, 224px);
   flex-shrink: 0;
   background: var(--bg-sidebar);
   backdrop-filter: blur(24px);
@@ -83,14 +83,10 @@
   justify-content: space-between;
   padding: 0 var(--space-2);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-snappy),
-    transform var(--dur-fast) var(--ease-snappy);
+  transition: background var(--dur-fast) var(--ease-snappy);
 }
 .btn-compose:hover {
   background: var(--accent-hover);
-}
-.btn-compose:active {
-  transform: scale(0.985);
 }
 
 .btn-icon {
@@ -267,7 +263,7 @@
 
 /* Thread List Pane */
 .list-pane {
-  width: 410px;
+  width: clamp(260px, var(--list-width, 410px), 55%);
   flex-shrink: 0;
   background: var(--bg-list);
   border-right: var(--hairline) solid var(--border-hairline);
@@ -486,7 +482,7 @@
   left: 0;
   top: 0;
   bottom: 0;
-  width: 2.5px;
+  width: 3px;
   background: var(--accent);
 }
 
@@ -555,14 +551,7 @@
   align-items: center;
   gap: var(--space-1);
 }
-.thread-row:hover .row-actions-hover,
-.thread-row.selected .row-actions-hover {
-  display: flex;
-}
-.thread-row:hover .row-time,
-.thread-row.selected .row-time {
-  display: none;
-}
+
 
 .mini-act {
   width: 20px;
@@ -871,4 +860,44 @@
 }
 .toast-close:hover {
   color: var(--text-primary);
+}
+
+/* Keep the hit target, selection bar and virtual window stationary. */
+.thread-row.mail-arrival::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--accent-outline), transparent);
+  animation: mail-arrival-glow 200ms ease-out both;
+}
+
+@keyframes mail-arrival-glow {
+  from { opacity: 0.65; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .thread-row.mail-arrival .row-sender-wrap,
+  .thread-row.mail-arrival .row-line-2,
+  .thread-row.mail-arrival .row-line-3 {
+    animation: mail-arrival-enter 140ms var(--ease-snappy) both;
+  }
+}
+
+@keyframes mail-arrival-enter {
+  from { opacity: 0.6; transform: translateY(calc(-1 * var(--space-1))); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-row.mail-arrival::after {
+    animation-duration: var(--dur-fast);
+  }
+}
+
+.toast.sent-notice {
+  top: calc(var(--space-12) + var(--space-2));
+  bottom: auto;
+  pointer-events: none;
 }

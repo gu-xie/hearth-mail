@@ -1,0 +1,10 @@
+.mail-search { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: var(--space-3); gap: var(--space-2); }
+.mail-search-fields { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: end; }
+.mail-search-fields label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-md); }
+.mail-search-fields input, .mail-search-fields select { color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); padding: var(--space-1-5); }
+.mail-search-fields label:has(input[type=checkbox]) { flex-direction: row; align-items: center; }
+.mail-search-scope { font-size: var(--text-md); color: var(--text-secondary); }
+.mail-search-results { overflow: auto; min-height: 0; }
+.mail-search-results > button { display: flex; flex-direction: column; width: 100%; text-align: left; gap: var(--space-1); padding: var(--space-2-5); }
+.mail-search-results > button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mail-search-results > button span { font-size: var(--text-md); }

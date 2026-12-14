@@ -11,6 +11,12 @@ import {
 
 export const ALL_CATEGORY_ID = "all";
 export const ALL_ACCOUNT_ID = "all";
+export const OTHER_CATEGORY_ID = "__other__";
+export const OTHER_CATEGORY: Category = {
+  id: OTHER_CATEGORY_ID, slug: OTHER_CATEGORY_ID, name: "Other",
+  description: "Uncategorized conversations", sort_order: Number.MAX_SAFE_INTEGER,
+  is_system: true, color: null, icon: null,
+};
 
 export const DEFAULT_SPLIT_CATEGORIES: Category[] = [
   {
@@ -93,9 +99,11 @@ export interface UndoEntry {
   kind: OpKind;
   previousThread: Thread;
   label: string;
+  payload?: Record<string, unknown> | null;
 }
 
 export interface UndoToastState {
+  archiveCount?: number;
   localId: string;
   message: string;
   canUndo: boolean;
@@ -112,11 +120,13 @@ export interface InboxState {
   paletteOpen: boolean;
   undoStack: UndoEntry[];
   toast: UndoToastState | null;
+  pendingTriage: Array<{ entry: UndoEntry; phase: "enqueue" | "undo" }>;
+  landingPending: boolean;
 }
 
 export function resolveCategories(categories: Category[]): Category[] {
   const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
-  return [...source].sort((a, b) => a.sort_order - b.sort_order);
+  return [...source.filter((c) => c.id !== OTHER_CATEGORY_ID), OTHER_CATEGORY].sort((a, b) => a.sort_order - b.sort_order);
 }
 
 export function matchesCategory(
@@ -125,6 +135,9 @@ export function matchesCategory(
   categories: Category[],
 ): boolean {
   if (!categoryId || categoryId === ALL_CATEGORY_ID) return true;
+  if (categoryId === OTHER_CATEGORY_ID) {
+    return !categories.some((c) => c.id !== OTHER_CATEGORY_ID && (thread.category_id === c.id || thread.category_id === c.slug));
+  }
   if (thread.category_id === categoryId) return true;
   const cat = categories.find(
     (c) => c.id === categoryId || c.slug === categoryId,
@@ -164,9 +177,10 @@ export function computeCategoryCounts(
   for (const cat of categories) {
     counts[cat.id] = 0;
   }
+  counts[OTHER_CATEGORY_ID] = 0;
 
   for (const thread of threads) {
-    if (thread.is_archived || thread.is_trashed) continue;
+    if (thread.is_archived || thread.is_trashed || !thread.is_unread) continue;
     if (
       accountId &&
       accountId !== ALL_ACCOUNT_ID &&
@@ -175,12 +189,9 @@ export function computeCategoryCounts(
       continue;
     }
     counts[ALL_CATEGORY_ID] += 1;
-    for (const cat of categories) {
-      if (thread.category_id === cat.id || thread.category_id === cat.slug) {
-        counts[cat.id] = (counts[cat.id] ?? 0) + 1;
-        break;
-      }
-    }
+    const category = categories.find((cat) => cat.id !== OTHER_CATEGORY_ID && (thread.category_id === cat.id || thread.category_id === cat.slug));
+    const id = category?.id ?? OTHER_CATEGORY_ID;
+    counts[id] = (counts[id] ?? 0) + 1;
   }
 
   return counts;
@@ -211,12 +222,8 @@ export function resolveCategoryByShortcutDigit(
 ): string | null {
   if (digit === "0") return ALL_CATEGORY_ID;
   const idx = Number.parseInt(digit, 10) - 1;
-  if (idx < 0 || idx > 4) return null;
-
+  if (!Number.isInteger(idx) || idx < 0 || idx > 8) return null;
   const resolved = resolveCategories(categories);
-  const slugTarget = SPLIT_CATEGORY_KEY_ORDER[idx];
-  const bySlug = resolved.find((c) => c.slug === slugTarget || c.id === slugTarget);
-  if (bySlug) return bySlug.id;
   return resolved[idx]?.id ?? null;
 }
 
@@ -329,6 +336,7 @@ export type InboxAction =
       type: "OPTIMISTIC_OP";
       localId: string;
       threadId: string;
+      thread?: Thread;
       kind: OpKind;
       payload?: Record<string, unknown> | null;
       categories?: Category[];
@@ -336,6 +344,8 @@ export type InboxAction =
   | { type: "ATTACH_OP_ID"; localId: string; opId: string }
   | { type: "REVERT_LOCAL_OP"; localId: string; errorMessage?: string }
   | { type: "APPLY_UNDO"; localId?: string }
+  | { type: "UNDO_FAILED"; entry: UndoEntry }
+  | { type: "TRIAGE_SETTLED"; localId: string; phase: "enqueue" | "undo" }
   | { type: "DISMISS_TOAST" };
 
 function pickNextSelectionAfterRemoval(
@@ -358,8 +368,7 @@ export function createInitialInboxState(options: {
 }): InboxState {
   const categories = resolveCategories(options.categories ?? []);
   const accountId = options.initialAccountId ?? ALL_ACCOUNT_ID;
-  const categoryId =
-    options.initialCategoryId ?? categories[0]?.id ?? ALL_CATEGORY_ID;
+  const categoryId = options.initialCategoryId ?? pickLandingCategory(options.threads, accountId, categories);
   const visible = filterInboxThreads(options.threads, {
     accountId,
     categoryId,
@@ -375,23 +384,79 @@ export function createInitialInboxState(options: {
     paletteOpen: false,
     undoStack: [],
     toast: null,
+    pendingTriage: [],
+    landingPending: options.initialCategoryId == null && options.threads.length === 0,
   };
+}
+
+function pickLandingCategory(threads: Thread[], accountId: string, categories: Category[]): string {
+  const inbox = filterInboxThreads(threads, { accountId, categoryId: ALL_CATEGORY_ID, categories });
+  if (inbox.some((thread) => thread.is_unread && matchesCategory(thread, OTHER_CATEGORY_ID, categories))) return ALL_CATEGORY_ID;
+  for (const category of categories) {
+    if (category.id !== OTHER_CATEGORY_ID && inbox.some((thread) => thread.is_unread && matchesCategory(thread, category.id, categories))) return category.id;
+  }
+  return ALL_CATEGORY_ID;
+}
+
+function fieldForKind(kind: OpKind): keyof Thread {
+  switch (kind) {
+    case "archive": case "unarchive": return "is_archived";
+    case "star": case "unstar": return "is_starred";
+    case "mark_read": case "mark_unread": return "is_unread";
+    case "trash": case "untrash": return "is_trashed";
+    case "move_category": return "category_id";
+    case "snooze": case "unsnooze": return "snoozed_until";
+    case "apply_label": case "remove_label": return "label_ids";
+  }
+}
+
+function restoreThread(threads: Thread[], previous: Thread, kind: OpKind): Thread[] {
+  if (threads.some((thread) => thread.id === previous.id)) {
+    const field = fieldForKind(kind);
+    return threads.map((thread) => thread.id === previous.id ? { ...thread, [field]: previous[field] } : thread);
+  }
+  const index = threads.findIndex((thread) => thread.last_message_at < previous.last_message_at);
+  const next = [...threads];
+  next.splice(index < 0 ? next.length : index, 0, previous);
+  return next;
 }
 
 export function inboxReducer(state: InboxState, action: InboxAction): InboxState {
   switch (action.type) {
     case "SET_THREADS": {
       const cats = resolveCategories(action.categories ?? []);
-      const visible = filterInboxThreads(action.threads, {
+      let threads = action.threads;
+      for (const { entry } of state.pendingTriage) {
+        const current = state.threads.find((thread) => thread.id === entry.threadId);
+        if (!current) continue;
+        const incoming = threads.find((thread) => thread.id === entry.threadId);
+        const field = fieldForKind(entry.kind);
+        threads = incoming
+          ? threads.map((thread) => thread.id === entry.threadId ? { ...thread, [field]: current[field] } : thread)
+          : restoreThread(threads, current, entry.kind);
+      }
+      const categoryStillExists = state.categoryId === ALL_CATEGORY_ID || cats.some((cat) => cat.id === state.categoryId || cat.slug === state.categoryId);
+      const categoryId = state.landingPending && threads.length > 0
+        ? pickLandingCategory(threads, state.accountId, cats)
+        : categoryStillExists ? state.categoryId : ALL_CATEGORY_ID;
+      const visible = filterInboxThreads(threads, {
         accountId: state.accountId,
-        categoryId: state.categoryId,
+        categoryId,
         categories: cats,
       });
       const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
+      // A classification update may move the open message out of its split.
+      // Keep it in the reader until the user navigates, without adding a false list row.
+      const moved = !stillVisible && categoryId === state.categoryId &&
+        threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed &&
+          (state.accountId === ALL_ACCOUNT_ID || state.accountId === t.account_id) &&
+          !matchesCategory(t, categoryId, cats));
       return {
         ...state,
-        threads: action.threads,
-        selectedThreadId: stillVisible
+        threads,
+        categoryId,
+        landingPending: state.landingPending && threads.length === 0,
+        selectedThreadId: stillVisible || moved
           ? state.selectedThreadId
           : (visible[0]?.id ?? null),
       };
@@ -432,6 +497,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
       return {
         ...state,
+        landingPending: false,
         accountId: action.accountId,
         selectedThreadId: stillVisible
           ? state.selectedThreadId
@@ -449,6 +515,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
       return {
         ...state,
+        landingPending: false,
         categoryId: action.categoryId,
         selectedThreadId: stillVisible
           ? state.selectedThreadId
@@ -475,7 +542,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       };
 
     case "OPTIMISTIC_OP": {
-      const target = state.threads.find((t) => t.id === action.threadId);
+      const target = state.threads.find((t) => t.id === action.threadId) ?? action.thread;
       if (!target) return state;
 
       const cats = resolveCategories(action.categories ?? []);
@@ -510,6 +577,13 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       }
 
       const label = formatOpToastLabel(action.kind, target);
+      // Group only consecutive archives while the previous notification is visible.
+      // Each operation retains its own Undo entry and provider acknowledgement.
+      const previous = state.undoStack[0];
+      const archiveCount = action.kind === "archive"
+        ? (previous?.accountId === target.account_id && state.toast?.localId === previous.localId
+          ? state.toast.archiveCount ?? 0 : 0) + 1
+        : undefined;
       const undoEntry: UndoEntry = {
         localId: action.localId,
         opId: null,
@@ -518,6 +592,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         kind: action.kind,
         previousThread: target,
         label,
+        payload: action.payload,
       };
 
       return {
@@ -525,9 +600,11 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         threads: nextThreads,
         selectedThreadId: nextSelected,
         undoStack: [undoEntry, ...state.undoStack].slice(0, 25),
+        pendingTriage: [...state.pendingTriage, { entry: undoEntry, phase: "enqueue" }],
         toast: {
           localId: action.localId,
-          message: label,
+          archiveCount,
+          message: archiveCount && archiveCount > 1 ? `Archived ${archiveCount} conversations` : label,
           canUndo: true,
         },
       };
@@ -544,16 +621,21 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       };
 
     case "REVERT_LOCAL_OP": {
-      const entry = state.undoStack.find((u) => u.localId === action.localId);
-      if (!entry) return state;
-      const nextThreads = state.threads.map((t) =>
-        t.id === entry.threadId ? entry.previousThread : t,
-      );
+      const entry = state.undoStack.find((u) => u.localId === action.localId)
+        ?? state.pendingTriage.find((p) => p.entry.localId === action.localId && p.phase === "enqueue")?.entry;
+      if (!entry) return { ...state, pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId || p.phase === "undo") };
+      let nextThreads = restoreThread(state.threads, entry.previousThread, entry.kind);
+      const index = state.undoStack.findIndex((item) => item.localId === entry.localId);
+      const newer = state.undoStack.slice(0, index < 0 ? undefined : index).reverse();
+      for (const later of newer) {
+        if (later.threadId === entry.threadId) nextThreads = nextThreads.map((thread) => thread.id === later.threadId ? applyOptimisticOpToThread(thread, later.kind, later.payload) : thread);
+      }
       return {
         ...state,
         threads: nextThreads,
         selectedThreadId: entry.threadId,
         undoStack: state.undoStack.filter((u) => u.localId !== action.localId),
+        pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId),
         toast: action.errorMessage
           ? {
               localId: action.localId,
@@ -570,15 +652,14 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         : state.undoStack[0];
       if (!entry) return state;
 
-      const nextThreads = state.threads.map((t) =>
-        t.id === entry.threadId ? entry.previousThread : t,
-      );
+      const nextThreads = restoreThread(state.threads, entry.previousThread, entry.kind);
 
       return {
         ...state,
         threads: nextThreads,
         selectedThreadId: entry.threadId,
         undoStack: state.undoStack.filter((u) => u.localId !== entry.localId),
+        pendingTriage: [...state.pendingTriage.filter((p) => p.entry.localId !== entry.localId), { entry, phase: "undo" }],
         toast: {
           localId: `undone-${entry.localId}`,
           message: `Undid: ${entry.label}`,
@@ -586,6 +667,21 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         },
       };
     }
+
+    case "UNDO_FAILED": {
+      const { entry } = action;
+      return {
+        ...state,
+        threads: state.threads.map((thread) => thread.id === entry.threadId
+          ? applyOptimisticOpToThread(thread, entry.kind, entry.payload) : thread),
+        undoStack: [entry, ...state.undoStack.filter((item) => item.localId !== entry.localId)].slice(0, 25),
+        pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== entry.localId),
+        toast: { localId: entry.localId, message: "Undo failed. Try again.", canUndo: true },
+      };
+    }
+
+    case "TRIAGE_SETTLED":
+      return { ...state, pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId || p.phase !== action.phase) };
 
     case "DISMISS_TOAST":
       return {

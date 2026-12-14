@@ -1,0 +1,5 @@
+.sync-feedback { position: relative; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-3); color: var(--text-muted); font-size: var(--text-md); }
+.sync-feedback button { color: var(--accent); background: none; border: 0; cursor: pointer; font: inherit; text-decoration: underline; }
+.sync-progress-line { position: absolute; left: 0; top: 0; width: 100%; height: 2px; background: var(--accent); opacity: .65; }
+
+.sync-btn.is-syncing svg { animation: none; }

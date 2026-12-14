@@ -171,7 +171,7 @@ export function buildCommandPaletteItems(
       id: `cat-${cat.id}`,
       label: `Switch Category: ${cat.name}`,
       group: "Navigation" as const,
-      hint: idx < 5 ? String(idx + 1) : undefined,
+      hint: idx < 9 ? String(idx + 1) : undefined,
       keywords: `split inbox ${cat.slug}`,
       run: () => opts.onSwitchCategory(cat.id),
     })),

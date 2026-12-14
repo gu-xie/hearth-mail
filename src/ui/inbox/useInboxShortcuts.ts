@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { Account, Category, Thread } from "../../contracts";
+import { noteNavigation } from "./navigationMotion";
 import {
   resolveAccountByShortcutDigit,
   resolveCategoryByShortcutDigit,
@@ -171,7 +172,7 @@ export function resolveInboxShortcut(
   if (key === "/") {
     return { type: "toggle_palette" };
   }
-  if (/^[0-5]$/.test(key)) {
+  if (/^[0-9]$/.test(key)) {
     const categoryId = resolveCategoryByShortcutDigit(key, ctx.categories);
     if (!categoryId) return null;
     return { type: "switch_category", categoryId };
@@ -260,6 +261,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           break;
         case "move_selection":
           event.preventDefault();
+          noteNavigation(action.delta, event.repeat);
           onMoveSelection(action.delta);
           break;
         case "open_thread":
