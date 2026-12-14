@@ -132,7 +132,31 @@ pub(crate) async fn execute_logged_request(
 
     match result {
         Ok(resp) => {
-            let status = resp.status().as_u16();
+            let status = resp.status();
+            if status.is_redirection() {
+                let message = format!("HTTP {} redirect was not followed", status.as_u16());
+                let _ = sink.record(NetworkLogEntry {
+                    id: Uuid::new_v4().to_string(),
+                    purpose,
+                    provider_id: provider_id.to_string(),
+                    method: method_str,
+                    host,
+                    path,
+                    status_code: Some(status.as_u16()),
+                    bytes_sent,
+                    bytes_received: 0,
+                    duration_ms,
+                    user_approved: true,
+                    error: Some(message.clone()),
+                    created_at: Utc::now(),
+                });
+                return Err(HearthError::Provider {
+                    provider: provider_id.to_string(),
+                    message,
+                });
+            }
+
+            let status = status.as_u16();
             match resp.bytes().await {
                 Ok(bytes) => {
                     let bytes_received = bytes.len() as u64;

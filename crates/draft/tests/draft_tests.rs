@@ -30,6 +30,7 @@ struct MockHttpResponse {
     body: String,
     delay: Duration,
     location: Option<String>,
+    stall_body: bool,
 }
 
 impl MockHttpResponse {
@@ -39,6 +40,7 @@ impl MockHttpResponse {
             body: body.to_string(),
             delay: Duration::ZERO,
             location: None,
+            stall_body: false,
         }
     }
 
@@ -48,6 +50,7 @@ impl MockHttpResponse {
             body: body.to_string(),
             delay: Duration::ZERO,
             location: None,
+            stall_body: false,
         }
     }
 
@@ -148,14 +151,22 @@ async fn spawn_mock_server(
                     tokio::time::sleep(next_resp.delay).await;
                 }
 
-                let location = next_resp.location.map(|url| format!("Location: {url}\r\n")).unwrap_or_default();
-                let raw = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n{}",
+                let location = next_resp
+                    .location
+                    .map(|url| format!("Location: {url}\r\n"))
+                    .unwrap_or_default();
+                let headers = format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n",
                     next_resp.status_line,
                     next_resp.body.len(),
-                    next_resp.body
                 );
-                let _ = stream.write_all(raw.as_bytes()).await;
+                let _ = stream.write_all(headers.as_bytes()).await;
+                if next_resp.stall_body {
+                    // Hold the body until the client closes the connection.
+                    let _ = stream.read(&mut [0]).await;
+                } else {
+                    let _ = stream.write_all(next_resp.body.as_bytes()).await;
+                }
                 let _ = stream.shutdown().await;
             });
         }
@@ -712,11 +723,12 @@ fn leaves_device_strictly_computed_from_endpoint_url() {
 #[tokio::test]
 async fn drafting_logs_redirect_without_contacting_target() {
     let (target_url, target_requests) = spawn_mock_server(vec![]).await;
-    let (base_url, _) = spawn_mock_server(vec![MockHttpResponse {
+    let redirect = MockHttpResponse {
         location: Some(target_url),
-        ..MockHttpResponse::status("307 Temporary Redirect", "")
-    }])
-    .await;
+        stall_body: true,
+        ..MockHttpResponse::status("307 Temporary Redirect", "body never delivered")
+    };
+    let (base_url, _) = spawn_mock_server(vec![redirect.clone(), redirect]).await;
 
     let db = Database::open_in_memory().unwrap();
     let provider = OpenAiCompatibleDraftProvider::new(
@@ -730,13 +742,27 @@ async fn drafting_logs_redirect_without_contacting_target() {
     )
     .unwrap();
 
-    let error = provider.draft(sample_draft_request(None)).await.unwrap_err();
-    assert!(error.to_string().contains("HTTP 307 redirect was not followed"));
+    let (error, health) = tokio::time::timeout(Duration::from_secs(2), async {
+        let error = provider.draft(sample_draft_request(None)).await.unwrap_err();
+        let health = provider.health().await.unwrap();
+        (error, health)
+    })
+    .await
+    .expect("draft and health should return without waiting for the redirect body");
+    let message = "HTTP 307 redirect was not followed";
+    assert!(error.to_string().contains(message));
+    assert_eq!(health.status, HealthStatus::Unavailable);
+    assert_eq!(health.message.as_deref(), Some(message));
     assert!(target_requests.lock().unwrap().is_empty());
 
     let logs = db.list_network_log(10).unwrap();
-    assert_eq!(logs.len(), 1);
-    assert_eq!(logs[0].host, "127.0.0.1");
-    assert_eq!(logs[0].status_code, Some(307));
-    assert_eq!(logs[0].error.as_deref(), Some("HTTP 307 redirect was not followed"));
+    assert_eq!(logs.len(), 2);
+    assert!(logs.iter().any(|entry| entry.method == "POST"));
+    assert!(logs.iter().any(|entry| entry.method == "GET"));
+    for entry in logs {
+        assert_eq!(entry.host, "127.0.0.1");
+        assert_eq!(entry.status_code, Some(307));
+        assert_eq!(entry.bytes_received, 0);
+        assert_eq!(entry.error.as_deref(), Some(message));
+    }
 }

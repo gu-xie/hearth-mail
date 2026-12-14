@@ -30,5 +30,5 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-tauri-plugin-updater = "2"
+tauri-plugin-updater = "~2.14.1"
 tauri-plugin-process = "2"

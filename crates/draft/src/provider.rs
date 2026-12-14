@@ -352,6 +352,24 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
         };
 
         let status = response.status();
+        if let Some(message) = hearth_core::ai_http::redirect_error(status) {
+            self.network_log.record(build_draft_network_log_entry(
+                &self.provider_id,
+                "POST",
+                &self.privacy_badge.host,
+                &path,
+                Some(status.as_u16()),
+                bytes_sent,
+                0,
+                start.elapsed().as_millis() as u64,
+                true,
+                Some(message.clone()),
+            ))?;
+            return Err(HearthError::Provider {
+                provider: self.provider_id.clone(),
+                message,
+            });
+        }
         let resp_bytes = match response.bytes().await {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -380,8 +398,7 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
         let bytes_received = resp_bytes.len() as u64;
 
         if !status.is_success() {
-            let err_msg = hearth_core::ai_http::redirect_error(status)
-                .unwrap_or_else(|| format!("HTTP {} from drafting endpoint", status.as_u16()));
+            let err_msg = format!("HTTP {} from drafting endpoint", status.as_u16());
             self.network_log.record(build_draft_network_log_entry(
                 &self.provider_id,
                 "POST",
@@ -517,11 +534,12 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
         };
 
         let status = response.status();
-        let bytes_received = response
-            .bytes()
-            .await
-            .map(|b| b.len() as u64)
-            .unwrap_or(0);
+        let redirect_error = hearth_core::ai_http::redirect_error(status);
+        let bytes_received = if redirect_error.is_some() {
+            0
+        } else {
+            response.bytes().await.map(|b| b.len() as u64).unwrap_or(0)
+        };
         let duration_ms = start.elapsed().as_millis() as u64;
 
         let (health_status, message, error_log) = if status.is_success() {
@@ -534,7 +552,7 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
             let msg = format!("HTTP {} from health check", status.as_u16());
             (HealthStatus::Degraded, Some(msg.clone()), Some(msg))
         } else {
-            let msg = hearth_core::ai_http::redirect_error(status)
+            let msg = redirect_error
                 .unwrap_or_else(|| format!("HTTP {} from health check", status.as_u16()));
             (HealthStatus::Unavailable, Some(msg.clone()), Some(msg))
         };
