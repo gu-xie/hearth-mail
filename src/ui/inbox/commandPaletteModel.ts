@@ -1,0 +1,220 @@
+import type { Account, Category, Thread } from "../../contracts";
+import {
+  ALL_ACCOUNT_ID,
+  ALL_CATEGORY_ID,
+  resolveCategories,
+} from "./inboxState";
+
+export interface CommandPaletteItem {
+  id: string;
+  label: string;
+  group: "Triage" | "Navigation" | "Accounts" | "App";
+  hint?: string;
+  keywords?: string;
+  disabled?: boolean;
+  run: () => void;
+}
+
+/**
+ * Computes a fuzzy match score (>= 0) or null if `query` is not a fuzzy match
+ * of `candidate`. Higher score = better match.
+ */
+export function fuzzyMatchScore(query: string, candidate: string): number | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+
+  const text = candidate.toLowerCase();
+  const exactIdx = text.indexOf(q);
+  if (exactIdx !== -1) {
+    // Prefix or exact substring match gets top priority
+    return 1000 - exactIdx * 4 - (text.length - q.length) * 0.1;
+  }
+
+  let qi = 0;
+  let score = 0;
+  let consecutive = 0;
+  let lastMatchIdx = -2;
+
+  for (let ti = 0; ti < text.length && qi < q.length; ti++) {
+    if (text[ti] === q[qi]) {
+      if (ti === lastMatchIdx + 1) {
+        consecutive += 1;
+        score += 12 + consecutive * 6;
+      } else {
+        consecutive = 0;
+        score += 4;
+      }
+      // Bonus for start of word
+      if (ti === 0 || /[\s:/_-]/.test(text[ti - 1])) {
+        score += 14;
+      }
+      lastMatchIdx = ti;
+      qi += 1;
+    }
+  }
+
+  if (qi < q.length) return null;
+  return score - text.length * 0.05;
+}
+
+export function filterCommandPaletteItems(
+  items: CommandPaletteItem[],
+  query: string,
+): CommandPaletteItem[] {
+  const trimmed = query.trim();
+  if (!trimmed) return items;
+
+  const scored: Array<{ item: CommandPaletteItem; score: number }> = [];
+  for (const item of items) {
+    const searchable = `${item.label} ${item.hint ?? ""} ${item.keywords ?? ""} ${item.group}`;
+    const score = fuzzyMatchScore(trimmed, searchable);
+    if (score !== null) {
+      scored.push({ item, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((entry) => entry.item);
+}
+
+export interface BuildPaletteItemsOptions {
+  selectedThread: Thread | null;
+  categories: Category[];
+  accounts: Account[];
+  canUndo: boolean;
+  onArchive: (thread: Thread) => void;
+  onReply: (thread: Thread) => void;
+  onCompose: () => void;
+  onToggleStar: (thread: Thread) => void;
+  onToggleUnread: (thread: Thread) => void;
+  onUndo: () => void;
+  onSwitchCategory: (categoryId: string) => void;
+  onSwitchAccount: (accountId: string) => void;
+  onOpenSettings: () => void;
+  onToggleTheme: () => void;
+}
+
+export function buildCommandPaletteItems(
+  opts: BuildPaletteItemsOptions,
+): CommandPaletteItem[] {
+  const { selectedThread } = opts;
+  const resolvedCategories = resolveCategories(opts.categories);
+
+  const items: CommandPaletteItem[] = [
+    {
+      id: "compose",
+      label: "Compose New Email",
+      group: "Triage",
+      hint: "C",
+      keywords: "new message write draft",
+      run: opts.onCompose,
+    },
+    {
+      id: "reply",
+      label: "Reply to Selected Thread",
+      group: "Triage",
+      hint: "R",
+      keywords: "ai draft respond",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onReply(selectedThread);
+      },
+    },
+    {
+      id: "archive",
+      label: "Archive Selected Thread",
+      group: "Triage",
+      hint: "E",
+      keywords: "done triage remove",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onArchive(selectedThread);
+      },
+    },
+    {
+      id: "star",
+      label: selectedThread?.is_starred
+        ? "Unstar Selected Thread"
+        : "Star Selected Thread",
+      group: "Triage",
+      hint: "S",
+      keywords: "favorite flag",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onToggleStar(selectedThread);
+      },
+    },
+    {
+      id: "unread",
+      label: selectedThread?.is_unread
+        ? "Mark Selected Thread Read"
+        : "Mark Selected Thread Unread",
+      group: "Triage",
+      hint: "U",
+      keywords: "read unread status",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onToggleUnread(selectedThread);
+      },
+    },
+    {
+      id: "undo",
+      label: "Undo Last Action",
+      group: "Triage",
+      hint: "Z",
+      keywords: "revert restore archive",
+      disabled: !opts.canUndo,
+      run: opts.onUndo,
+    },
+    ...resolvedCategories.map((cat, idx) => ({
+      id: `cat-${cat.id}`,
+      label: `Switch Category: ${cat.name}`,
+      group: "Navigation" as const,
+      hint: idx < 5 ? String(idx + 1) : undefined,
+      keywords: `split inbox ${cat.slug}`,
+      run: () => opts.onSwitchCategory(cat.id),
+    })),
+    {
+      id: "cat-all",
+      label: "Switch Category: All Split Categories",
+      group: "Navigation",
+      hint: "0",
+      keywords: "all inbox unified",
+      run: () => opts.onSwitchCategory(ALL_CATEGORY_ID),
+    },
+    {
+      id: "acct-all",
+      label: "Switch Account: All Accounts (Unified)",
+      group: "Accounts",
+      hint: "⌃0",
+      keywords: "unified accounts all",
+      run: () => opts.onSwitchAccount(ALL_ACCOUNT_ID),
+    },
+    ...opts.accounts.map((acct, idx) => ({
+      id: `acct-${acct.id}`,
+      label: `Switch Account: ${acct.display_name ?? acct.email}`,
+      group: "Accounts" as const,
+      hint: idx < 9 ? `⌃${idx + 1}` : undefined,
+      keywords: `${acct.email} ${acct.provider}`,
+      run: () => opts.onSwitchAccount(acct.id),
+    })),
+    {
+      id: "open-settings",
+      label: "Open Settings (AI, Privacy & Network Log)",
+      group: "App",
+      hint: "⌘,",
+      keywords: "preferences config privacy what left my mac",
+      run: opts.onOpenSettings,
+    },
+    {
+      id: "toggle-theme",
+      label: "Toggle Dark / Light Theme",
+      group: "App",
+      hint: "L",
+      keywords: "obsidian light dark appearance",
+      run: opts.onToggleTheme,
+    },
+  ];
+
+  return items.filter((item) => !item.disabled);
+}
