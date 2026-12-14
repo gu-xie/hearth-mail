@@ -39,7 +39,7 @@ it("returns to the same search row and offset after a refresh in narrow reader m
     <SplitInboxView threads={rows} categories={[]} searchThreads={search} api={api} />,
   ));
   render([thread(0)]);
-  const open = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Search mail")!;
+  const open = document.querySelector<HTMLButtonElement>('button[aria-label="Search mail"]')!;
   act(() => open.click());
   await act(async () => { await vi.advanceTimersByTimeAsync(160); });
   const results = document.querySelector<HTMLElement>(".mail-search-results")!;

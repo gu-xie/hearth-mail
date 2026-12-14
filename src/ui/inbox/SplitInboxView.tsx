@@ -1,5 +1,4 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { SplitCount, SplitTabIndicator } from "./SplitTabIndicator";
 import type { ColorPalette, ListThreadsRequest } from "../../contracts";
 import { MailSearch } from "./MailSearch";
 import { HearthEmblem } from "../shared/HearthEmblem";
@@ -37,6 +36,7 @@ import {
   formatOpToastLabel,
   type UndoEntry,
   inboxReducer,
+  matchesCategory,
   resolveCategories,
   type InboxApiAdapter,
   type InboxTheme,
@@ -89,6 +89,7 @@ export interface SplitInboxViewProps {
   onCompose?: (accountId: string | null) => void;
   onReply?: (thread: Thread) => void;
   onOpenThread?: (thread: Thread) => void;
+  onOpenThreadWindow?: (thread: Thread) => void;
   onThemeChange?: (theme: InboxTheme) => void;
   onSyncNow?: (accountId: string) => void;
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
@@ -108,6 +109,28 @@ function getAccountMonogram(account: Account): string {
 
 function synthesizeFetchedThread(thread: Thread): FetchedThread {
   return { thread, labels: [], messages: [] };
+}
+
+function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
+  const el =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (el) {
+    if (el.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
+      return true;
+    }
+    if (el instanceof HTMLElement && el.isContentEditable) {
+      return true;
+    }
+    if (el.closest(".msg-body")) {
+      return true;
+    }
+  }
+  const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+  return Boolean(selection && selection.length > 0);
 }
 
 export function SplitInboxView({
@@ -138,6 +161,7 @@ export function SplitInboxView({
   onCompose,
   onReply,
   onOpenThread,
+  onOpenThreadWindow,
   onThemeChange,
   onSyncNow,
   renderReplySlot,
@@ -148,11 +172,19 @@ export function SplitInboxView({
   searchThreads,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
+  const [inboxExpanded, setInboxExpanded] = useState(true);
+  const toggleSidebar = useCallback(
+    () => setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" })),
+    [setLayout],
+  );
   const nativeWindow = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const listRef = useRef<HTMLElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSelection, setSearchSelection] = useState<Thread | null>(null);
+  const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(() => new Set());
+  const selectionAnchorRef = useRef<string | null>(null);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
   useEffect(() => {
     if (!searchOpen) return;
     const back = (event: KeyboardEvent) => {
@@ -170,22 +202,22 @@ export function SplitInboxView({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey && event.altKey && !event.ctrlKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" }));
+        toggleSidebar();
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [setLayout, shortcutsEnabled, nativeWindow]);
+  }, [toggleSidebar, shortcutsEnabled, nativeWindow]);
   useEffect(() => {
     if (!nativeWindow || !shortcutsEnabled) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void getCurrentWindow().listen<string>("hearth://pane", ({ payload }) => {
-      if (payload === "sidebar") setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" }));
+      if (payload === "sidebar") toggleSidebar();
       if (payload === "list") setLayout((prev) => ({ ...prev, listHidden: !prev.listHidden }));
     }).then((stop) => { if (active) unlisten = stop; else stop(); });
     return () => { active = false; unlisten?.(); };
-  }, [nativeWindow, shortcutsEnabled, setLayout]);
+  }, [nativeWindow, shortcutsEnabled, setLayout, toggleSidebar]);
   const resolvedCategories = useMemo(
     () => resolveCategories(categories),
     [categories],
@@ -209,10 +241,6 @@ export function SplitInboxView({
   const [fetchingThreadId, setFetchingThreadId] = useState<string | null>(null);
   const [failedThreadIds, setFailedThreadIds] = useState<Record<string, boolean>>({});
   const fetchingIds = useRef(new Set<string>());
-  const activeCategoryTabRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    activeCategoryTabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
-  }, [state.categoryId]);
   const triageChannelRef = useRef<BroadcastChannel | null>(null);
   const undoEntriesRef = useRef<UndoEntry[]>([]);
   const operations = useMemo(() => new TriageOperations(api), [api]);
@@ -279,6 +307,20 @@ export function SplitInboxView({
     [state.threads, state.accountId, state.categoryId, resolvedCategories],
   );
 
+  useEffect(() => {
+    setSelectedThreadIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visibleSet = new Set(visibleThreads.map((t) => t.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleThreads]);
+
   const selectedThread = useMemo(() => {
     if (searchOpen && searchSelection) return searchSelection;
     if (!state.selectedThreadId) return visibleThreads[0] ?? null;
@@ -294,6 +336,27 @@ export function SplitInboxView({
     () =>
       computeCategoryCounts(state.threads, resolvedCategories, state.accountId),
     [state.threads, resolvedCategories, state.accountId],
+  );
+
+  const hasUnclassifiedThreads = useMemo(
+    () =>
+      state.categoryId === OTHER_CATEGORY_ID ||
+      state.threads.some(
+        (t) =>
+          !t.is_archived &&
+          !t.is_trashed &&
+          (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId) &&
+          matchesCategory(t, OTHER_CATEGORY_ID, resolvedCategories),
+      ),
+    [state.threads, state.accountId, state.categoryId, resolvedCategories],
+  );
+
+  const sidebarCategories = useMemo(
+    () =>
+      resolvedCategories
+        .map((cat, idx) => ({ cat, shortcutIndex: idx }))
+        .filter(({ cat }) => cat.id !== OTHER_CATEGORY_ID || hasUnclassifiedThreads),
+    [resolvedCategories, hasUnclassifiedThreads],
   );
 
   const accountUnread = useMemo(
@@ -446,6 +509,8 @@ export function SplitInboxView({
 
   const handleSelectThread = useCallback(
     (thread: Thread) => {
+      setSelectedThreadIds((prev) => (prev.size > 0 ? new Set() : prev));
+      selectionAnchorRef.current = thread.id;
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
       if (narrow) {
         setReading(true);
@@ -457,8 +522,131 @@ export function SplitInboxView({
     [onOpenThread, loadThreadDetails, narrow, setReading],
   );
 
+  const handleToggleMultiSelect = useCallback((thread: Thread) => {
+    selectionAnchorRef.current = thread.id;
+    setSelectedThreadIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(thread.id)) next.delete(thread.id);
+      else next.add(thread.id);
+      return next;
+    });
+  }, []);
+
+  const handleRangeSelect = useCallback(
+    (thread: Thread) => {
+      const anchorId =
+        selectionAnchorRef.current ??
+        selectedThread?.id ??
+        visibleThreads[0]?.id ??
+        thread.id;
+      if (!selectionAnchorRef.current) {
+        selectionAnchorRef.current = anchorId;
+      }
+      const anchorIdx = visibleThreads.findIndex((t) => t.id === anchorId);
+      const targetIdx = visibleThreads.findIndex((t) => t.id === thread.id);
+      if (anchorIdx < 0 || targetIdx < 0) {
+        setSelectedThreadIds(new Set([thread.id]));
+        return;
+      }
+      const start = Math.min(anchorIdx, targetIdx);
+      const end = Math.max(anchorIdx, targetIdx);
+      setSelectedThreadIds(
+        new Set(visibleThreads.slice(start, end + 1).map((t) => t.id)),
+      );
+    },
+    [visibleThreads, selectedThread],
+  );
+
+  const handleSelectAllVisible = useCallback(() => {
+    setSelectedThreadIds(new Set(visibleThreads.map((t) => t.id)));
+  }, [visibleThreads]);
+
+  const handleClearSelection = useCallback(() => {
+    selectionAnchorRef.current = null;
+    setSelectedThreadIds(new Set());
+  }, []);
+
+  const selectedThreadsForBulk = useMemo(
+    () => visibleThreads.filter((t) => selectedThreadIds.has(t.id)),
+    [visibleThreads, selectedThreadIds],
+  );
+  const bulkAnyUnread = useMemo(
+    () => selectedThreadsForBulk.some((t) => t.is_unread),
+    [selectedThreadsForBulk],
+  );
+  const bulkAllStarred = useMemo(
+    () =>
+      selectedThreadsForBulk.length > 0 &&
+      selectedThreadsForBulk.every((t) => t.is_starred),
+    [selectedThreadsForBulk],
+  );
+
+  const handleBulkArchive = useCallback(
+    (targets: Thread[]) => {
+      if (targets.length === 0) return;
+      for (const thread of targets) {
+        runOptimisticOp(thread, "archive");
+      }
+      setSelectedThreadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const thread of targets) next.delete(thread.id);
+        return next;
+      });
+    },
+    [runOptimisticOp],
+  );
+
+  const handleBulkMarkUnread = useCallback(
+    (targets: Thread[], unread: boolean) => {
+      for (const thread of targets) {
+        if (thread.is_unread !== unread) {
+          runOptimisticOp(thread, unread ? "mark_unread" : "mark_read");
+        }
+      }
+    },
+    [runOptimisticOp],
+  );
+
+  const handleBulkStar = useCallback(
+    (targets: Thread[], starred: boolean) => {
+      for (const thread of targets) {
+        if (thread.is_starred !== starred) {
+          runOptimisticOp(thread, starred ? "star" : "unstar");
+        }
+      }
+    },
+    [runOptimisticOp],
+  );
+
+  const handleBulkMoveCategory = useCallback(
+    (targets: Thread[], categoryId: string) => {
+      const targetCat = resolvedCategories.find((c) => c.id === categoryId);
+      const movedIds = new Set<string>();
+      for (const thread of targets) {
+        if (
+          thread.category_id !== categoryId &&
+          (!targetCat || thread.category_id !== targetCat.slug)
+        ) {
+          runOptimisticOp(thread, "move_category", { category_id: categoryId });
+          movedIds.add(thread.id);
+        }
+      }
+      if (movedIds.size > 0 && state.categoryId !== ALL_CATEGORY_ID) {
+        setSelectedThreadIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set(prev);
+          for (const id of movedIds) next.delete(id);
+          return next;
+        });
+      }
+    },
+    [runOptimisticOp, resolvedCategories, state.categoryId],
+  );
+
   const handleOpenSelectedThread = useCallback(
     (thread: Thread) => {
+      selectionAnchorRef.current = thread.id;
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
       if (narrow) {
         setReading(true);
@@ -472,6 +660,7 @@ export function SplitInboxView({
 
   const handleMoveSelection = useCallback(
     (delta: 1 | -1) => {
+      selectionAnchorRef.current = null;
       // Keep the next keyboard target stable while J/K repeats.
       if (navigationTimer.current !== null) window.clearTimeout(navigationTimer.current);
       navigationTimer.current = window.setTimeout(() => {
@@ -586,19 +775,37 @@ export function SplitInboxView({
   }, [onSyncNow, state.accountId]);
 
   useInboxShortcuts({
-    enabled: shortcutsEnabled && !searchOpen,
+    enabled: shortcutsEnabled && !searchOpen && !contextMenuOpen,
     paletteOpen: state.paletteOpen,
     categories: resolvedCategories,
     accounts,
     selectedThread,
     onMoveSelection: handleMoveSelection,
     onOpenThread: handleOpenSelectedThread,
-    onArchive: handleArchive,
+    onArchive: (thread) => {
+      if (selectedThreadsForBulk.length > 0) {
+        handleBulkArchive(selectedThreadsForBulk);
+      } else {
+        handleArchive(thread);
+      }
+    },
     onUndo: handleUndo,
     onReply: handleReply,
     onCompose: handleCompose,
-    onToggleStar: handleToggleStar,
-    onToggleUnread: handleToggleUnread,
+    onToggleStar: (thread) => {
+      if (selectedThreadsForBulk.length > 0) {
+        handleBulkStar(selectedThreadsForBulk, !bulkAllStarred);
+      } else {
+        handleToggleStar(thread);
+      }
+    },
+    onToggleUnread: (thread) => {
+      if (selectedThreadsForBulk.length > 0) {
+        handleBulkMarkUnread(selectedThreadsForBulk, !bulkAnyUnread);
+      } else {
+        handleToggleUnread(thread);
+      }
+    },
     onSwitchCategory: handleSwitchCategory,
     onSwitchAccount: handleSwitchAccount,
     onTogglePalette: () =>
@@ -608,6 +815,10 @@ export function SplitInboxView({
     onToggleTheme: handleToggleTheme,
     onSyncNow: handleSyncNow,
     onEscape: () => {
+      if (selectedThreadIds.size > 0) {
+        handleClearSelection();
+        return;
+      }
       if (narrow && reading && !state.paletteOpen) {
         setReading(false);
         requestAnimationFrame(() => listRef.current?.focus());
@@ -692,6 +903,15 @@ export function SplitInboxView({
     state.categoryId === ALL_CATEGORY_ID
       ? "Inbox"
       : activeCategory?.name ?? "Inbox";
+  const listTitle =
+    state.categoryId === OTHER_CATEGORY_ID
+      ? "Other"
+      : activeCategory && state.categoryId !== ALL_CATEGORY_ID
+        ? activeCategory.name
+        : activeAccount
+          ? activeAccountTitle
+          : "Inbox";
+  const threadCountLabel = `${visibleThreads.length} loaded thread${visibleThreads.length === 1 ? "" : "s"}${hasOlderThreads ? " · more available" : ""}`;
 
   const activeFetchedThread: FetchedThread | null = useMemo(() => {
     if (!selectedThread) return null;
@@ -729,12 +949,22 @@ export function SplitInboxView({
       ) ?? null
     : null;
 
+  const assignableCategories = useMemo(
+    () => resolvedCategories.filter((c) => c.id !== OTHER_CATEGORY_ID),
+    [resolvedCategories],
+  );
+
   return (
     <div className="app-shell" data-theme={onThemeChange ? initialTheme : state.theme} data-palette={colorPalette}
       data-sidebar={sidebar} data-list-hidden={layout.listHidden || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
-      style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}>
+      style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}
+      onContextMenu={(event) => {
+        if (!shouldAllowNativeContextMenu(event.target)) {
+          event.preventDefault();
+        }
+      }}>
       {/* Left Translucent macOS Sidebar — strictly Accounts, Split Inbox, Shortcuts, and single Settings button */}
-      <aside id="inbox-sidebar" className="sidebar" aria-label="Inbox Navigation" inert={sidebar === "hidden"}>
+      <aside id="inbox-sidebar" className="sidebar" aria-label="Inbox Navigation">
         <div className="titlebar" data-tauri-drag-region>
           <div className="brand-tag">
             <HearthEmblem />
@@ -765,21 +995,82 @@ export function SplitInboxView({
 
         <div className="sidebar-scroll">
           <div className="nav-label">Inbox</div>
-          <button
-            type="button"
-            className={`nav-item ${
-              state.categoryId === ALL_CATEGORY_ID ? "active" : ""
-            }`}
-            onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
-          >
-            <span className="nav-item-left">
-              <Icon name="inbox" />
-              <span className="truncate">Inbox</span>
-            </span>
-            <span className="count-pill tabular">
-              {categoryCounts[ALL_CATEGORY_ID] || ""}
-            </span>
-          </button>
+          <nav aria-label="Inbox categories">
+            <div
+              className={`nav-item nav-inbox-row ${
+                state.categoryId === ALL_CATEGORY_ID ? "active" : ""
+              }`}
+            >
+              <button
+                type="button"
+                className="nav-disclosure-btn"
+                aria-expanded={inboxExpanded}
+                aria-controls="inbox-category-list"
+                aria-label="Toggle inbox categories"
+                title={inboxExpanded ? "Collapse inbox categories" : "Expand inbox categories"}
+                onClick={() => setInboxExpanded((open) => !open)}
+              >
+                <span
+                  className={`nav-chevron ${inboxExpanded ? "expanded" : ""}`}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                className="nav-inbox-btn"
+                onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
+                aria-current={state.categoryId === ALL_CATEGORY_ID ? "page" : undefined}
+                title={`Inbox (0)${categoryCounts[ALL_CATEGORY_ID] ? ` · ${categoryCounts[ALL_CATEGORY_ID]} unread` : ""}`}
+              >
+                <span className="nav-item-left">
+                  <Icon name="inbox" />
+                  <span className="truncate">Inbox</span>
+                </span>
+                <span className="nav-item-right">
+                  <KeyboardHint subtle>0</KeyboardHint>
+                  <span className="count-pill tabular">
+                    {categoryCounts[ALL_CATEGORY_ID] || ""}
+                  </span>
+                </span>
+              </button>
+            </div>
+
+            {inboxExpanded && (
+              <div id="inbox-category-list" className="nav-category-list">
+                {sidebarCategories.map(({ cat, shortcutIndex }) => {
+                  const count = categoryCounts[cat.id] ?? 0;
+                  const active = state.categoryId === cat.id;
+                  const shortcut = shortcutIndex < 9 ? String(shortcutIndex + 1) : null;
+                  const dotColor = cat.color ?? "var(--text-muted)";
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className={`nav-item nav-category-item ${active ? "active" : ""}`}
+                      onClick={() => handleSwitchCategory(cat.id)}
+                      aria-current={active ? "page" : undefined}
+                      title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
+                    >
+                      <span className="nav-item-left">
+                        <span
+                          className="cat-nav-dot"
+                          style={{ background: dotColor }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{cat.name}</span>
+                      </span>
+                      <span className="nav-item-right">
+                        {shortcut && <KeyboardHint subtle>{shortcut}</KeyboardHint>}
+                        <span className="count-pill tabular">
+                          {count > 0 ? count : ""}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </nav>
 
           <div className="nav-label">Accounts</div>
           <button
@@ -904,25 +1195,39 @@ export function SplitInboxView({
         <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={narrow && (reading || layout.listHidden)} inert={layout.listHidden}>
           <div className="list-topbar" data-tauri-drag-region>
             <div className="list-title-group">
-              <button type="button" className="pane-control" title="Change sidebar layout" aria-label="Change sidebar layout"
+              <button
+                type="button"
+                className="pane-control pane-control-icon"
+                title={sidebar === "expanded" ? "Collapse sidebar (⌘⌥S)" : "Expand sidebar (⌘⌥S)"}
+                aria-label={sidebar === "expanded" ? "Collapse sidebar" : "Expand sidebar"}
+                aria-expanded={sidebar === "expanded"}
+                aria-controls="inbox-sidebar"
                 onKeyDown={(event) => event.stopPropagation()}
-                onClick={() => setLayout((prev) => ({ ...prev, sidebar: sidebar === "expanded" ? "rail" : sidebar === "rail" ? "hidden" : "expanded" }))}>☰</button>
-              {sidebar === "hidden" && <select aria-label="Account" value={state.accountId} onChange={(event) => handleSwitchAccount(event.target.value)}>
-                <option value={ALL_ACCOUNT_ID}>All Accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.display_name ?? account.email}</option>)}
-              </select>}
-              <span className="list-title">{activeAccountTitle}</span>
-              <span className="badge badge-neutral tabular">
-                {visibleThreads.length} loaded thread
-                {visibleThreads.length === 1 ? "" : "s"}
-                {hasOlderThreads ? " · more available" : ""}
+                onClick={toggleSidebar}
+              >
+                <Icon name="sidebar" />
+              </button>
+              <span
+                className="list-title"
+                title={activeAccount && state.categoryId !== ALL_CATEGORY_ID ? `${listTitle} · ${activeAccountTitle}` : listTitle}
+              >
+                {listTitle}
+              </span>
+              <span
+                className="badge badge-neutral tabular"
+                title={threadCountLabel}
+                aria-label={threadCountLabel}
+              >
+                {visibleThreads.length}
+                {hasOlderThreads ? "+" : ""}
               </span>
             </div>
             <div className="list-topbar-actions">
-              <button type="button" className="pane-control" onClick={() => setSearchOpen(true)}>Search mail</button>
-              {!narrow && <button type="button" className="pane-control" aria-label="Hide thread list" title="Hide thread list" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}>◧</button>}
+              <button type="button" className="pane-control pane-control-icon" aria-label="Search mail" title="Search mail (/)" onClick={() => setSearchOpen(true)}><Icon name="search" /></button>
+              {!narrow && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
               <button
                 type="button"
-                className={`sync-btn ${isSyncing ? "is-syncing" : ""}`}
+                className={`pane-control pane-control-icon sync-btn ${isSyncing ? "is-syncing" : ""}`}
                 onClick={handleSyncNow}
                 aria-label="Sync now"
                 title={
@@ -937,21 +1242,23 @@ export function SplitInboxView({
                 type="button"
                 className="cmd-trigger"
                 onClick={() => dispatch({ type: "SET_PALETTE_OPEN", open: true })}
+                aria-label="Open Command Palette (⌘K)"
                 title="Open Command Palette (⌘K)"
               >
-                <span>Command</span>
                 <KeyboardHint>⌘K</KeyboardHint>
               </button>
             </div>
           </div>
 
-          {(isSyncing || dataIncomplete || Object.values(syncFailures).some(Boolean) || accounts.length > 0) && (
+          {(isSyncing || isLoadingList || hasOlderThreads || dataIncomplete || Object.values(syncFailures).some(Boolean) || accounts.length > 0) && (
             <div className="sync-feedback" role="status">
               {isSyncing && <div className="sync-progress-line" aria-hidden="true" />}
               {isSyncing && Object.entries(syncProgress).map(([id, progress]) => <span key={id}>
                 {accounts.find((account) => account.id === id)?.display_name ?? accounts.find((account) => account.id === id)?.email ?? id}: {progress.phase} · {progress.processed}{progress.total != null ? ` / ${progress.total}` : ""}
               </span>)}
               {isSyncing && Object.keys(syncProgress).length === 0 && <span>Syncing…</span>}
+              {isLoadingList && <span>Loading conversations…</span>}
+              {hasOlderThreads && <span>Counts show loaded mail</span>}
               {dataIncomplete && <span>Some inbox data could not be loaded. <button type="button" onClick={handleSyncNow}>Retry</button></span>}
               {accounts.filter((account) => state.accountId === ALL_ACCOUNT_ID || state.accountId === account.id).map((account) => <span key={account.id}>
                 {account.display_name ?? account.email}: {syncFailures[account.id] ? "Sync failed · showing cached mail" : account.last_sync_at ? `Last synced ${new Date(account.last_sync_at).toLocaleString()}` : "Not synced yet"}
@@ -959,44 +1266,79 @@ export function SplitInboxView({
             </div>
           )}
 
-          <div className="category-navigation">
-            <SplitTabIndicator activeId={state.categoryId}>
-              <button type="button" role="tab" ref={state.categoryId === ALL_CATEGORY_ID ? activeCategoryTabRef : undefined}
-                aria-selected={state.categoryId === ALL_CATEGORY_ID}
-                className={`split-tab ${state.categoryId === ALL_CATEGORY_ID ? "active" : ""}`}
-                onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}>
-                <span className="tab-num">0</span><span>All</span>
-                <SplitCount count={categoryCounts[ALL_CATEGORY_ID] ?? 0} />
-              </button>
-              {resolvedCategories.map((cat, idx) => {
-                const count = categoryCounts[cat.id] ?? 0;
-                const active = state.categoryId === cat.id;
-                return <button key={cat.id} type="button" role="tab" ref={active ? activeCategoryTabRef : undefined}
-                  aria-selected={active} className={`split-tab ${active ? "active" : ""}`}
-                  onClick={() => handleSwitchCategory(cat.id)}>
-                  {idx < 9 && <span className="tab-num">{idx + 1}</span>}
-                  <span>{cat.name}</span><SplitCount count={count} />
-                </button>;
-              })}
-            </SplitTabIndicator>
-            <details className="category-more">
-              <summary aria-label="More categories">More ▾</summary>
-              <div className="category-more-menu">
-                {[{ id: ALL_CATEGORY_ID, name: "All" }, ...resolvedCategories].map((cat) => (
-                  <button key={cat.id} type="button" onClick={(event) => {
-                    handleSwitchCategory(cat.id);
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                  }}>{cat.name}{categoryCounts[cat.id] ? ` (${categoryCounts[cat.id]})` : ""}</button>
-                ))}
-              </div>
-            </details>
-            {isLoadingList && <span className="category-loading" role="status">Loading conversations…</span>}
-            {hasOlderThreads && <span className="category-loading">Counts show loaded mail</span>}
-          </div>
-
           {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
           {searchOpen && <MailSearch onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { setSearchSelection(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />}
           <div hidden={searchOpen} style={{ display: searchOpen ? "none" : "contents" }}>
+          {selectedThreadsForBulk.length > 0 && !isLoadingList && (
+            <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
+              <span className="bulk-triage-count tabular">
+                {selectedThreadsForBulk.length} selected
+              </span>
+              <div className="bulk-triage-actions">
+                <button
+                  type="button"
+                  className="bulk-triage-btn"
+                  title="Archive selected (E)"
+                  onClick={() => handleBulkArchive(selectedThreadsForBulk)}
+                >
+                  <span>Archive</span>
+                  <KeyboardHint subtle>E</KeyboardHint>
+                </button>
+                <button
+                  type="button"
+                  className="bulk-triage-btn"
+                  title={bulkAnyUnread ? "Mark selected as read (U)" : "Mark selected as unread (U)"}
+                  onClick={() => handleBulkMarkUnread(selectedThreadsForBulk, !bulkAnyUnread)}
+                >
+                  <span>{bulkAnyUnread ? "Mark Read" : "Mark Unread"}</span>
+                  <KeyboardHint subtle>U</KeyboardHint>
+                </button>
+                <button
+                  type="button"
+                  className="bulk-triage-btn"
+                  title={bulkAllStarred ? "Unstar selected (S)" : "Star selected (S)"}
+                  onClick={() => handleBulkStar(selectedThreadsForBulk, !bulkAllStarred)}
+                >
+                  <span>{bulkAllStarred ? "Unstar" : "Star"}</span>
+                  <KeyboardHint subtle>S</KeyboardHint>
+                </button>
+                <select
+                  className="bulk-triage-select"
+                  aria-label="Move selected to category"
+                  value=""
+                  onChange={(event) => {
+                    const nextCategory = event.target.value;
+                    if (nextCategory) {
+                      handleBulkMoveCategory(selectedThreadsForBulk, nextCategory);
+                    }
+                  }}
+                >
+                  <option value="" disabled>Move…</option>
+                  {assignableCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="bulk-triage-btn"
+                  onClick={handleSelectAllVisible}
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  className="bulk-triage-btn"
+                  title="Clear selection (Esc)"
+                  onClick={handleClearSelection}
+                >
+                  <span>Clear</span>
+                  <KeyboardHint subtle>Esc</KeyboardHint>
+                </button>
+              </div>
+            </div>
+          )}
           {(dataIncomplete || syncIncomplete || Object.values(syncFailures).some(Boolean)) && visibleThreads.length === 0 && !isLoadingList ? (
             <div className="empty-state" role="status">Inbox data is incomplete. Retry sync to check for mail.</div>
           ) : isSyncing && visibleThreads.length === 0 && !isLoadingList ? (
@@ -1012,6 +1354,7 @@ export function SplitInboxView({
             categories={resolvedCategories}
             accounts={accounts}
             selectedThreadId={selectedThread?.id ?? null}
+            selectedThreadIds={selectedThreadIds}
             activeCategoryName={activeCategoryName}
             showAccountChips={
               state.accountId === ALL_ACCOUNT_ID && accounts.length > 0
@@ -1019,9 +1362,19 @@ export function SplitInboxView({
             dense={dense}
             isLoading={isLoadingList}
             onSelectThread={handleSelectThread}
-            onPopoutThread={nativeWindow && enableTauriEvents ? handlePopout : undefined}
+            onToggleMultiSelect={handleToggleMultiSelect}
+            onRangeSelect={handleRangeSelect}
+            onSelectAll={handleSelectAllVisible}
+            onClearSelection={handleClearSelection}
+            onPopoutThread={onOpenThreadWindow ?? (nativeWindow && enableTauriEvents ? handlePopout : undefined)}
             onArchiveThread={handleArchive}
             onToggleStarThread={handleToggleStar}
+            onArchiveThreads={handleBulkArchive}
+            onMarkThreadsUnread={handleBulkMarkUnread}
+            onStarThreads={handleBulkStar}
+            onMoveThreadsToCategory={handleBulkMoveCategory}
+            onReplyThread={handleReply}
+            onContextMenuOpenChange={setContextMenuOpen}
           />}
           {hasOlderThreads && <button type="button" disabled={loadingOlderThreads} onClick={onLoadOlderThreads}>{loadingOlderThreads ? "Loading older mail…" : olderThreadsError ? "Retry loading older mail" : "Load older mail"}</button>}
           </div>
@@ -1033,7 +1386,6 @@ export function SplitInboxView({
             <button type="button" className="pane-control" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: false })); setReading(false); requestAnimationFrame(() => listRef.current?.focus()); }}>
               {narrow ? "← Inbox" : "Show thread list"}
             </button>
-            {sidebar === "hidden" && <button type="button" className="pane-control" onKeyDown={(event) => event.stopPropagation()} onClick={() => setLayout((prev) => ({ ...prev, sidebar: "expanded" }))}>Show sidebar</button>}
           </div>}
         {!searchOpen && selectedThread && !visibleThreads.includes(selectedThread) && (
           <div className="classification-move" role="status">

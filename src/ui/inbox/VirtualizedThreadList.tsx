@@ -1,9 +1,10 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
+import { ThreadContextMenu } from "./ThreadContextMenu";
 import "./navigationMotion.css";
 import "./mailArrivals.css";
 import "./ambientMotion.css";
@@ -25,14 +26,25 @@ export interface VirtualizedThreadListProps {
   categories: Category[];
   accounts: Account[];
   selectedThreadId: string | null;
+  selectedThreadIds?: ReadonlySet<string>;
   activeCategoryName: string;
   showAccountChips?: boolean;
   dense?: boolean;
   isLoading?: boolean;
   onSelectThread: (thread: Thread) => void;
+  onToggleMultiSelect?: (thread: Thread) => void;
+  onRangeSelect?: (thread: Thread) => void;
+  onSelectAll?: () => void;
+  onClearSelection?: () => void;
   onPopoutThread?: (thread: Thread) => void;
   onArchiveThread: (thread: Thread) => void;
   onToggleStarThread: (thread: Thread) => void;
+  onArchiveThreads?: (threads: Thread[]) => void;
+  onMarkThreadsUnread?: (threads: Thread[], unread: boolean) => void;
+  onStarThreads?: (threads: Thread[], starred: boolean) => void;
+  onMoveThreadsToCategory?: (threads: Thread[], categoryId: string) => void;
+  onReplyThread?: (thread: Thread) => void;
+  onContextMenuOpenChange?: (open: boolean) => void;
 }
 
 const ACCOUNT_PALETTE = [
@@ -63,19 +75,46 @@ export function VirtualizedThreadList({
   categories,
   accounts,
   selectedThreadId,
+  selectedThreadIds,
   activeCategoryName,
   showAccountChips = true,
   dense = false,
   isLoading = false,
   onSelectThread,
+  onToggleMultiSelect,
+  onRangeSelect,
+  onSelectAll,
+  onClearSelection,
   onPopoutThread,
   onArchiveThread,
   onToggleStarThread,
+  onArchiveThreads,
+  onMarkThreadsUnread,
+  onStarThreads,
+  onMoveThreadsToCategory,
+  onReplyThread,
+  onContextMenuOpenChange,
 }: VirtualizedThreadListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const markerRef = useRef<HTMLSpanElement | null>(null);
   const previousSelection = useRef<{ index: number; threads: Thread[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
   const [context, setContext] = useState<{ thread: Thread; x: number; y: number } | null>(null);
+  const closeContext = useCallback(() => setContext(null), []);
+
+  useEffect(() => {
+    onContextMenuOpenChange?.(Boolean(context));
+  }, [context, onContextMenuOpenChange]);
+
+  useEffect(() => () => {
+    onContextMenuOpenChange?.(false);
+  }, [onContextMenuOpenChange]);
+
+  useEffect(() => {
+    if (!context) return;
+    if (isLoading || !threads.some((t) => t.id === context.thread.id)) {
+      setContext(null);
+    }
+  }, [context, threads, isLoading]);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
   const previousList = useRef<{ threads: Thread[]; category: string; selected: string | null; rowHeight: number } | null>(null);
@@ -269,6 +308,17 @@ export function VirtualizedThreadList({
     [threads.length, scrollTop, viewportHeight, rowHeight],
   );
 
+  const hasMultiSelection = Boolean(selectedThreadIds && selectedThreadIds.size > 0);
+  const contextTargetThreads = useMemo(() => {
+    if (!context) return [];
+    const liveThread = threads.find((t) => t.id === context.thread.id) ?? context.thread;
+    if (selectedThreadIds && selectedThreadIds.has(liveThread.id) && selectedThreadIds.size > 1) {
+      const matched = threads.filter((t) => selectedThreadIds.has(t.id));
+      if (matched.length > 1) return matched;
+    }
+    return [liveThread];
+  }, [context, threads, selectedThreadIds]);
+
   if (isLoading) {
     return (
       <div className="thread-list" aria-busy="true" data-testid="thread-list-skeleton">
@@ -333,8 +383,40 @@ export function VirtualizedThreadList({
   };
 
   return (
-    <div className="thread-list-region" onKeyDown={(event) => { if (event.key === "Escape") setContext(null); }}>
-    {context && <div role="menu" style={{ position: "fixed", left: context.x, top: context.y, zIndex: 100, background: "var(--bg-surface)", border: "1px solid var(--border-strong)", padding: "var(--space-1)" }}><button type="button" role="menuitem" onClick={() => { onPopoutThread?.(context.thread); setContext(null); }}>Open in New Window</button></div>}
+    <div className="thread-list-region">
+    {context && (
+      <ThreadContextMenu
+        thread={threads.find((t) => t.id === context.thread.id) ?? context.thread}
+        targetThreads={contextTargetThreads}
+        x={context.x}
+        y={context.y}
+        categories={categories}
+        isThreadSelected={Boolean(selectedThreadIds?.has(context.thread.id))}
+        selectedCount={selectedThreadIds?.size ?? 0}
+        onClose={closeContext}
+        onReply={onReplyThread}
+        onOpenThreadWindow={onPopoutThread}
+        onArchive={(targets) => {
+          if (onArchiveThreads) onArchiveThreads(targets);
+          else targets.forEach(onArchiveThread);
+        }}
+        onMarkUnread={(targets, unread) => {
+          onMarkThreadsUnread?.(targets, unread);
+        }}
+        onStar={(targets, starred) => {
+          if (onStarThreads) onStarThreads(targets, starred);
+          else targets.forEach((t) => {
+            if (t.is_starred !== starred) onToggleStarThread(t);
+          });
+        }}
+        onMoveCategory={(targets, categoryId) => {
+          onMoveThreadsToCategory?.(targets, categoryId);
+        }}
+        onToggleSelectThread={(target) => onToggleMultiSelect?.(target)}
+        onSelectAll={() => onSelectAll?.()}
+        onClearSelection={() => onClearSelection?.()}
+      />
+    )}
     <div className="mail-arrival-controls">
       <span className="mail-arrival-announcement" role="status" aria-live="polite">{pendingCount > 0 ? `${pendingCount} new ${pendingCount === 1 ? "mail" : "mails"} above` : ""}</span>
       {pendingCount > 0 && <button type="button" onClick={reveal}>Show {pendingCount} new above</button>}
@@ -344,6 +426,7 @@ export function VirtualizedThreadList({
       ref={containerRef}
       className="thread-list"
       role="listbox"
+      aria-multiselectable="true"
       aria-label="Thread list"
       data-testid="virtualized-thread-list"
       onScroll={(e) => {
@@ -371,6 +454,7 @@ export function VirtualizedThreadList({
         >
           {visibleSlice.map((thread) => {
             const isSelected = thread.id === selectedThreadId;
+            const isMultiSelected = Boolean(selectedThreadIds?.has(thread.id));
             const sender = thread.participants[0]
               ? formatSenderShort(thread.participants[0])
               : "Unknown sender";
@@ -378,17 +462,14 @@ export function VirtualizedThreadList({
               ? categoryById.get(thread.category_id)
               : undefined;
             const acctMeta = accountLookup.get(thread.account_id);
-            const confidencePct =
-              typeof thread.ai_confidence === "number"
-                ? Math.round(thread.ai_confidence * 100)
-                : null;
 
             return (
               <div
                 key={thread.id}
                 role="option"
-                aria-selected={isSelected}
+                aria-selected={isSelected || isMultiSelected}
                 data-thread-id={thread.id}
+                data-multi-selected={isMultiSelected || undefined}
                 onAnimationEnd={(event) => {
                   if (event.animationName === "mail-arrival-glow") {
                     event.currentTarget.classList.remove("mail-arrival");
@@ -397,13 +478,41 @@ export function VirtualizedThreadList({
                 style={{ height: `${rowHeight}px` }}
                 className={`thread-row ${thread.is_unread ? "unread" : ""} ${
                   isSelected ? "selected" : ""
-                }`}
-                onClick={() => { setContext(null); onSelectThread(thread); }}
+                } ${isMultiSelected ? "multi-selected" : ""}`}
+                onClick={(event) => {
+                  setContext(null);
+                  if ((event.metaKey || event.ctrlKey) && onToggleMultiSelect) {
+                    event.preventDefault();
+                    onToggleMultiSelect(thread);
+                    return;
+                  }
+                  if (event.shiftKey && onRangeSelect) {
+                    event.preventDefault();
+                    onRangeSelect(thread);
+                    return;
+                  }
+                  onSelectThread(thread);
+                }}
                 onDoubleClick={() => onPopoutThread?.(thread)}
-                onContextMenu={(event) => { if (onPopoutThread) { event.preventDefault(); setContext({ thread, x: event.clientX, y: event.clientY }); } }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setContext({ thread, x: event.clientX, y: event.clientY });
+                }}
               >
                 <div className="row-line-1">
                   <div className="row-sender-wrap">
+                    {hasMultiSelection && (
+                      <input
+                        type="checkbox"
+                        className="row-select-checkbox"
+                        aria-label="Select conversation"
+                        checked={isMultiSelected}
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onChange={() => onToggleMultiSelect?.(thread)}
+                      />
+                    )}
                     <span
                       className={`unread-dot ${thread.is_unread ? "" : "read"}`}
                       aria-hidden="true"
@@ -472,18 +581,6 @@ export function VirtualizedThreadList({
                           style={{ background: cat.color ?? "var(--accent)" }}
                         />
                         <span>{cat.name}</span>
-                      </span>
-                    )}
-                    {confidencePct !== null && (
-                      <span
-                        className="ai-conf-pill tabular"
-                        title={
-                          thread.ai_provider_id
-                            ? `Classified by ${thread.ai_provider_id}`
-                            : "AI confidence"
-                        }
-                      >
-                        {confidencePct}%
                       </span>
                     )}
                     {showAccountChips && acctMeta && (
