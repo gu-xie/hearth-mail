@@ -92,6 +92,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   updates: {
     auto_check: true,
   },
+  onboarding: {
+    completed: false,
+  },
 };
 
 export const DEFAULT_CATEGORIES = [
@@ -230,6 +233,10 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     updates: {
       // Configs from older builds have no [updates] table: default to automatic checks.
       auto_check: config.updates?.auto_check ?? true,
+    },
+    onboarding: {
+      // Configs from older builds have no [onboarding] table.
+      completed: config.onboarding?.completed ?? false,
     },
   };
 }

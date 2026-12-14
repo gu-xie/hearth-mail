@@ -225,6 +225,9 @@ ask_before_cloud_fallback = true
 
 [updates]
 auto_check = true   # background check ~15s after launch, then daily; ignored (off) in local-only mode
+
+[onboarding]
+completed = false   # set by the first-run wizard (finish or "Skip setup"); the wizard only opens while this is false AND no account exists
 ```
 
 ### Privacy Badge Classification (`crates/core/src/privacy.rs`)

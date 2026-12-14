@@ -11,6 +11,7 @@ import type {
   Thread,
 } from "./contracts/types";
 import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "./ui/inbox";
+import type { PreflightApi } from "./ui/onboarding";
 import { DEFAULT_APP_CONFIG } from "./ui/settings";
 
 const NOW_ISO = "2026-12-14T12:30:00Z";
@@ -291,3 +292,16 @@ export async function browserFallbackSendMessage(
     sent_at: new Date().toISOString(),
   };
 }
+
+/** Browser preview of the first-run pre-flight check, answered from the demo data. */
+export const browserFallbackPreflightApi: PreflightApi = {
+  listAccounts: async () => BROWSER_DEMO_ACCOUNTS,
+  triggerSync: async (accountId) => ({
+    threads_upserted: BROWSER_DEMO_THREADS.filter((t) => t.account_id === accountId).length,
+  }),
+  checkClassifierHealth: async (profileId) => ({
+    status: "healthy",
+    latency_ms: 12,
+    message: `Demo profile '${profileId}' ready`,
+  }),
+};

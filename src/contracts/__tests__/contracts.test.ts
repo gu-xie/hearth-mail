@@ -120,6 +120,9 @@ describe("Hearth Mail Phase 0 contracts", () => {
       updates: {
         auto_check: true,
       },
+      onboarding: {
+        completed: false,
+      },
     };
     expect(cfg.updates.auto_check).toBe(true);
     expect(cfg.classifier.profiles.jev.keychain_item).toBe("hearth.jev");

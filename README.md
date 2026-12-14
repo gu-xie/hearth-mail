@@ -167,6 +167,8 @@ Releases are cut deliberately, not on every merge. Running [`.github/workflows/r
 
 ## Connecting Your Own Gmail OAuth & AI Server
 
+On first launch (no mail account yet), Hearth Mail opens a 3-step setup wizard: **AI & privacy** (where AI sorting runs: on this Mac, on your network, Jev cloud or off, each with its privacy badge, plus local-only mode) → **Mail account** (import the OAuth client and connect Gmail, as below) → **Health check** (a live check of the account, the first sync and the AI server). You can leave it at any step with **Skip setup**, or open **Explore the demo inbox** to try Hearth Mail on sample mail; the demo lives in memory only and never touches your database. Finishing or skipping saves `[onboarding] completed = true`. In the browser preview, open `/?onboarding` to see the wizard.
+
 ### 1. Gmail OAuth (Desktop Loopback + PKCE)
 1. In Google Cloud Console, create an **OAuth 2.0 Client ID** of type **Desktop app** and enable the **Gmail API**.
 2. On the **OAuth consent screen**, set **Publishing status** to **External / In Production (Unverified)** for personal BYO Desktop OAuth. Keeping it in *Testing* mode causes refresh tokens to expire every 7 days; publishing as *In Production (Unverified)* avoids that 7-day expiry without needing a CASA security assessment (for personal use, you simply confirm Google's unverified-app prompt once during sign-in).
