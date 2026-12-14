@@ -3,11 +3,14 @@ import type {
   DraftRequest,
   DraftTone,
   EmailAddress,
+  Message,
   PrivacyBadge,
   PrivacyScope,
   SendMessageRequest,
   SendResult,
 } from "../../contracts/types";
+import { renderSafeEmailBody } from "../thread/sanitize";
+import { readSelfAliases } from "./selfAliases";
 
 export const AI_DRAFT_REVIEW_BANNER =
   "AI Draft — Review Only (never auto-sent)";
@@ -252,4 +255,90 @@ export async function executeExplicitSend(
 ): Promise<SendResult | void> {
   const req = buildSendMessageRequest(params);
   return sendFn(req);
+}
+
+export type ReplyMode = "reply" | "replyAll" | "forward";
+
+/** Header names retain provider casing. */
+export function messageHeader(headers: Record<string, unknown> | null | undefined, name: string): string | null {
+  const entry = Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === name.toLowerCase());
+  return typeof entry?.[1] === "string" ? entry[1] : null;
+}
+
+export function mergeSelfEmails(
+  accountEmails: string[],
+  declaredAliases: string[] = readSelfAliases(),
+): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [...accountEmails, ...declaredAliases]) {
+    const email = raw.trim();
+    const key = email.toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(email);
+  }
+  return merged;
+}
+
+export function formatForwardedBody(message: Message): string {
+  return `\n\n---------- Forwarded message ----------\nFrom: ${formatEmailAddresses([message.from_addr])}\nSubject: ${message.subject}\n\n${renderSafeEmailBody(message)}`;
+}
+
+function buildSelfPredicate(selfEmails: string[], declaredAliases: string[]) {
+  const self = new Set(
+    mergeSelfEmails(selfEmails, declaredAliases).map((email) => email.toLowerCase()),
+  );
+  const isSelf = (address: EmailAddress) => self.has(address.email.trim().toLowerCase());
+  const unique = (addresses: EmailAddress[], excluded = new Set<string>()) =>
+    addresses.filter((address) => {
+      const key = address.email.trim().toLowerCase();
+      if (!key || isSelf(address) || excluded.has(key)) return false;
+      excluded.add(key);
+      return true;
+    });
+  return { isSelf, unique };
+}
+
+export function replyCandidates(
+  message: Message | undefined,
+  selfEmails: string[],
+  declaredAliases: string[] = readSelfAliases(),
+): EmailAddress[] {
+  if (!message) return [];
+  const { unique } = buildSelfPredicate(selfEmails, declaredAliases);
+  const replyToHeader = messageHeader(message.headers_json, "reply-to");
+  const parsedReplyTo = replyToHeader !== null ? parseRecipientList(replyToHeader) : null;
+  return unique([
+    ...(parsedReplyTo && !parsedReplyTo.invalid.length ? parsedReplyTo.addresses : []),
+    message.from_addr,
+    ...message.to_addrs,
+    ...message.cc_addrs,
+  ]);
+}
+
+export function replyEnvelope(
+  message: Message | undefined,
+  selfEmails: string[],
+  mode: ReplyMode,
+  declaredAliases: string[] = readSelfAliases(),
+) {
+  if (!message || mode === "forward") return { to: [] as EmailAddress[], cc: [] as EmailAddress[], ambiguous: !message && mode !== "forward" };
+  const { isSelf, unique } = buildSelfPredicate(selfEmails, declaredAliases);
+  const replyToHeader = messageHeader(message.headers_json, "reply-to");
+  const parsedReplyTo = replyToHeader !== null ? parseRecipientList(replyToHeader) : null;
+  // A malformed Reply-To is ambiguous: do not silently substitute another recipient.
+  if (parsedReplyTo && (parsedReplyTo.invalid.length || parsedReplyTo.addresses.length === 0)) return { to: [], cc: [], ambiguous: true };
+  const sentBySelf = isSelf(message.from_addr);
+  const recipientCandidates = unique([...message.to_addrs, ...message.cc_addrs]);
+  const replyToCandidates = parsedReplyTo ? unique(parsedReplyTo.addresses) : [];
+  const candidates = sentBySelf
+    ? (recipientCandidates.length > 0 ? recipientCandidates : replyToCandidates)
+    : (parsedReplyTo ? replyToCandidates : unique([message.from_addr]));
+  if (sentBySelf && candidates.length !== 1 && mode === "reply") return { to: [], cc: [], ambiguous: true };
+  const sentTo = sentBySelf && mode === "replyAll" ? unique(message.to_addrs) : [];
+  const to = sentBySelf && mode === "replyAll" && sentTo.length ? sentTo : candidates;
+  const seen = new Set(to.map((address) => address.email.trim().toLowerCase()));
+  const cc = mode === "replyAll" ? unique([...message.to_addrs, ...message.cc_addrs], seen) : [];
+  return { to, cc, ambiguous: to.length === 0 };
 }

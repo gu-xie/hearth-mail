@@ -1,6 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { hearthApi } from "../../contracts/commands";
 import type {
   Account,
@@ -19,11 +19,27 @@ import {
   executeExplicitSend,
   validateComposeSend,
 } from "./helpers";
+import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
+import { draftIdForAccount, useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
+import {
+  checkSendIntent,
+  classifySendError,
+  clearIdempotencyKey,
+  generateIdempotencyKey,
+  loadOrCreateIdempotencyKey,
+  migrateIdempotencyKey,
+  sendMessageWithIdempotency,
+  type SendIntentCheckResult,
+  type SendSafetyOutcome,
+} from "./sendSafety";
 import "./compose.css";
 
 export interface ComposeModalProps {
   isOpen: boolean;
+  draftId?: string;
+  closeRef?: DraftCloseRef;
+  onPopout?: (id: string, accountId: string) => Promise<void>;
   accounts: Account[];
   initialAccountId?: string | null;
   initialTo?: string;
@@ -35,13 +51,20 @@ export interface ComposeModalProps {
   privacyBadge?: PrivacyBadge | null;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
+  onSendWithIdempotency?: (
+    req: SendMessageRequest,
+    idempotencyKey: string,
+  ) => Promise<SendResult | void>;
+  onCheckSent?: (idempotencyKey: string) => Promise<SendIntentCheckResult>;
   onClose?: () => void;
   onDiscard?: () => void;
   onSent?: (result: SendResult | void) => void;
+  onStorageError?: () => void;
 }
 
 export function ComposeModal({
   isOpen,
+  draftId,
   accounts,
   initialAccountId = null,
   initialTo = "",
@@ -52,10 +75,15 @@ export function ComposeModal({
   initialTone = DEFAULT_DRAFT_TONE,
   privacyBadge = null,
   onGenerateDraft = hearthApi.generateDraft,
-  onSend = hearthApi.sendMessage,
+  onSend,
+  onSendWithIdempotency,
+  onCheckSent = checkSendIntent,
   onClose,
   onDiscard,
   onSent,
+  onStorageError,
+  onPopout,
+  closeRef,
 }: ComposeModalProps) {
   const defaultAccountId =
     initialAccountId ?? accounts[0]?.id ?? "";
@@ -73,8 +101,61 @@ export function ComposeModal({
   );
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
   const [awaitingConfirm, setAwaitingConfirm] = useState(false);
+  const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sendOutcome, setSendOutcome] = useState<SendSafetyOutcome>("idle");
+  const [isCheckingSent, setIsCheckingSent] = useState(false);
+  const [checkSentNotice, setCheckSentNotice] = useState<string | null>(null);
+  const [editingWhileUnknown, setEditingWhileUnknown] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
+    loadOrCreateIdempotencyKey(draftId),
+  );
+
+  const [showPreview, setShowPreview] = useState(false);
+  const [sent, setSent] = useState(false);
+  const requestVersion = useRef(0);
+  const sendLock = useRef(false);
+  const activeDraftIdRef = useRef(draftId);
+  const idempotencyKeyRef = useRef(idempotencyKey);
+  idempotencyKeyRef.current = idempotencyKey;
+  const toRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const savedDraft = useMemo(() => ({ accountId, toRaw, ccRaw, bccRaw, subject, bodyText, tone, instruction }), [accountId, toRaw, ccRaw, bccRaw, subject, bodyText, tone, instruction]);
+  const localDraft = useLocalDraft(draftId, savedDraft, (draft) => {
+    setAccountId(draft.accountId); setToRaw(draft.toRaw); setCcRaw(draft.ccRaw); setBccRaw(draft.bccRaw);
+    setSubject(draft.subject); setBodyText(draft.bodyText); setTone(draft.tone); setInstruction(draft.instruction);
+  }, !!(initialTo || initialCc || initialBcc || initialSubject || initialBody));
+
+  useEffect(() => {
+    activeDraftIdRef.current = draftId;
+    const key = loadOrCreateIdempotencyKey(draftId);
+    idempotencyKeyRef.current = key;
+    setIdempotencyKey(key);
+  }, [draftId]);
+
+  useEffect(() => {
+    if (localDraft.pendingSend && !isSending && !sent) {
+      setSendOutcome((prev) => (prev === "idle" ? "unknown" : prev));
+    }
+  }, [localDraft.pendingSend, isSending, sent]);
+
+  useDraftClose(closeRef, isSending || isDiscarding, localDraft);
+  useEffect(() => {
+    if (isOpen) {
+      setSent(false);
+      const target = toRaw.trim() ? bodyRef.current : toRef.current;
+      target?.focus();
+      if (target instanceof HTMLTextAreaElement) target.setSelectionRange(target.value.length, target.value.length);
+    } else {
+      requestVersion.current++;
+      setIsGenerating(false);
+      setShowPreview(false);
+      setAwaitingConfirm(false);
+    }
+    return () => { requestVersion.current++; };
+  }, [isOpen, localDraft.ready]);
 
   if (!isOpen) {
     return null;
@@ -89,43 +170,70 @@ export function ComposeModal({
     bodyText,
   });
 
+  const promptParts = [instruction.trim(), subject.trim() ? `Subject: ${subject.trim()}` : "", toRaw.trim() ? `Recipients: ${toRaw.trim()}` : ""].filter(Boolean);
+  const draftRequest = buildDraftRequest({ accountId, threadId: null,
+    prompt: promptParts.join("\n") || `Draft a ${tone} new email message.`,
+    threadContext: bodyText.trim() || null, tone });
+
   async function handleGenerateAiDraft() {
+    const version = ++requestVersion.current;
+    setShowPreview(false);
     setErrorMsg(null);
     setAwaitingConfirm(false);
     setIsGenerating(true);
     try {
-      const promptParts = [
-        instruction.trim(),
-        subject.trim() ? `Subject: ${subject.trim()}` : "",
-        toRaw.trim() ? `Recipients: ${toRaw.trim()}` : "",
-      ].filter(Boolean);
-
-      const req = buildDraftRequest({
-        accountId,
-        threadId: null,
-        prompt:
-          promptParts.join("\n") ||
-          `Draft a ${tone} new email message.`,
-        threadContext: bodyText.trim() || null,
-        tone,
-      });
-      // HARD RULE #1: AI drafting only suggests text for review and never sends email.
-      const resp = await onGenerateDraft(req);
-      setDraftResponse(resp);
-      setBodyText(resp.body_text);
-      if (!subject.trim() && resp.subject_suggestion) {
-        setSubject(resp.subject_suggestion);
-      }
+      const resp = await onGenerateDraft(draftRequest);
+      if (requestVersion.current === version) setDraftResponse(resp);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to generate AI draft.",
-      );
+      if (requestVersion.current === version) setErrorMsg(err instanceof Error ? err.message : "Failed to generate AI draft.");
     } finally {
-      setIsGenerating(false);
+      if (requestVersion.current === version) setIsGenerating(false);
     }
   }
 
+  const sendBlockedBySafety =
+    (localDraft.pendingSend && !editingWhileUnknown) || sendOutcome === "unknown";
+
+  async function dispatchSend(req: SendMessageRequest, key: string): Promise<SendResult | void> {
+    if (onSendWithIdempotency) {
+      return onSendWithIdempotency(req, key);
+    }
+    if (onSend) {
+      return onSend(req);
+    }
+    return sendMessageWithIdempotency(req, key);
+  }
+
+  async function completeConfirmedSend(result: SendResult | void) {
+    clearIdempotencyKey(activeDraftIdRef.current);
+    const nextKey = generateIdempotencyKey();
+    idempotencyKeyRef.current = nextKey;
+    setIdempotencyKey(nextKey);
+    requestVersion.current++;
+    setToRaw(""); setCcRaw(""); setBccRaw(""); setSubject(""); setBodyText("");
+    setInstruction(""); setDraftResponse(null); setShowPreview(false);
+    setSent(true);
+    setSendOutcome("sent");
+    setErrorMsg(null);
+    setCheckSentNotice(null);
+    setCheckedSent(false);
+    setEditingWhileUnknown(false);
+    const removed = await localDraft.clear();
+    onSent?.(result);
+    if (!removed) onStorageError?.();
+  }
+
   async function handleExplicitSendClick() {
+    if (
+      sendLock.current ||
+      isGenerating ||
+      isCheckingSent ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      sendBlockedBySafety
+    ) {
+      return;
+    }
     const check = validateComposeSend({
       accountId,
       toRaw,
@@ -140,10 +248,21 @@ export function ComposeModal({
       return;
     }
 
+    const activeKey = idempotencyKeyRef.current || loadOrCreateIdempotencyKey(activeDraftIdRef.current);
+    idempotencyKeyRef.current = activeKey;
     setErrorMsg(null);
+    setCheckSentNotice(null);
     setAwaitingConfirm(false);
+    setEditingWhileUnknown(false);
+    sendLock.current = true;
     setIsSending(true);
+    setSendOutcome("sending");
+    setSent(false);
     try {
+      if (!await localDraft.beginSend()) {
+        setSendOutcome("idle");
+        return;
+      }
       const result = await executeExplicitSend(
         {
           accountId,
@@ -154,19 +273,106 @@ export function ComposeModal({
           bodyText,
           explicitUserSendAction: true,
         },
-        onSend,
+        (req) => dispatchSend(req, activeKey),
       );
-      onSent?.(result);
+      if (draftId && !result) throw new Error("No send confirmation was returned.");
+      await completeConfirmedSend(result);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to send message.",
-      );
+      const classified = classifySendError(err);
+      if (classified.kind === "failed") {
+        await localDraft.recoverSend();
+        setSendOutcome("failed");
+        setErrorMsg(classified.message);
+      } else {
+        setSendOutcome("unknown");
+        setErrorMsg(
+          `The send outcome is unknown. Check Sent before retrying. ${classified.message}`,
+        );
+      }
     } finally {
+      sendLock.current = false;
       setIsSending(false);
     }
   }
 
-  function handleDiscard() {
+  async function handleCheckSent() {
+    if (isSending || isCheckingSent) return;
+    const activeKey = idempotencyKeyRef.current;
+    if (!activeKey) return;
+    setIsCheckingSent(true);
+    setCheckSentNotice(null);
+    try {
+      const checkResult = await onCheckSent(activeKey);
+      if (checkResult.found_in_sent || checkResult.status === "sent") {
+        await completeConfirmedSend({
+          provider_message_id: checkResult.provider_message_id ?? activeKey,
+          provider_thread_id: "",
+          sent_at: new Date().toISOString(),
+        });
+        return;
+      }
+      await localDraft.recoverSend();
+      setSendOutcome("failed");
+      setEditingWhileUnknown(false);
+      setErrorMsg(null);
+      setCheckedSent(false);
+      setCheckSentNotice(
+        checkResult.error_message ??
+          "Not found in Sent. You can keep editing or retry sending safely.",
+      );
+    } catch (err) {
+      setSendOutcome("unknown");
+      setCheckSentNotice(
+        `Could not check Sent: ${err instanceof Error ? err.message : "Unknown error."} Your draft is preserved locally.`,
+      );
+    } finally {
+      setIsCheckingSent(false);
+    }
+  }
+
+  async function handleKeepEditing() {
+    const recovered = await localDraft.recoverSend();
+    if (recovered) {
+      setEditingWhileUnknown(true);
+      setSendOutcome("unknown");
+    }
+  }
+
+  function handleClose() {
+    if (sendLock.current) return;
+    requestVersion.current++;
+    setIsGenerating(false);
+    setShowPreview(false);
+    if (onPopout && draftId && localDraft.owned && !sent) {
+      void localDraft.handoff(async () => { onClose?.(); }, "Could not save the draft. Continue editing here.");
+      return;
+    }
+    onClose?.();
+  }
+
+  async function handleDiscard() {
+    if (sendLock.current || !localDraft.ready || !localDraft.owned) return;
+    sendLock.current = true;
+    setIsDiscarding(true);
+    const removed = await localDraft.clear();
+    if (!removed) {
+      sendLock.current = false;
+      setIsDiscarding(false);
+      onStorageError?.();
+      return;
+    }
+    clearIdempotencyKey(activeDraftIdRef.current);
+    const nextKey = generateIdempotencyKey();
+    idempotencyKeyRef.current = nextKey;
+    setIdempotencyKey(nextKey);
+    requestVersion.current++;
+    setIsGenerating(false);
+    setShowPreview(false);
+    setSent(false);
+    setSendOutcome("idle");
+    setCheckSentNotice(null);
+    setCheckedSent(false);
+    setEditingWhileUnknown(false);
     setToRaw("");
     setCcRaw("");
     setBccRaw("");
@@ -178,22 +384,37 @@ export function ComposeModal({
     setErrorMsg(null);
     onDiscard?.();
     onClose?.();
+    sendLock.current = false;
+    setIsDiscarding(false);
   }
 
-  function handleEditorKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+  function handleEditorKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape") {
+      if (event.target instanceof HTMLSelectElement) return;
       event.preventDefault();
-      if (awaitingConfirm) {
-        setAwaitingConfirm(false);
-      } else {
-        onClose?.();
-      }
+      event.stopPropagation();
+      if (awaitingConfirm) setAwaitingConfirm(false);
+      else if (showPreview) setShowPreview(false);
+      else if (draftResponse) setDraftResponse(null);
+      else if (!isSending) handleClose();
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
-      if (!validation.valid) {
-        setErrorMsg(validation.errors[0] ?? "Fix fields before sending.");
+      if (
+        !validation.valid ||
+        isGenerating ||
+        isSending ||
+        isCheckingSent ||
+        !localDraft.ready ||
+        !localDraft.owned ||
+        sendBlockedBySafety
+      ) {
+        setErrorMsg(
+          sendBlockedBySafety
+            ? "Check Sent before retrying."
+            : (validation.errors[0] ?? "Fix fields before sending."),
+        );
         return;
       }
       if (!awaitingConfirm) {
@@ -209,7 +430,7 @@ export function ComposeModal({
       className="hearth-compose-root overlay"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          onClose?.();
+          handleClose();
         }
       }}
     >
@@ -218,31 +439,159 @@ export function ComposeModal({
         role="dialog"
         aria-modal="true"
         aria-label="New Message"
+        onKeyDown={handleEditorKeyDown}
       >
         <div className="modal-header">
           <span>New Message</span>
           <div style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
+      {onPopout && draftId && (
+        <button type="button" className="btn-triage"
+          disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
+          onClick={() => void localDraft.handoff((key) => onPopout(key, accountId))}>
+          Open in New Window
+        </button>
+      )}
             <span className="badge badge-neutral">Manual Send Only</span>
             <button
               type="button"
               className="btn-icon"
               aria-label="Close compose modal"
-              onClick={() => onClose?.()}
+              title={onPopout ? "Close and keep edits locally. Resume drafts from the command palette (⌘K)." : "Close"}
+              disabled={isSending}
+              onClick={handleClose}
             >
               <Icon name="close" />
             </button>
           </div>
         </div>
 
+        {localDraft.error && <div className="ai-draft-error" role="status">{localDraft.error}</div>}
+        {(localDraft.pendingSend || sendOutcome === "unknown" || sendOutcome === "failed") &&
+          !isSending &&
+          !sent &&
+          localDraft.owned && (
+            <div
+              className={`send-safety-banner ${sendOutcome === "failed" ? "is-failed" : ""}`}
+              role="alert"
+            >
+              <p className="send-safety-message">
+                {sendOutcome === "failed"
+                  ? (errorMsg ?? checkSentNotice ?? "Message was not sent. Your draft is preserved.")
+                  : (errorMsg ??
+                    "Delivery may have completed. Check Sent for this message before retrying.")}
+              </p>
+              {checkSentNotice && sendOutcome === "unknown" && (
+                <p className="send-safety-status" role="status">
+                  {checkSentNotice}
+                </p>
+              )}
+              <div className="send-safety-actions">
+                <button
+                  type="button"
+                  className="btn-triage primary"
+                  disabled={isCheckingSent}
+                  onClick={() => void handleCheckSent()}
+                >
+                  {isCheckingSent ? "Checking Sent..." : "Check Sent"}
+                </button>
+                {sendOutcome === "failed" ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-send-explicit"
+                      disabled={!validation.valid || isCheckingSent || isGenerating}
+                      onClick={() => void handleExplicitSendClick()}
+                    >
+                      Retry send
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-triage"
+                      onClick={() => {
+                        setSendOutcome("idle");
+                        setErrorMsg(null);
+                        setCheckSentNotice(null);
+                      }}
+                    >
+                      Keep editing
+                    </button>
+                  </>
+                ) : (
+                  localDraft.pendingSend && (
+                    <button
+                      type="button"
+                      className="btn-triage"
+                      disabled={isCheckingSent}
+                      onClick={() => void handleKeepEditing()}
+                    >
+                      Keep editing
+                    </button>
+                  )
+                )}
+              </div>
+              {sendOutcome === "unknown" && (
+                <div className="send-safety-manual">
+                  <label className="send-safety-check">
+                    <input
+                      type="checkbox"
+                      checked={checkedSent}
+                      onChange={(e) => setCheckedSent(e.target.checked)}
+                    />{" "}
+                    I checked Sent and this message was not sent
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    disabled={!checkedSent || isCheckingSent}
+                    onClick={() =>
+                      void localDraft.recoverSend().then((ok) => {
+                        if (ok) {
+                          setCheckedSent(false);
+                          setEditingWhileUnknown(false);
+                          setSendOutcome("failed");
+                          setErrorMsg(null);
+                          setCheckSentNotice(
+                            "Verified manually. You can keep editing or retry sending.",
+                          );
+                        }
+                      })
+                    }
+                  >
+                    Allow retry
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        {!localDraft.ready ? <div role="status">Loading local draft…</div> : <fieldset disabled={sent || isDiscarding || !localDraft.owned || (localDraft.pendingSend && !editingWhileUnknown)} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="form-row">
           <label className="form-label" htmlFor="compose-from">
             From
           </label>
           <select
+            disabled={isSending}
             id="compose-from"
             className="form-input"
             value={accountId}
-            onChange={(e) => setAccountId(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (!draftId) { setAccountId(next); return; }
+              const nextDraftId = draftIdForAccount(draftId, next);
+              void localDraft.migrate(nextDraftId, { ...savedDraft, accountId: next }).then(ok => {
+                if (ok) {
+                  const migratedKey = migrateIdempotencyKey(
+                    activeDraftIdRef.current,
+                    nextDraftId,
+                    idempotencyKeyRef.current,
+                  );
+                  activeDraftIdRef.current = nextDraftId;
+                  idempotencyKeyRef.current = migratedKey;
+                  setIdempotencyKey(migratedKey);
+                  setAccountId(next);
+                  setAwaitingConfirm(false);
+                }
+              });
+            }}
           >
             {accounts.length === 0 ? (
               <option value={accountId}>
@@ -265,12 +614,14 @@ export function ComposeModal({
             To
           </label>
           <input
+            ref={toRef}
+            disabled={isSending}
             id="compose-to"
             type="text"
             className="form-input"
             placeholder="recipient@example.com"
             value={toRaw}
-            onChange={(e) => setToRaw(e.target.value)}
+            onChange={(e) => { setToRaw(e.target.value); setAwaitingConfirm(false); }}
           />
         </div>
 
@@ -279,12 +630,13 @@ export function ComposeModal({
             Cc
           </label>
           <input
+            disabled={isSending}
             id="compose-cc"
             type="text"
             className="form-input"
             placeholder="Optional Cc recipients..."
             value={ccRaw}
-            onChange={(e) => setCcRaw(e.target.value)}
+            onChange={(e) => { setCcRaw(e.target.value); setAwaitingConfirm(false); }}
           />
         </div>
 
@@ -293,12 +645,13 @@ export function ComposeModal({
             Bcc
           </label>
           <input
+            disabled={isSending}
             id="compose-bcc"
             type="text"
             className="form-input"
             placeholder="Optional Bcc recipients..."
             value={bccRaw}
-            onChange={(e) => setBccRaw(e.target.value)}
+            onChange={(e) => { setBccRaw(e.target.value); setAwaitingConfirm(false); }}
           />
         </div>
 
@@ -307,12 +660,13 @@ export function ComposeModal({
             Subject
           </label>
           <input
+            disabled={isSending}
             id="compose-subject"
             type="text"
             className="form-input"
             placeholder="Subject line..."
             value={subject}
-            onChange={(e) => setSubject(e.target.value)}
+            onChange={(e) => { setSubject(e.target.value); setAwaitingConfirm(false); }}
           />
         </div>
 
@@ -325,10 +679,7 @@ export function ComposeModal({
                 {draftResponse.latency_ms}ms
               </span>
             )}
-            <PrivacyBadgePill
-              badge={privacyBadge}
-              leavesDevice={draftResponse?.leaves_device}
-            />
+            {privacyBadge && <PrivacyBadgePill badge={privacyBadge} />}
           </div>
         </div>
 
@@ -351,7 +702,7 @@ export function ComposeModal({
             type="button"
             className="btn-triage primary"
             disabled={isGenerating || isSending}
-            onClick={() => void handleGenerateAiDraft()}
+            onClick={() => setShowPreview(true)}
           >
             {!isGenerating && <Icon name="sparkle" />}
             {isGenerating ? "Generating..." : "Draft with AI (Review Only)"}
@@ -369,7 +720,11 @@ export function ComposeModal({
           />
         </div>
 
+        {showPreview && <DraftRequestPreview request={draftRequest} badge={privacyBadge} onConfirm={() => void handleGenerateAiDraft()} onCancel={() => setShowPreview(false)} />}
+        {isGenerating && <div className="ai-draft-review" role="status">Generating draft…</div>}
         <textarea
+          ref={bodyRef}
+          disabled={isSending}
           id="compose-body"
           className="ai-draft-editor"
           style={{ minHeight: "170px" }}
@@ -382,9 +737,13 @@ export function ComposeModal({
               setAwaitingConfirm(false);
             }
           }}
-          onKeyDown={handleEditorKeyDown}
         />
 
+        {draftResponse && !isSending && <DraftSuggestion response={draftResponse}
+          onInsert={() => { const el = bodyRef.current; const start = el?.selectionStart ?? bodyText.length; const end = el?.selectionEnd ?? start; setBodyText(bodyText.slice(0, start) + draftResponse.body_text + bodyText.slice(end)); setDraftResponse(null); setAwaitingConfirm(false); }}
+          onReplace={() => { setBodyText(draftResponse.body_text); setDraftResponse(null); setAwaitingConfirm(false); }}
+          onDismiss={() => setDraftResponse(null)} />}
+        {sent && <div className="ai-draft-review" role="status">Sent</div>}
         {awaitingConfirm && (
           <div className="ai-draft-confirm" role="alert">
             <span>
@@ -402,7 +761,7 @@ export function ComposeModal({
               <button
                 type="button"
                 className="btn-send-explicit"
-                disabled={!validation.valid || isSending || isGenerating}
+                disabled={!validation.valid || isSending || isGenerating || isCheckingSent || sendBlockedBySafety}
                 onClick={() => void handleExplicitSendClick()}
               >
                 Confirm Send
@@ -411,7 +770,7 @@ export function ComposeModal({
           </div>
         )}
 
-        {errorMsg && (
+        {errorMsg && sendOutcome !== "unknown" && sendOutcome !== "failed" && (
           <div className="ai-draft-error" role="status">
             {errorMsg}
           </div>
@@ -426,14 +785,14 @@ export function ComposeModal({
               type="button"
               className="btn-triage"
               disabled={isSending}
-              onClick={handleDiscard}
+              onClick={() => void handleDiscard()}
             >
               Discard
             </button>
             <button
               type="button"
               className="btn-send-explicit"
-              disabled={!validation.valid || isSending || isGenerating}
+              disabled={!validation.valid || isSending || isGenerating || isCheckingSent || sendBlockedBySafety}
               onClick={() => void handleExplicitSendClick()}
             >
               {isSending ? "Sending..." : "Send"}{" "}
@@ -441,6 +800,7 @@ export function ComposeModal({
             </button>
           </div>
         </div>
+        </fieldset>}
       </div>
     </div>
   );

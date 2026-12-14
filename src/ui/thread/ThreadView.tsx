@@ -1,6 +1,6 @@
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { Icon } from "../shared/Icon";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   Account,
   Category,
@@ -16,10 +16,18 @@ import {
   renderSafeEmailBody,
 } from "./sanitize";
 import "./thread.css";
+import "./readerFeedback.css";
+import { AttachmentSection } from "./AttachmentSection";
+import type { ReplyMode } from "../compose/helpers";
+
+export const ThreadMessageActionContext = createContext<
+  ((thread: Thread, message: Message, mode: ReplyMode) => void) | undefined
+>(undefined);
 
 export interface ReplySlotContext {
   thread: Thread;
   fetchedThread: FetchedThread;
+  defaultActions: ReactNode;
   messages: Message[];
 }
 
@@ -28,8 +36,12 @@ export interface ThreadViewProps {
   account?: Account | null;
   category?: Category | null;
   isLoading?: boolean;
+  isPreview?: boolean;
+  onRetry?: () => void;
   onArchive?: (thread: Thread) => void;
   onReply?: (thread: Thread) => void;
+  /** Open a composer targeting this exact message. */
+  onMessageAction?: (thread: Thread, message: Message, mode: ReplyMode) => void;
   onToggleStar?: (thread: Thread) => void;
   onToggleUnread?: (thread: Thread) => void;
   /**
@@ -56,12 +68,17 @@ export function ThreadView({
   account,
   category,
   isLoading = false,
+  isPreview = false,
+  onRetry,
   onArchive,
   onReply,
+  onMessageAction,
   onToggleStar,
   onToggleUnread,
   renderReplySlot,
 }: ThreadViewProps) {
+  const contextMessageAction = useContext(ThreadMessageActionContext);
+  const effectiveMessageAction = onMessageAction ?? contextMessageAction;
   const messages = thread?.messages ?? [];
   const activeThread = thread?.thread ?? null;
   const threadId = activeThread?.id ?? null;
@@ -154,16 +171,37 @@ export function ThreadView({
       ? Math.round(activeThread.ai_confidence * 100)
       : null;
 
+  const defaultActions = (
+    <div className="reader-bottom-actions">
+      <button
+        type="button"
+        className="btn-triage primary"
+        onClick={() => onReply?.(activeThread)}
+      >
+        <span>Reply with AI Draft</span>
+        <KeyboardHint>R</KeyboardHint>
+      </button>
+      <button
+        type="button"
+        className="btn-triage"
+        onClick={() => onArchive?.(activeThread)}
+      >
+        <span>Archive</span>
+        <KeyboardHint>E</KeyboardHint>
+      </button>
+    </div>
+  );
   const replyContent = renderReplySlot
     ? renderReplySlot({
         thread: activeThread,
         fetchedThread: thread,
+        defaultActions,
         messages,
       })
     : null;
 
   const categoryColor = category?.color ?? "var(--accent)";
-  const categoryName = category?.name ?? activeThread.category_id ?? "Uncategorized";
+  const categoryName = category?.name ?? "Uncategorized";
   const accountLabel = account?.display_name ?? account?.email ?? activeThread.account_id;
 
   return (
@@ -226,7 +264,11 @@ export function ThreadView({
         </div>
       </div>
 
-      <div className="reader-scroll">
+      <div className="reader-scroll" key={threadId}>
+        {isPreview && <div className="reader-preview-notice" role="status">
+          <span>Preview only · The full conversation could not be loaded.</span>
+          {onRetry && <button type="button" className="btn-triage" onClick={onRetry}>Retry</button>}
+        </div>}
         <header className="thread-header">
           <div className="thread-subject-row">
             <h1 className="thread-subject-title">
@@ -262,7 +304,7 @@ export function ThreadView({
             {account?.email && <span>Account: {account.email}</span>}
             {account?.email && <span>·</span>}
             <span className="tabular">
-              {messages.length} message{messages.length === 1 ? "" : "s"}
+              {isPreview ? "Conversation preview" : `${messages.length} message${messages.length === 1 ? "" : "s"}`}
             </span>
             {thread.labels.length > 0 && (
               <>
@@ -346,6 +388,16 @@ export function ThreadView({
                       </div>
                     )}
                     <div className="msg-body">{safeBody}</div>
+                    {message.has_attachments && (
+                      <AttachmentSection message={message} account={account} isPreview={isPreview} />
+                    )}
+                    {!isPreview && effectiveMessageAction && (
+                      <div className="msg-actions" role="group" aria-label={`Actions for message from ${formatSenderShort(message.from_addr)}`}>
+                        {([ ["reply", "Reply"], ["replyAll", "Reply All"], ["forward", "Forward"] ] as const).map(([mode, label]) => (
+                          <button key={mode} type="button" className="btn-triage" onClick={() => effectiveMessageAction(activeThread, message, mode)}>{label}</button>
+                        ))}
+                      </div>
+                    )}
                   </>
                 )}
               </article>
@@ -353,26 +405,7 @@ export function ThreadView({
           })
         )}
 
-        {replyContent ?? (
-          <div className="reader-bottom-actions">
-            <button
-              type="button"
-              className="btn-triage primary"
-              onClick={() => onReply?.(activeThread)}
-            >
-              <span>Reply with AI Draft</span>
-              <KeyboardHint>R</KeyboardHint>
-            </button>
-            <button
-              type="button"
-              className="btn-triage"
-              onClick={() => onArchive?.(activeThread)}
-            >
-              <span>Archive</span>
-              <KeyboardHint>E</KeyboardHint>
-            </button>
-          </div>
-        )}
+        {replyContent ?? defaultActions}
       </div>
     </section>
   );

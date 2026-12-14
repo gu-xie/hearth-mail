@@ -1,7 +1,11 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Account, Category, FetchedThread } from "../../../contracts";
 import { ThreadView, extractSafeTextFromHtml, renderSafeEmailBody } from "../index";
+import { ThreadMessageActionContext } from "../ThreadView";
 
 const SAMPLE_ACCOUNT: Account = {
   id: "acc-work",
@@ -95,6 +99,88 @@ const SAMPLE_FETCHED_THREAD: FetchedThread = {
 };
 
 describe("ThreadView sanitization & SSR smoke tests", () => {
+  it("targets the expanded message for each message action", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onMessageAction = vi.fn();
+    try {
+      await act(async () => { root.render(<ThreadView thread={SAMPLE_FETCHED_THREAD} onMessageAction={onMessageAction} />); });
+      const older = host.querySelector('[data-message-id="m-1"]')!;
+      await act(async () => { (older.querySelector('.msg-head') as HTMLButtonElement).click(); });
+      const group = older.querySelector<HTMLElement>('.msg-actions[role="group"]')!;
+      expect(group.getAttribute("aria-label")).toContain("Elena Vance");
+      const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>('button'));
+      expect(buttons.map((button) => button.textContent)).toEqual(["Reply", "Reply All", "Forward"]);
+      await act(async () => { buttons.forEach((button) => button.click()); });
+      expect(onMessageAction.mock.calls.map((call) => [call[1].id, call[2]])).toEqual([
+        ["m-1", "reply"], ["m-1", "replyAll"], ["m-1", "forward"],
+      ]);
+    } finally {
+      await act(async () => { root.unmount(); });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("wires per-message Reply, Reply All, and Forward through ThreadMessageActionContext across a 3-message thread", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onMessageAction = vi.fn();
+    const threeMessageThread: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: { ...SAMPLE_FETCHED_THREAD.thread, message_count: 3 },
+      messages: [
+        SAMPLE_FETCHED_THREAD.messages[0],
+        {
+          ...SAMPLE_FETCHED_THREAD.messages[0],
+          id: "m-2",
+          from_addr: { name: "Bob", email: "bob@pinecone.studio" },
+          sent_at: "2026-12-14T10:00:00Z",
+          is_unread: false,
+        },
+        {
+          ...SAMPLE_FETCHED_THREAD.messages[1],
+          id: "m-3",
+          from_addr: { name: "Carol", email: "carol@pinecone.studio" },
+          sent_at: "2026-12-14T10:42:00Z",
+          is_unread: true,
+        },
+      ],
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <ThreadMessageActionContext.Provider value={onMessageAction}>
+            <ThreadView thread={threeMessageThread} />
+          </ThreadMessageActionContext.Provider>,
+        );
+      });
+      const first = host.querySelector('[data-message-id="m-1"]')!;
+      await act(async () => { (first.querySelector('.msg-head') as HTMLButtonElement).click(); });
+      const firstReply = Array.from(first.querySelectorAll<HTMLButtonElement>('.msg-actions button'))
+        .find((button) => button.textContent === "Reply")!;
+      await act(async () => { firstReply.click(); });
+
+      const latest = host.querySelector('[data-message-id="m-3"]')!;
+      const latestForward = Array.from(latest.querySelectorAll<HTMLButtonElement>('.msg-actions button'))
+        .find((button) => button.textContent === "Forward")!;
+      await act(async () => { latestForward.click(); });
+
+      expect(onMessageAction.mock.calls.map((call) => [call[1].id, call[2]])).toEqual([
+        ["m-1", "reply"],
+        ["m-3", "forward"],
+      ]);
+    } finally {
+      await act(async () => { root.unmount(); });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
   it("strips dangerous HTML blocks and renders safe plain text", () => {
     const safe = extractSafeTextFromHtml(
       '<div>Hi &amp; welcome<style>.x{}</style><script>evil()</script><iframe src="https://evil.example"></iframe><p>Line 2</p></div>',
