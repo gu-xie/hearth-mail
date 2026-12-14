@@ -25,6 +25,8 @@ pub struct AppConfig {
     pub layout: LayoutConfig,
     #[serde(default)]
     pub privacy: PrivacyConfig,
+    #[serde(default)]
+    pub updates: UpdatesConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174,6 +176,23 @@ pub struct PrivacyConfig {
     pub local_only_mode: bool,
     #[serde(default = "default_true")]
     pub ask_before_cloud_fallback: bool,
+}
+
+/// Built-in updater preferences (`[updates]`).
+///
+/// Update checks only ever contact the single approved GitHub Releases endpoint, and are
+/// disabled entirely while `privacy.local_only_mode` is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatesConfig {
+    #[serde(default = "default_true")]
+    pub auto_check: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self { auto_check: true }
+    }
 }
 
 impl Default for ClassifierConfig {
@@ -593,6 +612,22 @@ model = "jev-1.14"
 api_key = "should-not-be-here"
 "#;
         let err = parse_config(bad_toml).expect_err("unknown api_key field must be rejected");
+        assert!(err.to_string().contains("failed to parse config.toml"));
+    }
+
+    #[test]
+    fn updates_auto_check_defaults_on_and_parses_explicit_value() {
+        assert!(AppConfig::default().updates.auto_check);
+
+        // Existing config files without an [updates] table keep automatic checks on.
+        let cfg = parse_config(SPEC_TOML).expect("spec toml should parse");
+        assert!(cfg.updates.auto_check);
+
+        let cfg = parse_config("[updates]\nauto_check = false\n").expect("updates table parses");
+        assert!(!cfg.updates.auto_check);
+
+        let err = parse_config("[updates]\nendpoint = \"https://example.com\"\n")
+            .expect_err("unknown updates fields must be rejected");
         assert!(err.to_string().contains("failed to parse config.toml"));
     }
 

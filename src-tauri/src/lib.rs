@@ -5,6 +5,7 @@ pub mod smoke;
 pub mod state;
 pub mod storage;
 pub mod sync_scheduler;
+pub mod updater;
 
 use std::sync::Arc;
 
@@ -34,6 +35,9 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "has_provider_secret",
     "delete_provider_secret",
     "set_zoom",
+    "check_for_update",
+    "get_update_status",
+    "install_update",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -147,7 +151,10 @@ pub fn run() {
     let scheduler_state = app_state.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(app_state)
+        .manage(updater::UpdaterState::default())
         .setup(move |app| {
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
@@ -156,6 +163,7 @@ pub fn run() {
                 Arc::new(commands::TauriEventSink::new(app.handle().clone()));
             let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
             app.manage(scheduler);
+            updater::spawn_auto_checker(app.handle().clone());
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -198,6 +206,9 @@ pub fn run() {
             commands::has_provider_secret,
             commands::delete_provider_secret,
             commands::set_zoom,
+            updater::check_for_update,
+            updater::get_update_status,
+            updater::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hearth Mail");
@@ -276,6 +287,7 @@ mod tests {
             events::EVENT_NETWORK_LOGGED,
             events::EVENT_PROVIDER_HEALTH,
             events::EVENT_CONFIG_UPDATED,
+            events::EVENT_UPDATE_STATUS,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));

@@ -40,6 +40,7 @@ import {
   SettingsPanel,
   type ClassifierConnectionTestResult,
 } from "./ui/settings";
+import { UpdatePill, shouldShowUpdatePill, useUpdater } from "./ui/updates";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -100,6 +101,7 @@ export function App() {
   );
   const [composeOpen, setComposeOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<Thread | null>(null);
+  const updater = useUpdater(tauri);
 
   const browserInboxApi = useMemo(
     () => (tauri ? defaultInboxApi : createBrowserFallbackInboxApi()),
@@ -406,6 +408,12 @@ export function App() {
         onTestClassifierConnection={handleTestClassifierConnection}
         onExportData={handleExportData}
         onClose={() => setView("inbox")}
+        updateStatus={updater.status}
+        updateChecking={updater.checking}
+        updateInstalling={updater.installing}
+        updateInstallError={updater.installError}
+        onCheckForUpdates={() => void updater.checkNow()}
+        onInstallUpdate={() => void updater.installAndRestart()}
       />
     );
   }
@@ -469,6 +477,15 @@ export function App() {
         onClose={() => setComposeOpen(false)}
         onSent={() => setComposeOpen(false)}
       />
+
+      {updater.status && shouldShowUpdatePill(updater.status, config) && (
+        <UpdatePill
+          result={updater.status}
+          installing={updater.installing}
+          error={updater.installError}
+          onInstall={() => void updater.installAndRestart()}
+        />
+      )}
     </>
   );
 }

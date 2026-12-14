@@ -121,7 +121,9 @@ pnpm install
 pnpm typecheck && pnpm test && pnpm build
 
 # Build native macOS .app bundle (outputs target/release/bundle/macos/Hearth Mail.app)
-cargo tauri build
+# bundle.createUpdaterArtifacts needs the updater signing key; local builds without it can skip
+# the updater artifacts:
+cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 ```
 
 ### Demo Mode & Built-Binary Smoke Test (No Real Account or API Key Required)
@@ -159,6 +161,7 @@ Every merge to `main` triggers [`.github/workflows/release.yml`](.github/workflo
   - Commits starting with `chore(release):` or containing `[skip release]` are skipped automatically (manual runs are also available via `workflow_dispatch` with an optional `bump` override: `auto`, `patch`, `minor`, `major`).
 - **Lockstep manifests & artifacts:** Updates `Cargo.toml` (`[workspace.package]`), `package.json`, and `src-tauri/tauri.conf.json`, verifies `pnpm typecheck && pnpm test`, `cargo clippy --workspace --all-targets -- -D warnings`, and `HEARTH_DEMO_MODE=1 --smoke-test`, tags `vX.Y.Z`, and uploads `Hearth-Mail-vX.Y.Z-macos-aarch64.dmg`, `Hearth-Mail-vX.Y.Z-macos-aarch64.app.tar.gz`, and `SHA256SUMS.txt` to GitHub Releases.
 - **Signed, notarized, and stapled:** Official macOS releases are signed with an Apple Developer ID Application certificate (Hardened Runtime + secure timestamp), notarized by Apple (`xcrun notarytool`, see [`scripts/notarize-macos.sh`](scripts/notarize-macos.sh)), and stapled (`xcrun stapler`), so the `.dmg` and `.app.tar.gz` open without Gatekeeper "damaged" / "move to Trash" warnings. The release job fails rather than publishing an unsigned build. `SHA256SUMS.txt` covers the final stapled artifacts. Required repository secrets (never committed): `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, and either `APPLE_SIGNING_IDENTITY` (identity already in the runner's keychain) or `MACOS_CERT_P12_BASE64` + `MACOS_CERT_PASSWORD` (imported into an isolated temporary keychain for the job).
+- **Built-in updater (`tauri-plugin-updater`):** The release job re-creates `Hearth-Mail-vX.Y.Z-macos-aarch64.app.tar.gz` from the notarized, stapled `.app`, signs it with the Ed25519 updater key (`cargo tauri signer sign --app-version`, producing `.app.tar.gz.sig`), and uploads `latest.json` (`version`, `notes`, `pub_date`, `platforms.darwin-aarch64`, built by [`scripts/make-updater-manifest.mjs`](scripts/make-updater-manifest.mjs)). The release is created as a draft and only published once `latest.json` is attached. The app checks only `https://github.com/gu-xie/hearth-mail/releases/latest/download/latest.json`, verifies the signature against the public key in `src-tauri/tauri.conf.json` (with `requireSignedVersion`), never checks in local-only mode, logs every check and download in `network_log`, and installs only when the user clicks **Download & Restart**. Required secrets: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The private key is backed up in the maintainer's macOS login Keychain; losing it means installed apps can no longer be updated.
 
 ---
 

@@ -11,7 +11,7 @@ pub use config::{
     load_config, load_or_default_config, parse_config, save_config, serialize_config,
     validate_config, AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
     ClassifierProfileKind, DraftProfile, DraftProfileKind, DraftingConfig, LayoutConfig,
-    LayoutDensity, NotificationsConfig, PrivacyConfig, QuietHoursConfig, ThemeMode,
+    LayoutDensity, NotificationsConfig, PrivacyConfig, QuietHoursConfig, ThemeMode, UpdatesConfig,
     APP_SUPPORT_DIR_NAME,
 };
 pub use db::Database;

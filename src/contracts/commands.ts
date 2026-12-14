@@ -20,6 +20,7 @@ import type {
   SendResult,
   SyncResult,
   Thread,
+  UpdateCheckResult,
 } from "./types";
 
 export const HEARTH_COMMANDS = {
@@ -44,6 +45,9 @@ export const HEARTH_COMMANDS = {
   HAS_PROVIDER_SECRET: "has_provider_secret",
   DELETE_PROVIDER_SECRET: "delete_provider_secret",
   SET_ZOOM: "set_zoom",
+  CHECK_FOR_UPDATE: "check_for_update",
+  GET_UPDATE_STATUS: "get_update_status",
+  INSTALL_UPDATE: "install_update",
 } as const;
 
 export const hearthApi = {
@@ -119,4 +123,25 @@ export const hearthApi = {
 
   setZoom: (factor: number): Promise<number> =>
     invoke(HEARTH_COMMANDS.SET_ZOOM, { factor }),
+
+  /**
+   * Checks the single approved endpoint (GitHub Releases `latest.json`). Returns status
+   * `disabled` without any network request while `privacy.local_only_mode` is on.
+   */
+  checkForUpdate: (): Promise<UpdateCheckResult> =>
+    invoke(HEARTH_COMMANDS.CHECK_FOR_UPDATE),
+
+  getUpdateStatus: (): Promise<UpdateCheckResult> =>
+    invoke(HEARTH_COMMANDS.GET_UPDATE_STATUS),
+
+  /**
+   * Downloads, verifies and installs the update found by the last check. Only call from an
+   * explicit user click; relaunch with `relaunchApp()` afterwards.
+   */
+  installUpdate: (): Promise<void> => invoke(HEARTH_COMMANDS.INSTALL_UPDATE),
+
+  relaunchApp: async (): Promise<void> => {
+    const { relaunch } = await import("@tauri-apps/plugin-process");
+    await relaunch();
+  },
 };

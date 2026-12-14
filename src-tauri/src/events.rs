@@ -9,6 +9,8 @@ pub const EVENT_OP_STATUS: &str = "hearth://op-status";
 pub const EVENT_NETWORK_LOGGED: &str = "hearth://network-logged";
 pub const EVENT_PROVIDER_HEALTH: &str = "hearth://provider-health";
 pub const EVENT_CONFIG_UPDATED: &str = "hearth://config-updated";
+/// Payload: [`crate::updater::UpdateCheckResult`], emitted after every update check.
+pub const EVENT_UPDATE_STATUS: &str = "hearth://update-status";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {

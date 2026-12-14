@@ -27,4 +27,7 @@ serde_json.workspace = true
 tauri.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
