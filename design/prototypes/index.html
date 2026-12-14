@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hearth Mail — UX Prototype Gallery</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%;
+    font-family: var(--font-sans);
+    background: #0b0d12;
+    color: #f1f5f9;
+    -webkit-font-smoothing: antialiased;
+  }
+  .kbd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; height: 20px; padding: 0 6px;
+    border-radius: 5px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.16);
+    font-family: var(--font-mono); font-size: 11px; color: #cbd5e1;
+  }
+
+  .gallery {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 40px 28px 60px;
+  }
+
+  .hero {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 20px; flex-wrap: wrap;
+    margin-bottom: 30px;
+    padding-bottom: 22px;
+    border-bottom: 1px solid rgba(255,255,255,0.09);
+  }
+  .hero h1 {
+    margin: 0 0 6px;
+    font-size: 28px; font-weight: 700; letter-spacing: -0.03em;
+  }
+  .hero p {
+    margin: 0; color: #94a3b8; font-size: 14px; max-width: 680px;
+  }
+
+  .shortcut-strip {
+    display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+    font-size: 12px; color: #94a3b8;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    gap: 20px;
+  }
+
+  .card {
+    background: #131720;
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 16px;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(255,255,255,0.22);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+  }
+
+  .preview-box {
+    height: 200px;
+    padding: 14px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    display: flex;
+    cursor: pointer;
+    position: relative;
+  }
+  .preview-badge {
+    position: absolute; top: 10px; right: 10px;
+    padding: 3px 8px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    background: rgba(0,0,0,0.55); color: #fff;
+    border: 1px solid rgba(255,255,255,0.16);
+  }
+
+  /* Miniature architectural mockups */
+  .mini-win {
+    flex: 1; border-radius: 9px; overflow: hidden;
+    display: flex; box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    font-size: 9px;
+  }
+
+  .card-body {
+    padding: 18px 20px 20px;
+    flex: 1; display: flex; flex-direction: column;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .card-title { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; margin: 0; }
+  .card-tag { font-size: 11px; color: #94a3b8; font-weight: 500; margin-bottom: 10px; }
+  .card-desc { font-size: 13px; color: #cbd5e1; line-height: 1.5; margin: 0 0 14px; }
+
+  .token-list {
+    margin: 0 0 18px; padding: 0; list-style: none;
+    display: flex; flex-direction: column; gap: 5px;
+    font-size: 12px; color: #94a3b8;
+  }
+
+  .card-actions {
+    margin-top: auto;
+    display: flex; gap: 8px;
+  }
+  .btn-primary {
+    flex: 1; height: 36px; border-radius: 9px; border: none;
+    background: #6366f1; color: #fff;
+    font-size: 13px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  }
+  .btn-primary:hover { filter: brightness(1.1); }
+  .btn-ghost {
+    height: 36px; padding: 0 12px; border-radius: 9px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.04); color: #e2e8f0;
+    font-size: 12.5px; font-weight: 550; text-decoration: none;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .btn-ghost:hover { background: rgba(255,255,255,0.09); }
+
+  /* Fullscreen Live Frame Viewer */
+  .viewer {
+    position: fixed; inset: 0; background: #000;
+    display: none; flex-direction: column; z-index: 50;
+  }
+  .viewer.open { display: flex; }
+  .viewer-bar {
+    height: 38px; padding: 0 14px;
+    background: #11141c;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px;
+  }
+  .viewer-tabs { display: flex; gap: 6px; }
+  .v-tab {
+    height: 25px; padding: 0 10px; border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: transparent; color: #94a3b8;
+    font-size: 11.5px; font-weight: 550; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .v-tab.active { background: #6366f1; border-color: #6366f1; color: #fff; }
+  iframe#proto-frame {
+    flex: 1; width: 100%; border: none; background: #000;
+  }
+</style>
+</head>
+<body>
+<div class="gallery" id="gallery">
+  <header class="hero">
+    <div>
+      <h1>Hearth Mail — Phase 1 UX Directions</h1>
+      <p>Three self-contained, keyboard-first macOS prototypes built with synthetic sample mail, review-only AI drafts, swappable local/LAN/cloud AI profiles, and a live "What left my Mac" Network Log.</p>
+    </div>
+    <div class="shortcut-strip">
+      <span>Open direction:</span>
+      <span><span class="kbd">1</span> Obsidian Precision</span>
+      <span><span class="kbd">2</span> Warm Hearth</span>
+      <span><span class="kbd">3</span> Focused Command</span>
+    </div>
+  </header>
+
+  <section class="grid">
+    <!-- Direction A -->
+    <article class="card">
+      <div class="preview-box" style="background:linear-gradient(135deg,#0d1017,#161b28);" onclick="openPreview('a')">
+        <span class="preview-badge">Dark Default · Press 1</span>
+        <div class="mini-win" style="background:#0d1015;border:1px solid rgba(255,255,255,0.12);">
+          <div style="width:24%;background:#12161f;border-right:1px solid rgba(255,255,255,0.08);padding:8px;">
+            <div style="height:8px;border-radius:3px;background:#6366f1;margin-bottom:8px;"></div>
+            <div style="height:5px;width:70%;background:rgba(255,255,255,0.16);border-radius:2px;margin-bottom:5px;"></div>
+            <div style="height:5px;width:55%;background:rgba(255,255,255,0.09);border-radius:2px;"></div>
+          </div>
+          <div style="width:36%;border-right:1px solid rgba(255,255,255,0.08);padding:8px;">
+            <div style="display:flex;gap:3px;margin-bottom:8px;">
+              <span style="height:6px;width:24%;background:#6366f1;border-radius:2px;"></span>
+              <span style="height:6px;width:24%;background:rgba(255,255,255,0.1);border-radius:2px;"></span>
+              <span style="height:6px;width:24%;background:rgba(255,255,255,0.1);border-radius:2px;"></span>
+            </div>
+            <div style="height:18px;background:rgba(99,102,241,0.18);border-left:2px solid #6366f1;border-radius:2px;margin-bottom:5px;"></div>
+            <div style="height:18px;background:rgba(255,255,255,0.04);border-radius:2px;margin-bottom:5px;"></div>
+            <div style="height:18px;background:rgba(255,255,255,0.04);border-radius:2px;"></div>
+          </div>
+          <div style="flex:1;background:#101319;padding:10px;">
+            <div style="height:8px;width:65%;background:rgba(255,255,255,0.22);border-radius:2px;margin-bottom:8px;"></div>
+            <div style="height:50px;background:#171b24;border:1px solid rgba(255,255,255,0.08);border-radius:4px;margin-bottom:8px;"></div>
+            <div style="height:36px;background:#171b24;border:1px solid rgba(99,102,241,0.45);border-radius:4px;"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="card-head">
+          <h2 class="card-title">Direction A — Obsidian Precision</h2>
+          <span class="kbd">1</span>
+        </div>
+        <div class="card-tag">Linear / Superhuman Speed-First Aesthetic</div>
+        <p class="card-desc">High-density scanability, razor-sharp 1px hairline borders, translucent sidebar, instant split-inbox tabs, and sub-120ms transitions.</p>
+        <ul class="token-list">
+          <li>• 3-pane pro mail architecture (Sidebar · Dense List · Reader)</li>
+          <li>• Dark obsidian default with crisp light mode (<span class="kbd">L</span>)</li>
+          <li>• Inline Review-Only AI Draft card with tone switching</li>
+        </ul>
+        <div class="card-actions">
+          <button class="btn-primary" onclick="openPreview('a')">Launch Interactive Preview</button>
+          <a class="btn-ghost" href="direction-a.html" target="_blank">Standalone ↗</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- Direction B -->
+    <article class="card">
+      <div class="preview-box" style="background:linear-gradient(135deg,#e8dfd3,#d6c8b6);" onclick="openPreview('b')">
+        <span class="preview-badge">Light Default · Press 2</span>
+        <div class="mini-win" style="background:#f5f1ea;border:1px solid rgba(45,36,28,0.12);">
+          <div style="width:24%;background:#f7f4ee;border-right:1px solid rgba(45,36,28,0.08);padding:8px;">
+            <div style="height:10px;border-radius:5px;background:#c85a2b;margin-bottom:8px;"></div>
+            <div style="height:7px;background:#fff;border-radius:4px;margin-bottom:5px;"></div>
+            <div style="height:5px;width:65%;background:rgba(45,36,28,0.14);border-radius:2px;"></div>
+          </div>
+          <div style="width:36%;background:#f8f5f0;border-right:1px solid rgba(45,36,28,0.08);padding:8px;">
+            <div style="height:26px;background:#fff;border:1px solid #c85a2b;border-radius:6px;margin-bottom:6px;"></div>
+            <div style="height:26px;background:#fff;border-radius:6px;margin-bottom:6px;"></div>
+            <div style="height:26px;background:#fff;border-radius:6px;"></div>
+          </div>
+          <div style="flex:1;background:#f5f1ea;padding:10px;position:relative;">
+            <div style="height:70px;background:#fff;border-radius:7px;box-shadow:0 2px 6px rgba(0,0,0,0.05);"></div>
+            <div style="position:absolute;bottom:8px;left:18px;right:18px;height:14px;background:rgba(255,255,255,0.9);border-radius:99px;box-shadow:0 3px 10px rgba(0,0,0,0.1);"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="card-head">
+          <h2 class="card-title">Direction B — Warm Hearth</h2>
+          <span class="kbd">2</span>
+        </div>
+        <div class="card-tag">Craft / Things 3 Tactile macOS Editorial Aesthetic</div>
+        <p class="card-desc">Warm alabaster paper surfaces, calm reading measure, tactile mail cards, floating glassmorphic action pill, and top Privacy Shield pill.</p>
+        <ul class="token-list">
+          <li>• Warm alabaster light default + deep espresso dark (<span class="kbd">L</span>)</li>
+          <li>• Floating glassmorphic triage pill at bottom of reader</li>
+          <li>• Stationery-inspired Review-Only AI Draft card</li>
+        </ul>
+        <div class="card-actions">
+          <button class="btn-primary" style="background:#c85a2b;" onclick="openPreview('b')">Launch Interactive Preview</button>
+          <a class="btn-ghost" href="direction-b.html" target="_blank">Standalone ↗</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- Direction C -->
+    <article class="card">
+      <div class="preview-box" style="background:linear-gradient(135deg,#0c131d,#132230);" onclick="openPreview('c')">
+        <span class="preview-badge">Spatial HUD · Press 3</span>
+        <div class="mini-win" style="background:#0e1117;border:1px solid rgba(255,255,255,0.12);flex-direction:column;">
+          <div style="flex:1;display:flex;">
+            <div style="width:12%;background:#11141c;border-right:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:5px;">
+              <span style="width:12px;height:12px;border-radius:4px;background:rgba(34,211,238,0.3);border:1px solid #22d3ee;"></span>
+              <span style="width:12px;height:12px;border-radius:4px;background:rgba(255,255,255,0.1);"></span>
+              <span style="width:12px;height:12px;border-radius:4px;background:rgba(255,255,255,0.1);"></span>
+            </div>
+            <div style="flex:1;padding:8px;">
+              <div style="height:10px;background:#161a24;border-radius:4px;margin-bottom:8px;"></div>
+              <div style="height:16px;background:rgba(34,211,238,0.15);border:1px solid #22d3ee;border-radius:4px;margin-bottom:5px;"></div>
+              <div style="height:16px;background:#161a24;border-radius:4px;margin-bottom:5px;"></div>
+              <div style="height:16px;background:#161a24;border-radius:4px;"></div>
+            </div>
+            <div style="width:45%;background:rgba(20,24,34,0.96);border-left:1px solid rgba(255,255,255,0.14);padding:8px;">
+              <div style="height:12px;background:#1c212e;border-radius:4px;margin-bottom:6px;"></div>
+              <div style="height:48px;background:#161a24;border-radius:4px;"></div>
+            </div>
+          </div>
+          <div style="height:14px;background:#11141c;border-top:1px solid rgba(255,255,255,0.08);"></div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="card-head">
+          <h2 class="card-title">Direction C — Focused Command</h2>
+          <span class="kbd">3</span>
+        </div>
+        <div class="card-tag">Raycast / Arc Spatial Command-First Aesthetic</div>
+        <p class="card-desc">Slim multi-account icon rail, focused triage feed with slide-over Thread &amp; AI Inspector drawer, plus live bottom AI Router &amp; Keyboard HUD.</p>
+        <ul class="token-list">
+          <li>• Collapsible slide-over Thread &amp; AI Inspector (<span class="kbd">↵</span> / <span class="kbd">ESC</span>)</li>
+          <li>• Persistent live AI Router latency &amp; privacy status bar</li>
+          <li>• Integrated bottom keyboard shortcut HUD</li>
+        </ul>
+        <div class="card-actions">
+          <button class="btn-primary" style="background:#0891b2;" onclick="openPreview('c')">Launch Interactive Preview</button>
+          <a class="btn-ghost" href="direction-c.html" target="_blank">Standalone ↗</a>
+        </div>
+      </div>
+    </article>
+  </section>
+</div>
+
+<!-- Live Fullscreen Prototype Switcher -->
+<div class="viewer" id="viewer">
+  <div class="viewer-bar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button class="v-tab" onclick="closePreview()">← Gallery</button>
+      <div class="viewer-tabs">
+        <button class="v-tab" id="tab-a" onclick="openPreview('a')"><span class="kbd">1</span> A · Obsidian Precision</button>
+        <button class="v-tab" id="tab-b" onclick="openPreview('b')"><span class="kbd">2</span> B · Warm Hearth</button>
+        <button class="v-tab" id="tab-c" onclick="openPreview('c')"><span class="kbd">3</span> C · Focused Command</button>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;color:#94a3b8;">
+      <span>Inside prototype: <span class="kbd">J/K</span> <span class="kbd">E</span> <span class="kbd">Z</span> <span class="kbd">R</span> <span class="kbd">C</span> <span class="kbd">⌘K</span> <span class="kbd">L</span></span>
+      <a id="standalone-link" class="v-tab" href="direction-a.html" target="_blank" style="text-decoration:none;">Open Standalone ↗</a>
+    </div>
+  </div>
+  <iframe id="proto-frame" title="Hearth Mail Prototype"></iframe>
+</div>
+
+<script>
+const MAP = {
+  a: { file: 'direction-a.html', name: 'Direction A: Obsidian Precision' },
+  b: { file: 'direction-b.html', name: 'Direction B: Warm Hearth' },
+  c: { file: 'direction-c.html', name: 'Direction C: Focused Command' }
+};
+
+function openPreview(key) {
+  const info = MAP[key]; if (!info) return;
+  document.getElementById('viewer').classList.add('open');
+  document.getElementById('proto-frame').src = info.file;
+  document.getElementById('standalone-link').href = info.file;
+  ['a','b','c'].forEach(k => document.getElementById('tab-' + k).classList.toggle('active', k === key));
+}
+
+function closePreview() {
+  document.getElementById('viewer').classList.remove('open');
+  document.getElementById('proto-frame').src = 'about:blank';
+}
+
+document.addEventListener('keydown', e => {
+  if (document.getElementById('viewer').classList.contains('open')) return;
+  if (e.key === '1') openPreview('a');
+  if (e.key === '2') openPreview('b');
+  if (e.key === '3') openPreview('c');
+});
+</script>
+</body>
+</html>

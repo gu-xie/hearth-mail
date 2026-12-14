@@ -1,0 +1,1146 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hearth Mail — Direction C: Focused Command</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    --ease-spatial: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  html[data-theme="dark"] {
+    --bg-frame: #0c0e13;
+    --bg-rail: #11141c;
+    --bg-stage: #0e1117;
+    --bg-surface: #161a24;
+    --bg-surface-2: #1c212e;
+    --bg-drawer: rgba(20, 24, 34, 0.94);
+    --bg-hud: rgba(17, 20, 28, 0.92);
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --accent: #22d3ee;
+    --accent-solid: #0891b2;
+    --accent-soft: rgba(34, 211, 238, 0.13);
+    --green: #34d399;
+    --green-soft: rgba(52, 211, 153, 0.14);
+    --blue: #60a5fa;
+    --blue-soft: rgba(96, 165, 250, 0.14);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.15);
+    --shadow-drawer: -16px 0 48px rgba(0, 0, 0, 0.52);
+    --shadow-pop: 0 20px 60px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    --kbd-bg: rgba(255, 255, 255, 0.08);
+    --kbd-border: rgba(255, 255, 255, 0.14);
+  }
+
+  html[data-theme="light"] {
+    --bg-frame: #eef1f6;
+    --bg-rail: #e5e9f0;
+    --bg-stage: #f6f8fb;
+    --bg-surface: #ffffff;
+    --bg-surface-2: #eef2f7;
+    --bg-drawer: rgba(255, 255, 255, 0.96);
+    --bg-hud: rgba(248, 250, 252, 0.94);
+    --border: rgba(15, 23, 42, 0.08);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #94a3b8;
+    --accent: #0284c7;
+    --accent-solid: #0369a1;
+    --accent-soft: rgba(2, 132, 199, 0.11);
+    --green: #059669;
+    --green-soft: rgba(5, 150, 105, 0.11);
+    --blue: #2563eb;
+    --blue-soft: rgba(37, 99, 235, 0.11);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --shadow-drawer: -12px 0 40px rgba(15, 23, 42, 0.12);
+    --shadow-pop: 0 20px 50px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.1);
+    --kbd-bg: rgba(15, 23, 42, 0.06);
+    --kbd-border: rgba(15, 23, 42, 0.14);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    font-family: var(--font-sans);
+    background: var(--bg-frame);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    font-size: 13px;
+    overflow: hidden;
+  }
+  button, input, textarea, select { font-family: inherit; color: inherit; }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  .kbd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: 4px;
+    background: var(--kbd-bg);
+    border: 1px solid var(--kbd-border);
+    font-family: var(--font-mono);
+    font-size: 10px; font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh; width: 100vw;
+  }
+
+  .workspace-row {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    position: relative;
+  }
+
+  /* Slim Multi-Account Icon Rail (Arc/Raycast) */
+  .icon-rail {
+    width: 66px;
+    flex-shrink: 0;
+    background: var(--bg-rail);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 0;
+    gap: 8px;
+    user-select: none;
+  }
+
+  .traffic-lights { display: flex; gap: 5px; margin-bottom: 8px; }
+  .tl { width: 9px; height: 9px; border-radius: 50%; }
+  .tl-c { background: #ff5f57; } .tl-m { background: #febc2e; } .tl-x { background: #28c840; }
+
+  .rail-btn {
+    position: relative;
+    width: 40px; height: 40px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    font-weight: 650; font-size: 12px;
+    transition: transform 100ms, border-color 100ms, background 100ms, color 100ms;
+  }
+  .rail-btn:hover { transform: scale(1.04); border-color: var(--border-strong); color: var(--text-primary); }
+  .rail-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .rail-btn.active::before {
+    content: "";
+    position: absolute; left: -13px; top: 9px; bottom: 9px;
+    width: 3px; border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+  .rail-badge {
+    position: absolute; top: -4px; right: -4px;
+    min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent-solid); color: #fff;
+    font-size: 9.5px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .rail-sep { width: 26px; height: 1px; background: var(--border); margin: 4px 0; }
+  .rail-spacer { flex: 1; }
+
+  /* Focused Stage */
+  .stage {
+    flex: 1;
+    background: var(--bg-stage);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    position: relative;
+  }
+
+  .command-topbar {
+    height: 52px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .cmd-search-bar {
+    flex: 1;
+    max-width: 480px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    display: flex; align-items: center; justify-content: space-between;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: border-color 110ms;
+  }
+  .cmd-search-bar:hover { border-color: var(--border-strong); color: var(--text-primary); }
+
+  .split-bar {
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .split-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .split-chip {
+    height: 28px; padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 12px; font-weight: 550;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer;
+    transition: all 100ms;
+  }
+  .split-chip:hover { border-color: var(--border-strong); color: var(--text-primary); }
+  .split-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .focused-feed {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 20px 28px;
+  }
+  .feed-inner {
+    max-width: 920px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .cmd-row {
+    padding: 11px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    cursor: pointer;
+    transition: background 90ms, border-color 90ms, transform 90ms;
+  }
+  .cmd-row:hover { background: var(--bg-surface-2); border-color: var(--border-strong); }
+  .cmd-row.selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .cmd-row-left {
+    display: flex; align-items: center; gap: 12px;
+    min-width: 0; flex: 1;
+  }
+  .sender-pill-av {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: var(--bg-surface-2); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; flex-shrink: 0;
+  }
+  .cmd-row-main { min-width: 0; flex: 1; }
+  .cmd-row-top {
+    display: flex; align-items: center; gap: 8px;
+  }
+  .cmd-sender { font-weight: 500; color: var(--text-secondary); font-size: 12.5px; }
+  .cmd-row.unread .cmd-sender { color: var(--text-primary); font-weight: 700; }
+  .cmd-subject { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmd-snippet { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+
+  .cmd-row-right {
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  }
+
+  /* Slide-Over Thread & AI Inspector Drawer */
+  .drawer {
+    width: 0;
+    overflow: hidden;
+    background: var(--bg-drawer);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border-left: 0 solid var(--border-strong);
+    box-shadow: var(--shadow-drawer);
+    display: flex;
+    flex-direction: column;
+    transition: width 160ms var(--ease-spatial);
+  }
+  .drawer.open {
+    width: 54%;
+    min-width: 470px;
+    max-width: 680px;
+    border-left-width: 1px;
+  }
+
+  .drawer-head {
+    height: 52px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .ai-inspector-strip {
+    margin: 12px 18px 0;
+    padding: 10px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+    font-size: 11.5px;
+  }
+
+  .drawer-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 18px 28px;
+  }
+
+  .msg-block {
+    padding: 14px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    margin-bottom: 10px;
+  }
+
+  .draft-box {
+    margin-top: 12px;
+    border-radius: 10px;
+    border: 1.5px solid var(--accent);
+    background: var(--bg-surface);
+    overflow: hidden;
+  }
+  .draft-warn {
+    padding: 8px 13px;
+    background: var(--amber-soft);
+    color: var(--amber);
+    font-size: 11.5px; font-weight: 600;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+
+  /* Bottom Status Bar + Keyboard HUD */
+  .status-hud {
+    height: 34px;
+    background: var(--bg-hud);
+    border-top: 1px solid var(--border);
+    padding: 0 14px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px;
+    user-select: none;
+  }
+  .hud-left, .hud-right {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .hud-shortcuts {
+    display: flex; align-items: center; gap: 10px;
+    color: var(--text-muted);
+    overflow: hidden;
+  }
+  .hud-shortcuts span.item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+
+  /* Badges & Buttons */
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; white-space: nowrap;
+  }
+  .badge-mac { background: var(--green-soft); color: var(--green); }
+  .badge-lan { background: var(--blue-soft); color: var(--blue); }
+  .badge-cloud { background: var(--amber-soft); color: var(--amber); }
+  .badge-dim { background: var(--bg-surface-2); color: var(--text-secondary); border: 1px solid var(--border); }
+
+  .btn {
+    height: 28px; padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    font-size: 12px; font-weight: 550;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--bg-surface-2); }
+  .btn-accent { background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; }
+  .btn-accent:hover { filter: brightness(1.1); }
+  .btn-send {
+    height: 30px; padding: 0 14px;
+    border-radius: 7px; border: none;
+    background: var(--green); color: #06281c;
+    font-size: 12px; font-weight: 700;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer;
+  }
+
+  .switch {
+    position: relative; width: 34px; height: 19px;
+    border-radius: 999px; background: var(--bg-surface-2);
+    border: 1px solid var(--border-strong); cursor: pointer;
+  }
+  .switch.on { background: var(--accent-solid); border-color: var(--accent-solid); }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 13px; height: 13px; border-radius: 50%; background: #fff;
+    transition: transform 110ms;
+  }
+  .switch.on::after { transform: translateX(15px); }
+
+  .overlay {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.52);
+    backdrop-filter: blur(5px);
+    display: none; align-items: flex-start; justify-content: center;
+    padding-top: 11vh; z-index: 70;
+  }
+  .overlay.open { display: flex; }
+  .pop-card {
+    width: 550px; max-width: 93vw;
+    background: var(--bg-surface);
+    border-radius: 12px;
+    box-shadow: var(--shadow-pop);
+    overflow: hidden;
+  }
+  .pal-row {
+    padding: 8px 12px; border-radius: 7px;
+    display: flex; align-items: center; justify-content: space-between;
+    cursor: pointer; font-size: 12.5px;
+  }
+  .pal-row.active, .pal-row:hover { background: var(--accent-soft); }
+
+  .toast {
+    position: fixed; bottom: 48px; right: 22px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-pop);
+    padding: 9px 14px; border-radius: 10px;
+    display: flex; align-items: center; gap: 12px;
+    opacity: 0; pointer-events: none;
+    transform: translateY(10px);
+    transition: opacity 110ms, transform 140ms var(--ease-spatial);
+    z-index: 80;
+  }
+  .toast.visible { opacity: 1; pointer-events: auto; transform: translateY(0); }
+
+  table.net { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.net th { text-align: left; padding: 8px 10px; font-size: 10.5px; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+  table.net td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <div class="workspace-row">
+    <!-- Slim Multi-Account Icon Rail -->
+    <nav class="icon-rail" aria-label="Accounts and views">
+      <div class="traffic-lights">
+        <span class="tl tl-c"></span><span class="tl tl-m"></span><span class="tl tl-x"></span>
+      </div>
+      <div id="rail-accounts" style="display:flex;flex-direction:column;gap:8px;align-items:center;"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" id="rail-compose" title="Compose (C)" onclick="openCompose()">✎</button>
+      <button class="rail-btn" id="rail-cmd" title="Command Palette (⌘K)" onclick="openPalette()">⌘</button>
+      <div class="rail-spacer"></div>
+      <button class="rail-btn" id="rail-settings" title="AI Router & Privacy Settings" onclick="setView('settings')">⚙</button>
+      <button class="rail-btn" id="rail-network" title="What Left My Mac (Network Log)" onclick="setView('network')">🛡</button>
+      <button class="rail-btn" title="Toggle Theme (L)" onclick="toggleTheme()">◐</button>
+    </nav>
+
+    <!-- Main Focused Stage -->
+    <section class="stage" id="stage"></section>
+
+    <!-- Slide-Over Thread & AI Inspector Drawer -->
+    <aside class="drawer" id="drawer"></aside>
+  </div>
+
+  <!-- Live AI Router & Privacy Status Bar + Keyboard HUD -->
+  <footer class="status-hud">
+    <div class="hud-left" onclick="setView('settings')" style="cursor:pointer;" title="Open AI Router Settings">
+      <span id="hud-router">AI Router: <strong>strix</strong> (clef-flash)</span>
+      <span class="tabular" id="hud-latency" style="color:var(--green);font-family:var(--font-mono);">18ms</span>
+      <span id="hud-privacy"></span>
+    </div>
+    <div class="hud-shortcuts">
+      <span class="item"><span class="kbd">J</span><span class="kbd">K</span> Move</span>
+      <span class="item"><span class="kbd">↵</span> Inspector</span>
+      <span class="item"><span class="kbd">E</span> Archive</span>
+      <span class="item"><span class="kbd">Z</span> Undo</span>
+      <span class="item"><span class="kbd">R</span> AI Draft</span>
+      <span class="item"><span class="kbd">1</span>–<span class="kbd">5</span> Split</span>
+      <span class="item"><span class="kbd">⌘K</span> Command</span>
+      <span class="item"><span class="kbd">L</span> Theme</span>
+    </div>
+  </footer>
+</div>
+
+<!-- Command Palette -->
+<div class="overlay" id="pal-ov" onclick="if(event.target===this) closePalette()">
+  <div class="pop-card">
+    <div style="padding:12px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;">
+      <span style="color:var(--accent);font-weight:700;">›</span>
+      <input id="pal-in" style="flex:1;border:none;outline:none;background:transparent;font-size:14px;" placeholder="Execute command, filter split inbox, switch AI profile..." />
+      <span class="kbd">ESC</span>
+    </div>
+    <div id="pal-list" style="padding:6px;max-height:320px;overflow-y:auto;"></div>
+  </div>
+</div>
+
+<!-- Compose Modal -->
+<div class="overlay" id="comp-ov" onclick="if(event.target===this) closeCompose()">
+  <div class="pop-card" style="width:570px;">
+    <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+      <strong>Compose Message</strong>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="badge badge-dim">Manual Send Only</span>
+        <button class="btn" style="height:24px;" onclick="closeCompose()">✕</button>
+      </div>
+    </div>
+    <div style="padding:8px 16px;border-bottom:1px solid var(--border);display:flex;gap:10px;align-items:center;">
+      <span style="width:52px;font-size:12px;color:var(--text-muted);">From</span>
+      <select id="comp-from" style="flex:1;border:none;outline:none;background:transparent;font-size:13px;"></select>
+    </div>
+    <div style="padding:8px 16px;border-bottom:1px solid var(--border);display:flex;gap:10px;align-items:center;">
+      <span style="width:52px;font-size:12px;color:var(--text-muted);">To</span>
+      <input id="comp-to" style="flex:1;border:none;outline:none;background:transparent;font-size:13px;" placeholder="recipient@example.com" />
+    </div>
+    <div style="padding:8px 16px;border-bottom:1px solid var(--border);display:flex;gap:10px;align-items:center;">
+      <span style="width:52px;font-size:12px;color:var(--text-muted);">Subject</span>
+      <input id="comp-subj" style="flex:1;border:none;outline:none;background:transparent;font-size:13px;" placeholder="Subject..." />
+    </div>
+    <textarea id="comp-body" style="width:100%;min-height:165px;padding:14px 16px;border:none;outline:none;background:transparent;font-size:13px;line-height:1.55;" placeholder="Type message or invoke AI draft review..."></textarea>
+    <div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button class="btn btn-accent" onclick="assistCompose()">✦ AI Draft (Review Only)</button>
+        <span id="comp-note" style="font-size:11px;color:var(--text-muted);"></span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn" onclick="closeCompose()">Cancel</button>
+        <button class="btn-send" onclick="sendCompose()">Send <span class="kbd">⌘↵</span></button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Undo Toast -->
+<div class="toast" id="toast">
+  <span id="toast-msg">Archived</span>
+  <button class="btn" id="toast-undo" style="height:24px;" onclick="undoLast()">Undo <span class="kbd">Z</span></button>
+</div>
+
+<script>
+const ACCOUNTS = [
+  { id: 'all', short: 'ALL', name: 'All Accounts', email: 'Unified', color: '#22d3ee' },
+  { id: 'personal', short: 'PG', name: 'Personal Gmail', email: 'maya.lin@hearthdemo.dev', color: '#60a5fa' },
+  { id: 'work', short: 'WG', name: 'Work Gmail', email: 'maya@pinecone.studio', color: '#34d399' },
+  { id: 'outlook', short: 'OL', name: 'Outlook', email: 'm.lin@oakridge.example', color: '#fbbf24' }
+];
+const CATEGORIES = [
+  { id: 'important', num: '1', name: 'Important' },
+  { id: 'needs-reply', num: '2', name: 'Needs Reply' },
+  { id: 'newsletters', num: '3', name: 'Newsletters' },
+  { id: 'receipts', num: '4', name: 'Receipts' },
+  { id: 'notifications', num: '5', name: 'Notifications' },
+  { id: 'all', num: '0', name: 'All' }
+];
+const THREADS = [
+  {
+    id: 't1', accountId: 'work', category: 'important', unread: true, starred: true, archived: false,
+    sender: 'Elena Vance', senderEmail: 'elena@pinecone.studio', time: '10:42 AM',
+    subject: 'Q1 Architecture Sign-off & Local-First Sync Milestone',
+    snippet: 'Need your final review on the SQLite WAL migration thresholds before noon.',
+    confidence: 0.97, altLabel: 'needs-reply', altProb: 0.03,
+    messages: [
+      { from: 'Elena Vance', email: 'elena@pinecone.studio', time: '10:15 AM', body: `Hey Maya,\n\nWe wrapped the synthetic benchmark pass on the local SQLite queue. Archive/undo stayed under 4ms even at 25,000 cached messages.\n\nCan you confirm you're happy with the privacy badge copy ("Stays on your network" for RFC1918 hosts) before we lock Phase 1?\n\n— Elena` },
+      { from: 'Elena Vance', email: 'elena@pinecone.studio', time: '10:42 AM', body: `Quick follow-up: Marcus also uploaded the Keychain lookup notes.` }
+    ],
+    drafts: {
+      concise: `Hi Elena,\n\nSub-4ms optimistic triage looks great. Approved on the "Stays on your network" copy for RFC1918 hosts—let's lock Phase 1.\n\n— Maya`,
+      warm: `Hi Elena,\n\nAwesome work getting under 4ms! The RFC1918 badge copy is crystal clear. Good to lock Phase 1!\n\n— Maya`,
+      formal: `Hello Elena,\n\nI confirm approval of the SQLite thresholds and RFC1918 privacy badge copy. Please proceed.\n\nBest regards,\nMaya Lin`,
+      direct: `Approved. Lock Phase 1.`
+    }
+  },
+  {
+    id: 't2', accountId: 'personal', category: 'needs-reply', unread: true, starred: false, archived: false,
+    sender: 'Daniel Cho', senderEmail: 'daniel.cho@hearthdemo.dev', time: '9:58 AM',
+    subject: 'Saturday espresso + design critique at 10am?',
+    snippet: 'Are we still on for Sightglass, or should we move to your studio?',
+    confidence: 0.92, altLabel: 'important', altProb: 0.08,
+    messages: [{ from: 'Daniel Cho', email: 'daniel.cho@hearthdemo.dev', time: '9:58 AM', body: `Morning Maya,\n\nStill on for Saturday at 10am? Happy to bring the iPad mocks so we can compare inspector drawer spacing.\n\nCheers,\nDaniel` }],
+    drafts: {
+      concise: `Yes! 10am Saturday at Sightglass works great. See you there.`,
+      warm: `Definitely still on! Sightglass at 10am sounds perfect—excited to compare the drawer mocks.`,
+      formal: `Saturday at 10:00 AM at Sightglass works well.`,
+      direct: `Saturday 10am, Sightglass.`
+    }
+  },
+  {
+    id: 't3', accountId: 'outlook', category: 'needs-reply', unread: true, starred: false, archived: false,
+    sender: 'Priya Nair', senderEmail: 'p.nair@oakridge.example', time: '9:14 AM',
+    subject: 'Re: Vendor Security Questionnaire — Local Inference Addendum',
+    snippet: 'Legal asked whether any prompt metadata leaves the LAN when using Ollama.',
+    confidence: 0.95, altLabel: 'important', altProb: 0.05,
+    messages: [{ from: 'Priya Nair', email: 'p.nair@oakridge.example', time: '9:14 AM', body: `Hi Maya,\n\nCould you confirm in writing whether any email headers or prompt tokens leave the Mac when configured with 127.0.0.1 Ollama?\n\nThanks,\nPriya` }],
+    drafts: {
+      concise: `Hi Priya, confirmed: http://127.0.0.1:11434 Ollama keeps 100% of headers, bodies, and prompts on the Mac, verifiable in Network Log.`,
+      warm: `Hi Priya, happy to confirm! With loopback Ollama on 127.0.0.1, zero data leaves the Mac and every call shows "Stays on this Mac" in the Network Log.`,
+      formal: `Dear Priya, I confirm loopback inference transmits zero message content off the local machine.`,
+      direct: `Confirmed: 127.0.0.1 Ollama never leaves the Mac.`
+    }
+  },
+  {
+    id: 't4', accountId: 'work', category: 'important', unread: false, starred: true, archived: false,
+    sender: 'Kieran Brooks', senderEmail: 'kieran@pinecone.studio', time: 'Yesterday',
+    subject: 'Hardware lab: Strix Halo inference box static IP moved to .99',
+    snippet: 'Updated Clef-flash endpoint is now http://10.110.30.99:8081 — 18ms p50.',
+    confidence: 0.91, altLabel: 'notifications', altProb: 0.09,
+    messages: [{ from: 'Kieran Brooks', email: 'kieran@pinecone.studio', time: 'Yesterday', body: `Team, Strix Halo now sits at 10.110.30.99:8081 serving clef-flash at 18ms p50 over LAN.` }],
+    drafts: { concise: `Updated to .99, seeing 18ms p50.`, warm: `Thanks Kieran, switched over!`, formal: `Endpoint updated.`, direct: `Updated.` }
+  },
+  {
+    id: 't5', accountId: 'personal', category: 'receipts', unread: false, starred: false, archived: false,
+    sender: 'Northwind Roasters', senderEmail: 'orders@northwind.example', time: 'Yesterday',
+    subject: 'Receipt for Order #NW-4821 — Single Origin Subscription',
+    snippet: 'Total charged: $24.00 · Ships tomorrow from Portland, OR.',
+    confidence: 0.98, altLabel: 'notifications', altProb: 0.02,
+    messages: [{ from: 'Northwind Roasters', email: 'orders@northwind.example', time: 'Yesterday', body: `Order #NW-4821 · Ethiopia Guji Whole Bean · $24.00 · Est. delivery Friday.` }],
+    drafts: { concise: `Thanks for the update on #NW-4821.`, warm: `Excited for Friday!`, formal: `Receipt noted.`, direct: `Received.` }
+  },
+  {
+    id: 't6', accountId: 'personal', category: 'newsletters', unread: true, starred: false, archived: false,
+    sender: 'Dense Discovery', senderEmail: 'issue@densediscovery.example', time: 'Yesterday',
+    subject: 'Issue #319: Calm software, local-first tools & tactile typography',
+    snippet: 'Why desktop speed is returning to personal software in 2026.',
+    confidence: 0.96, altLabel: 'important', altProb: 0.04,
+    messages: [{ from: 'Dense Discovery', email: 'issue@densediscovery.example', time: 'Yesterday', body: `Issue #319 — Why keyboard-first native apps feel twice as fast + local SQLite desktop tools.` }],
+    drafts: { concise: `Great issue this week.`, warm: `Loved Issue #319!`, formal: `Thank you.`, direct: `Great read.` }
+  },
+  {
+    id: 't7', accountId: 'work', category: 'notifications', unread: true, starred: false, archived: false,
+    sender: 'Buildkite CI', senderEmail: 'notify@buildkite.example', time: 'Dec 13',
+    subject: '[hearth-mail] main #418 passed (23/23 Rust · 4/4 Vitest)',
+    snippet: 'All workspace checks green in 14.2s on macos-arm64 runner.',
+    confidence: 0.99, altLabel: 'important', altProb: 0.01,
+    messages: [{ from: 'Buildkite CI', email: 'notify@buildkite.example', time: 'Dec 13', body: `Build #418 Passed (14.2s): 23/23 Rust tests, 4/4 Vitest.` }],
+    drafts: { concise: `Green.`, warm: `Looking good!`, formal: `Verified.`, direct: `Passed.` }
+  }
+];
+
+const PROFILES = [
+  { id: 'strix', name: 'strix', model: 'clef-flash', url: 'http://10.110.30.99:8081', scope: 'on_your_network', badge: 'Stays on your network', latency: 18 },
+  { id: 'local', name: 'local', model: 'ollama / clef-flash', url: 'http://127.0.0.1:11434', scope: 'on_this_mac', badge: 'Stays on this Mac', latency: 42 },
+  { id: 'jev', name: 'jev', model: 'jev-1.14', url: 'https://api.jev.ai', scope: 'external_host', badge: 'Sends email text to api.jev.ai', latency: 164 }
+];
+
+const NET_LOG = [
+  { ts: '10:42:09', dest: '10.110.30.99:8081/v1/decide', provider: 'strix', purpose: 'classify', bytes: '1.4 KB / 310 B', ms: 18, scope: 'on_your_network' },
+  { ts: '10:42:04', dest: 'gmail.googleapis.com/history', provider: 'work', purpose: 'mail_sync', bytes: '420 B / 8.2 KB', ms: 112, scope: 'external_host' },
+  { ts: '09:58:12', dest: '127.0.0.1:11434/api/decide', provider: 'local', purpose: 'classify', bytes: '980 B / 264 B', ms: 41, scope: 'on_this_mac' },
+  { ts: '09:14:22', dest: 'graph.microsoft.com/delta', provider: 'outlook', purpose: 'mail_sync', bytes: '390 B / 5.9 KB', ms: 138, scope: 'external_host' },
+  { ts: 'Yesterday', dest: 'api.jev.ai/v1/decide', provider: 'jev', purpose: 'classify', bytes: '1.2 KB / 340 B', ms: 164, scope: 'external_host' },
+  { ts: 'Yesterday', dest: 'oauth2.googleapis.com/token', provider: 'personal', purpose: 'oauth', bytes: '510 B / 1.3 KB', ms: 94, scope: 'external_host' }
+];
+
+const state = {
+  view: 'inbox', accountId: 'all', categoryId: 'important', selectedId: 't1',
+  drawerOpen: true,
+  threads: structuredClone(THREADS), profiles: structuredClone(PROFILES),
+  activeProfile: 'strix', fallback: ['local', 'jev'],
+  askCloud: true, localOnly: false, netFilter: 'all', netLog: structuredClone(NET_LOG),
+  replyOpen: false, replyTone: 'concise', replyBody: '',
+  undoStack: [], testRes: null,
+  palOpen: false, palIdx: 0, palQ: '', compOpen: false
+};
+
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function badgeHtml(scope, lbl) {
+  if (scope === 'on_this_mac') return `<span class="badge badge-mac">● ${lbl || 'Stays on this Mac'}</span>`;
+  if (scope === 'on_your_network') return `<span class="badge badge-lan">● ${lbl || 'Stays on your network'}</span>`;
+  return `<span class="badge badge-cloud">▲ ${lbl || 'Cloud'}</span>`;
+}
+function visThreads() {
+  return state.threads.filter(t => !t.archived && (state.accountId === 'all' || t.accountId === state.accountId) && (state.categoryId === 'all' || t.category === state.categoryId));
+}
+function selThread() {
+  const v = visThreads();
+  let t = v.find(x => x.id === state.selectedId);
+  if (!t && v.length) { t = v[0]; state.selectedId = t.id; }
+  return t || null;
+}
+function logNet(e) { state.netLog.unshift({ ts: new Date().toTimeString().slice(0,8), ...e }); }
+
+function renderRail() {
+  document.getElementById('rail-accounts').innerHTML = ACCOUNTS.map(a => {
+    const cnt = state.threads.filter(t => !t.archived && t.unread && (a.id === 'all' || t.accountId === a.id)).length;
+    const act = state.view === 'inbox' && state.accountId === a.id;
+    return `
+      <button class="rail-btn ${act ? 'active' : ''}" title="${a.name} (${a.email})" onclick="setAccount('${a.id}')">
+        <span style="color:${act ? 'var(--accent)' : a.color}">${a.short}</span>
+        ${cnt ? `<span class="rail-badge">${cnt}</span>` : ''}
+      </button>
+    `;
+  }).join('');
+  document.getElementById('rail-settings').classList.toggle('active', state.view === 'settings');
+  document.getElementById('rail-network').classList.toggle('active', state.view === 'network');
+
+  const p = state.profiles.find(x => x.id === state.activeProfile);
+  document.getElementById('hud-router').innerHTML = `AI Router: <strong>${p.name}</strong> (${p.model.split(' ')[0]})`;
+  document.getElementById('hud-latency').textContent = `${p.latency}ms`;
+  document.getElementById('hud-privacy').innerHTML = badgeHtml(p.scope, p.badge);
+}
+
+function renderStage() {
+  const st = document.getElementById('stage');
+  const dr = document.getElementById('drawer');
+
+  if (state.view === 'settings') {
+    dr.classList.remove('open'); dr.innerHTML = '';
+    st.innerHTML = renderSettings();
+    return;
+  }
+  if (state.view === 'network') {
+    dr.classList.remove('open'); dr.innerHTML = '';
+    st.innerHTML = renderNetwork();
+    return;
+  }
+
+  const v = visThreads();
+  const sel = selThread();
+  const acct = ACCOUNTS.find(a => a.id === state.accountId);
+
+  st.innerHTML = `
+    <div class="command-topbar">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <strong style="font-size:14.5px;letter-spacing:-0.015em;">${acct.name}</strong>
+        <span class="badge badge-dim tabular">${v.length}</span>
+      </div>
+      <div class="cmd-search-bar" onclick="openPalette()">
+        <span>Search commands, split tabs, accounts...</span>
+        <span style="display:flex;gap:4px;"><span class="kbd">⌘K</span><span class="kbd">/</span></span>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn" onclick="state.drawerOpen=!state.drawerOpen;renderStage()">${state.drawerOpen ? 'Hide Inspector' : 'Open Inspector'}</button>
+        <button class="btn btn-accent" onclick="openCompose()">Compose <span class="kbd" style="background:rgba(255,255,255,0.2);border-color:rgba(255,255,255,0.3);color:#fff;">C</span></button>
+      </div>
+    </div>
+
+    <div class="split-bar">
+      <div class="split-chips">
+        ${CATEGORIES.map(c => {
+          const cnt = state.threads.filter(t => !t.archived && (state.accountId === 'all' || t.accountId === state.accountId) && (c.id === 'all' || t.category === c.id)).length;
+          return `<button class="split-chip ${state.categoryId === c.id ? 'active' : ''}" onclick="setCat('${c.id}')"><span class="kbd">${c.num}</span> ${c.name} <span class="tabular" style="opacity:0.75;">${cnt}</span></button>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <div class="focused-feed">
+      <div class="feed-inner">
+        ${v.length ? v.map(t => {
+          const a = ACCOUNTS.find(x => x.id === t.accountId);
+          return `
+            <div class="cmd-row ${t.unread ? 'unread' : ''} ${sel && sel.id === t.id ? 'selected' : ''}" data-id="${t.id}" onclick="openThreadDrawer('${t.id}')">
+              <div class="cmd-row-left">
+                <div class="sender-pill-av" style="border-top:2px solid ${a.color}">${t.sender.split(' ').map(w=>w[0]).join('').slice(0,2)}</div>
+                <div class="cmd-row-main">
+                  <div class="cmd-row-top">
+                    ${t.unread ? '<span style="width:6px;height:6px;border-radius:50%;background:var(--accent);flex-shrink:0;"></span>' : ''}
+                    <span class="cmd-sender">${esc(t.sender)}</span>
+                    <span class="cmd-subject">${esc(t.subject)}</span>
+                  </div>
+                  <div class="cmd-snippet">${esc(t.snippet)}</div>
+                </div>
+              </div>
+              <div class="cmd-row-right">
+                <span class="badge badge-dim tabular">${Math.round(t.confidence * 100)}%</span>
+                <span class="tabular" style="font-size:11px;color:var(--text-muted);width:58px;text-align:right;">${t.time}</span>
+                <button class="btn" style="height:24px;padding:0 7px;" onclick="event.stopPropagation();archiveThread('${t.id}')" title="Archive (E)">E</button>
+              </div>
+            </div>
+          `;
+        }).join('') : `<div style="padding:60px;text-align:center;color:var(--text-muted);"><strong>Zero threads in ${CATEGORIES.find(c=>c.id===state.categoryId).name}</strong><p>Press <span class="kbd">Z</span> to undo or <span class="kbd">1</span>–<span class="kbd">5</span> to switch.</p></div>`}
+      </div>
+    </div>
+  `;
+
+  if (state.drawerOpen && sel) {
+    dr.classList.add('open');
+    dr.innerHTML = renderDrawer(sel);
+  } else {
+    dr.classList.remove('open');
+    dr.innerHTML = '';
+  }
+}
+
+function renderDrawer(t) {
+  const acct = ACCOUNTS.find(a => a.id === t.accountId);
+  const cat = CATEGORIES.find(c => c.id === t.category);
+  const prof = state.profiles.find(p => p.id === state.activeProfile);
+
+  return `
+    <div class="drawer-head">
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn btn-accent" onclick="openReply()">✦ AI Reply <span class="kbd" style="background:rgba(255,255,255,0.2);border-color:rgba(255,255,255,0.3);color:#fff;">R</span></button>
+        <button class="btn" onclick="archiveThread('${t.id}')">Archive <span class="kbd">E</span></button>
+        <button class="btn" onclick="toggleStar('${t.id}')">${t.starred ? '★' : '☆'} <span class="kbd">S</span></button>
+      </div>
+      <button class="btn" onclick="state.drawerOpen=false;renderStage()">Close <span class="kbd">ESC</span></button>
+    </div>
+
+    <div class="ai-inspector-strip">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <strong style="color:var(--accent);">AI Inspector</strong>
+        <span>${cat.name} <strong>${Math.round(t.confidence * 100)}%</strong></span>
+        <span style="color:var(--text-muted);">(${t.altLabel} ${Math.round(t.altProb * 100)}%)</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span style="font-family:var(--font-mono);color:var(--text-muted);">${prof.name} · ${prof.latency}ms</span>
+        ${badgeHtml(prof.scope, prof.badge)}
+      </div>
+    </div>
+
+    <div class="drawer-scroll">
+      <h2 style="margin:0 0 6px;font-size:16.5px;letter-spacing:-0.015em;">${esc(t.subject)}</h2>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px;">${acct.name} (${acct.email})</div>
+
+      ${t.messages.map(m => `
+        <div class="msg-block">
+          <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+            <div><strong>${esc(m.from)}</strong> <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);">${esc(m.email)}</span></div>
+            <span style="font-size:11px;color:var(--text-muted);">${m.time}</span>
+          </div>
+          <div style="white-space:pre-line;line-height:1.56;">${esc(m.body)}</div>
+        </div>
+      `).join('')}
+
+      ${state.replyOpen ? `
+        <div class="draft-box">
+          <div class="draft-warn">
+            <span>⚠ REVIEW ONLY — AI Draft (Never auto-sent)</span>
+            ${badgeHtml(prof.scope, prof.badge)}
+          </div>
+          <div style="padding:8px 12px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;gap:4px;">
+              ${['concise','warm','formal','direct'].map(tn => `
+                <button class="btn" style="height:23px;padding:0 8px;${state.replyTone===tn?'border-color:var(--accent);color:var(--accent);':''}" onclick="setTone('${tn}')">${tn}</button>
+              `).join('')}
+            </div>
+            <button class="btn" style="height:23px;" onclick="regenerate()">↻ Regenerate</button>
+          </div>
+          <textarea id="reply-ta" style="width:100%;min-height:125px;padding:12px;border:none;outline:none;background:transparent;font-size:13px;line-height:1.55;" oninput="state.replyBody=this.value">${esc(state.replyBody)}</textarea>
+          <div style="padding:9px 12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:11px;color:var(--text-muted);">From: ${acct.email}</span>
+            <div style="display:flex;gap:6px;">
+              <button class="btn" onclick="state.replyOpen=false;renderStage()">Discard</button>
+              <button class="btn-send" onclick="sendReply()">Send <span class="kbd" style="background:rgba(0,0,0,0.16);border-color:rgba(0,0,0,0.2);color:#06281c;">⌘↵</span></button>
+            </div>
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderSettings() {
+  return `
+    <div class="command-topbar">
+      <strong>AI Router &amp; Strict Privacy Settings</strong>
+      <button class="btn" onclick="setView('inbox')">← Back to Inbox</button>
+    </div>
+    <div class="focused-feed">
+      <div class="feed-inner" style="max-width:820px;gap:14px;">
+        <div class="msg-block">
+          <div style="font-weight:650;margin-bottom:10px;">Active Classifier &amp; Drafting Profiles</div>
+          ${state.profiles.map(p => {
+            const act = state.activeProfile === p.id;
+            const blk = state.localOnly && p.scope === 'external_host';
+            return `
+              <div style="padding:10px 12px;border-radius:8px;border:1px solid ${act?'var(--accent)':'var(--border)'};background:${act?'var(--accent-soft)':'var(--bg-stage)'};display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong>${p.name}</strong>
+                    <span class="badge badge-dim">${p.model}</span>
+                    ${badgeHtml(p.scope, p.badge)}
+                    ${act ? '<span class="badge badge-mac">Active</span>' : ''}
+                  </div>
+                  <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);margin-top:3px;">${p.url}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn" onclick="testProf('${p.id}')">Test</button>
+                  <button class="btn ${act?'':'btn-accent'}" ${blk?'disabled style="opacity:0.4"':''} onclick="setActiveProf('${p.id}')">${act?'Active':'Activate'}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+          ${state.testRes ? `<div style="padding:10px;border-radius:8px;background:var(--bg-stage);border:1px solid var(--border-strong);font-family:var(--font-mono);font-size:11.5px;">✓ ${state.testRes.latency}ms · ${state.testRes.badge} · label="${state.testRes.label}" (0.94)</div>` : ''}
+        </div>
+
+        <div class="msg-block">
+          <div style="font-weight:650;margin-bottom:10px;">Fallback Chain (Drag or Arrow Reorder)</div>
+          ${state.fallback.map((pid, idx) => {
+            const p = state.profiles.find(x => x.id === pid);
+            return `
+              <div draggable="true" ondragstart="dStart(event,${idx})" ondragover="event.preventDefault()" ondrop="dDrop(event,${idx})" style="padding:8px 11px;border-radius:8px;border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;cursor:grab;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span style="font-family:var(--font-mono);color:var(--text-muted);">#${idx+1}</span>
+                  <strong>${p.name}</strong>
+                  ${badgeHtml(p.scope, p.badge)}
+                </div>
+                <div style="display:flex;gap:4px;">
+                  <button class="btn" onclick="moveChain(${idx},-1)" ${idx===0?'disabled':''}>↑</button>
+                  <button class="btn" onclick="moveChain(${idx},1)" ${idx===state.fallback.length-1?'disabled':''}>↓</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="msg-block">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <div><strong>Ask before falling back to cloud</strong><div style="font-size:11.5px;color:var(--text-muted);">Require explicit confirmation before escalating to external hosts.</div></div>
+            <div class="switch ${state.askCloud?'on':''}" onclick="state.askCloud=!state.askCloud;renderStage()"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;border-top:1px solid var(--border);">
+            <div><strong>Local-only mode</strong><div style="font-size:11.5px;color:var(--text-muted);">Block external AI hosts; allow only Mac and LAN endpoints.</div></div>
+            <div class="switch ${state.localOnly?'on':''}" onclick="toggleLocalOnly()"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderNetwork() {
+  const rows = state.netLog.filter(r => state.netFilter === 'all' || r.scope === state.netFilter);
+  return `
+    <div class="command-topbar">
+      <strong>What Left My Mac — Network Audit Log</strong>
+      <div style="display:flex;gap:6px;">
+        ${[['all','All'],['on_this_mac','Mac'],['on_your_network','LAN'],['external_host','Cloud']].map(([k,l])=>`
+          <button class="btn ${state.netFilter===k?'btn-accent':''}" onclick="state.netFilter='${k}';renderStage()">${l}</button>
+        `).join('')}
+        <button class="btn" onclick="setView('inbox')">← Inbox</button>
+      </div>
+    </div>
+    <div class="focused-feed">
+      <div class="feed-inner" style="max-width:900px;">
+        <div class="msg-block" style="padding:6px 10px;">
+          <table class="net">
+            <thead><tr><th>Time</th><th>Destination</th><th>Provider</th><th>Purpose</th><th>Bytes</th><th>Latency</th><th>Scope</th></tr></thead>
+            <tbody>
+              ${rows.map(r => `
+                <tr>
+                  <td class="tabular" style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);">${r.ts}</td>
+                  <td style="font-family:var(--font-mono);font-size:11.5px;">${esc(r.dest)}</td>
+                  <td>${esc(r.provider)}</td>
+                  <td><span class="badge badge-dim">${r.purpose}</span></td>
+                  <td class="tabular" style="font-family:var(--font-mono);font-size:11px;">${r.bytes}</td>
+                  <td class="tabular">${r.ms}ms</td>
+                  <td>${badgeHtml(r.scope)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* Actions */
+function setView(v) { state.view = v; state.replyOpen = false; renderAll(); }
+function setAccount(id) { state.accountId = id; state.view = 'inbox'; state.replyOpen = false; renderAll(); }
+function setCat(id) { state.categoryId = id; state.view = 'inbox'; state.replyOpen = false; renderAll(); }
+function openThreadDrawer(id) {
+  state.selectedId = id;
+  state.drawerOpen = true;
+  const t = state.threads.find(x => x.id === id);
+  if (t) t.unread = false;
+  state.replyOpen = false;
+  renderAll();
+}
+function moveSel(delta) {
+  if (state.view !== 'inbox') return;
+  const v = visThreads(); if (!v.length) return;
+  const i = v.findIndex(x => x.id === state.selectedId);
+  const n = Math.max(0, Math.min(v.length - 1, (i === -1 ? 0 : i) + delta));
+  state.selectedId = v[n].id; state.replyOpen = false; renderAll();
+  const row = document.querySelector(`.cmd-row[data-id="${state.selectedId}"]`);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+function archiveThread(id) {
+  const v = visThreads(); const idx = v.findIndex(x => x.id === id);
+  const t = state.threads.find(x => x.id === id); if (!t || t.archived) return;
+  t.archived = true; state.undoStack.push(id); state.replyOpen = false;
+  const va = visThreads();
+  if (va.length) state.selectedId = va[Math.min(idx, va.length - 1)].id;
+  renderAll(); showToast(`Archived "${t.subject.slice(0,32)}…"`, true);
+}
+function undoLast() {
+  const id = state.undoStack.pop(); if (!id) return;
+  const t = state.threads.find(x => x.id === id);
+  if (t) { t.archived = false; state.selectedId = id; renderAll(); showToast('Restored thread', false); }
+}
+function toggleStar(id) { const t = state.threads.find(x=>x.id===id); if (t) { t.starred = !t.starred; renderAll(); } }
+function openReply() {
+  const t = selThread(); if (!t) return;
+  state.drawerOpen = true; state.replyOpen = true;
+  state.replyBody = t.drafts[state.replyTone];
+  const p = state.profiles.find(x => x.id === state.activeProfile);
+  logNet({ dest: p.url.replace(/^https?:\/\//,'')+'/v1/draft', provider: p.name, purpose: 'draft', bytes: '1.5 KB / 360 B', ms: p.latency+10, scope: p.scope });
+  renderAll();
+  setTimeout(() => { const ta = document.getElementById('reply-ta'); if (ta) ta.focus(); }, 15);
+}
+function setTone(tn) { state.replyTone = tn; const t = selThread(); if (t) state.replyBody = t.drafts[tn]; renderStage(); }
+function regenerate() {
+  const tones = ['concise','warm','formal','direct'];
+  const next = tones[(tones.indexOf(state.replyTone) + 1) % tones.length];
+  setTone(next);
+  const p = state.profiles.find(x => x.id === state.activeProfile);
+  logNet({ dest: p.url.replace(/^https?:\/\//,'')+'/v1/draft', provider: p.name, purpose: 'draft', bytes: '1.6 KB / 390 B', ms: p.latency+9, scope: p.scope });
+  showToast(`Regenerated ${next} draft (review-only)`, false);
+}
+function sendReply() {
+  const t = selThread(); if (!t || !state.replyBody.trim()) return;
+  const a = ACCOUNTS.find(x => x.id === t.accountId);
+  t.messages.push({ from: 'Maya Lin (You)', email: a.email, time: 'Just now', body: state.replyBody.trim() });
+  logNet({ dest: (a.id==='outlook'?'graph.microsoft.com':'gmail.googleapis.com')+'/send', provider: a.name, purpose: 'mail_send', bytes: '810 B / 170 B', ms: 132, scope: 'external_host' });
+  state.replyOpen = false; renderAll(); showToast(`Sent reply via ${a.name}`, false);
+}
+function setActiveProf(id) { state.activeProfile = id; renderAll(); showToast(`AI Router switched to ${id}`, false); }
+function testProf(id) {
+  const p = state.profiles.find(x => x.id === id);
+  const ms = Math.max(8, p.latency + Math.floor(Math.random()*5)-2);
+  p.latency = ms;
+  state.testRes = { latency: ms, badge: p.badge, label: 'receipts' };
+  logNet({ dest: p.url.replace(/^https?:\/\//,'')+'/v1/decide', provider: p.name, purpose: 'classify', bytes: '620 B / 270 B', ms, scope: p.scope });
+  renderAll();
+}
+let dIdx = null;
+function dStart(e,i) { dIdx = i; }
+function dDrop(e,i) { if (dIdx===null||dIdx===i) return; const x = state.fallback.splice(dIdx,1)[0]; state.fallback.splice(i,0,x); dIdx=null; renderStage(); }
+function moveChain(i,d) { const j=i+d; if(j<0||j>=state.fallback.length) return; const x=state.fallback.splice(i,1)[0]; state.fallback.splice(j,0,x); renderStage(); }
+function toggleLocalOnly() { state.localOnly = !state.localOnly; if (state.localOnly && state.activeProfile==='jev') state.activeProfile='strix'; renderAll(); }
+
+function openCompose() {
+  document.getElementById('comp-from').innerHTML = ACCOUNTS.filter(a=>a.id!=='all').map(a=>`<option value="${a.id}">${a.name} (${a.email})</option>`).join('');
+  document.getElementById('comp-note').textContent = '';
+  state.compOpen = true; document.getElementById('comp-ov').classList.add('open');
+  setTimeout(()=>document.getElementById('comp-to').focus(), 15);
+}
+function closeCompose() { state.compOpen = false; document.getElementById('comp-ov').classList.remove('open'); }
+function assistCompose() {
+  const s = document.getElementById('comp-subj').value || 'Quick sync';
+  const p = state.profiles.find(x => x.id === state.activeProfile);
+  document.getElementById('comp-body').value = `Hi,\n\nQuick follow-up regarding "${s}" — what time works best tomorrow?\n\n— Maya`;
+  document.getElementById('comp-note').textContent = `Review-only via ${p.name}`;
+  logNet({ dest: p.url.replace(/^https?:\/\//,'')+'/v1/draft', provider: p.name, purpose: 'draft', bytes: '760 B / 280 B', ms: p.latency+8, scope: p.scope });
+}
+function sendCompose() {
+  const to = document.getElementById('comp-to').value.trim() || 'team@example.com';
+  const a = ACCOUNTS.find(x => x.id === document.getElementById('comp-from').value);
+  logNet({ dest: (a.id==='outlook'?'graph.microsoft.com':'gmail.googleapis.com')+'/send', provider: a.name, purpose: 'mail_send', bytes: '860 B / 180 B', ms: 127, scope: 'external_host' });
+  document.getElementById('comp-to').value=''; document.getElementById('comp-subj').value=''; document.getElementById('comp-body').value='';
+  closeCompose(); showToast(`Sent to ${to}`, false);
+}
+
+function getCmds() {
+  const all = [
+    { label: 'Inbox View', hint: 'View', run: () => setView('inbox') },
+    { label: 'AI Router & Privacy Settings', hint: 'Settings', run: () => setView('settings') },
+    { label: 'What Left My Mac (Network Log)', hint: 'Audit', run: () => setView('network') },
+    { label: 'Toggle Inspector Drawer', hint: '↵', run: () => { state.drawerOpen = !state.drawerOpen; renderStage(); } },
+    { label: 'Compose New Email', hint: 'C', run: () => openCompose() },
+    { label: 'Reply with AI Draft (Review Only)', hint: 'R', run: () => { setView('inbox'); openReply(); } },
+    { label: 'Archive Thread', hint: 'E', run: () => { const t = selThread(); if (t) archiveThread(t.id); } },
+    { label: 'Toggle Dark / Light Theme', hint: 'L', run: () => toggleTheme() },
+    ...CATEGORIES.map(c => ({ label: `Split: ${c.name}`, hint: c.num, run: () => setCat(c.id) })),
+    ...ACCOUNTS.map(a => ({ label: `Account: ${a.name}`, hint: a.email, run: () => setAccount(a.id) }))
+  ];
+  const q = state.palQ.toLowerCase().trim();
+  return q ? all.filter(c => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)) : all;
+}
+function openPalette() {
+  state.palOpen = true; state.palQ = ''; state.palIdx = 0;
+  document.getElementById('pal-ov').classList.add('open');
+  const inp = document.getElementById('pal-in'); inp.value = ''; renderPalette();
+  setTimeout(() => inp.focus(), 10);
+}
+function closePalette() { state.palOpen = false; document.getElementById('pal-ov').classList.remove('open'); }
+function renderPalette() {
+  const list = getCmds();
+  if (state.palIdx >= list.length) state.palIdx = Math.max(0, list.length - 1);
+  document.getElementById('pal-list').innerHTML = list.map((c,i) => `
+    <div class="pal-row ${i===state.palIdx?'active':''}" onclick="execPal(${i})"><span>${esc(c.label)}</span><span class="kbd">${esc(c.hint)}</span></div>
+  `).join('');
+}
+function execPal(i) { const c = getCmds()[i]; if (c) { closePalette(); c.run(); } }
+document.getElementById('pal-in').addEventListener('input', e => { state.palQ = e.target.value; state.palIdx = 0; renderPalette(); });
+
+function toggleTheme() { document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; }
+let tTimer;
+function showToast(msg, undo) {
+  document.getElementById('toast-msg').textContent = msg;
+  document.getElementById('toast-undo').style.display = undo ? 'inline-flex' : 'none';
+  const el = document.getElementById('toast'); el.classList.add('visible');
+  clearTimeout(tTimer); tTimer = setTimeout(() => el.classList.remove('visible'), 4000);
+}
+function renderAll() { renderRail(); renderStage(); }
+
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); state.palOpen ? closePalette() : openPalette(); return; }
+  if (e.key === 'Escape') {
+    if (state.palOpen) closePalette();
+    else if (state.compOpen) closeCompose();
+    else if (state.replyOpen) { state.replyOpen = false; renderStage(); }
+    else if (state.drawerOpen && state.view === 'inbox') { state.drawerOpen = false; renderStage(); }
+    return;
+  }
+  if (state.palOpen) {
+    const l = getCmds();
+    if (e.key === 'ArrowDown') { e.preventDefault(); state.palIdx = Math.min(l.length-1, state.palIdx+1); renderPalette(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); state.palIdx = Math.max(0, state.palIdx-1); renderPalette(); }
+    else if (e.key === 'Enter') { e.preventDefault(); execPal(state.palIdx); }
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    if (state.compOpen) { e.preventDefault(); sendCompose(); return; }
+    if (state.replyOpen) { e.preventDefault(); sendReply(); return; }
+  }
+  const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  const k = e.key.toLowerCase();
+  if (k === '/') { e.preventDefault(); openPalette(); }
+  else if (k === 'j' || e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
+  else if (k === 'k' || e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
+  else if (e.key === 'Enter') { const t = selThread(); if (t) openThreadDrawer(t.id); }
+  else if (k === 'e') { const t = selThread(); if (t && state.view === 'inbox') archiveThread(t.id); }
+  else if (k === 'z') { undoLast(); }
+  else if (k === 's') { const t = selThread(); if (t && state.view === 'inbox') toggleStar(t.id); }
+  else if (k === 'r') { if (state.view === 'inbox') { e.preventDefault(); openReply(); } }
+  else if (k === 'c') { openCompose(); }
+  else if (k === 'l') { toggleTheme(); }
+  else if (['1','2','3','4','5','0'].includes(k)) { const c = CATEGORIES.find(x => x.num === k); if (c) setCat(c.id); }
+});
+
+renderAll();
+</script>
+</body>
+</html>
