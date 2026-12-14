@@ -543,7 +543,11 @@ mod tests {
         let (result, log) = scan(&loopback_target(vec![(port, AiServerKind::LlamaCpp)])).await;
         std::thread::sleep(std::time::Duration::from_millis(200));
 
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "redirect target was contacted");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "redirect target was contacted"
+        );
         assert!(result.servers.is_empty());
         assert!(!log.is_empty());
         assert!(log.iter().all(|e| e.host == format!("127.0.0.1:{port}")));
