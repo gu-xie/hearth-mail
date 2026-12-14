@@ -615,6 +615,7 @@ function MainApp() {
       {secondaryView}
       {/* Keep the live inbox's operation queue available to native pop-outs. */}
       <div hidden={view !== "inbox"} style={{ display: view === "inbox" ? "contents" : "none" }}>
+      <div className="app-frame">
       <ThreadMessageActionContext.Provider value={handleMessageAction}>
       <InboxWorkspace
         key={demoInbox ? "demo" : "live"}
@@ -687,7 +688,7 @@ function MainApp() {
             <ReplyDraftCard
               key={draftKey}
               draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)}
-              onPopout={showDemoData ? undefined : async (_, accountId) => {
+              onPopout={!tauri ? undefined : async (_, accountId) => {
                 await openPopout({ kind: "reply", id: ctx.thread.id, accountId });
                 collapsedReplies.current.delete(draftKey);
                 setReplyTarget(null);
@@ -728,11 +729,13 @@ function MainApp() {
         }}
       />
       </ThreadMessageActionContext.Provider>
+      {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
+      </div>
 
       {composeOpen && <ComposeModal
         key={composeDraftId}
         draftId={composeDraftId}
-        onPopout={showDemoData ? undefined : async (id, accountId) => {
+        onPopout={!tauri ? undefined : async (id, accountId) => {
           await openPopout({ kind: "compose", id, accountId });
           setComposeOpen(false);
         }}
@@ -757,8 +760,6 @@ function MainApp() {
           {sentNotice.message}
         </div>
       )}
-
-      {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
 
       {updater.status && shouldShowUpdatePill(updater.status, config) && (
         <UpdatePill

@@ -4,7 +4,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { PopoutHost } from "../PopoutHost";
 import { hearthApi, listenHearthEvent } from "../../../contracts";
+import {
+  BROWSER_DEMO_ACCOUNTS,
+  BROWSER_DEMO_THREADS,
+  browserFallbackGenerateDraft,
+  browserFallbackSendMessage,
+} from "../../../demoFallback";
+import { localDraftId } from "../../compose/localDraftStore";
 
+const composeModalSpy = vi.hoisted(() => vi.fn((_props: Record<string, unknown>) => null));
+const replyDraftCardSpy = vi.hoisted(() => vi.fn((_props: Record<string, unknown>) => null));
 const nativeWindow = vi.hoisted(() => ({ listen: vi.fn().mockResolvedValue(() => {}), setTitle: vi.fn().mockResolvedValue(undefined), onCloseRequested: vi.fn().mockResolvedValue(() => {}), close: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => nativeWindow }));
 vi.mock("../../../windowMetrics", () => ({ useWindowMetrics: vi.fn() }));
@@ -27,7 +36,10 @@ it("keeps an unready draft window open instead of closing without saving", async
   } finally { await act(async () => root.unmount()); confirm.mockRestore(); }
 });
 vi.mock("../../thread", () => ({ ThreadView: ({ thread }: { thread: { thread: { subject: string } } | null }) => <div>{thread?.thread.subject}</div> }));
-vi.mock("../../compose", () => ({ ComposeModal: () => null, ReplyDraftCard: () => null }));
+vi.mock("../../compose", () => ({
+  ComposeModal: (props: Record<string, unknown>) => composeModalSpy(props),
+  ReplyDraftCard: (props: Record<string, unknown>) => replyDraftCardSpy(props),
+}));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); document.body.replaceChildren(); });
 
@@ -47,4 +59,61 @@ it("keeps the newest conversation when refresh responses arrive out of order", a
     expect(element.textContent).toContain("New");
     expect(element.textContent).not.toContain("Old");
   } finally { await act(async () => root.unmount()); }
+});
+
+it("falls back to demo accounts, threads, and demo localDraftId when popping out a reply with no real accounts", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const demoThread = BROWSER_DEMO_THREADS[0];
+  vi.mocked(hearthApi.listAccounts).mockResolvedValueOnce([]);
+  vi.mocked(hearthApi.getThread).mockRejectedValueOnce(new Error("Thread not found in SQLite"));
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "reply", id: demoThread.id, accountId: demoThread.account_id }} />);
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(replyDraftCardSpy).toHaveBeenCalled();
+    const lastProps = replyDraftCardSpy.mock.calls[replyDraftCardSpy.mock.calls.length - 1][0];
+    expect(lastProps).toMatchObject({
+      draftId: localDraftId(true, demoThread.account_id, demoThread.id),
+      accounts: BROWSER_DEMO_ACCOUNTS,
+      accountId: demoThread.account_id,
+      threadId: demoThread.id,
+      subject: demoThread.subject,
+      onGenerateDraft: browserFallbackGenerateDraft,
+      onSend: browserFallbackSendMessage,
+    });
+    expect(element.textContent).not.toContain("Could not load this conversation.");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("falls back to demo accounts and demo handlers when popping out compose with no real accounts", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const demoDraftId = localDraftId(true, BROWSER_DEMO_ACCOUNTS[0].id);
+  vi.mocked(hearthApi.listAccounts).mockResolvedValueOnce([]);
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "compose", id: demoDraftId, accountId: BROWSER_DEMO_ACCOUNTS[0].id }} />);
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(composeModalSpy).toHaveBeenCalled();
+    const lastProps = composeModalSpy.mock.calls[composeModalSpy.mock.calls.length - 1][0];
+    expect(lastProps).toMatchObject({
+      draftId: demoDraftId,
+      accounts: BROWSER_DEMO_ACCOUNTS,
+      initialAccountId: BROWSER_DEMO_ACCOUNTS[0].id,
+      onGenerateDraft: browserFallbackGenerateDraft,
+      onSend: browserFallbackSendMessage,
+      onSendWithIdempotency: browserFallbackSendMessage,
+    });
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

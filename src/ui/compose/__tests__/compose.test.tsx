@@ -286,6 +286,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
       expect(html).toContain("Discard");
       expect(html).toContain("btn-send-explicit");
       expect(html).toContain("Send");
+      expect(html).toContain("ghost-editor-wrap");
     });
 
     it("renders ComposeModal when open and omits markup when closed", () => {

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { HEARTH_EVENTS, hearthApi, listenHearthEvent, type Account, type FetchedThread, type OpKind, type PrivacyBadge } from "../../contracts";
+import {
+  BROWSER_DEMO_ACCOUNTS,
+  browserFallbackGenerateDraft,
+  browserFallbackSendMessage,
+  createBrowserFallbackInboxApi,
+} from "../../demoFallback";
 import { ComposeModal, ReplyDraftCard } from "../compose";
 import { localDraftId } from "../compose/localDraftStore";
 import { messageHeader, replyEnvelope } from "../compose/helpers";
@@ -20,6 +26,8 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     try { const n = Number(localStorage.getItem("hearth.zoomFactor") ?? 1); return Number.isFinite(n) ? Math.max(0.75, Math.min(1.5, n)) : 1; } catch { return 1; }
   });
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [isDemoFallback, setIsDemoFallback] = useState(false);
+  const demoFallbackPromise = useRef<Promise<boolean> | null>(null);
   const [thread, setThread] = useState<FetchedThread | null>(null);
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<string | null>(null);
@@ -47,13 +55,37 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     const generation = ++refreshGeneration.current;
     void hearthApi.getThread(route.id).then((result) => {
       if (generation === refreshGeneration.current) setThread(result);
-    }).catch(() => {
+    }).catch(async () => {
+      const demo = await (demoFallbackPromise.current ?? Promise.resolve(false));
+      if (demo) {
+        try {
+          const fallbackApi = createBrowserFallbackInboxApi();
+          const fallbackThread = fallbackApi.getThread ? await fallbackApi.getThread(route.id) : null;
+          if (fallbackThread && generation === refreshGeneration.current) {
+            setThread(fallbackThread);
+          }
+          if (fallbackThread) return;
+        } catch {
+          // Not a demo thread either; report standard load error.
+        }
+      }
       if (generation === refreshGeneration.current) setError("Could not load this conversation.");
     });
   }, [route.kind, route.id]);
   useEffect(() => {
     let active = true;
-    void hearthApi.listAccounts().then((result) => { if (active) setAccounts(result); }).catch(() => { if (active) setError("Could not load accounts."); });
+    const accountsCheck = hearthApi.listAccounts().then((result) => {
+      const demo = result.length === 0;
+      if (active) {
+        setIsDemoFallback(demo);
+        setAccounts(demo ? BROWSER_DEMO_ACCOUNTS : result);
+      }
+      return demo;
+    }).catch(() => {
+      if (active) setError("Could not load accounts.");
+      return false;
+    });
+    demoFallbackPromise.current = accountsCheck;
     refresh();
     return () => { active = false; refreshGeneration.current++; };
   }, [refresh]);
@@ -145,13 +177,33 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
   };
   if (route.kind === "compose") return <div className="popout-host">
     {error && <p role="alert">{error}</p>}
-    <ComposeModal closeRef={closeRef} onDiscard={() => { sent.current = true; }} privacyBadge={privacyBadge} isOpen draftId={route.id} accounts={accounts} initialAccountId={route.accountId} onClose={close} onSent={() => { sent.current = true; close(); }} />
+    <ComposeModal
+      closeRef={closeRef}
+      onDiscard={() => { sent.current = true; }}
+      privacyBadge={privacyBadge}
+      isOpen
+      draftId={route.id}
+      accounts={accounts}
+      initialAccountId={route.accountId}
+      onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
+      onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
+      onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
+      onCheckSent={isDemoFallback ? async (idempotency_key) => ({
+        idempotency_key,
+        status: "failed",
+        found_in_sent: false,
+        provider_message_id: null,
+        error_message: "Demo mode: no email was sent.",
+      }) : undefined}
+      onClose={close}
+      onSent={() => { sent.current = true; close(); }}
+    />
   </div>;
   const account = accounts.find((a) => a.id === thread?.thread.account_id);
   const message = thread?.messages[thread.messages.length - 1];
   return <div className="popout-host">
     {error && <p role="alert">{error}</p>}
-    {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={privacyBadge} draftId={localDraftId(false, thread.thread.account_id, thread.thread.id)} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
+    {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={privacyBadge} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
     {lastOp && <button type="button" onClick={undo}>Undo</button>}
   </div>;
 }
