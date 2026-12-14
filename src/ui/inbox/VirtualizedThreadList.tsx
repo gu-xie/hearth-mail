@@ -1,8 +1,13 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { formatSenderShort, formatTimestamp } from "../thread/sanitize";
+import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
+import "./navigationMotion.css";
+import "./mailArrivals.css";
+import "./ambientMotion.css";
+import { mailArrivals } from "./mailArrivals";
 import {
   COMPACT_ROW_HEIGHT,
   DEFAULT_OVERSCAN,
@@ -13,6 +18,10 @@ import {
 
 export interface VirtualizedThreadListProps {
   threads: Thread[];
+  arrivals?: ReadonlySet<string>;
+  inboxEmpty?: boolean;
+  canUndo?: boolean;
+  hasOlderThreads?: boolean;
   categories: Category[];
   accounts: Account[];
   selectedThreadId: string | null;
@@ -21,6 +30,7 @@ export interface VirtualizedThreadListProps {
   dense?: boolean;
   isLoading?: boolean;
   onSelectThread: (thread: Thread) => void;
+  onPopoutThread?: (thread: Thread) => void;
   onArchiveThread: (thread: Thread) => void;
   onToggleStarThread: (thread: Thread) => void;
 }
@@ -46,6 +56,10 @@ export function getAccountColor(account: Account | undefined, index: number): st
 
 export function VirtualizedThreadList({
   threads,
+  arrivals,
+  inboxEmpty = false,
+  canUndo = false,
+  hasOlderThreads = false,
   categories,
   accounts,
   selectedThreadId,
@@ -54,14 +68,109 @@ export function VirtualizedThreadList({
   dense = false,
   isLoading = false,
   onSelectThread,
+  onPopoutThread,
   onArchiveThread,
   onToggleStarThread,
 }: VirtualizedThreadListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const markerRef = useRef<HTMLSpanElement | null>(null);
+  const previousSelection = useRef<{ index: number; threads: Thread[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
+  const [context, setContext] = useState<{ thread: Thread; x: number; y: number } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
+  const previousList = useRef<{ threads: Thread[]; category: string; selected: string | null; rowHeight: number } | null>(null);
+  const pendingIds = useRef(new Set<string>());
+  const returnAnchor = useRef<{ id: string; offset: number } | null>(null);
+  const pointerDown = useRef(false);
+  const pointerThread = useRef<string | null>(null);
+  const keyboardUntil = useRef(0);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [canReturn, setCanReturn] = useState(false);
+  const previousEmptyState = useRef<{ count: number; category: string; loading: boolean } | null>(null);
+  const celebrateZero = inboxEmpty && threads.length === 0 && !!previousEmptyState.current &&
+    previousEmptyState.current.count > 0 && !previousEmptyState.current.loading &&
+    previousEmptyState.current.category === activeCategoryName;
+  useLayoutEffect(() => {
+    previousEmptyState.current = { count: threads.length, category: activeCategoryName, loading: isLoading };
+  });
 
   const rowHeight = dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
+
+  useEffect(() => {
+    const down = (event: PointerEvent) => {
+      pointerDown.current = true;
+      pointerThread.current = event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-thread-id]")?.dataset.threadId ?? null : null;
+    };
+    const up = () => { pointerDown.current = false; pointerThread.current = null; };
+    const key = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() === "j" || event.key.toLowerCase() === "k") keyboardUntil.current = Date.now() + 500;
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
+      window.removeEventListener("keydown", key);
+    };
+  }, []);
+
+  // Preserve the visible row's pixel position before the browser paints a sync.
+  useLayoutEffect(() => {
+    const list = containerRef.current;
+    const previous = previousList.current;
+    previousList.current = { threads, category: activeCategoryName, selected: selectedThreadId, rowHeight };
+    if (!list || !previous || previous.category !== activeCategoryName || isLoading) {
+      pendingIds.current.clear();
+      returnAnchor.current = null;
+      setPendingCount(0);
+      setCanReturn(false);
+      return;
+    }
+    if (previous.threads === threads || previous.rowHeight !== rowHeight) return;
+    const delivered = mailArrivals(previous.threads, threads);
+    for (const id of arrivals ?? []) delivered.add(id);
+    const oldIndex = previous.threads.findIndex((thread) => thread.id === (pointerThread.current ?? previous.selected));
+    const firstVisible = Math.min(previous.threads.length - 1, Math.floor(list.scrollTop / rowHeight));
+    const index = oldIndex >= 0 && oldIndex * rowHeight >= list.scrollTop && oldIndex * rowHeight < list.scrollTop + (list.clientHeight || viewportHeight)
+      ? oldIndex : firstVisible;
+    const anchor = previous.threads[index];
+    const nextIndex = anchor ? threads.findIndex((thread) => thread.id === anchor.id) : -1;
+    const reading = list.scrollTop > 0 || previous.selected !== null || pointerDown.current || Date.now() < keyboardUntil.current;
+    if (!reading || !anchor || nextIndex < 0) return;
+    const oldIndices = new Map(previous.threads.map((thread, oldIndex) => [thread.id, oldIndex]));
+    const newAbove = threads.slice(0, nextIndex).filter((thread) => {
+      const oldPosition = oldIndices.get(thread.id);
+      return delivered.has(thread.id) && (oldPosition === undefined || oldPosition >= index);
+    });
+    if (!newAbove.length) return;
+    const offset = index * rowHeight - list.scrollTop;
+    list.scrollTop = Math.max(0, nextIndex * rowHeight - offset);
+    setScrollTop(list.scrollTop);
+    for (const thread of newAbove) pendingIds.current.add(thread.id);
+    setPendingCount(pendingIds.current.size);
+  }, [threads, arrivals, selectedThreadId, activeCategoryName, rowHeight, viewportHeight, isLoading]);
+
+  // Play once on mounted rows only. Scrolling, switching splits and recycling
+  // virtual rows must not replay an old delivery.
+  useLayoutEffect(() => {
+    const list = containerRef.current;
+    if (!list || !arrivals?.size || document.hidden) return;
+    const bounds = list.getBoundingClientRect();
+    let remaining = 3;
+    for (const row of list.querySelectorAll<HTMLElement>("[data-thread-id]")) {
+      if (!arrivals.has(row.dataset.threadId ?? "")) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
+      row.classList.add("mail-arrival");
+      if (--remaining === 0) break;
+    }
+  }, [arrivals]);
 
   const categoryById = useMemo(() => {
     const map = new Map<string, Category>();
@@ -101,9 +210,39 @@ export function VirtualizedThreadList({
     return threads.findIndex((t) => t.id === selectedThreadId);
   }, [threads, selectedThreadId]);
 
+  useLayoutEffect(() => {
+    const marker = markerRef.current;
+    const list = containerRef.current;
+    if (!marker || !list) {
+      previousSelection.current = null;
+      return;
+    }
+    const previous = previousSelection.current;
+    const hint = selectedIndex !== previous?.index ? takeNavigationHint() : null;
+    const height = list.clientHeight || viewportHeight;
+    const scrollNeeded = computeScrollTopForIndex({ index: selectedIndex, scrollTop: list.scrollTop, viewportHeight: height, itemHeight: rowHeight }) !== null;
+    const animate = previous && shouldAnimateSelection({
+      previousIndex: previous.index, nextIndex: selectedIndex,
+      sameThreads: previous.threads === threads,
+      sameGeometry: previous.rowHeight === rowHeight && previous.scrollTop === list.scrollTop && previous.viewportHeight === height,
+      scrollNeeded, hint,
+    });
+    marker.style.transition = animate ? "" : "none";
+    marker.style.transform = `translateY(${Math.max(0, selectedIndex) * rowHeight}px)`;
+    marker.style.height = `${rowHeight}px`;
+    marker.style.visibility = selectedIndex < 0 ? "hidden" : "visible";
+    previousSelection.current = { index: selectedIndex, threads, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
+  }, [selectedIndex, threads, rowHeight, scrollTop, viewportHeight, isLoading]);
+
+  const lastScrolledSelection = useRef<string | null>(null);
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || selectedIndex < 0) return;
+    if (!el || selectedIndex < 0) {
+      lastScrolledSelection.current = selectedThreadId;
+      return;
+    }
+    if (lastScrolledSelection.current === selectedThreadId) return;
+    lastScrolledSelection.current = selectedThreadId;
 
     const nextScrollTop = computeScrollTopForIndex({
       index: selectedIndex,
@@ -116,7 +255,7 @@ export function VirtualizedThreadList({
       el.scrollTop = nextScrollTop;
       setScrollTop(nextScrollTop);
     }
-  }, [selectedIndex, rowHeight, viewportHeight]);
+  }, [selectedIndex, selectedThreadId, rowHeight, viewportHeight]);
 
   const virtualWindow = useMemo(
     () =>
@@ -148,15 +287,14 @@ export function VirtualizedThreadList({
     return (
       <div className="thread-list" data-testid="thread-list-empty">
         <div className="empty-state">
-          <div className="empty-check" aria-hidden="true">
+          {inboxEmpty && <div className={`empty-check${celebrateZero ? " ambient-zero" : ""}`} aria-hidden="true">
             <Icon name="check" size={20} />
-          </div>
-          <h4>Inbox Zero in {activeCategoryName}</h4>
-          <p>
-            Switch split tabs with <KeyboardHint>1</KeyboardHint>–
-            <KeyboardHint>5</KeyboardHint> or press <KeyboardHint>Z</KeyboardHint>{" "}
-            to undo.
-          </p>
+          </div>}
+          <h4>{inboxEmpty ? "Inbox Zero" : hasOlderThreads && activeCategoryName === "Inbox" ? "No loaded conversations" : `Nothing in ${activeCategoryName}`}</h4>
+          {!inboxEmpty && (hasOlderThreads && activeCategoryName === "Inbox"
+            ? <p>Load older mail to see earlier conversations.</p>
+            : <p>Press <KeyboardHint>0</KeyboardHint> to see all conversations.</p>)}
+          {canUndo && <p>Press <KeyboardHint>Z</KeyboardHint> to undo.</p>}
         </div>
       </div>
     );
@@ -167,14 +305,51 @@ export function VirtualizedThreadList({
     virtualWindow.endIndex,
   );
 
+  const reveal = () => {
+    const list = containerRef.current;
+    if (!list) return;
+    const selected = threads.findIndex((thread) => thread.id === selectedThreadId);
+    const first = Math.min(threads.length - 1, Math.floor(list.scrollTop / rowHeight));
+    const index = selected >= 0 && selected * rowHeight >= list.scrollTop && selected * rowHeight < list.scrollTop + (list.clientHeight || viewportHeight) ? selected : first;
+    if (threads[index]) {
+      returnAnchor.current = { id: threads[index].id, offset: index * rowHeight - list.scrollTop };
+      setCanReturn(true);
+    }
+    pendingIds.current.clear();
+    setPendingCount(0);
+    list.scrollTop = 0;
+    setScrollTop(0);
+  };
+  const goBack = () => {
+    const list = containerRef.current;
+    const anchor = returnAnchor.current;
+    const index = anchor ? threads.findIndex((thread) => thread.id === anchor.id) : -1;
+    if (list && anchor && index >= 0) {
+      list.scrollTop = Math.max(0, index * rowHeight - anchor.offset);
+      setScrollTop(list.scrollTop);
+    }
+    returnAnchor.current = null;
+    setCanReturn(false);
+  };
+
   return (
+    <div className="thread-list-region" onKeyDown={(event) => { if (event.key === "Escape") setContext(null); }}>
+    {context && <div role="menu" style={{ position: "fixed", left: context.x, top: context.y, zIndex: 100, background: "var(--bg-surface)", border: "1px solid var(--border-strong)", padding: "var(--space-1)" }}><button type="button" role="menuitem" onClick={() => { onPopoutThread?.(context.thread); setContext(null); }}>Open in New Window</button></div>}
+    <div className="mail-arrival-controls">
+      <span className="mail-arrival-announcement" role="status" aria-live="polite">{pendingCount > 0 ? `${pendingCount} new ${pendingCount === 1 ? "mail" : "mails"} above` : ""}</span>
+      {pendingCount > 0 && <button type="button" onClick={reveal}>Show {pendingCount} new above</button>}
+      {canReturn && <button type="button" onClick={goBack}>Back to where I was</button>}
+    </div>
     <div
       ref={containerRef}
       className="thread-list"
       role="listbox"
       aria-label="Thread list"
       data-testid="virtualized-thread-list"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={(e) => {
+        if (markerRef.current) markerRef.current.style.transition = "none";
+        setScrollTop(e.currentTarget.scrollTop);
+      }}
     >
       <div
         className="virtual-spacer"
@@ -183,6 +358,7 @@ export function VirtualizedThreadList({
           position: "relative",
         }}
       >
+        <span ref={markerRef} className="thread-selection-marker" aria-hidden="true" />
         <div
           className="virtual-window"
           style={{
@@ -213,11 +389,18 @@ export function VirtualizedThreadList({
                 role="option"
                 aria-selected={isSelected}
                 data-thread-id={thread.id}
+                onAnimationEnd={(event) => {
+                  if (event.animationName === "mail-arrival-glow") {
+                    event.currentTarget.classList.remove("mail-arrival");
+                  }
+                }}
                 style={{ height: `${rowHeight}px` }}
                 className={`thread-row ${thread.is_unread ? "unread" : ""} ${
                   isSelected ? "selected" : ""
                 }`}
-                onClick={() => onSelectThread(thread)}
+                onClick={() => { setContext(null); onSelectThread(thread); }}
+                onDoubleClick={() => onPopoutThread?.(thread)}
+                onContextMenu={(event) => { if (onPopoutThread) { event.preventDefault(); setContext({ thread, x: event.clientX, y: event.clientY }); } }}
               >
                 <div className="row-line-1">
                   <div className="row-sender-wrap">
@@ -318,6 +501,7 @@ export function VirtualizedThreadList({
           })}
         </div>
       </div>
+    </div>
     </div>
   );
 }

@@ -1,0 +1,23 @@
+.thread-list .unread-dot {
+  transition: transform var(--dur-travel) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+.thread-list .unread-dot.read {
+  transform: scale(0);
+  opacity: 0;
+  background: var(--accent);
+  border: none;
+}
+.ambient-count-exit { animation: count-exit var(--dur-fast) var(--ease-in) both; }
+@keyframes count-exit {
+  to { opacity: 0; transform: translateY(calc(-1 * var(--space-1))); }
+}
+
+.ambient-count-change { animation: ambient-count var(--dur-travel) var(--ease-out); }
+.ambient-zero { animation: ambient-zero var(--dur-context) var(--ease-out); }
+@keyframes ambient-count { 50% { transform: scale(1.12); } }
+@keyframes ambient-zero { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: scale(1); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-list .unread-dot { transition: none; }
+  .ambient-count-change, .ambient-count-exit, .ambient-zero { animation: none; }
+}

@@ -1,3 +1,4 @@
+import { mailArrivals } from "../mailArrivals";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Account, Thread } from "../../../contracts";
@@ -66,6 +67,9 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     );
 
     // Dark theme default + Hearth emblem + native macOS titlebar drag regions (no fake HTML traffic lights)
+    expect(html).toContain('role="tablist" aria-label="Split Inbox Categories"');
+    expect(html).toContain('class="split-tab-indicator" aria-hidden="true"');
+    expect(html).toContain('class="thread-selection-marker" aria-hidden="true"');
     expect(html).toContain('data-theme="dark"');
     expect(html).not.toContain("traffic-lights");
     expect(html).toContain("data-tauri-drag-region");
@@ -97,7 +101,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     const renderedRows = (html.match(/data-thread-id="/g) ?? []).length;
     expect(renderedRows).toBeGreaterThan(0);
     expect(renderedRows).toBeLessThan(30);
-    expect(html).toContain("10500 threads");
+    expect(html).toContain("10500 loaded threads");
   });
 
   it("renders light theme, empty state, CommandPalette, and UndoToast cleanly", () => {
@@ -110,7 +114,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
       />,
     );
     expect(emptyHtml).toContain('data-theme="light"');
-    expect(emptyHtml).toContain("Inbox Zero in Important");
+    expect(emptyHtml).toContain("Inbox Zero");
     expect(emptyHtml).toContain("No thread selected");
 
     const items = buildCommandPaletteItems({
@@ -144,5 +148,44 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     );
     expect(toastHtml).toContain("Undo");
     expect(toastHtml).toContain("Archived");
+  });
+});
+
+describe("Incoming mail feedback", () => {
+  it("skips startup, repeated syncs, classification and marking unread", () => {
+    const threads = makeThreads(3);
+    expect(mailArrivals(null, threads).size).toBe(0);
+    expect(mailArrivals(threads, [...threads]).size).toBe(0);
+    expect(mailArrivals(
+      threads.map((thread) => ({ ...thread, is_unread: false, category_id: null })),
+      threads,
+    ).size).toBe(0);
+  });
+
+  it("detects a new thread and a reply without replaying on refresh", () => {
+    const [original, incoming] = makeThreads(2);
+    const reply = { ...original, last_message_at: "2026-12-14T10:45:00Z" };
+    const next = [reply, incoming];
+    expect(mailArrivals([original], next)).toEqual(new Set([reply.id, incoming.id]));
+    expect(mailArrivals(next, next).size).toBe(0);
+    expect(mailArrivals([], [incoming])).toEqual(new Set([incoming.id]));
+  });
+
+  it("ignores older backfill, read, archived and trashed rows", () => {
+    const [old, read, backfill, archived, trashed] = makeThreads(5);
+    expect(mailArrivals([old], [
+      { ...read, is_unread: false },
+      { ...backfill, last_message_at: "2026-12-12T10:00:00Z" },
+      { ...archived, is_archived: true },
+      { ...trashed, is_trashed: true },
+    ]).size).toBe(0);
+  });
+
+  it("uses per-account timestamps and handles replies in the same second", () => {
+    const [a, b, , incoming] = makeThreads(4);
+    const older = { ...b, last_message_at: "2026-12-14T09:00:00Z" };
+    const next = { ...incoming, last_message_at: "2026-12-14T09:30:00Z" };
+    expect(mailArrivals([a, older], [{ ...a, message_count: 4 }, next]))
+      .toEqual(new Set([a.id, next.id]));
   });
 });

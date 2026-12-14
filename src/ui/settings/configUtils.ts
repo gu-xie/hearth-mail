@@ -84,6 +84,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     shortcut_map: "hearth",
     density: "comfortable",
     theme: "system",
+    palette: "indigo",
   },
   privacy: {
     local_only_mode: false,
@@ -225,6 +226,7 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       shortcut_map: config.layout.shortcut_map,
       density: config.layout.density,
       theme: config.layout.theme,
+      palette: config.layout.palette ?? "indigo",
     },
     privacy: {
       local_only_mode: config.privacy.local_only_mode,

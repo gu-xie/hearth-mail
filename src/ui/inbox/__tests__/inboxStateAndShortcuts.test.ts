@@ -9,8 +9,10 @@ import {
   createInitialInboxState,
   filterInboxThreads,
   inboxReducer,
+  type InboxApiAdapter,
 } from "../inboxState";
 import { resolveInboxShortcut } from "../useInboxShortcuts";
+import { TriageOperations } from "../triageOperations";
 import {
   buildCommandPaletteItems,
   filterCommandPaletteItems,
@@ -95,10 +97,10 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
     expect(workAllCats.map((t) => t.id)).toEqual(["t1", "t4"]);
 
     const counts = computeCategoryCounts(SAMPLE_THREADS, CATEGORIES, ALL_ACCOUNT_ID);
-    expect(counts.important).toBe(2);
+    expect(counts.important).toBe(1);
     expect(counts.receipts).toBe(1);
     expect(counts["needs-reply"]).toBe(1);
-    expect(counts[ALL_CATEGORY_ID]).toBe(4);
+    expect(counts[ALL_CATEGORY_ID]).toBe(3);
 
     const unread = computeAccountUnreadCounts(SAMPLE_THREADS, ACCOUNTS);
     expect(unread.totalUnread).toBe(3);
@@ -175,6 +177,70 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
       categories: CATEGORIES,
     });
     expect(state.threads.find((t) => t.id === "t1")?.is_unread).toBe(false);
+  });
+
+  it("protects pending fields through snapshots and releases them independently", () => {
+    const original = SAMPLE_THREADS[0];
+    let state = createInitialInboxState({ threads: [original], initialCategoryId: ALL_CATEGORY_ID });
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", localId: "star", threadId: "t1", kind: "star" });
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", localId: "read", threadId: "t1", kind: "mark_read" });
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [{ ...original, subject: "Fresh subject" }] });
+    expect(state.threads[0]).toMatchObject({ subject: "Fresh subject", is_starred: true, is_unread: false });
+    state = inboxReducer(state, { type: "TRIAGE_SETTLED", localId: "star", phase: "enqueue" });
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [{ ...original, subject: "Newer" }] });
+    expect(state.threads[0]).toMatchObject({ subject: "Newer", is_starred: false, is_unread: false });
+    state = inboxReducer(state, { type: "REVERT_LOCAL_OP", localId: "read" });
+    expect(state.threads[0]).toMatchObject({ subject: "Newer", is_unread: true });
+  });
+
+  it("preserves a restored missing row until undo settles, including early undo", () => {
+    const original = SAMPLE_THREADS[0];
+    let state = createInitialInboxState({ threads: [original], initialCategoryId: ALL_CATEGORY_ID });
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", localId: "archive", threadId: "t1", kind: "archive" });
+    state = inboxReducer(state, { type: "APPLY_UNDO", localId: "archive" });
+    state = inboxReducer(state, { type: "TRIAGE_SETTLED", localId: "archive", phase: "enqueue" });
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [] });
+    expect(state.threads[0]).toMatchObject({ id: "t1", is_archived: false });
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [{ ...original, is_archived: true, snippet: "Fresh" }] });
+    expect(state.threads[0]).toMatchObject({ is_archived: false, snippet: "Fresh" });
+    state = inboxReducer(state, { type: "TRIAGE_SETTLED", localId: "archive", phase: "undo" });
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [] });
+    expect(state.threads).toHaveLength(0);
+  });
+
+  it("does not overwrite a later operation when an earlier enqueue fails", () => {
+    let state = createInitialInboxState({ threads: [SAMPLE_THREADS[0]], initialCategoryId: ALL_CATEGORY_ID });
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", localId: "star", threadId: "t1", kind: "star" });
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", localId: "unstar", threadId: "t1", kind: "unstar" });
+    state = inboxReducer(state, { type: "REVERT_LOCAL_OP", localId: "star" });
+    expect(state.threads[0].is_starred).toBe(false);
+    expect(state.pendingTriage.map((pending) => pending.entry.localId)).toEqual(["unstar"]);
+  });
+
+  it("holds early undo through deferred enqueue and undo, then releases it", async () => {
+    let resolveEnqueue!: (value: { id: string }) => void;
+    let resolveUndo!: (value: { id: string }) => void;
+    const enqueue = new Promise<{ id: string }>((resolve) => { resolveEnqueue = resolve; });
+    const undo = new Promise<{ id: string }>((resolve) => { resolveUndo = resolve; });
+    const ops = new TriageOperations({ enqueueOp: () => enqueue as ReturnType<InboxApiAdapter["enqueueOp"]>, undoOp: () => undo as ReturnType<InboxApiAdapter["undoOp"]> });
+    const original = SAMPLE_THREADS[0];
+    let state = createInitialInboxState({ threads: [original], initialCategoryId: ALL_CATEGORY_ID });
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", localId: "a", threadId: "t1", kind: "archive" });
+    ops.enqueue("a", { account_id: original.account_id, thread_id: original.id, kind: "archive", payload_json: null }, () => {
+      state = inboxReducer(state, { type: "REVERT_LOCAL_OP", localId: "a" });
+    }, () => { state = inboxReducer(state, { type: "TRIAGE_SETTLED", localId: "a", phase: "enqueue" }); });
+    state = inboxReducer(state, { type: "APPLY_UNDO", localId: "a" });
+    const settled = ops.undo("a");
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [] });
+    resolveEnqueue({ id: "server" });
+    await Promise.resolve();
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [] });
+    expect(state.threads[0].is_archived).toBe(false);
+    resolveUndo({ id: "undo" });
+    expect(await settled).toBe("undone");
+    state = inboxReducer(state, { type: "TRIAGE_SETTLED", localId: "a", phase: "undo" });
+    state = inboxReducer(state, { type: "SET_THREADS", threads: [] });
+    expect(state.threads).toEqual([]);
   });
 });
 
@@ -323,4 +389,27 @@ describe("CommandPalette fuzzy filtering", () => {
     expect(syncMatches[0]?.id).toBe("sync-now");
     expect(syncMatches[0]?.hint).toBe("⌘R");
   });
+});
+
+it("groups visible archive feedback per account without combining undo requests", () => {
+  let state = createInitialInboxState({
+    threads: [makeThread({ id: "one" }), makeThread({ id: "two" }),
+      makeThread({ id: "three", account_id: "acc-personal" }), makeThread({ id: "four" })],
+    categories: CATEGORIES,
+  });
+  const archive = (id: string) => {
+    state = inboxReducer(state, { type: "OPTIMISTIC_OP", kind: "archive", threadId: id, localId: id });
+  };
+  archive("one");
+  archive("two");
+  expect(state.toast?.message).toBe("Archived 2 conversations");
+  state = inboxReducer(state, { type: "APPLY_UNDO" });
+  expect(state.threads.find(t => t.id === "one")?.is_archived).toBe(true);
+  expect(state.threads.find(t => t.id === "two")?.is_archived).toBe(false);
+  archive("two");
+  archive("three");
+  expect(state.toast?.archiveCount).toBe(1);
+  state = inboxReducer(state, { type: "DISMISS_TOAST" });
+  archive("four");
+  expect(state.toast?.archiveCount).toBe(1);
 });

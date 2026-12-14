@@ -27,6 +27,7 @@ import { useGmailConnect } from "./useGmailConnect";
 import "../privacy/privacy.css";
 import "../settings/settings.css";
 import "./onboarding.css";
+import "./stepMotion.css";
 
 const BADGE_CLASS: Record<PrivacyScope, string> = {
   on_this_mac: "badge-mac",
@@ -76,6 +77,8 @@ export function FirstRunWizard({
   initialClientStatus,
 }: FirstRunWizardProps) {
   const [step, setStep] = useState<FirstRunStep>(initialStep);
+  const [hasMoved, setHasMoved] = useState(false);
+  const moveTo = (next: FirstRunStep) => { setHasMoved(true); setStep(next); };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -105,7 +108,7 @@ export function FirstRunWizard({
   );
 
   return (
-    <div className="hearth-settings-root hearth-first-run" data-theme={themeAttr}>
+    <div className="hearth-settings-root hearth-first-run" data-theme={themeAttr} data-palette={config.layout.palette}>
       <header className="hearth-settings-topbar" data-tauri-drag-region>
         <div className="hearth-settings-topbar-left">
           <span className="hearth-settings-topbar-title">Set up Hearth Mail</span>
@@ -141,6 +144,7 @@ export function FirstRunWizard({
             </div>
           )}
 
+          <div key={step} className={hasMoved ? "hearth-step-enter" : undefined}>
           {step === "ai" && (
             <AiStep
               config={config}
@@ -158,7 +162,7 @@ export function FirstRunWizard({
                   setError(errorMessage(err));
                   return;
                 }
-                void save(next, () => setStep("mail"));
+                void save(next, () => moveTo("mail"));
               }}
             />
           )}
@@ -168,8 +172,8 @@ export function FirstRunWizard({
               accounts={accounts}
               api={gmailSetupApi}
               initialClientStatus={initialClientStatus}
-              onBack={() => setStep("ai")}
-              onContinue={() => setStep("check")}
+              onBack={() => moveTo("ai")}
+              onContinue={() => moveTo("check")}
               onExploreDemo={onExploreDemo}
             />
           )}
@@ -179,10 +183,11 @@ export function FirstRunWizard({
               config={config}
               api={preflightApi}
               busy={busy}
-              onBack={() => setStep("mail")}
+              onBack={() => moveTo("mail")}
               onFinish={finish}
             />
           )}
+          </div>
         </div>
       </main>
     </div>

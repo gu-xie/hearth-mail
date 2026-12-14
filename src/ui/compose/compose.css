@@ -312,6 +312,64 @@
   font-size: var(--text-md);
 }
 
+.send-safety-banner {
+  padding: var(--space-3) var(--space-4);
+  background: var(--amber-soft);
+  border-bottom: 1px solid var(--amber-outline);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-md);
+}
+
+.send-safety-banner.is-failed {
+  background: var(--red-soft);
+  border-bottom-color: var(--red-outline);
+}
+
+.send-safety-message {
+  margin: 0;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.send-safety-banner.is-failed .send-safety-message {
+  color: var(--red);
+}
+
+.send-safety-status {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.send-safety-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.send-safety-manual {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding-top: var(--space-1);
+  border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.send-safety-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
 /* Compose Modal */
 .overlay {
   position: fixed;
@@ -336,13 +394,12 @@
   animation: hearthPopIn var(--dur-fast) var(--ease-snappy);
 }
 
+/* A paused WebKit animation must leave the editor readable. */
 @keyframes hearthPopIn {
   from {
-    opacity: 0;
     transform: scale(0.98) translateY(-4px);
   }
   to {
-    opacity: 1;
     transform: scale(1) translateY(0);
   }
 }
@@ -390,3 +447,20 @@
   flex-direction: column;
   gap: var(--space-2);
 }
+
+.ai-draft-review {
+  padding: var(--space-3);
+  border-top: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  overflow-wrap: anywhere;
+}
+
+.ai-draft-review pre {
+  white-space: pre-wrap;
+  font: inherit;
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.ai-draft-review .ai-draft-actions { flex-wrap: wrap; }
+.compose-modal { max-height: 90vh; overflow-y: auto; }

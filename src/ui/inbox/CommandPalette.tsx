@@ -1,10 +1,8 @@
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { Icon } from "../shared/Icon";
-import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  filterCommandPaletteItems,
-  type CommandPaletteItem,
-} from "./commandPaletteModel";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { filterCommandPaletteItems, type CommandPaletteItem } from "./commandPaletteModel";
+import "./commandPalette.css";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -15,107 +13,141 @@ export interface CommandPaletteProps {
 export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [present, setPresent] = useState(open);
+  const [repeating, setRepeating] = useState(false);
+  const [indicator, setIndicator] = useState<{ top: number; height: number } | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  const listId = useId();
+  const filtered = useMemo(() => filterCommandPaletteItems(items, query), [items, query]);
+  const enabled = useMemo(() => filtered.filter((item) => !item.disabled), [filtered]);
+  const active = enabled[Math.min(activeIndex, enabled.length - 1)];
 
-  const filtered = useMemo(
-    () => filterCommandPaletteItems(items, query),
-    [items, query],
-  );
+  const restoreFocus = () => {
+    const focused = document.activeElement;
+    if (previousFocus.current?.isConnected &&
+        (focused === document.body || overlayRef.current?.contains(focused))) {
+      previousFocus.current.focus();
+    }
+    previousFocus.current = null;
+  };
 
-  useEffect(() => {
-    if (open) {
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) {
+      previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setQuery("");
       setActiveIndex(0);
-      const id = setTimeout(() => inputRef.current?.focus(), 10);
-      return () => clearTimeout(id);
+      setRepeating(false);
+      setPresent(true);
+      inputRef.current?.focus();
+    } else if (!open && wasOpen.current) {
+      restoreFocus();
     }
+    wasOpen.current = open;
   }, [open]);
 
-  useEffect(() => {
-    if (activeIndex >= filtered.length) {
-      setActiveIndex(Math.max(0, filtered.length - 1));
-    }
-  }, [activeIndex, filtered.length]);
+  // The first render after reopening can precede the mounted input.
+  useLayoutEffect(() => {
+    if (open && present) inputRef.current?.focus();
+  }, [open, present]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (open || !present) return;
+    const timer = window.setTimeout(() => setPresent(false), 250);
+    return () => window.clearTimeout(timer);
+  }, [open, present]);
+
+  useEffect(() => () => {
+    if (wasOpen.current) restoreFocus();
+  }, []);
+
+  useEffect(() => {
+    setActiveIndex((index) => Math.max(0, Math.min(index, enabled.length - 1)));
+  }, [enabled.length]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const option = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!open || !list || !option) {
+      setIndicator(null);
+      return;
+    }
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    setIndicator({ top: option.offsetTop, height: option.offsetHeight });
+  }, [open, active?.id, filtered]);
+
+  if (!open && !present) return null;
 
   const executeItem = (item: CommandPaletteItem | undefined) => {
-    if (!item || item.disabled) return;
+    if (!item || item.disabled || !open) return;
+    restoreFocus();
     onClose();
     item.run();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowDown") {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Enter and arrow keys belong to the input method while composing text.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Tab") {
       e.preventDefault();
-      setActiveIndex((prev) =>
-        filtered.length === 0 ? 0 : Math.min(filtered.length - 1, prev + 1),
-      );
-    } else if (e.key === "ArrowUp") {
+      inputRef.current?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      setActiveIndex((prev) => Math.max(0, prev - 1));
+      if (e.repeat) setRepeating(true);
+      setActiveIndex((prev) => Math.max(0, Math.min(enabled.length - 1, prev + (e.key === "ArrowDown" ? 1 : -1))));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      executeItem(filtered[activeIndex]);
+      executeItem(active);
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
     }
   };
 
   return (
     <div
-      className="overlay open"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      ref={overlayRef}
+      className={`overlay open command-palette-overlay ${open ? "is-open" : "is-exiting"}`}
+      aria-hidden={!open || undefined}
+      inert={!open || undefined}
+      onAnimationEnd={(e) => {
+        if (!open && e.target === e.currentTarget) setPresent(false);
       }}
+      onClick={(e) => { if (open && e.target === e.currentTarget) onClose(); }}
     >
-      <div
-        className="palette"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command Palette"
-      >
+      <div className="palette command-palette" role="dialog" aria-modal="true" aria-label="Command Palette"
+        onKeyDown={handleKeyDown} onKeyUp={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") setRepeating(false);
+        }}>
         <div className="palette-input-wrap">
           <Icon name="search" size={16} />
-          <input
-            ref={inputRef}
-            className="palette-input"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIndex(0);
-            }}
-            onKeyDown={handleKeyDown}
-            placeholder="Type a command, category, account, or action..."
-            aria-label="Search commands"
-            autoComplete="off"
-          />
+          <input ref={inputRef} className="palette-input" value={query}
+            onChange={(e) => { setQuery(e.target.value); setActiveIndex(0); }}
+            placeholder="Type a command, category, account, or action..." aria-label="Search commands"
+            role="combobox" aria-expanded="true" aria-controls={listId}
+            aria-activedescendant={active ? `${listId}-${filtered.indexOf(active)}` : undefined}
+            autoComplete="off" />
           <KeyboardHint>Esc</KeyboardHint>
         </div>
-
-        <div className="palette-list" role="listbox" aria-label="Commands">
-          {filtered.length === 0 ? (
-            <div className="palette-empty">No matching commands</div>
-          ) : (
-            filtered.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={idx === activeIndex}
-                className={`palette-item ${idx === activeIndex ? "active" : ""}`}
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => executeItem(item)}
-              >
-                <span className="palette-item-left">
-                  <span className="palette-group">{item.group}</span>
-                  <span>{item.label}</span>
-                </span>
-                {item.hint && <KeyboardHint>{item.hint}</KeyboardHint>}
-              </button>
-            ))
-          )}
+        <div ref={listRef} id={listId} className={`palette-list${repeating ? " is-repeating" : ""}`} role="listbox" aria-label="Commands">
+          {indicator && <span aria-hidden="true" className="palette-indicator" style={{ transform: `translateY(${indicator.top}px)`, height: indicator.height }} />}
+          {filtered.length === 0 ? <div className="palette-empty">No matching commands</div> : filtered.map((item, idx) => (
+            <button key={item.id} id={`${listId}-${idx}`} type="button" role="option" tabIndex={-1}
+              aria-selected={item === active} aria-disabled={item.disabled || undefined}
+              className={`palette-item ${item === active ? "active" : ""}`}
+              onMouseEnter={() => { if (!item.disabled) setActiveIndex(enabled.indexOf(item)); }}
+              onClick={() => executeItem(item)}>
+              <span className="palette-item-left"><span className="palette-group">{item.group}</span><span>{item.label}</span></span>
+              {item.hint && <KeyboardHint>{item.hint}</KeyboardHint>}
+            </button>
+          ))}
         </div>
       </div>
     </div>

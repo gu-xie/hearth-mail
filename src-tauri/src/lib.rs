@@ -1,9 +1,12 @@
 pub mod ai_discovery;
+pub mod attachments;
 pub mod commands;
 pub mod connections_health;
 pub mod events;
 pub mod fake_provider;
+pub mod lifecycle;
 pub mod onboarding;
+pub mod popout;
 pub mod smoke;
 pub mod state;
 pub mod storage;
@@ -17,6 +20,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::{Emitter, Manager, WindowEvent};
 
 pub const ALL_COMMAND_NAMES: &[&str] = &[
+    "open_popout",
     "list_accounts",
     "start_oauth_login",
     "remove_account",
@@ -24,9 +28,15 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_categories",
     "list_threads",
     "get_thread",
+    "open_attachment_in_provider",
+    "list_message_attachments",
+    "save_message_attachment",
+    "cancel_attachment_download",
     "enqueue_op",
     "undo_op",
     "send_message",
+    "check_send_intent",
+    "list_pending_send_intents",
     "classify_thread",
     "check_classifier_health",
     "generate_draft",
@@ -46,6 +56,8 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_gmail_oauth_client",
     "clear_gmail_oauth_client",
     "open_external_url",
+    "discover_ai_servers",
+    "get_connections_health",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -88,7 +100,15 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .accelerator("CmdOrCtrl+0")
         .build(app)?;
 
+    let sidebar = MenuItemBuilder::with_id("view_sidebar", "Toggle Sidebar")
+        .accelerator("CmdOrCtrl+Alt+S")
+        .build(app)?;
+    let list = MenuItemBuilder::with_id("view_list", "Toggle Thread List").build(app)?;
+
     let view_menu = SubmenuBuilder::new(app, "View")
+        .item(&sidebar)
+        .item(&list)
+        .separator()
         .item(&zoom_in)
         .item(&zoom_out)
         .item(&zoom_reset)
@@ -102,6 +122,8 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .separator()
         .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
+    #[cfg(target_os = "macos")]
+    window_menu.set_as_windows_menu_for_nsapp()?;
 
     let mut builder = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
@@ -167,6 +189,13 @@ pub fn run() {
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
 
+            // HEA-25: any send still marked pending after a prior crash has an
+            // unknown delivery outcome until verified in Sent.
+            let _ = hearth_core::recover_stale_pending_send_intents(
+                &scheduler_state.db,
+                chrono::Duration::seconds(0),
+            );
+
             let sink: Arc<dyn commands::HearthEventSink> =
                 Arc::new(commands::TauriEventSink::new(app.handle().clone()));
             let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
@@ -175,17 +204,68 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            let action = match event.id().as_ref() {
-                "view_zoom_in" => Some("in"),
-                "view_zoom_out" => Some("out"),
-                "view_zoom_reset" => Some("reset"),
-                _ => None,
+            let (name, action) = match event.id().as_ref() {
+                "view_zoom_in" => ("hearth://zoom", "in"),
+                "view_zoom_out" => ("hearth://zoom", "out"),
+                "view_zoom_reset" => ("hearth://zoom", "reset"),
+                "view_sidebar" => ("hearth://pane", "sidebar"),
+                "view_list" => ("hearth://pane", "list"),
+                _ => return,
             };
-            if let Some(action) = action {
-                let _ = app.emit("hearth://zoom", action);
+            if let Some(window) = app
+                .webview_windows()
+                .into_values()
+                .find(|window| window.is_focused().unwrap_or(false))
+            {
+                let _ = app.emit_to(window.label(), name, action);
             }
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let remaining = app
+                    .webview_windows()
+                    .keys()
+                    .filter(|label| *label != window.label())
+                    .count();
+                let in_flight = window
+                    .try_state::<AppState>()
+                    .and_then(|s| hearth_core::count_in_flight_send_intents(&s.db).ok())
+                    .unwrap_or(0);
+                // The inbox owns the operation queue and Undo for every pop-out.
+                let popout_open = app
+                    .webview_windows()
+                    .keys()
+                    .any(|label| lifecycle::is_popout_label(label));
+                if remaining == 0
+                    && lifecycle::quit_guard_for_pending_sends(in_flight).should_prevent_quit()
+                {
+                    // HEA-25 / HEA-35: never silently drop an in-flight send when closing the last window.
+                    api.prevent_close();
+                } else if lifecycle::prevent_close_and_minimize(window.label(), popout_open) {
+                    api.prevent_close();
+                    let _ = window.minimize();
+                } else {
+                    popout::remember_geometry(window);
+                }
+            }
+            // HEA-35: on macOS the process would otherwise outlive its last
+            // window, lingering with a live menu bar and sync scheduler.
+            if let WindowEvent::Destroyed = event {
+                let app = window.app_handle();
+                let remaining = app
+                    .webview_windows()
+                    .keys()
+                    .filter(|label| *label != window.label())
+                    .count();
+                let in_flight = window
+                    .try_state::<AppState>()
+                    .and_then(|s| hearth_core::count_in_flight_send_intents(&s.db).ok())
+                    .unwrap_or(0);
+                if lifecycle::can_exit_on_destroy(remaining, in_flight) {
+                    app.exit(0);
+                }
+            }
             if let WindowEvent::Focused(focused) = event {
                 if let Some(scheduler) = window.try_state::<sync_scheduler::SyncScheduler>() {
                     scheduler.try_send(sync_scheduler::SyncTrigger::WindowFocused(*focused));
@@ -193,6 +273,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            popout::open_popout,
             commands::list_accounts,
             commands::start_oauth_login,
             commands::remove_account,
@@ -200,9 +281,15 @@ pub fn run() {
             commands::list_categories,
             commands::list_threads,
             commands::get_thread,
+            attachments::open_attachment_in_provider,
+            attachments::list_message_attachments,
+            attachments::save_message_attachment,
+            attachments::cancel_attachment_download,
             commands::enqueue_op,
             commands::undo_op,
             commands::send_message,
+            commands::check_send_intent,
+            commands::list_pending_send_intents,
             commands::classify_thread,
             commands::check_classifier_health,
             commands::generate_draft,
@@ -278,6 +365,21 @@ mod tests {
         assert!(cfg_path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onboarding_reset_persists_in_config_file() {
+        let dir = std::env::temp_dir().join(format!("hearth-reset-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), path.clone());
+        let mut config = state.read_config().unwrap();
+        config.onboarding.completed = true;
+        state.update_config(config.clone()).unwrap();
+        config.onboarding.completed = false;
+        state.update_config(config).unwrap();
+        assert!(!hearth_core::load_config(&path).unwrap().onboarding.completed);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("completed = false"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

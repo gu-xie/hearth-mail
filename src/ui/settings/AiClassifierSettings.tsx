@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import "./connectionMotion.css";
 import {
   hearthApi,
   type AppConfig,
@@ -39,6 +40,8 @@ export interface AiClassifierSettingsProps {
   onTestConnection?: (
     profileId: string,
   ) => Promise<ClassifierConnectionTestResult>;
+  /** True when rendered inside the unified `AiSettings` wrapper. */
+  embedded?: boolean;
 }
 
 interface EditorState {
@@ -65,6 +68,7 @@ export function AiClassifierSettings({
   config,
   onChange,
   onTestConnection,
+  embedded = false,
 }: AiClassifierSettingsProps) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -168,6 +172,7 @@ export function AiClassifierSettings({
 
   async function handleTestConnection(profileId: string) {
     setTestingId(profileId);
+    setTestResult(null);
     try {
       if (onTestConnection) {
         const result = await onTestConnection(profileId);
@@ -225,14 +230,28 @@ export function AiClassifierSettings({
 
   return (
     <div>
-      <h1 className="hearth-page-h1">AI Classification</h1>
-      <p className="hearth-page-sub">
-        Configure classifier providers, fallback order, confidence thresholds, and
-        Keychain credentials. Privacy badges are computed strictly from each
-        endpoint URL—never user-selected. Mirrors{" "}
-        <code className="hearth-mono">[classifier]</code> in{" "}
-        <code className="hearth-mono">config.toml</code>.
-      </p>
+      {embedded ? (
+        <div className="hearth-ai-subhead">
+          <h2 className="hearth-section-title">Classifier</h2>
+          <p className="hearth-toggle-desc">
+            Fast email triage &amp; category classification. Privacy badges are
+            computed strictly from each endpoint URL—never user-selected. Mirrors{" "}
+            <code className="hearth-mono">[classifier]</code> in{" "}
+            <code className="hearth-mono">config.toml</code>.
+          </p>
+        </div>
+      ) : (
+        <>
+          <h1 className="hearth-page-h1">AI Classification</h1>
+          <p className="hearth-page-sub">
+            Configure classifier providers, fallback order, confidence thresholds, and
+            Keychain credentials. Privacy badges are computed strictly from each
+            endpoint URL—never user-selected. Mirrors{" "}
+            <code className="hearth-mono">[classifier]</code> in{" "}
+            <code className="hearth-mono">config.toml</code>.
+          </p>
+        </>
+      )}
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
@@ -531,7 +550,7 @@ export function AiClassifierSettings({
         })}
 
         {testResult && (
-          <div className="hearth-test-box" role="status">
+          <div className="hearth-test-box hearth-connection-result" role="status">
             <div
               style={{
                 display: "flex",

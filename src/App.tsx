@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { PopoutHost } from "./ui/popout/PopoutHost";
+import { openPopout, parsePopoutRoute } from "./ui/popout/popout";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useWindowMetrics } from "./windowMetrics";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   HEARTH_EVENTS,
   hearthApi,
@@ -8,10 +12,12 @@ import {
   type Category,
   type DraftRequest,
   type DraftResponse,
+  type Message,
   type NetworkLogEntry,
   type SendMessageRequest,
   type SendResult,
   type Thread,
+  type ListThreadsRequest,
 } from "./contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
@@ -26,6 +32,12 @@ import {
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
+import { mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
+import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
+import { localDraftId, newComposeId, readLocalDraft } from "./ui/compose/localDraftStore";
+import { useSelfAliases } from "./ui/compose/selfAliases";
+import { renderSafeEmailBody } from "./ui/thread";
+import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
 import {
   DemoInboxBanner,
   FirstRunWizard,
@@ -52,8 +64,13 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-function resolveInitialTheme(config: AppConfig): InboxTheme {
-  return config.layout.theme === "light" ? "light" : "dark";
+const systemLight = typeof window !== "undefined"
+  ? window.matchMedia?.("(prefers-color-scheme: light)")
+  : undefined;
+
+function watchAppearance(update: () => void) {
+  systemLight?.addEventListener("change", update);
+  return () => systemLight?.removeEventListener("change", update);
 }
 
 const ZOOM_STORAGE_KEY = "hearth.zoomFactor";
@@ -79,6 +96,13 @@ function readStoredZoomFactor(): number {
   }
 }
 
+type ReplyTarget = {
+  thread: Thread;
+  message?: Message;
+  mode: ReplyMode;
+  actionSeq?: number;
+};
+
 type AppView = "inbox" | "settings" | "onboarding";
 
 /** Browser preview only: `?onboarding` opens the first-run wizard over the demo data. */
@@ -89,7 +113,22 @@ function initialView(tauri: boolean): AppView {
     : "inbox";
 }
 
+function ResumeStoredReply({ draftId, onResume, fallback }: { draftId: string; onResume: () => void; fallback: React.ReactNode }) {
+  const [exists, setExists] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void readLocalDraft(draftId).then((draft) => { if (active) setExists(draft !== undefined); }).catch(() => {});
+    return () => { active = false; };
+  }, [draftId]);
+  return exists ? <button type="button" className="btn-triage" onClick={onResume}>Resume reply</button> : fallback;
+}
+
 export function App() {
+  const route = typeof window !== "undefined" && isTauriRuntime() ? parsePopoutRoute(window.location.search) : null;
+  return route ? <PopoutHost route={route} /> : <MainApp />;
+}
+
+function MainApp() {
   const tauri = isTauriRuntime();
 
   const [view, setView] = useState<AppView>(() => initialView(tauri));
@@ -106,21 +145,101 @@ export function App() {
   const [threads, setThreads] = useState<Thread[]>(() =>
     tauri ? [] : BROWSER_DEMO_THREADS,
   );
-  const [config, setConfig] = useState<AppConfig>(() =>
-    tauri ? DEFAULT_APP_CONFIG : BROWSER_DEMO_CONFIG,
-  );
+  const [hasOlderThreads, setHasOlderThreads] = useState(false);
+  const [loadingOlderThreads, setLoadingOlderThreads] = useState(false);
+  const [olderThreadsError, setOlderThreadsError] = useState(false);
+  const loadedThreadCount = useRef(100);
+  const loadGeneration = useRef(0);
+  const loadInboxPages = useCallback(async () => {
+    const generation = ++loadGeneration.current;
+    const rows: Thread[] = [];
+    let page: Thread[] = [];
+    do {
+      const last = rows[rows.length - 1];
+      page = await hearthApi.listThreads({ limit: 100, before: last ? [last.last_message_at, last.id] : null });
+      rows.push(...page);
+    } while (page.length === 100 && rows.length < loadedThreadCount.current);
+    if (generation === loadGeneration.current) {
+      loadedThreadCount.current = Math.max(100, rows.length);
+      setHasOlderThreads(page.length === 100);
+      setThreads(rows);
+    }
+    return rows;
+  }, []);
+  const loadOlderThreads = useCallback(async () => {
+    if (loadingOlderThreads) return;
+    const generation = loadGeneration.current;
+    setLoadingOlderThreads(true);
+    setOlderThreadsError(false);
+    try {
+      const last = threads[threads.length - 1];
+      if (!last) return;
+      const page = await hearthApi.listThreads({ limit: 100, before: [last.last_message_at, last.id] });
+      if (generation !== loadGeneration.current) return;
+      loadedThreadCount.current += page.length;
+      setHasOlderThreads(page.length === 100);
+      setThreads((previous) => [...previous, ...page.filter((thread) => !previous.some((item) => item.id === thread.id))]);
+    } catch { setOlderThreadsError(true); }
+    finally { setLoadingOlderThreads(false); }
+  }, [loadingOlderThreads, threads]);
+  const searchLocalThreads = useCallback((query: ListThreadsRequest) => hearthApi.listThreads(query), []);
+  const [configReady, setConfigReady] = useState(!tauri);
+  const [config, setConfig] = useState<AppConfig>(() => {
+    const initial = tauri ? DEFAULT_APP_CONFIG : BROWSER_DEMO_CONFIG;
+    if (typeof window === "undefined") return initial;
+    try {
+      const { palette, theme } = JSON.parse(localStorage.getItem("hearth.appearance") ?? "{}");
+      return {
+        ...initial,
+        layout: {
+          ...initial.layout,
+          palette: ["indigo", "hearth", "pine"].includes(palette) ? palette : "indigo",
+          theme: ["system", "dark", "light"].includes(theme) ? theme : "system",
+        },
+      };
+    } catch {
+      // Demo storage may be unavailable or contain an older preference.
+    }
+    return initial;
+  });
   const [networkEntries, setNetworkEntries] = useState<NetworkLogEntry[]>(() =>
     tauri ? [] : BROWSER_DEMO_NETWORK_LOG,
   );
   const [isLoadingList, setIsLoadingList] = useState<boolean>(tauri);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-  const [theme, setTheme] = useState<InboxTheme>("dark");
+  const [dataIncomplete, setDataIncomplete] = useState(tauri);
+  const [syncFailures, setSyncFailures] = useState<Record<string, boolean>>({});
+  const [syncProgress, setSyncProgress] = useState<Record<string, { phase: string; processed: number; total?: number | null }>>({});
+  const manualSync = useRef(false);
+  const syncProgressRef = useRef<Record<string, { phase: string; processed: number; total?: number | null }>>({});
+  const light = useSyncExternalStore(watchAppearance, () => !!systemLight?.matches, () => false);
+  const theme: InboxTheme = config.layout.theme === "system"
+    ? light ? "light" : "dark"
+    : config.layout.theme;
+  const palette = config.layout.palette ?? "indigo";
   const [zoomFactor, setZoomFactor] = useState<number>(() =>
     readStoredZoomFactor(),
   );
+  const [composeDraftId, setComposeDraftId] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
-  const [replyTarget, setReplyTarget] = useState<Thread | null>(null);
+  const [composeAccountId, setComposeAccountId] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const replyActionSeq = useRef(0);
+  const declaredAliases = useSelfAliases();
+  const handleMessageAction = useCallback((thread: Thread, message: Message, mode: ReplyMode) => {
+    setReplyTarget({ thread, message, mode, actionSeq: ++replyActionSeq.current });
+  }, []);
+  const collapsedReplies = useRef(new Map<string, ReplyDraftState>());
+  const [sentNotice, setSentNotice] = useState<{ message: string } | null>(null);
+  const showSentNotice = () => {
+    setSentNotice({ message: showDemoData ? "Demo only · No email sent" : "Message sent" });
+  };
+  useEffect(() => {
+    if (!sentNotice) return;
+    const timer = window.setTimeout(() => setSentNotice(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [sentNotice]);
   const updater = useUpdater(tauri);
 
   const browserInboxApi = useMemo(
@@ -130,53 +249,42 @@ export function App() {
 
   const refreshInboxData = useCallback(async () => {
     if (!tauri) return;
-    try {
-      const [accts, cats, list] = await Promise.all([
-        hearthApi.listAccounts(),
-        hearthApi.listCategories(),
-        hearthApi.listThreads({ limit: 100 }),
-      ]);
-      setAccounts(accts);
-      setCategories(cats);
-      setThreads(list);
-    } finally {
-      setIsLoadingList(false);
-    }
-  }, [tauri]);
+    const [accts, cats, list] = await Promise.allSettled([
+      hearthApi.listAccounts(), hearthApi.listCategories(), loadInboxPages(),
+    ]);
+    if (accts.status === "fulfilled") setAccounts(accts.value);
+    if (cats.status === "fulfilled") setCategories(cats.value);
+    setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
+    setIsLoadingList(false);
+  }, [tauri, loadInboxPages]);
 
   useEffect(() => {
     if (!tauri) return;
     let active = true;
 
-    void Promise.all([
-      hearthApi.listAccounts(),
-      hearthApi.listCategories(),
-      hearthApi.listThreads({ limit: 100 }),
-      hearthApi.getConfig(),
-      hearthApi.listNetworkLog(200),
-    ])
-      .then(([accts, cats, list, cfg, logs]) => {
-        if (!active) return;
-        setAccounts(accts);
-        setCategories(cats);
-        setThreads(list);
-        setConfig(cfg);
-        setTheme(resolveInitialTheme(cfg));
-        setNetworkEntries(logs);
-        const latestSync = accts
-          .map((a) => a.last_sync_at)
-          .filter((s): s is string => Boolean(s))
-          .sort()
-          .pop();
-        if (latestSync) setLastSyncedAt(latestSync);
-        if (shouldShowFirstRun(cfg, accts)) setView("onboarding");
-      })
-      .catch(() => {
-        // Keep clean fallback state if backend calls fail transiently
-      })
-      .finally(() => {
-        if (active) setIsLoadingList(false);
-      });
+    const accountsRequest = hearthApi.listAccounts();
+    const configRequest = hearthApi.getConfig();
+    void Promise.allSettled([accountsRequest, hearthApi.listCategories(), loadInboxPages()]).then(([accts, cats, list]) => {
+      if (!active) return;
+      if (accts.status === "fulfilled") {
+        setAccounts(accts.value);
+        const latest = accts.value.map((account) => account.last_sync_at).filter((value): value is string => Boolean(value)).sort().pop();
+        if (latest) setLastSyncedAt(latest);
+      }
+      if (cats.status === "fulfilled") setCategories(cats.value);
+      setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
+      setIsLoadingList(false);
+    });
+
+    void configRequest.then((cfg) => {
+      if (active) { setConfig(cfg); setConfigReady(true); }
+    }).catch(() => {});
+    void Promise.all([accountsRequest, configRequest]).then(([accts, cfg]) => {
+      if (active && shouldShowFirstRun(cfg, accts)) setView("onboarding");
+    }).catch(() => {});
+    void hearthApi.listNetworkLog(200).then((logs) => {
+      if (active) setNetworkEntries(logs);
+    }).catch(() => {});
 
     const unlisteners: Array<() => void> = [];
     const register = (promise: Promise<() => void>) => {
@@ -191,22 +299,23 @@ export function App() {
     register(
       listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, () => {
         if (!active) return;
-        void hearthApi
-          .listThreads({ limit: 100 })
-          .then((list) => {
-            if (active) setThreads(list);
-          })
-          .catch(() => {});
+        void loadInboxPages().catch(() => {});
       }),
     );
 
     register(
       listenHearthEvent(HEARTH_EVENTS.SYNC_PROGRESS, (payload) => {
         if (!active) return;
-        setIsSyncing(!payload.done);
+        const next = { ...syncProgressRef.current };
+        if (payload.done) delete next[payload.account_id];
+        else next[payload.account_id] = { phase: payload.phase, processed: payload.processed, total: payload.total };
+        syncProgressRef.current = next;
+        setSyncProgress(next);
+        if (!manualSync.current) setIsSyncing(Object.keys(next).length > 0);
         if (payload.done) {
-          setLastSyncedAt(payload.updated_at);
-          void refreshInboxData();
+          const failed = payload.phase === "failed";
+          setSyncFailures((prev) => ({ ...prev, [payload.account_id]: failed }));
+          if (!failed && !manualSync.current) void refreshInboxData();
         }
       }),
     );
@@ -215,12 +324,7 @@ export function App() {
       listenHearthEvent(HEARTH_EVENTS.CONFIG_UPDATED, (payload) => {
         if (!active) return;
         setConfig(payload.config);
-        if (
-          payload.config.layout.theme === "light" ||
-          payload.config.layout.theme === "dark"
-        ) {
-          setTheme(payload.config.layout.theme);
-        }
+        setConfigReady(true);
       }),
     );
 
@@ -238,13 +342,23 @@ export function App() {
         setDemoInbox(false);
         void refreshInboxData()
           .then(() => hearthApi.triggerSync(accountId))
-          .then(() => refreshInboxData())
-          .catch(() => {});
+          .then(() => {
+            setSyncFailures((prev) => ({ ...prev, [accountId]: false }));
+            return refreshInboxData();
+          })
+          .catch(() => {
+            setSyncFailures((prev) => ({ ...prev, [accountId]: true }));
+            const next = { ...syncProgressRef.current };
+            delete next[accountId];
+            syncProgressRef.current = next;
+            setSyncProgress(next);
+            if (!manualSync.current) setIsSyncing(Object.keys(next).length > 0);
+          });
       }),
     );
 
     register(
-      listenHearthEvent(HEARTH_EVENTS.ZOOM, (action) => {
+      getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
         if (!active) return;
         setZoomFactor((prev) => {
           if (action === "reset") return 1;
@@ -261,12 +375,20 @@ export function App() {
     };
   }, [tauri, refreshInboxData]);
 
-  // Reflect theme token on <html> even when SettingsPanel is open
-  useEffect(() => {
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.theme = theme;
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.palette = palette;
+    // Cache the authoritative config for the next startup, before React loads.
+    if (configReady) {
+      try {
+        localStorage.setItem("hearth.appearance", JSON.stringify({ palette, theme: config.layout.theme }));
+      } catch {
+        // Appearance still works when storage is unavailable.
+      }
     }
-  }, [theme]);
+  }, [theme, palette, config.layout.theme, configReady]);
+
+  useWindowMetrics(tauri, zoomFactor);
 
   // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
   useEffect(() => {
@@ -288,36 +410,35 @@ export function App() {
 
   const handleSyncNow = useCallback(
     async (accountId: string) => {
-      if (showDemoData) {
-        setIsSyncing(true);
-        setTimeout(() => {
-          setIsSyncing(false);
-          setLastSyncedAt(new Date().toISOString());
-        }, 250);
+      if (showDemoData) return;
+
+      const targets = accountId && accountId !== ALL_ACCOUNT_ID
+        ? [accountId] : accounts.map((a) => a.id);
+      if (targets.length === 0) {
+        await refreshInboxData();
         return;
       }
-
-      const targets =
-        accountId && accountId !== ALL_ACCOUNT_ID
-          ? [accountId]
-          : accounts.map((a) => a.id);
-      if (targets.length === 0) return;
-
+      if (manualSync.current) return;
+      manualSync.current = true;
       setIsSyncing(true);
       try {
-        const results = await Promise.all(
-          targets.map((id) => hearthApi.triggerSync(id)),
-        );
-        const latest = results
-          .map((r) => r.synced_at)
-          .sort()
-          .pop();
+        const results = await Promise.allSettled(targets.map((id) => hearthApi.triggerSync(id)));
+        setSyncFailures((prev) => {
+          const next = { ...prev };
+          results.forEach((result, index) => { next[targets[index]] = result.status === "rejected"; });
+          return next;
+        });
+        const successes = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+        const latest = successes.map((result) => result.synced_at).sort().pop();
         if (latest) setLastSyncedAt(latest);
         await refreshInboxData();
-      } catch {
-        // Keep UI responsive; sync status surfaces via events/network log
       } finally {
-        setIsSyncing(false);
+        const next = { ...syncProgressRef.current };
+        targets.forEach((id) => delete next[id]);
+        syncProgressRef.current = next;
+        setSyncProgress(next);
+        manualSync.current = false;
+        setIsSyncing(Object.keys(next).length > 0);
       }
     },
     [showDemoData, accounts, refreshInboxData],
@@ -329,6 +450,7 @@ export function App() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
         setView("settings");
@@ -364,11 +486,29 @@ export function App() {
         setConfig(saved);
         return saved;
       }
+      try {
+        const { palette, theme } = next.layout;
+        localStorage.setItem("hearth.appearance", JSON.stringify({ palette, theme }));
+      } catch {
+        // Keep the demo usable when browser storage is disabled.
+      }
       setConfig(next);
       return next;
     },
     [tauri],
   );
+
+  const handleRerunSetup = useCallback(async (): Promise<"opened" | "accounts"> => {
+    if (!configReady) throw new Error("Configuration is not available. Try again after it loads.");
+    // An account may have been added or removed since Settings opened. Never open the
+    // wizard unless the current account list is known to be empty.
+    const currentAccounts = tauri ? await hearthApi.listAccounts() : accounts;
+    if (tauri) setAccounts(currentAccounts);
+    await handleSaveConfig({ ...config, onboarding: { ...config.onboarding, completed: false } });
+    if (currentAccounts.length > 0) return "accounts";
+    setView("onboarding");
+    return "opened";
+  }, [accounts, config, configReady, handleSaveConfig, tauri]);
 
   const handleTestClassifierConnection = useCallback(
     async (profileId: string): Promise<ClassifierConnectionTestResult> => {
@@ -404,9 +544,9 @@ export function App() {
   );
 
   const handleSendMessage = useCallback(
-    (req: SendMessageRequest): Promise<SendResult> => {
+    (req: SendMessageRequest, idempotencyKey?: string): Promise<SendResult> => {
       if (!showDemoData) {
-        return hearthApi.sendMessage(req);
+        return hearthApi.sendMessage(req, idempotencyKey);
       }
       return browserFallbackSendMessage(req);
     },
@@ -433,8 +573,7 @@ export function App() {
   const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
   const shownThreads = demoInbox ? BROWSER_DEMO_THREADS : threads;
 
-  if (view === "onboarding") {
-    return (
+  const secondaryView = view === "onboarding" ? (
       <FirstRunWizard
         config={config}
         accounts={accounts}
@@ -449,11 +588,7 @@ export function App() {
           setView("inbox");
         }}
       />
-    );
-  }
-
-  if (view === "settings") {
-    return (
+  ) : view === "settings" ? (
       <SettingsPanel
         config={config}
         accounts={accounts}
@@ -465,6 +600,7 @@ export function App() {
         onExportData={handleExportData}
         onClose={() => setView("inbox")}
         onAccountsChanged={() => void refreshInboxData()}
+        onRerunSetup={handleRerunSetup}
         updateStatus={updater.status}
         updateChecking={updater.checking}
         updateInstalling={updater.installing}
@@ -472,11 +608,14 @@ export function App() {
         onCheckForUpdates={() => void updater.checkNow()}
         onInstallUpdate={() => void updater.installAndRestart()}
       />
-    );
-  }
+  ) : null;
 
   return (
     <>
+      {secondaryView}
+      {/* Keep the live inbox's operation queue available to native pop-outs. */}
+      <div hidden={view !== "inbox"} style={{ display: view === "inbox" ? "contents" : "none" }}>
+      <ThreadMessageActionContext.Provider value={handleMessageAction}>
       <InboxWorkspace
         key={demoInbox ? "demo" : "live"}
         categories={shownCategories}
@@ -484,57 +623,140 @@ export function App() {
         accounts={shownAccounts}
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
+        colorPalette={palette}
         dense={config.layout.density === "compact"}
         isLoadingList={isLoadingList && !demoInbox}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
-        shortcutsEnabled={!composeOpen && !replyTarget}
+        dataIncomplete={!showDemoData && dataIncomplete}
+        syncIncomplete={!showDemoData && shownAccounts.some((account) => !account.last_sync_at)}
+        syncFailures={showDemoData ? {} : syncFailures}
+        syncProgress={showDemoData ? {} : syncProgress}
+        hasOlderThreads={!showDemoData && hasOlderThreads}
+        loadingOlderThreads={loadingOlderThreads}
+        olderThreadsError={olderThreadsError}
+        onLoadOlderThreads={loadOlderThreads}
+        searchThreads={showDemoData ? undefined : searchLocalThreads}
+        shortcutsEnabled={view === "inbox" && !composeOpen && !replyTarget}
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         onOpenSettings={() => setView("settings")}
-        onCompose={() => setComposeOpen(true)}
-        onReply={(thread) => setReplyTarget(thread)}
-        onThemeChange={setTheme}
+        onCompose={(accountId) => {
+          const sender = accountId ?? shownAccounts[0]?.id ?? "";
+          // Native drafts can be resumed independently from the command palette.
+          setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
+          setComposeAccountId(sender);
+          setComposeOpen(true);
+        }}
+        onReply={(thread) => setReplyTarget({ thread, mode: "reply" })}
+        onThemeChange={(mode) => {
+          if (!configReady) return;
+          const next = { ...config, layout: { ...config.layout, theme: mode } };
+          setConfig(next);
+          void handleSaveConfig(next).catch(() => setConfig(config));
+        }}
         onSyncNow={(accountId) => void handleSyncNow(accountId)}
         renderReplySlot={(ctx) => {
-          if (replyTarget?.id !== ctx.thread.id) return null;
+          const draftKey = JSON.stringify([showDemoData, ctx.thread.account_id, ctx.thread.id]);
+          const collapsed = collapsedReplies.current.get(draftKey);
+          if (replyTarget?.thread.id !== ctx.thread.id || replyTarget.thread.account_id !== ctx.thread.account_id) {
+            return collapsed ? (
+              <button type="button" className="btn-triage" onClick={() => setReplyTarget({ thread: ctx.thread, mode: collapsed.mode })}>
+                Resume reply
+              </button>
+            ) : <ResumeStoredReply fallback={ctx.defaultActions} key={draftKey} draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)} onResume={() => setReplyTarget({ thread: ctx.thread, mode: "reply" })} />;
+          }
           const acct =
             shownAccounts.find((a) => a.id === ctx.thread.account_id) ?? null;
-          const lastMsg = ctx.messages[ctx.messages.length - 1];
-          const replyTo =
-            ctx.thread.participants.find((p) => p.email !== acct?.email) ??
-            lastMsg?.from_addr ??
-            ctx.thread.participants[0];
+          const targetMsg =
+            (replyTarget.message
+              ? ctx.messages.find((m) => m.id === replyTarget.message!.id) ?? replyTarget.message
+              : collapsed?.messageId
+                ? ctx.messages.find((m) => m.id === collapsed.messageId)
+                : undefined) ?? ctx.messages[ctx.messages.length - 1];
+          const targetMode =
+            replyTarget.actionSeq !== undefined ? replyTarget.mode : (collapsed?.mode ?? replyTarget.mode);
+          const selfEmails = mergeSelfEmails(shownAccounts.map((a) => a.email), declaredAliases);
+          const envelope = replyEnvelope(targetMsg, selfEmails, targetMode, declaredAliases);
+          const initialDraft =
+            replyTarget.actionSeq !== undefined
+              ? (collapsed && collapsed.messageId === targetMsg?.id && collapsed.mode === targetMode ? collapsed : undefined)
+              : collapsed;
 
           return (
             <ReplyDraftCard
+              key={draftKey}
+              draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)}
+              onPopout={showDemoData ? undefined : async (_, accountId) => {
+                await openPopout({ kind: "reply", id: ctx.thread.id, accountId });
+                collapsedReplies.current.delete(draftKey);
+                setReplyTarget(null);
+              }}
+              initialDraft={initialDraft}
+              onCollapse={(draft) => {
+                collapsedReplies.current.set(draftKey, draft);
+                setReplyTarget(null);
+              }}
+              accounts={shownAccounts}
               accountId={ctx.thread.account_id}
               accountEmail={acct?.email}
               threadId={ctx.thread.id}
-              subject={ctx.thread.subject}
-              to={replyTo ? [replyTo] : []}
-              inReplyToMessageId={lastMsg?.id ?? null}
-              threadContext={lastMsg?.body_text ?? ctx.thread.snippet}
+              subject={targetMsg?.subject || ctx.thread.subject}
+              to={envelope.to}
+              cc={envelope.cc}
+              initialMode={targetMode}
+              actionSeq={replyTarget.actionSeq}
+              message={targetMsg}
+              selfEmails={selfEmails}
+              inReplyToMessageId={messageHeader(targetMsg?.headers_json, "message-id")}
+              threadContext={targetMsg ? renderSafeEmailBody(targetMsg) : ctx.thread.snippet}
               privacyBadge={draftPrivacyBadge}
               onGenerateDraft={handleGenerateDraft}
               onSend={handleSendMessage}
-              onDiscard={() => setReplyTarget(null)}
-              onSent={() => setReplyTarget(null)}
+              onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
+              onDiscard={() => {
+                collapsedReplies.current.delete(draftKey);
+                setReplyTarget(null);
+              }}
+              onSent={() => {
+                collapsedReplies.current.delete(draftKey);
+                setReplyTarget(null);
+                showSentNotice();
+              }}
             />
           );
         }}
       />
+      </ThreadMessageActionContext.Provider>
 
-      <ComposeModal
+      {composeOpen && <ComposeModal
+        key={composeDraftId}
+        draftId={composeDraftId}
+        onPopout={showDemoData ? undefined : async (id, accountId) => {
+          await openPopout({ kind: "compose", id, accountId });
+          setComposeOpen(false);
+        }}
         isOpen={composeOpen}
         accounts={shownAccounts}
-        initialAccountId={shownAccounts[0]?.id ?? null}
+        initialAccountId={composeAccountId ?? shownAccounts[0]?.id ?? null}
         privacyBadge={draftPrivacyBadge}
         onGenerateDraft={handleGenerateDraft}
         onSend={handleSendMessage}
+        onSendWithIdempotency={handleSendMessage}
+        onCheckSent={showDemoData ? undefined : hearthApi.checkSendIntent}
+        onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
         onClose={() => setComposeOpen(false)}
-        onSent={() => setComposeOpen(false)}
-      />
+        onSent={() => {
+          setComposeOpen(false);
+          showSentNotice();
+        }}
+      />}
+
+      {sentNotice && (
+        <div className="toast visible triage-toast sent-notice" role="status">
+          {sentNotice.message}
+        </div>
+      )}
 
       {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
 
@@ -546,6 +768,7 @@ export function App() {
           onInstall={() => void updater.installAndRestart()}
         />
       )}
+      </div>
     </>
   );
 }

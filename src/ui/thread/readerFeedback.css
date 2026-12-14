@@ -1,0 +1,4 @@
+.reader-preview-notice { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2-5) var(--space-3); margin-bottom: var(--space-3); color: var(--text-muted); border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); }
+.reader-scroll { animation: reader-arrive 140ms ease-out; }
+@keyframes reader-arrive { from { opacity: .8; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .reader-scroll { animation: none; } }

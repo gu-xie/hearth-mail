@@ -1,6 +1,7 @@
 //! Phase 1A Gmail provider: OAuth loopback + PKCE (S256), `history.list` sync,
 //! MIME thread fetching, queued mutation ops, and explicit user-only send.
 
+pub mod attachments;
 pub mod client_config;
 pub mod crypto;
 pub mod mime;
@@ -705,11 +706,111 @@ impl GmailProvider {
         let msg = serde_json::from_slice::<GmailApiErrorEnvelope>(body)
             .ok()
             .and_then(|e| e.error.message)
+            .map(|detail| format!("Gmail API returned HTTP {status}: {detail}"))
             .unwrap_or_else(|| format!("Gmail API returned HTTP {status}"));
         HearthError::Provider {
             provider: self.id().to_string(),
             message: msg,
         }
+    }
+
+    /// Sends an explicitly user-confirmed message, optionally embedding an idempotency
+    /// key (`X-Hearth-Idempotency-Key`) and deterministic `Message-ID` in the RFC 2822 MIME payload.
+    pub async fn send_message_with_idempotency(
+        &self,
+        account: &Account,
+        req: &UserInitiatedSend,
+        idempotency_key: Option<&str>,
+    ) -> Result<SendResult> {
+        if !req.is_user_confirmed() {
+            return Err(HearthError::ExplicitSendConfirmationRequired);
+        }
+
+        let raw = build_raw_send_payload_with_idempotency(account, req, idempotency_key)?;
+        let thread_id = req
+            .thread_id
+            .as_deref()
+            .map(|tid| strip_account_prefix(&account.id, tid))
+            .filter(|s| !s.is_empty());
+
+        let payload = match thread_id {
+            Some(tid) => json!({ "raw": raw, "threadId": tid }),
+            None => json!({ "raw": raw }),
+        };
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+        let url = self.endpoint_url("/gmail/v1/users/me/messages/send")?;
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSend,
+                Method::POST,
+                url.as_str(),
+                Some("application/json"),
+                Some(body),
+            )
+            .await?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+
+        let sent: GmailSendResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail messages.send response: {e}"))
+        })?;
+
+        Ok(SendResult {
+            provider_message_id: sent.id,
+            provider_thread_id: sent.thread_id,
+            sent_at: Utc::now(),
+        })
+    }
+
+    /// Queries Gmail Sent (`in:sent rfc822msgid:...`) to verify whether an outbound send
+    /// associated with `idempotency_key` already landed on the server.
+    pub async fn check_sent_by_idempotency_key(
+        &self,
+        account: &Account,
+        idempotency_key: &str,
+    ) -> Result<Option<String>> {
+        let key = idempotency_key.trim();
+        if key.is_empty() {
+            return Err(HearthError::Config(
+                "idempotency_key cannot be empty".to_string(),
+            ));
+        }
+        let query = build_sent_check_query(&account.email, key);
+        let mut url = self.endpoint_url("/gmail/v1/users/me/messages")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("q", &query);
+            pairs.append_pair("maxResults", "5");
+        }
+
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSync,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+            )
+            .await?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+
+        let list: GmailMessageListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail messages.list response: {e}"))
+        })?;
+
+        Ok(list
+            .messages
+            .and_then(|mut msgs| msgs.drain(..).next())
+            .map(|msg| msg.id))
     }
 }
 
@@ -795,50 +896,99 @@ impl MailProvider for GmailProvider {
         account: &Account,
         req: &UserInitiatedSend,
     ) -> Result<SendResult> {
-        if !req.is_user_confirmed() {
-            return Err(HearthError::ExplicitSendConfirmationRequired);
-        }
-
-        let raw = build_raw_send_payload(account, req)?;
-        let thread_id = req
-            .thread_id
-            .as_deref()
-            .map(|tid| strip_account_prefix(&account.id, tid))
-            .filter(|s| !s.is_empty());
-
-        let payload = match thread_id {
-            Some(tid) => json!({ "raw": raw, "threadId": tid }),
-            None => json!({ "raw": raw }),
-        };
-        let body = serde_json::to_vec(&payload)
-            .map_err(|e| HearthError::Serialization(e.to_string()))?;
-
-        let url = self.endpoint_url("/gmail/v1/users/me/messages/send")?;
-        let resp = self
-            .authed_request(
-                account,
-                NetworkLogPurpose::MailSend,
-                Method::POST,
-                url.as_str(),
-                Some("application/json"),
-                Some(body),
-            )
-            .await?;
-
-        if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
-        }
-
-        let sent: GmailSendResponse = serde_json::from_slice(&resp.body).map_err(|e| {
-            HearthError::Serialization(format!("invalid Gmail messages.send response: {e}"))
-        })?;
-
-        Ok(SendResult {
-            provider_message_id: sent.id,
-            provider_thread_id: sent.thread_id,
-            sent_at: Utc::now(),
-        })
+        self.send_message_with_idempotency(account, req, None).await
     }
+}
+
+/// Builds a deterministic RFC 2822 `Message-ID` from the sender's email domain and `idempotency_key`.
+pub fn deterministic_message_id(account_email: &str, idempotency_key: &str) -> String {
+    let domain = account_email
+        .split('@')
+        .nth(1)
+        .map(str::trim)
+        .map(|d| {
+            d.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                .collect::<String>()
+        })
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "hearth.local".to_string());
+
+    let trimmed = idempotency_key.trim();
+    let mut sanitized = String::with_capacity(trimmed.len());
+    let mut modified = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+            sanitized.push(ch);
+        } else {
+            sanitized.push('-');
+            modified = true;
+        }
+    }
+    if sanitized.is_empty() || modified {
+        let hash = fnv1a_64(trimmed.as_bytes());
+        if sanitized.is_empty() {
+            sanitized = format!("{hash:016x}");
+        } else {
+            sanitized.push_str(&format!("-{hash:08x}"));
+        }
+    }
+
+    format!("<hearth-{sanitized}@{domain}>")
+}
+
+/// Builds the Gmail search query used by `check_sent_by_idempotency_key`.
+pub fn build_sent_check_query(account_email: &str, idempotency_key: &str) -> String {
+    let msg_id = deterministic_message_id(account_email, idempotency_key);
+    let bare = msg_id
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(&msg_id);
+    format!("in:sent rfc822msgid:{bare}")
+}
+
+/// Builds a base64url-encoded RFC 2822 payload, embedding `Message-ID` and
+/// `X-Hearth-Idempotency-Key` when an `idempotency_key` is supplied.
+pub fn build_raw_send_payload_with_idempotency(
+    account: &Account,
+    req: &UserInitiatedSend,
+    idempotency_key: Option<&str>,
+) -> Result<String> {
+    let raw = build_raw_send_payload(account, req)?;
+    let Some(key) = idempotency_key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(raw);
+    };
+
+    let clean_key = key.replace(['\r', '\n'], " ").trim().to_string();
+    let msg_id = deterministic_message_id(&account.email, &clean_key);
+    let extra_headers = format!("Message-ID: {msg_id}\r\nX-Hearth-Idempotency-Key: {clean_key}\r\n");
+
+    let decoded = base64_decode_lenient(&raw)?;
+    let mime_text = String::from_utf8(decoded).map_err(|e| {
+        HearthError::Serialization(format!("invalid UTF-8 in generated MIME payload: {e}"))
+    })?;
+
+    let augmented = if let Some(idx) = mime_text.find("MIME-Version: 1.0\r\n") {
+        let insert_at = idx + "MIME-Version: 1.0\r\n".len();
+        let mut out = String::with_capacity(mime_text.len() + extra_headers.len());
+        out.push_str(&mime_text[..insert_at]);
+        out.push_str(&extra_headers);
+        out.push_str(&mime_text[insert_at..]);
+        out
+    } else {
+        format!("{extra_headers}{mime_text}")
+    };
+
+    Ok(base64url_encode_no_pad(augmented.as_bytes()))
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 fn strip_account_prefix<'a>(account_id: &str, id: &'a str) -> &'a str {
@@ -1029,6 +1179,18 @@ struct GmailSendResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailMessageListResponse {
+    messages: Option<Vec<GmailMessageListItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GmailMessageListItem {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct GmailApiErrorEnvelope {
     error: GmailApiErrorDetail,
 }
@@ -1036,4 +1198,153 @@ struct GmailApiErrorEnvelope {
 #[derive(Debug, Deserialize)]
 struct GmailApiErrorDetail {
     message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_core::{EmailAddress, InMemorySecretStore};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn test_account() -> Account {
+        let now = Utc::now();
+        Account {
+            id: "acc-1".to_string(),
+            provider: MailProviderKind::Gmail,
+            email: "alex@example.com".to_string(),
+            display_name: Some("Alex".to_string()),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn test_send() -> UserInitiatedSend {
+        UserInitiatedSend::from_explicit_user_action(
+            "acc-1".to_string(),
+            vec![EmailAddress {
+                name: Some("Sam".to_string()),
+                email: "sam@example.com".to_string(),
+            }],
+            vec![],
+            vec![],
+            "Send safety test".to_string(),
+            "Hello Sam".to_string(),
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn raw_send_payload_embeds_idempotency_header_and_deterministic_message_id() {
+        let account = test_account();
+        let req = test_send();
+
+        let raw1 = build_raw_send_payload_with_idempotency(&account, &req, Some("key-abc-123"))
+            .unwrap();
+        let raw2 = build_raw_send_payload_with_idempotency(&account, &req, Some("key-abc-123"))
+            .unwrap();
+
+        let decoded1 = String::from_utf8(base64_decode_lenient(&raw1).unwrap()).unwrap();
+        let decoded2 = String::from_utf8(base64_decode_lenient(&raw2).unwrap()).unwrap();
+
+        assert!(decoded1.contains("X-Hearth-Idempotency-Key: key-abc-123\r\n"));
+        assert!(decoded1.contains("Message-ID: <hearth-key-abc-123@example.com>\r\n"));
+        assert!(decoded2.contains("Message-ID: <hearth-key-abc-123@example.com>\r\n"));
+        assert!(decoded1.contains("Subject: Send safety test\r\n"));
+        assert!(decoded1.contains("\r\n\r\nHello Sam\r\n"));
+
+        let raw_none = build_raw_send_payload_with_idempotency(&account, &req, None).unwrap();
+        let decoded_none = String::from_utf8(base64_decode_lenient(&raw_none).unwrap()).unwrap();
+        assert!(!decoded_none.contains("X-Hearth-Idempotency-Key"));
+    }
+
+    #[test]
+    fn build_sent_check_query_matches_deterministic_message_id() {
+        let msg_id = deterministic_message_id("alex@example.com", "550e8400-e29b-41d4");
+        assert_eq!(msg_id, "<hearth-550e8400-e29b-41d4@example.com>");
+        let query = build_sent_check_query("alex@example.com", "550e8400-e29b-41d4");
+        assert_eq!(
+            query,
+            "in:sent rfc822msgid:hearth-550e8400-e29b-41d4@example.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_sent_by_idempotency_key_queries_gmail_sent_and_handles_empty() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut captured_targets = Vec::new();
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let target = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                captured_targets.push(target);
+
+                let body = if idx == 0 {
+                    r#"{"messages":[{"id":"gmail-sent-99","threadId":"thr-99"}]}"#
+                } else {
+                    r#"{"resultSizeEstimate":0}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+            captured_targets
+        });
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let tokens = OAuthTokens {
+            access_token: "test-token".to_string(),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: None,
+        };
+        crate::oauth::save_tokens(secrets.as_ref(), "acc-1", &tokens).unwrap();
+
+        let provider = GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}"),
+                ..Default::default()
+            },
+            secrets,
+            Arc::new(NoopNetworkLogSink),
+        );
+        let account = test_account();
+
+        let found = provider
+            .check_sent_by_idempotency_key(&account, "idem-key-1")
+            .await
+            .unwrap();
+        assert_eq!(found.as_deref(), Some("gmail-sent-99"));
+
+        let missing = provider
+            .check_sent_by_idempotency_key(&account, "idem-key-2")
+            .await
+            .unwrap();
+        assert_eq!(missing, None);
+
+        let targets = server.await.unwrap();
+        assert!(targets[0].contains("/gmail/v1/users/me/messages?"));
+        assert!(targets[0].contains("in%3Asent+rfc822msgid%3Ahearth-idem-key-1%40example.com"));
+    }
 }

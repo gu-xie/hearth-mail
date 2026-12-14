@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Account,
+  AttachmentDownloadPhase,
   MailProviderKind,
   AppConfig,
   NetworkLogEntry,
@@ -19,6 +20,7 @@ export const HEARTH_EVENTS = {
   ZOOM: "hearth://zoom",
   UPDATE_STATUS: "hearth://update-status",
   OAUTH_COMPLETE: "hearth://oauth-complete",
+  ATTACHMENT_PROGRESS: "attachment-progress",
 } as const;
 
 export interface SyncProgressEvent {
@@ -64,6 +66,11 @@ export interface OAuthCompleteEvent {
   error?: string | null;
 }
 
+export interface AttachmentProgressEvent {
+  request_id: string;
+  phase: AttachmentDownloadPhase;
+}
+
 export type ZoomAction = "in" | "out" | "reset";
 
 export interface HearthEventPayloads {
@@ -76,6 +83,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.ZOOM]: ZoomAction;
   [HEARTH_EVENTS.UPDATE_STATUS]: UpdateCheckResult;
   [HEARTH_EVENTS.OAUTH_COMPLETE]: OAuthCompleteEvent;
+  [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(

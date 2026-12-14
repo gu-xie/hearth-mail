@@ -16,16 +16,49 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_initial",
-    sql: include_str!("../migrations/0001_initial.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_initial",
+        sql: include_str!("../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_send_intents",
+        sql: "CREATE TABLE IF NOT EXISTS send_intents (
+            idempotency_key TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            thread_id TEXT,
+            to_json TEXT NOT NULL DEFAULT '[]',
+            cc_json TEXT NOT NULL DEFAULT '[]',
+            subject TEXT NOT NULL DEFAULT '',
+            body_hash TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'unknown')),
+            provider_message_id TEXT,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_send_intents_status_updated
+            ON send_intents (status, updated_at DESC);",
+    },
+];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+}
+
+#[derive(Default)]
+pub struct ThreadQuery<'a> {
+    pub account_id: Option<&'a str>,
+    pub category_id: Option<&'a str>,
+    pub text: Option<&'a str>,
+    pub sender: Option<&'a str>,
+    pub has_attachments: bool,
+    pub limit: u32,
+    pub before: Option<(&'a str, &'a str)>,
 }
 
 impl Database {
@@ -201,6 +234,16 @@ impl Database {
         category_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<Thread>> {
+        self.query_threads(ThreadQuery { account_id, category_id, limit, ..Default::default() })
+    }
+
+    pub fn query_threads(&self, query: ThreadQuery<'_>) -> Result<Vec<Thread>> {
+        // Compare actual instants, including nanoseconds, independent of RFC3339 formatting.
+        let before = query.before.map(|(time, id)| {
+            DateTime::parse_from_rfc3339(time)
+                .map(|time| (time.timestamp(), format!("{:09}", time.timestamp_subsec_nanos()), id))
+                .map_err(|error| HearthError::Config(format!("invalid thread cursor: {error}")))
+        }).transpose()?;
         let conn = self
             .conn
             .lock()
@@ -209,14 +252,28 @@ impl Database {
             "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
                     category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
                     last_message_at, message_count, ai_confidence, ai_provider_id, created_at, updated_at
-             FROM threads
+             FROM (SELECT *,
+                     unixepoch(substr(last_message_at, 1, 19) ||
+                       CASE WHEN upper(substr(last_message_at, -1)) = 'Z' THEN 'Z'
+                            ELSE substr(last_message_at, -6) END) AS sort_seconds,
+                     CASE WHEN instr(last_message_at, '.') > 0
+                          THEN substr(substr(last_message_at, instr(last_message_at, '.') + 1,
+                            length(last_message_at) - instr(last_message_at, '.') -
+                            CASE WHEN upper(substr(last_message_at, -1)) = 'Z' THEN 1 ELSE 6 END) || '000000000', 1, 9)
+                          ELSE '000000000' END AS sort_fraction
+                   FROM threads) t
              WHERE (?1 IS NULL OR account_id = ?1)
                AND (?2 IS NULL OR category_id = ?2)
                AND is_trashed = 0
-             ORDER BY last_message_at DESC
+               AND (?4 IS NULL OR instr(lower(subject || ' ' || snippet), lower(?4)) > 0 OR EXISTS
+                   (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.subject || ' ' || m.snippet || ' ' || coalesce(m.body_text, '') || ' ' || coalesce(m.body_html, '')), lower(?4)) > 0))
+               AND (?5 IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND instr(lower(m.from_json), lower(?5)) > 0))
+               AND (?6 = 0 OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.has_attachments = 1))
+               AND (?7 IS NULL OR (sort_seconds, sort_fraction, id) < (?7, ?8, ?9))
+             ORDER BY sort_seconds DESC, sort_fraction DESC, id DESC
              LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![account_id, category_id, limit as i64], |row| {
+        let rows = stmt.query_map(params![query.account_id, query.category_id, query.limit.min(100) as i64, query.text.filter(|s| !s.trim().is_empty()), query.sender.filter(|s| !s.trim().is_empty()), query.has_attachments, before.as_ref().map(|v| v.0), before.as_ref().map(|v| v.1.as_str()), before.as_ref().map(|v| v.2)], |row| {
             let participants_raw: String = row.get(5)?;
             let participants: Vec<EmailAddress> =
                 serde_json::from_str(&participants_raw).map_err(|e| {
@@ -366,9 +423,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thread_cursor_orders_equivalent_offsets_and_fractional_instants() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_connection(|conn| {
+            conn.execute("INSERT INTO accounts (id, provider, email, created_at, updated_at) VALUES ('a', 'gmail', 'a@example.test', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", [])?;
+            for (id, time) in [
+                ("a", "2026-01-01T00:00:00Z"),
+                ("b", "2025-12-31T18:00:00-06:00"),
+                ("c", "2026-01-01T00:00:00.000000001Z"),
+                ("d", "2026-01-01T00:00:00.1+00:00"),
+                ("e", "2026-01-01T00:00:00.100000000Z"),
+            ] {
+                conn.execute("INSERT INTO threads (id, account_id, provider_thread_id, subject, last_message_at, created_at, updated_at) VALUES (?1, 'a', ?1, 'subject', ?2, ?2, ?2)", params![id, time])?;
+            }
+            Ok(())
+        }).unwrap();
+        let mut ids = Vec::new();
+        let mut before: Option<(String, String)> = None;
+        loop {
+            let rows = db.query_threads(ThreadQuery { limit: 1, before: before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())), ..Default::default() }).unwrap();
+            let Some(row) = rows.first() else { break };
+            ids.push(row.id.clone());
+            before = Some((row.last_message_at.to_rfc3339(), row.id.clone()));
+            assert!(ids.len() <= 5, "cursor must advance");
+        }
+        assert_eq!(ids, ["e", "d", "c", "b", "a"]);
+        assert!(db.query_threads(ThreadQuery { limit: 1, before: Some(("invalid", "a")), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn local_search_and_pages_cover_older_mail_and_filters() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_connection(|conn| {
+            let now = "2026-01-01T00:00:00Z";
+            for account in ["a", "b"] {
+                conn.execute("INSERT INTO accounts (id, provider, email, created_at, updated_at) VALUES (?1, 'gmail', ?2, ?3, ?3)", params![account, format!("{account}@example.test"), now])?;
+            }
+            for i in 0..101 {
+                let id = format!("thread-{i:03}");
+                conn.execute("INSERT INTO threads (id, account_id, provider_thread_id, subject, last_message_at, created_at, updated_at) VALUES (?1, ?2, ?1, 'subject', ?3, ?3, ?3)", params![id, if i == 0 { "b" } else { "a" }, now])?;
+                conn.execute("INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, body_text, sent_at, has_attachments, created_at) VALUES (?1, ?1, ?2, ?1, ?3, ?4, ?5, ?6, ?5)", params![id, if i == 0 { "b" } else { "a" }, if i == 0 { "{\"email\":\"sender@example.test\"}" } else { "{}" }, if i == 0 { "unique needle" } else { "body" }, now, i == 0])?;
+            }
+            Ok(())
+        }).unwrap();
+        let first = db.query_threads(ThreadQuery { limit: 100, ..Default::default() }).unwrap();
+        // A row disappears ahead of the page boundary while the user reads.
+        db.with_connection(|conn| {
+            conn.execute("UPDATE threads SET is_trashed = 1 WHERE id = 'thread-100'", [])?;
+            Ok(())
+        }).unwrap();
+        let last = first.last().unwrap();
+        let second = db.query_threads(ThreadQuery {
+            limit: 100,
+            before: Some((&last.last_message_at.to_rfc3339(), &last.id)),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(first.len(), 100);
+        assert_eq!(second[0].id, "thread-000");
+        let query = |account_id| ThreadQuery { text: Some("NEEDLE"), sender: Some("sender@"), account_id, has_attachments: true, limit: 100, ..Default::default() };
+        assert_eq!(db.query_threads(query(Some("b"))).unwrap()[0].id, "thread-000");
+        assert!(db.query_threads(query(Some("a"))).unwrap().is_empty());
+        assert!(db.query_threads(ThreadQuery { text: Some("no match"), limit: 100, ..Default::default() }).unwrap().is_empty());
+    }
+
+    #[test]
     fn runs_initial_migration_and_creates_all_required_tables() {
         let db = Database::open_in_memory().expect("open in-memory db");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2]);
 
         let tables = db.table_names().unwrap();
         for required in [
@@ -380,6 +501,7 @@ mod tests {
             "network_log",
             "op_queue",
             "schema_migrations",
+            "send_intents",
             "thread_labels",
             "threads",
         ] {
@@ -394,7 +516,7 @@ mod tests {
     fn migration_is_idempotent_and_seeds_default_categories() {
         let db = Database::open_in_memory().expect("open in-memory db");
         db.run_migrations().expect("re-run migrations idempotently");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2]);
 
         let categories = db.list_categories().unwrap();
         let slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();

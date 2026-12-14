@@ -3,6 +3,8 @@ import type {
   Account,
   AiDiscoveryResult,
   AppConfig,
+  AttachmentInfo,
+  AttachmentSaveResult,
   Category,
   ClassifyThreadRequest,
   ConnectionsHealth,
@@ -19,6 +21,8 @@ import type {
   Operation,
   PrivacyBadge,
   ProviderHealth,
+  SendIntentCheckResult,
+  SendIntentRecord,
   SendMessageRequest,
   SendResult,
   SyncResult,
@@ -27,6 +31,7 @@ import type {
 } from "./types";
 
 export const HEARTH_COMMANDS = {
+  OPEN_POPOUT: "open_popout",
   LIST_ACCOUNTS: "list_accounts",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
@@ -34,9 +39,15 @@ export const HEARTH_COMMANDS = {
   LIST_CATEGORIES: "list_categories",
   LIST_THREADS: "list_threads",
   GET_THREAD: "get_thread",
+  OPEN_ATTACHMENT_IN_PROVIDER: "open_attachment_in_provider",
+  LIST_MESSAGE_ATTACHMENTS: "list_message_attachments",
+  SAVE_MESSAGE_ATTACHMENT: "save_message_attachment",
+  CANCEL_ATTACHMENT_DOWNLOAD: "cancel_attachment_download",
   ENQUEUE_OP: "enqueue_op",
   UNDO_OP: "undo_op",
   SEND_MESSAGE: "send_message",
+  CHECK_SEND_INTENT: "check_send_intent",
+  LIST_PENDING_SEND_INTENTS: "list_pending_send_intents",
   CLASSIFY_THREAD: "classify_thread",
   CHECK_CLASSIFIER_HEALTH: "check_classifier_health",
   GENERATE_DRAFT: "generate_draft",
@@ -82,6 +93,31 @@ export const hearthApi = {
   getThread: (threadId: string): Promise<FetchedThread> =>
     invoke(HEARTH_COMMANDS.GET_THREAD, { threadId }),
 
+  openAttachmentInProvider: (threadId: string, messageId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_ATTACHMENT_IN_PROVIDER, { threadId, messageId }),
+
+  listMessageAttachments: (
+    threadId: string,
+    messageId: string,
+  ): Promise<AttachmentInfo[]> =>
+    invoke(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS, { threadId, messageId }),
+
+  saveMessageAttachment: (
+    threadId: string,
+    messageId: string,
+    partId: string,
+    requestId: string,
+  ): Promise<AttachmentSaveResult> =>
+    invoke(HEARTH_COMMANDS.SAVE_MESSAGE_ATTACHMENT, {
+      threadId,
+      messageId,
+      partId,
+      requestId,
+    }),
+
+  cancelAttachmentDownload: (requestId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.CANCEL_ATTACHMENT_DOWNLOAD, { requestId }),
+
   enqueueOp: (req: EnqueueOpRequest): Promise<Operation> =>
     invoke(HEARTH_COMMANDS.ENQUEUE_OP, { req }),
 
@@ -91,14 +127,26 @@ export const hearthApi = {
   /**
    * HARD RULE #1: Only call directly from an explicit user Send button click.
    */
-  sendMessage: (req: SendMessageRequest): Promise<SendResult> => {
+  sendMessage: (
+    req: SendMessageRequest,
+    idempotencyKey?: string,
+  ): Promise<SendResult> => {
     if (req.user_confirmed_send !== true) {
       return Promise.reject(
         new Error("sendMessage requires explicit user_confirmed_send === true"),
       );
     }
-    return invoke(HEARTH_COMMANDS.SEND_MESSAGE, { req });
+    return invoke(HEARTH_COMMANDS.SEND_MESSAGE, {
+      req,
+      idempotencyKey: idempotencyKey ?? null,
+    });
   },
+
+  checkSendIntent: (idempotencyKey: string): Promise<SendIntentCheckResult> =>
+    invoke(HEARTH_COMMANDS.CHECK_SEND_INTENT, { idempotencyKey }),
+
+  listPendingSendIntents: (): Promise<SendIntentRecord[]> =>
+    invoke(HEARTH_COMMANDS.LIST_PENDING_SEND_INTENTS),
 
   classifyThread: (req: ClassifyThreadRequest): Promise<DecisionResponse> =>
     invoke(HEARTH_COMMANDS.CLASSIFY_THREAD, { req }),

@@ -218,6 +218,7 @@ split_inbox = true
 shortcut_map = "hearth"
 density = "comfortable"
 theme = "system"
+palette = "indigo" # indigo, hearth, or pine. Independent of theme.
 
 [privacy]
 local_only_mode = false
@@ -250,10 +251,17 @@ Computed strictly from the provider URL (never user-chosen):
 | `trigger_sync` | `(account_id: String) -> SyncResult` | `hearthApi.triggerSync(accountId)` |
 | `list_categories` | `() -> Vec<Category>` | `hearthApi.listCategories()` |
 | `list_threads` | `(query: ListThreadsRequest) -> Vec<Thread>` | `hearthApi.listThreads(query)` |
+| `open_popout` | `(kind: String, id: String, account_id?: String) -> ()` | `openPopout(route)` |
+| `open_attachment_in_provider` | `(thread_id: String, message_id: String) -> ()` | `hearthApi.openAttachmentInProvider(threadId, messageId)` |
+| `list_message_attachments` | `(thread_id: String, message_id: String) -> Vec<AttachmentInfo>` (`src-tauri/src/attachments.rs`; Gmail-only, unavailable in demo mode) | `hearthApi.listMessageAttachments(threadId, messageId)` |
+| `save_message_attachment` | `(thread_id: String, message_id: String, part_id: String, request_id: String) -> String` (`"saved"` \| `"cancelled"`; emits `attachment-progress`, fails on duplicate target file) | `hearthApi.saveMessageAttachment(threadId, messageId, partId, requestId)` |
+| `cancel_attachment_download` | `(request_id: String) -> ()` (`src-tauri/src/attachments.rs`) | `hearthApi.cancelAttachmentDownload(requestId)` |
 | `get_thread` | `(thread_id: String) -> FetchedThread` | `hearthApi.getThread(threadId)` |
 | `enqueue_op` | `(req: EnqueueOpRequest) -> Operation` | `hearthApi.enqueueOp(req)` |
 | `undo_op` | `(op_id: String) -> Operation` | `hearthApi.undoOp(opId)` |
-| `send_message` | `(req: SendMessageRequest) -> SendResult` | `hearthApi.sendMessage(req)` |
+| `send_message` | `(req: SendMessageRequest, idempotency_key: Option<String>) -> SendResult` | `hearthApi.sendMessage(req, idempotencyKey?)` |
+| `check_send_intent` | `(idempotency_key: String) -> SendIntentCheckResult` | `hearthApi.checkSendIntent(idempotencyKey)` |
+| `list_pending_send_intents` | `() -> Vec<SendIntent>` | `hearthApi.listPendingSendIntents()` |
 | `classify_thread` | `(req: ClassifyThreadRequest) -> DecisionResponse` | `hearthApi.classifyThread(req)` |
 | `check_classifier_health` | `(profile_id: Option<String>) -> ProviderHealth` | `hearthApi.checkClassifierHealth(profileId)` |
 | `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
@@ -281,12 +289,16 @@ Computed strictly from the provider URL (never user-chosen):
 
 `start_oauth_login(gmail)` returns the authorize URL (the UI opens it with `open_external_url`) and finishes in the background: it exchanges the code, reads the mailbox address from `users/me/profile` (retried twice, after 0.4 s and 1.2 s), stores the account, and emits `hearth://oauth-complete`. If the address still can't be read, the sign-in fails with `status: "failed"`, the new tokens are deleted and no account is saved; there is no placeholder account. Signing in again with an already-connected address refreshes that account's Keychain tokens instead of adding a duplicate.
 
+`AttachmentInfo`: `part_id`, `filename`, `size?`, `mime_type?`.
+
 `UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
+
+`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `account_id`, `category_id`, and `has_attachments` filters. Results are ordered by last message time and thread ID, both descending. Search includes archived mail and excludes trashed mail; results reflect only messages already synced to the local store. Text and sender filters are case-insensitive substring matches.
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |
 |---|---|
-| `hearth://sync-progress` | `SyncProgressEvent` (`account_id`, `phase`, `processed`, `total?`, `done`, `updated_at`) |
+| `hearth://sync-progress` | `SyncProgressEvent` (`account_id`, `phase`, `processed`, `total?`, `done`, `updated_at`). Each `syncing` start ends with `done=true` and phase `complete` or `failed`. |
 | `hearth://thread-updated` | `ThreadUpdatedEvent` (`account_id`, `thread_id`, `category_id?`, `reason`) |
 | `hearth://op-status` | `OpStatusEvent` (`op_id`, `account_id`, `thread_id`, `status`, `error?`) |
 | `hearth://network-logged` | `NetworkLoggedEvent` (`entry: NetworkLogEntry`) |
@@ -295,3 +307,4 @@ Computed strictly from the provider URL (never user-chosen):
 | `hearth://zoom` | `ZoomAction` (`"in"` \| `"out"` \| `"reset"`), emitted by the native View menu (⌘= / ⌘- / ⌘0) |
 | `hearth://update-status` | `UpdateCheckResult`, emitted after every update check (manual or automatic) |
 | `hearth://oauth-complete` | `OAuthCompleteEvent` (`provider`, `status`: `"connected"` \| `"failed"`, `account?`, `error?`) |
+| `attachment-progress` | `AttachmentProgressEvent` (`request_id`, `phase`: `"preparing"` \| `"choose_location"` \| `"downloading"` \| `"saving"` \| `"saved"`) |

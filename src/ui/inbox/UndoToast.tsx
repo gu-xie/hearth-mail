@@ -1,6 +1,7 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import "./triageMotion.css";
 import type { UndoToastState } from "./inboxState";
 
 export interface UndoToastProps {
@@ -16,15 +17,18 @@ export function UndoToast({
   onDismiss,
   autoHideMs = 5000,
 }: UndoToastProps) {
+  const dismiss = useRef(onDismiss);
+  useEffect(() => { dismiss.current = onDismiss; }, [onDismiss]);
+
   useEffect(() => {
-    if (!toast || autoHideMs <= 0) return;
-    const timer = setTimeout(onDismiss, autoHideMs);
+    if (!toast || autoHideMs <= 0 || toast.message === "Undo failed. Try again.") return;
+    const timer = setTimeout(() => dismiss.current(), autoHideMs);
     return () => clearTimeout(timer);
-  }, [toast, autoHideMs, onDismiss]);
+  }, [toast, autoHideMs]);
 
   return (
     <div
-      className={`toast ${toast ? "visible" : ""}`}
+      className={`toast triage-toast ${toast ? "visible" : ""}`}
       role="status"
       aria-live="polite"
       aria-hidden={!toast}
@@ -37,7 +41,7 @@ export function UndoToast({
           onClick={onUndo}
           title="Undo last action (Z)"
         >
-          <span>Undo</span>
+          <span>{toast.message === "Undo failed. Try again." ? "Retry" : (toast.archiveCount ?? 0) > 1 ? "Undo last" : "Undo"}</span>
           <KeyboardHint>Z</KeyboardHint>
         </button>
       )}

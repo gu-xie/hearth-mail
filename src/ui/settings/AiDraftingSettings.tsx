@@ -1,8 +1,12 @@
 import { useMemo, useState } from "react";
-import type {
-  AppConfig,
-  DraftProfile,
-  DraftProfileKind,
+import "./connectionMotion.css";
+import {
+  hearthApi,
+  type AppConfig,
+  type DraftProfile,
+  type DraftProfileKind,
+  type DraftResponse,
+  type ProviderHealth,
 } from "../../contracts";
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
 import { getDraftProfilePrivacyBadge } from "../privacy/privacyBadge";
@@ -18,9 +22,23 @@ import {
   upsertDraftProfile,
 } from "./configUtils";
 
+export interface DraftConnectionTestResult {
+  profileId: string;
+  health: ProviderHealth;
+  model?: string | null;
+  sampleDraft?: DraftResponse | null;
+  error?: string | null;
+}
+
 export interface AiDraftingSettingsProps {
   config: AppConfig;
   onChange: (nextConfig: AppConfig) => void;
+  /** Optional custom test runner for dependency injection / previews. */
+  onTestConnection?: (
+    profileId: string,
+  ) => Promise<DraftConnectionTestResult>;
+  /** True when rendered inside the unified `AiSettings` wrapper. */
+  embedded?: boolean;
 }
 
 interface DraftEditorState {
@@ -36,9 +54,14 @@ interface DraftEditorState {
 export function AiDraftingSettings({
   config,
   onChange,
+  onTestConnection,
+  embedded = false,
 }: AiDraftingSettingsProps) {
   const [editor, setEditor] = useState<DraftEditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResult, setTestResult] =
+    useState<DraftConnectionTestResult | null>(null);
 
   const profileEntries = useMemo(
     () => Object.entries(config.drafting.profiles),
@@ -125,14 +148,94 @@ export function AiDraftingSettings({
     setEditorError(null);
   }
 
+  async function handleTestConnection(profileId: string) {
+    setTestingId(profileId);
+    setTestResult(null);
+    try {
+      if (onTestConnection) {
+        const result = await onTestConnection(profileId);
+        setTestResult(result);
+        return;
+      }
+
+      const profile = config.drafting.profiles[profileId];
+      if (profile && isDraftProfileBlockedByLocalOnly(config, profile)) {
+        const blockedMsg = "Blocked by privacy.local_only_mode";
+        setTestResult({
+          profileId,
+          health: {
+            provider_id: profileId,
+            status: "unavailable",
+            latency_ms: null,
+            message: blockedMsg,
+            checked_at: new Date().toISOString(),
+          },
+          sampleDraft: null,
+          error: blockedMsg,
+        });
+        return;
+      }
+
+      const sampleDraft = await hearthApi.generateDraft({
+        request_id: `settings-health-${Date.now()}`,
+        account_id: "settings-health-sample",
+        prompt: "Confirm endpoint readiness in one short sentence.",
+        thread_context: null,
+        tone: "concise",
+      });
+      setTestResult({
+        profileId,
+        model: sampleDraft.model,
+        sampleDraft,
+        health: {
+          provider_id: sampleDraft.provider_id || profileId,
+          status: "healthy",
+          latency_ms: sampleDraft.latency_ms,
+          message: `Model ${sampleDraft.model} responded`,
+          checked_at: new Date().toISOString(),
+        },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setTestResult({
+        profileId,
+        health: {
+          provider_id: profileId,
+          status: "unavailable",
+          latency_ms: null,
+          message,
+          checked_at: new Date().toISOString(),
+        },
+        sampleDraft: null,
+        error: message,
+      });
+    } finally {
+      setTestingId(null);
+    }
+  }
+
   return (
     <div>
-      <h1 className="hearth-page-h1">AI Drafting</h1>
-      <p className="hearth-page-sub">
-        Configure OpenAI-compatible reply drafting endpoints and Keychain
-        credentials. Mirrors <code className="hearth-mono">[drafting]</code> in{" "}
-        <code className="hearth-mono">config.toml</code>.
-      </p>
+      {embedded ? (
+        <div className="hearth-ai-subhead">
+          <h2 className="hearth-section-title">General Intelligence</h2>
+          <p className="hearth-toggle-desc">
+            Drafting, summaries, and general LLM tasks via OpenAI-compatible
+            endpoints and Keychain credentials. Mirrors{" "}
+            <code className="hearth-mono">[drafting]</code> in{" "}
+            <code className="hearth-mono">config.toml</code>.
+          </p>
+        </div>
+      ) : (
+        <>
+          <h1 className="hearth-page-h1">AI Drafting</h1>
+          <p className="hearth-page-sub">
+            Configure OpenAI-compatible reply drafting endpoints and Keychain
+            credentials. Mirrors <code className="hearth-mono">[drafting]</code> in{" "}
+            <code className="hearth-mono">config.toml</code>.
+          </p>
+        </>
+      )}
 
       <div className="hearth-alert-banner amber">
         <strong>Manual Send Only (Hard Rule #1):</strong> AI-generated drafts
@@ -300,6 +403,16 @@ export function AiDraftingSettings({
                 </div>
 
                 <div className="hearth-profile-actions">
+                  {profile.kind === "openai_compatible" && (
+                    <button
+                      type="button"
+                      className="hearth-btn small"
+                      disabled={testingId === id}
+                      onClick={() => void handleTestConnection(id)}
+                    >
+                      {testingId === id ? "Testing..." : "Test connection"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`hearth-btn small ${isActive ? "" : "primary"}`}
@@ -361,6 +474,69 @@ export function AiDraftingSettings({
             </div>
           );
         })}
+
+        {testResult && (
+          <div className="hearth-test-box hearth-connection-result" role="status">
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                gap: "var(--space-2)",
+                flexWrap: "wrap",
+                marginBottom: "var(--space-1)",
+              }}
+            >
+              <span
+                style={{
+                  color:
+                    testResult.health.status === "healthy"
+                      ? "var(--green)"
+                      : testResult.health.status === "unavailable"
+                        ? "var(--red)"
+                        : "var(--amber)",
+                }}
+              >
+                [{testResult.profileId}] status={testResult.health.status}
+                {testResult.health.latency_ms !== null &&
+                testResult.health.latency_ms !== undefined
+                  ? ` · ${testResult.health.latency_ms}ms`
+                  : ""}
+              </span>
+              <span style={{ color: "var(--text-muted)" }}>
+                {testResult.health.checked_at}
+              </span>
+            </div>
+
+            {(testResult.health.message || testResult.error) && (
+              <div style={{ color: "var(--text-secondary)" }}>
+                {testResult.health.message ?? testResult.error}
+              </div>
+            )}
+
+            {(testResult.sampleDraft || testResult.model) && (
+              <div style={{ color: "var(--text-secondary)", marginTop: "var(--space-1)" }}>
+                {testResult.sampleDraft ? (
+                  <>
+                    Sample DraftResponse → model=
+                    <strong>{testResult.sampleDraft.model}</strong>{" "}
+                    · latency=
+                    <strong className="hearth-tabular">
+                      {testResult.sampleDraft.latency_ms}ms
+                    </strong>{" "}
+                    · leaves_device=
+                    <strong>
+                      {String(testResult.sampleDraft.leaves_device)}
+                    </strong>
+                  </>
+                ) : (
+                  <>
+                    Model: <strong>{testResult.model}</strong>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {editor && (
           <form className="hearth-editor-box" onSubmit={handleSaveEditor}>

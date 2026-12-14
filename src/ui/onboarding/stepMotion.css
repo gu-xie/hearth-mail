@@ -1,0 +1,3 @@
+.hearth-step-enter { animation: hearth-step-enter var(--dur-context) var(--ease-out); }
+@keyframes hearth-step-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .hearth-step-enter { animation: none; } }
