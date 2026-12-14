@@ -1,6 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   HEARTH_EVENTS,
   hearthApi,
@@ -14,14 +14,13 @@ import {
 import { NetworkLogView } from "../privacy/NetworkLogView";
 import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
 import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
-import {
-  AiClassifierSettings,
-  type ClassifierConnectionTestResult,
-} from "./AiClassifierSettings";
-import { AiDraftingSettings } from "./AiDraftingSettings";
+import { type ClassifierConnectionTestResult } from "./AiClassifierSettings";
+import { type DraftConnectionTestResult } from "./AiDraftingSettings";
+import { AiSettings, type AiSubtabId } from "./AiSettings";
 import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
+import { SelfAliasesSettings } from "./SelfAliasesSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DEFAULT_APP_CONFIG,
@@ -32,6 +31,7 @@ import "./settings.css";
 
 export type SettingsTabId =
   | "accounts"
+  | "ai"
   | "classification"
   | "drafting"
   | "notifications"
@@ -39,6 +39,27 @@ export type SettingsTabId =
   | "privacy_controls"
   | "updates"
   | "network_log";
+
+export type NormalizedSettingsTabId = Exclude<
+  SettingsTabId,
+  "classification" | "drafting"
+>;
+
+export function normalizeSettingsTab(tab: SettingsTabId): {
+  tab: NormalizedSettingsTabId;
+  aiSubtab?: AiSubtabId;
+} {
+  if (tab === "classification") {
+    return { tab: "ai", aiSubtab: "classifier" };
+  }
+  if (tab === "drafting") {
+    return { tab: "ai", aiSubtab: "general" };
+  }
+  if (tab === "ai") {
+    return { tab: "ai", aiSubtab: "classifier" };
+  }
+  return { tab };
+}
 
 export interface SettingsPanelProps {
   /** Controlled config; when omitted, loads from `hearthApi.getConfig()` or `DEFAULT_APP_CONFIG`. */
@@ -52,9 +73,13 @@ export interface SettingsPanelProps {
   onClose?: () => void;
   /** An account was removed in Accounts & Connections. */
   onAccountsChanged?: () => void;
+  onRerunSetup?: () => Promise<"opened" | "accounts">;
   onTestClassifierConnection?: (
     profileId: string,
   ) => Promise<ClassifierConnectionTestResult>;
+  onTestDraftingConnection?: (
+    profileId: string,
+  ) => Promise<DraftConnectionTestResult>;
   onExportData?: (payload: {
     exportedAt: string;
     config: AppConfig;
@@ -79,7 +104,9 @@ export function SettingsPanel({
   onSave,
   onClose,
   onAccountsChanged,
+  onRerunSetup,
   onTestClassifierConnection,
+  onTestDraftingConnection,
   onExportData,
   autoSave = true,
   updateStatus = null,
@@ -89,7 +116,24 @@ export function SettingsPanel({
   onCheckForUpdates,
   onInstallUpdate,
 }: SettingsPanelProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const initialNormalized = normalizeSettingsTab(initialTab);
+  const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
+    initialNormalized.tab,
+  );
+  const [aiSubtab, setAiSubtab] = useState<AiSubtabId>(
+    initialNormalized.aiSubtab ?? "classifier",
+  );
+  const prevInitialTabRef = useRef<SettingsTabId>(initialTab);
+
+  useEffect(() => {
+    if (prevInitialTabRef.current === initialTab) return;
+    prevInitialTabRef.current = initialTab;
+    const normalized = normalizeSettingsTab(initialTab);
+    setActiveTab(normalized.tab);
+    if (normalized.aiSubtab) {
+      setAiSubtab(normalized.aiSubtab);
+    }
+  }, [initialTab]);
   const [internalConfig, setInternalConfig] = useState<AppConfig>(
     () => controlledConfig ?? DEFAULT_APP_CONFIG,
   );
@@ -286,7 +330,7 @@ export function SettingsPanel({
         : undefined;
 
   const tabs: ReadonlyArray<{
-    id: SettingsTabId;
+    id: NormalizedSettingsTabId;
     label: string;
     meta: string;
   }> = [
@@ -296,14 +340,12 @@ export function SettingsPanel({
       meta: String(accounts.length),
     },
     {
-      id: "classification",
-      label: "AI Classification",
-      meta: config.classifier.active,
-    },
-    {
-      id: "drafting",
-      label: "AI Drafting",
-      meta: config.drafting.active,
+      id: "ai",
+      label: "AI",
+      meta:
+        config.classifier.active === config.drafting.active
+          ? config.classifier.active
+          : `${config.classifier.active} · ${config.drafting.active}`,
     },
     {
       id: "notifications",
@@ -341,7 +383,7 @@ export function SettingsPanel({
   return (
     <div
       className="hearth-settings-root"
-      data-theme={resolvedThemeAttr}
+      data-theme={resolvedThemeAttr} data-palette={config.layout.palette}
       aria-label="Hearth Mail Settings"
     >
       <header className="hearth-settings-topbar" data-tauri-drag-region>
@@ -416,26 +458,26 @@ export function SettingsPanel({
         <main className="hearth-settings-content">
           <div className="hearth-settings-content-inner">
             {activeTab === "accounts" && (
-              <AccountsConnectionsSettings
-                accounts={accounts}
-                config={config}
-                onConfigChange={handleConfigChange}
-                onAccountsChanged={onAccountsChanged}
-              />
+              <>
+                <AccountsConnectionsSettings
+                  accounts={accounts}
+                  config={config}
+                  onConfigChange={handleConfigChange}
+                  onAccountsChanged={onAccountsChanged}
+                  onRerunSetup={onRerunSetup}
+                />
+                <SelfAliasesSettings />
+              </>
             )}
 
-            {activeTab === "classification" && (
-              <AiClassifierSettings
+            {activeTab === "ai" && (
+              <AiSettings
                 config={config}
                 onChange={handleConfigChange}
-                onTestConnection={onTestClassifierConnection}
-              />
-            )}
-
-            {activeTab === "drafting" && (
-              <AiDraftingSettings
-                config={config}
-                onChange={handleConfigChange}
+                subtab={aiSubtab}
+                onSubtabChange={setAiSubtab}
+                onTestClassifierConnection={onTestClassifierConnection}
+                onTestDraftingConnection={onTestDraftingConnection}
               />
             )}
 

@@ -89,7 +89,7 @@ describe("Gmail OAuth client import", () => {
     );
     const accountsIdx = html.indexOf("Accounts &amp; Connections");
     expect(accountsIdx).toBeGreaterThan(-1);
-    expect(accountsIdx).toBeLessThan(html.indexOf("AI Classification"));
+    expect(accountsIdx).toBeLessThan(html.indexOf(">AI<"));
     expect(html).toContain("Google OAuth client (Desktop app)");
     expect(html).toContain("Connect Gmail");
   });

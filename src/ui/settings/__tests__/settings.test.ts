@@ -5,6 +5,7 @@ import type { AppConfig, ClassifierProfile, DraftProfile } from "../../../contra
 import {
   DEFAULT_APP_CONFIG,
   KeychainSecretControl,
+  LayoutSettings,
   SettingsPanel,
   addFallbackItem,
   deleteClassifierProfile,
@@ -198,17 +199,20 @@ describe("Fallback chain reordering & validation", () => {
 });
 
 describe("SettingsPanel SSR smoke tests", () => {
-  it("renders 2-column SettingsPanel with all 6 sub-navigation tabs and AI Classification details", () => {
+  it("renders 2-column SettingsPanel with unified AI sidebar tab and Classifier details", () => {
     const html = renderToStaticMarkup(
       createElement(SettingsPanel, {
         config: DEFAULT_APP_CONFIG,
-        initialTab: "classification",
+        initialTab: "ai",
         autoSave: false,
       }),
     );
     expect(html).toContain("Back to Inbox");
-    expect(html).toContain("AI Classification");
-    expect(html).toContain("AI Drafting");
+    expect(html).toContain(">AI<");
+    expect(html).not.toContain("AI Classification");
+    expect(html).not.toContain("AI Drafting");
+    expect(html).toContain("Classifier");
+    expect(html).toContain("General Intelligence");
     expect(html).toContain("Notifications");
     expect(html).toContain("Layout &amp; Shortcuts");
     expect(html).toContain("Privacy &amp; Controls");
@@ -220,17 +224,28 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(html).toContain("Test connection");
   });
 
-  it("renders AI Drafting tab with Manual Send Only notice", () => {
-    const html = renderToStaticMarkup(
+  it("maps legacy initialTab='classification' and 'drafting' to the unified AI section", () => {
+    const clfHtml = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        config: DEFAULT_APP_CONFIG,
+        initialTab: "classification",
+        autoSave: false,
+      }),
+    );
+    expect(clfHtml).toContain("Classifier Profiles");
+    expect(clfHtml).toContain("Stays on this Mac");
+
+    const draftHtml = renderToStaticMarkup(
       createElement(SettingsPanel, {
         config: DEFAULT_APP_CONFIG,
         initialTab: "drafting",
         autoSave: false,
       }),
     );
-    expect(html).toContain("Manual Send Only");
-    expect(html).toContain("openai_compatible");
-    expect(html).toContain("qwen2.5:7b");
+    expect(draftHtml).toContain("Manual Send Only");
+    expect(draftHtml).toContain("openai_compatible");
+    expect(draftHtml).toContain("qwen2.5:7b");
+    expect(draftHtml).toContain("Test connection");
   });
 
   it("renders Notifications, Layout & Shortcuts (including Ctrl+0..9), and Privacy & Controls tabs", () => {
@@ -298,5 +313,33 @@ describe("SettingsPanel SSR smoke tests", () => {
     );
     expect(unsetHtml).toContain("Not set");
     expect(unsetHtml).toContain("Save to Keychain");
+  });
+});
+
+describe("Color palette preferences", () => {
+  for (const palette of ["hearth", "pine", "indigo"] as const) {
+    for (const theme of ["system", "dark", "light"] as const) {
+      it(`preserves ${palette} with ${theme} appearance`, () => {
+        const config = stripSecretsFromConfig({
+          ...DEFAULT_APP_CONFIG,
+          layout: { ...DEFAULT_APP_CONFIG.layout, theme, palette },
+        });
+        expect(config.layout).toMatchObject({ theme, palette });
+        const html = renderToStaticMarkup(
+          createElement(LayoutSettings, { config, onChange: () => {} }),
+        );
+        const radios = html.match(/<input[^>]+name="color-palette"[^>]*>/g) ?? [];
+        expect(radios).toHaveLength(3);
+        const checked = radios.filter((input) => input.includes("checked"));
+        expect(checked).toHaveLength(1);
+        expect(checked[0]).toContain(`value="${palette}"`);
+      });
+    }
+  }
+
+  it("keeps the original palette for older configurations", () => {
+    const layout = { ...DEFAULT_APP_CONFIG.layout };
+    delete layout.palette;
+    expect(stripSecretsFromConfig({ ...DEFAULT_APP_CONFIG, layout }).layout.palette).toBe("indigo");
   });
 });

@@ -1,6 +1,7 @@
 import { KeyboardHint } from "../shared/KeyboardHint";
 import type {
   AppConfig,
+  ColorPalette,
   LayoutDensity,
   ThemeMode,
 } from "../../contracts";
@@ -9,6 +10,12 @@ import {
   SHORTCUT_MAPS,
   THEME_MODES,
 } from "./configUtils";
+
+const palettes = [
+  { id: "hearth", name: "Hearth" },
+  { id: "pine", name: "Deep Pine" },
+  { id: "indigo", name: "Classic Indigo" },
+] as const satisfies ReadonlyArray<{ id: ColorPalette; name: string }>;
 
 export interface LayoutSettingsProps {
   config: AppConfig;
@@ -28,7 +35,7 @@ function getShortcutItems(shortcutMap: string): ShortcutItem[] {
     { action: "Star / Mark Unread", keys: ["S", "U"] },
     { action: "Reply with AI Review", keys: ["R"] },
     { action: "Compose / Explicit Send", keys: ["C", "⌘↵"] },
-    { action: "Split Inbox Categories", keys: ["1–5", "0"] },
+    { action: "Split Inbox Categories", keys: ["1–9", "0"] },
     { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
     { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
     { action: "Command Palette", keys: ["⌘K", "/"] },
@@ -71,10 +78,41 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
     <div>
       <h1 className="hearth-page-h1">Layout &amp; Shortcuts</h1>
       <p className="hearth-page-sub">
-        Tune Obsidian Precision theme, density, split inbox tabs, and keyboard
-        mappings. Mirrors <code className="hearth-mono">[layout]</code> in{" "}
-        <code className="hearth-mono">config.toml</code>.
+        Choose a color palette and appearance independently. Each palette has
+        a light and dark version.
       </p>
+
+      <fieldset className="hearth-section-card palette-picker">
+        <legend>Color palette</legend>
+        <div className="palette-options">
+          {palettes.map(({ id, name }) => (
+            <label key={id} className="palette-choice">
+              <span className="palette-preview" aria-hidden="true">
+                {(["light", "dark"] as const).map((mode) => (
+                  <span key={mode} data-palette={id} data-theme={mode}>
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                ))}
+              </span>
+              <span className="palette-name">
+                <input
+                  type="radio"
+                  name="color-palette"
+                  value={id}
+                  checked={(config.layout.palette ?? "indigo") === id}
+                  onChange={() => onChange({
+                    ...config,
+                    layout: { ...config.layout, palette: id },
+                  })}
+                />
+                {name}
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
 
       <div className="hearth-section-card">
         <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
@@ -83,7 +121,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
               htmlFor="layout-theme-select"
               className="hearth-config-field-label"
             >
-              theme
+              Appearance
             </label>
             <select
               id="layout-theme-select"
@@ -104,8 +142,8 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
                   {mode === "system"
                     ? "System (Follow macOS)"
                     : mode === "dark"
-                      ? "Obsidian Dark"
-                      : "Crisp Light"}
+                      ? "Dark"
+                      : "Light"}
                 </option>
               ))}
             </select>
