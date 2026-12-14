@@ -7,10 +7,13 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
 use hearth_core::{
-    classify_endpoint_privacy, Account, AppConfig, Category, DecisionRequest, DecisionResponse,
-    DecisionTaskKind, DraftProvider, DraftRequest, DraftResponse, EmailAddress, FetchedThread,
-    HearthError, MailProvider, MailProviderKind, NetworkLogEntry, OpKind, Operation, PrivacyBadge,
-    ProviderHealth, SendResult, SyncResult, Thread, UserInitiatedSend,
+    begin_send_intent, classify_endpoint_privacy, compute_body_hash, get_send_intent,
+    list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
+    mark_send_intent_unknown, Account, AppConfig, BeginSendIntentOutcome, Category,
+    DecisionRequest, DecisionResponse, DecisionTaskKind, DraftProvider, DraftRequest,
+    DraftResponse, EmailAddress, FetchedThread, HearthError, MailProvider, MailProviderKind,
+    NetworkLogEntry, NewSendIntent, OpKind, Operation, PrivacyBadge, ProviderHealth, SendIntent,
+    SendIntentStatus, SendResult, SyncResult, Thread, UserInitiatedSend,
 };
 use hearth_mail_gmail::{token_secret_key, GmailProvider};
 use hearth_mail_outlook::OutlookProvider;
@@ -40,6 +43,10 @@ pub struct ListThreadsRequest {
     pub account_id: Option<String>,
     pub category_id: Option<String>,
     pub limit: Option<u32>,
+    pub before: Option<(String, String)>,
+    pub text: Option<String>,
+    pub sender: Option<String>,
+    pub has_attachments: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +80,15 @@ pub struct ClassifyThreadRequest {
     pub body_excerpt: String,
     pub labels: Vec<String>,
     pub profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendIntentCheckResult {
+    pub idempotency_key: String,
+    pub status: SendIntentStatus,
+    pub found_in_sent: bool,
+    pub provider_message_id: Option<String>,
+    pub error_message: Option<String>,
 }
 
 pub trait HearthEventSink: OpEventSink + Send + Sync {
@@ -206,8 +222,28 @@ pub async fn trigger_sync_with_sink(
         updated_at: started_at,
     });
 
+    // All provider and storage errors must pass through the same terminal event.
+    let outcome = sync_account(state, Arc::clone(&sink), &account).await;
+    emit_new_network_logs(state, sink.as_ref(), started_at);
+    let count = outcome.as_ref().ok().map(|result| result.threads_upserted);
+    sink.emit_sync_progress(SyncProgressEvent {
+        account_id: account.id,
+        phase: if outcome.is_ok() { "complete" } else { "failed" }.to_string(),
+        processed: count.unwrap_or_default(),
+        total: count,
+        done: true,
+        updated_at: Utc::now(),
+    });
+    outcome
+}
+
+async fn sync_account(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    account: &Account,
+) -> Result<SyncResult, String> {
     let result = if state.demo_mode {
-        let details = state.fake_provider.sync_detailed(&account).map_err(err_str)?;
+        let details = state.fake_provider.sync_detailed(account).map_err(err_str)?;
         storage::upsert_fetched_threads(&state.db, &details.fetched_threads, &[]).map_err(err_str)?;
         storage::update_account_sync(
             &state.db,
@@ -231,7 +267,7 @@ pub async fn trigger_sync_with_sink(
             MailProviderKind::Gmail => {
                 let details = state
                     .gmail_provider
-                    .sync_detailed(&account)
+                    .sync_detailed(account)
                     .await
                     .map_err(err_str)?;
                 storage::upsert_fetched_threads(
@@ -261,7 +297,7 @@ pub async fn trigger_sync_with_sink(
             MailProviderKind::Outlook => {
                 state
                     .outlook_provider
-                    .sync(&account)
+                    .sync(account)
                     .await
                     .map_err(err_str)?
             }
@@ -272,17 +308,6 @@ pub async fn trigger_sync_with_sink(
     let provider = state.mail_provider_for(account.provider);
     let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
     let _ = engine.drain_due(provider.as_ref()).await;
-
-    emit_new_network_logs(state, sink.as_ref(), started_at);
-
-    sink.emit_sync_progress(SyncProgressEvent {
-        account_id: account.id,
-        phase: "complete".to_string(),
-        processed: result.threads_upserted,
-        total: Some(result.threads_upserted),
-        done: true,
-        updated_at: Utc::now(),
-    });
 
     Ok(result)
 }
@@ -339,21 +364,217 @@ pub fn undo_op_with_sink(
     Ok(op)
 }
 
+pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
+    match err {
+        HearthError::ExplicitSendConfirmationRequired
+        | HearthError::Config(_)
+        | HearthError::InvalidUrl(_)
+        | HearthError::SecretStore(_)
+        | HearthError::NotFound(_)
+        | HearthError::ApprovalRequired(_)
+        | HearthError::Unsupported(_)
+        | HearthError::NotImplemented(_) => true,
+        HearthError::Serialization(msg) => !msg.contains("invalid Gmail messages.send response"),
+        HearthError::Provider { message, .. } => {
+            if message.contains("request error:") || message.contains("response read error:") {
+                return false;
+            }
+            if message.contains("HTTP 408") {
+                return false;
+            }
+            if message.contains("HTTP 4") {
+                return true;
+            }
+            message.contains("OAuth")
+        }
+        HearthError::Database(_) | HearthError::Io(_) => false,
+    }
+}
+
 pub async fn send_message_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
     req: SendMessageRequest,
+    idempotency_key: Option<String>,
 ) -> Result<SendResult, String> {
     let confirmed = validate_send_request(req).map_err(err_str)?;
+    let key = idempotency_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let account = storage::get_account(&state.db, &confirmed.account_id).map_err(err_str)?;
-    let provider = state.mail_provider_for(account.provider);
+
+    let body_hash = compute_body_hash(
+        &confirmed.subject,
+        &confirmed.body_text,
+        confirmed.body_html.as_deref(),
+    );
+    match begin_send_intent(
+        &state.db,
+        NewSendIntent {
+            idempotency_key: key.clone(),
+            account_id: confirmed.account_id.clone(),
+            thread_id: confirmed.thread_id.clone(),
+            to: confirmed.to.clone(),
+            cc: confirmed.cc.clone(),
+            subject: confirmed.subject.clone(),
+            body_hash,
+        },
+    )
+    .map_err(err_str)?
+    {
+        BeginSendIntentOutcome::AlreadySent(intent) => {
+            return Ok(SendResult {
+                provider_message_id: intent
+                    .provider_message_id
+                    .unwrap_or_else(|| format!("already-sent:{key}")),
+                provider_thread_id: intent.thread_id.unwrap_or_default(),
+                sent_at: intent.updated_at,
+            });
+        }
+        BeginSendIntentOutcome::InFlightOrUnknown(intent) => {
+            let msg = match intent.status {
+                SendIntentStatus::Pending => {
+                    "This message is already sending. Check Sent before retrying to avoid duplicate delivery."
+                }
+                _ => "Previous send outcome is unknown. Check Sent before retrying.",
+            };
+            return Err(msg.to_string());
+        }
+        BeginSendIntentOutcome::Proceed(_) => {}
+    }
+
     let started_at = Utc::now();
-    let result = provider
-        .send_message(&account, &confirmed)
-        .await
-        .map_err(err_str)?;
+    let send_res = if !state.demo_mode && account.provider == MailProviderKind::Gmail {
+        state
+            .gmail_provider
+            .send_message_with_idempotency(&account, &confirmed, Some(&key))
+            .await
+    } else {
+        let provider = state.mail_provider_for(account.provider);
+        provider.send_message(&account, &confirmed).await
+    };
     emit_new_network_logs(state, sink, started_at);
-    Ok(result)
+
+    match send_res {
+        Ok(result) => {
+            mark_send_intent_sent(&state.db, &key, &result.provider_message_id).map_err(err_str)?;
+            Ok(result)
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            if is_definitive_pre_accept_send_error(&err) {
+                let _ = mark_send_intent_failed(&state.db, &key, &msg);
+                Err(msg)
+            } else {
+                let _ = mark_send_intent_unknown(&state.db, &key, &msg);
+                Err(format!(
+                    "Send outcome is unknown. Check Sent before retrying. ({msg})"
+                ))
+            }
+        }
+    }
+}
+
+pub async fn check_send_intent_with_state(
+    state: &AppState,
+    idempotency_key: String,
+) -> Result<SendIntentCheckResult, String> {
+    let key = idempotency_key.trim().to_string();
+    if key.is_empty() {
+        return Err("idempotency_key cannot be empty".to_string());
+    }
+    let intent = get_send_intent(&state.db, &key)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("No send intent found for key '{key}'"))?;
+
+    match intent.status {
+        SendIntentStatus::Sent => Ok(SendIntentCheckResult {
+            idempotency_key: key,
+            status: SendIntentStatus::Sent,
+            found_in_sent: true,
+            provider_message_id: intent.provider_message_id,
+            error_message: None,
+        }),
+        SendIntentStatus::Failed => Ok(SendIntentCheckResult {
+            idempotency_key: key,
+            status: SendIntentStatus::Failed,
+            found_in_sent: false,
+            provider_message_id: None,
+            error_message: intent.error_message,
+        }),
+        SendIntentStatus::Pending | SendIntentStatus::Unknown => {
+            let account = storage::get_account(&state.db, &intent.account_id).map_err(err_str)?;
+            if !state.demo_mode && account.provider == MailProviderKind::Gmail {
+                match state
+                    .gmail_provider
+                    .check_sent_by_idempotency_key(&account, &key)
+                    .await
+                    .map_err(err_str)?
+                {
+                    Some(provider_message_id) => {
+                        let updated =
+                            mark_send_intent_sent(&state.db, &key, &provider_message_id)
+                                .map_err(err_str)?;
+                        Ok(SendIntentCheckResult {
+                            idempotency_key: key,
+                            status: updated.status,
+                            found_in_sent: true,
+                            provider_message_id: updated.provider_message_id,
+                            error_message: None,
+                        })
+                    }
+                    None => {
+                        if intent.status == SendIntentStatus::Unknown {
+                            let updated = mark_send_intent_failed(
+                                &state.db,
+                                &key,
+                                "Not found in Sent when checked; ready to retry if desired.",
+                            )
+                            .map_err(err_str)?;
+                            Ok(SendIntentCheckResult {
+                                idempotency_key: key,
+                                status: updated.status,
+                                found_in_sent: false,
+                                provider_message_id: None,
+                                error_message: updated.error_message,
+                            })
+                        } else {
+                            Ok(SendIntentCheckResult {
+                                idempotency_key: key,
+                                status: SendIntentStatus::Pending,
+                                found_in_sent: false,
+                                provider_message_id: None,
+                                error_message: intent.error_message,
+                            })
+                        }
+                    }
+                }
+            } else if state.demo_mode && intent.status == SendIntentStatus::Unknown {
+                let updated = mark_send_intent_failed(
+                    &state.db,
+                    &key,
+                    "Not found in Sent when checked; ready to retry if desired.",
+                )
+                .map_err(err_str)?;
+                Ok(SendIntentCheckResult {
+                    idempotency_key: key,
+                    status: updated.status,
+                    found_in_sent: false,
+                    provider_message_id: None,
+                    error_message: updated.error_message,
+                })
+            } else {
+                Ok(SendIntentCheckResult {
+                    idempotency_key: key,
+                    status: intent.status,
+                    found_in_sent: false,
+                    provider_message_id: intent.provider_message_id,
+                    error_message: intent.error_message,
+                })
+            }
+        }
+    }
 }
 
 pub async fn classify_thread_with_sink(
@@ -554,11 +775,15 @@ pub async fn list_threads(
 ) -> Result<Vec<Thread>, String> {
     state
         .db
-        .list_threads(
-            query.account_id.as_deref(),
-            query.category_id.as_deref(),
-            query.limit.unwrap_or(50),
-        )
+        .query_threads(hearth_core::db::ThreadQuery {
+            account_id: query.account_id.as_deref(),
+            category_id: query.category_id.as_deref(),
+            limit: query.limit.unwrap_or(50),
+            before: query.before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())),
+            text: query.text.as_deref(),
+            sender: query.sender.as_deref(),
+            has_attachments: query.has_attachments.unwrap_or(false),
+        })
         .map_err(err_str)
 }
 
@@ -623,9 +848,25 @@ pub async fn send_message(
     app: AppHandle,
     state: State<'_, AppState>,
     req: SendMessageRequest,
+    idempotency_key: Option<String>,
 ) -> Result<SendResult, String> {
     let sink = TauriEventSink::new(app);
-    send_message_with_sink(&state, &sink, req).await
+    send_message_with_sink(&state, &sink, req, idempotency_key).await
+}
+
+#[tauri::command]
+pub async fn check_send_intent(
+    state: State<'_, AppState>,
+    idempotency_key: String,
+) -> Result<SendIntentCheckResult, String> {
+    check_send_intent_with_state(&state, idempotency_key).await
+}
+
+#[tauri::command]
+pub async fn list_pending_send_intents(
+    state: State<'_, AppState>,
+) -> Result<Vec<SendIntent>, String> {
+    list_unresolved_send_intents(&state.db).map_err(err_str)
 }
 
 #[tauri::command]
@@ -727,4 +968,225 @@ pub async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, 
     };
     window.set_zoom(clamped).map_err(|e| e.to_string())?;
     Ok(clamped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_provider::DEMO_WORK_ACCOUNT_ID;
+    use hearth_core::{InMemorySecretStore, MailProviderKind};
+    use hearth_mail_gmail::{GmailConfig, GmailProvider, OAuthTokens};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn sample_send_request(account_id: &str) -> SendMessageRequest {
+        SendMessageRequest {
+            account_id: account_id.to_string(),
+            to: vec![EmailAddress {
+                name: Some("Sam".to_string()),
+                email: "sam@example.com".to_string(),
+            }],
+            cc: vec![],
+            bcc: vec![],
+            subject: "Safety check".to_string(),
+            body_text: "Hello Sam".to_string(),
+            body_html: None,
+            in_reply_to_message_id: None,
+            thread_id: None,
+            user_confirmed_send: true,
+        }
+    }
+
+    #[test]
+    fn classifies_pre_accept_vs_ambiguous_send_errors() {
+        assert!(is_definitive_pre_accept_send_error(
+            &HearthError::ExplicitSendConfirmationRequired
+        ));
+        assert!(is_definitive_pre_accept_send_error(&HearthError::Config(
+            "missing recipient".to_string()
+        )));
+        assert!(is_definitive_pre_accept_send_error(&HearthError::Provider {
+            provider: "gmail".to_string(),
+            message: "Gmail API returned HTTP 400: Invalid To header".to_string(),
+        }));
+        assert!(!is_definitive_pre_accept_send_error(
+            &HearthError::Provider {
+                provider: "gmail".to_string(),
+                message: "Gmail API returned HTTP 408: Request Timeout".to_string(),
+            }
+        ));
+        assert!(!is_definitive_pre_accept_send_error(
+            &HearthError::Provider {
+                provider: "gmail".to_string(),
+                message: "Gmail API returned HTTP 503".to_string(),
+            }
+        ));
+        assert!(!is_definitive_pre_accept_send_error(
+            &HearthError::Provider {
+                provider: "gmail".to_string(),
+                message: "request error: connection timed out".to_string(),
+            }
+        ));
+        assert!(!is_definitive_pre_accept_send_error(
+            &HearthError::Serialization(
+                "invalid Gmail messages.send response: eof".to_string()
+            )
+        ));
+    }
+
+    #[tokio::test]
+    async fn send_message_with_sink_deduplicates_by_idempotency_key_and_blocks_unknown() {
+        let dir = std::env::temp_dir().join(format!("hearth-cmd-test-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_demo_for_test(dir.join("config.toml"));
+        let sink = NoopEventSink;
+
+        let first = send_message_with_sink(
+            &state,
+            &sink,
+            sample_send_request(DEMO_WORK_ACCOUNT_ID),
+            Some("idem-1".to_string()),
+        )
+        .await
+        .expect("first send succeeds");
+        assert_eq!(state.fake_provider.sent_count(), 1);
+
+        // Re-invoking with the same idempotency_key returns the original result without re-sending.
+        let second = send_message_with_sink(
+            &state,
+            &sink,
+            sample_send_request(DEMO_WORK_ACCOUNT_ID),
+            Some("idem-1".to_string()),
+        )
+        .await
+        .expect("duplicate send returns prior sent result");
+        assert_eq!(second.provider_message_id, first.provider_message_id);
+        assert_eq!(state.fake_provider.sent_count(), 1);
+
+        // An existing unknown intent blocks duplicate sends with an actionable message.
+        begin_send_intent(
+            &state.db,
+            NewSendIntent {
+                idempotency_key: "idem-unknown".to_string(),
+                account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+                thread_id: None,
+                to: vec![],
+                cc: vec![],
+                subject: "Safety check".to_string(),
+                body_hash: "abc".to_string(),
+            },
+        )
+        .unwrap();
+        mark_send_intent_unknown(&state.db, "idem-unknown", "timed out").unwrap();
+
+        let blocked = send_message_with_sink(
+            &state,
+            &sink,
+            sample_send_request(DEMO_WORK_ACCOUNT_ID),
+            Some("idem-unknown".to_string()),
+        )
+        .await
+        .expect_err("unknown intent must block duplicate send");
+        assert!(blocked.contains("Check Sent before retrying"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn check_send_intent_queries_gmail_and_updates_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let body = if idx == 0 {
+                    r#"{"messages":[{"id":"gmail-confirmed-1","threadId":"thr-1"}]}"#
+                } else {
+                    r#"{"resultSizeEstimate":0}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-check-sent-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let tokens = OAuthTokens {
+            access_token: "tok".to_string(),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: None,
+        };
+        hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail", &tokens).unwrap();
+
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}"),
+                ..Default::default()
+            },
+            secrets,
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-gmail".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "alex@example.com".to_string(),
+                display_name: None,
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        for key in ["key-found", "key-missing"] {
+            begin_send_intent(
+                &state.db,
+                NewSendIntent {
+                    idempotency_key: key.to_string(),
+                    account_id: "acc-gmail".to_string(),
+                    thread_id: None,
+                    to: vec![],
+                    cc: vec![],
+                    subject: "Subj".to_string(),
+                    body_hash: "hash".to_string(),
+                },
+            )
+            .unwrap();
+            mark_send_intent_unknown(&state.db, key, "timeout").unwrap();
+        }
+
+        let found = check_send_intent_with_state(&state, "key-found".to_string())
+            .await
+            .unwrap();
+        assert!(found.found_in_sent);
+        assert_eq!(found.status, SendIntentStatus::Sent);
+        assert_eq!(
+            found.provider_message_id.as_deref(),
+            Some("gmail-confirmed-1")
+        );
+
+        let missing = check_send_intent_with_state(&state, "key-missing".to_string())
+            .await
+            .unwrap();
+        assert!(!missing.found_in_sent);
+        assert_eq!(missing.status, SendIntentStatus::Failed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

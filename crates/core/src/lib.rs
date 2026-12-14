@@ -2,6 +2,7 @@ pub mod ai_http;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod outbox;
 pub mod privacy;
 pub mod secrets;
 pub mod traits;
@@ -17,6 +18,12 @@ pub use config::{
 };
 pub use db::Database;
 pub use error::{HearthError, Result};
+pub use outbox::{
+    begin_send_intent, compute_body_hash, count_in_flight_send_intents, get_send_intent,
+    list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
+    mark_send_intent_unknown, recover_stale_pending_send_intents, BeginSendIntentOutcome,
+    NewSendIntent, SendIntent, SendIntentStatus,
+};
 pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
 pub use secrets::{InMemorySecretStore, KeychainSecretStore};
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};

@@ -5,6 +5,8 @@ import {
   HEARTH_EVENTS,
   hearthApi,
   type AppConfig,
+  type AttachmentInfo,
+  type AttachmentProgressEvent,
   type DecisionRequest,
   type DecisionResponse,
 } from "../index";
@@ -33,13 +35,44 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("defines unique Tauri command names and hearth:// event names", () => {
     const commandValues = Object.values(HEARTH_COMMANDS);
     expect(new Set(commandValues).size).toBe(commandValues.length);
-    expect(commandValues).toHaveLength(31);
+    expect(commandValues).toContain("open_attachment_in_provider");
+    expect(commandValues).toContain("list_message_attachments");
+    expect(commandValues).toContain("save_message_attachment");
+    expect(commandValues).toContain("cancel_attachment_download");
+    expect(commandValues).toContain("check_send_intent");
+    expect(commandValues).toContain("list_pending_send_intents");
+    expect(commandValues).toContain("open_popout");
 
     const eventValues = Object.values(HEARTH_EVENTS);
     expect(new Set(eventValues).size).toBe(eventValues.length);
     for (const ev of eventValues) {
-      expect(ev.startsWith("hearth://")).toBe(true);
+      expect(
+        ev.startsWith("hearth://") || ev === HEARTH_EVENTS.ATTACHMENT_PROGRESS,
+      ).toBe(true);
     }
+  });
+
+  it("exposes attachment contracts and attachment-progress event", () => {
+    expect(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS).toBe("list_message_attachments");
+    expect(HEARTH_COMMANDS.SAVE_MESSAGE_ATTACHMENT).toBe("save_message_attachment");
+    expect(HEARTH_COMMANDS.CANCEL_ATTACHMENT_DOWNLOAD).toBe("cancel_attachment_download");
+    expect(HEARTH_EVENTS.ATTACHMENT_PROGRESS).toBe("attachment-progress");
+    expect(typeof hearthApi.listMessageAttachments).toBe("function");
+    expect(typeof hearthApi.saveMessageAttachment).toBe("function");
+    expect(typeof hearthApi.cancelAttachmentDownload).toBe("function");
+
+    const info: AttachmentInfo = {
+      part_id: "1.2",
+      filename: "report.pdf",
+      size: 2048,
+      mime_type: "application/pdf",
+    };
+    const progress: AttachmentProgressEvent = {
+      request_id: "req-att-1",
+      phase: "downloading",
+    };
+    expect(info.part_id).toBe("1.2");
+    expect(progress.phase).toBe("downloading");
   });
 
   it("exposes the built-in updater commands and update-status event", () => {

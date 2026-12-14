@@ -158,6 +158,15 @@ pub enum ThemeMode {
     Dark,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorPalette {
+    #[default]
+    Indigo,
+    Hearth,
+    Pine,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutConfig {
@@ -169,6 +178,8 @@ pub struct LayoutConfig {
     pub density: LayoutDensity,
     #[serde(default = "default_theme")]
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub palette: ColorPalette,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +332,7 @@ impl Default for LayoutConfig {
             shortcut_map: default_shortcut_map(),
             density: default_density(),
             theme: default_theme(),
+            palette: ColorPalette::default(),
         }
     }
 }
@@ -526,6 +538,17 @@ pub fn draft_profile_privacy_badge(profile: &DraftProfile) -> Result<PrivacyBadg
 mod tests {
     use super::*;
     use crate::types::PrivacyScope;
+
+    #[test]
+    fn palette_is_independent_of_appearance_and_defaults_to_indigo() {
+        let mut layout: LayoutConfig = toml::from_str("theme = 'light'").unwrap();
+        assert_eq!(layout.palette, ColorPalette::Indigo);
+        for palette in [ColorPalette::Hearth, ColorPalette::Pine, ColorPalette::Indigo] {
+            layout.palette = palette;
+            let saved = toml::to_string(&layout).unwrap();
+            assert_eq!(toml::from_str::<LayoutConfig>(&saved).unwrap(), layout);
+        }
+    }
 
     const SPEC_TOML: &str = r#"
 [classifier]

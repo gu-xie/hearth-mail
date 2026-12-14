@@ -325,6 +325,7 @@ export interface NotificationsConfig {
 }
 
 export type LayoutDensity = "compact" | "comfortable" | "spacious";
+export type ColorPalette = "indigo" | "hearth" | "pine";
 export type ThemeMode = "system" | "light" | "dark";
 
 export interface LayoutConfig {
@@ -332,6 +333,7 @@ export interface LayoutConfig {
   shortcut_map: string;
   density: LayoutDensity;
   theme: ThemeMode;
+  palette?: ColorPalette;
 }
 
 export interface PrivacyConfig {
@@ -478,6 +480,10 @@ export interface ListThreadsRequest {
   account_id?: string | null;
   category_id?: string | null;
   limit?: number | null;
+  before?: [string, string] | null;
+  text?: string | null;
+  sender?: string | null;
+  has_attachments?: boolean | null;
 }
 
 export interface EnqueueOpRequest {
@@ -494,4 +500,45 @@ export interface ClassifyThreadRequest {
   body_excerpt: string;
   labels: string[];
   profile_id?: string | null;
+}
+
+export interface AttachmentInfo {
+  part_id: string;
+  filename: string;
+  size?: number | null;
+  mime_type?: string | null;
+}
+
+export type AttachmentDownloadPhase =
+  | "preparing"
+  | "choose_location"
+  | "downloading"
+  | "saving"
+  | "saved";
+
+export type AttachmentSaveResult = "saved" | "cancelled";
+
+export type SendIntentStatus = "pending" | "sent" | "failed" | "unknown";
+
+export interface SendIntentRecord {
+  idempotency_key: string;
+  account_id: string;
+  thread_id?: string | null;
+  to_json: string;
+  cc_json: string;
+  subject: string;
+  body_hash: string;
+  status: SendIntentStatus;
+  provider_message_id?: string | null;
+  error_message?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SendIntentCheckResult {
+  idempotency_key: string;
+  status: SendIntentStatus;
+  found_in_sent: boolean;
+  provider_message_id?: string | null;
+  error_message?: string | null;
 }
