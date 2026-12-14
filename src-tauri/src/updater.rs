@@ -158,6 +158,20 @@ pub fn updater_network_log_entry(
 
 const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long one update fetch may take.
+#[derive(Debug, Clone, Copy)]
+enum UpdateTimeoutPolicy {
+    /// A hard budget for the whole fetch — every redirect hop and the body read included.
+    /// Right for the small manifest, where a slow response means an unhealthy endpoint.
+    OverallDeadline(Duration),
+    /// No total budget: each phase — connecting, waiting for the response head, and every
+    /// single body read — fails only after stalling for this long. A stalled transfer still
+    /// fails, while a slow transfer that keeps making progress can finish. Right for the
+    /// artifact body, whose download time is a function of connection speed, not of the
+    /// artifact, so any total budget would cut healthy downloads short.
+    ReadIdle(Duration),
+}
+
 fn update_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .https_only(true)
@@ -167,31 +181,79 @@ fn update_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.without_url().to_string())
 }
 
+/// Sends one update request. Under [`UpdateTimeoutPolicy::OverallDeadline`] the per-hop
+/// timeout the caller set on the builder bounds it; under [`UpdateTimeoutPolicy::ReadIdle`]
+/// there is no total budget, so the idle window bounds connecting and waiting for the
+/// response head instead.
+async fn send_update_request(
+    request: reqwest::RequestBuilder,
+    policy: UpdateTimeoutPolicy,
+) -> Result<reqwest::Response, String> {
+    match policy {
+        UpdateTimeoutPolicy::OverallDeadline(_) => request
+            .send()
+            .await
+            .map_err(|error| error.without_url().to_string()),
+        UpdateTimeoutPolicy::ReadIdle(idle) => tokio::time::timeout(idle, request.send())
+            .await
+            .map_err(|_| "GitHub update request timed out".to_string())?
+            .map_err(|error| error.without_url().to_string()),
+    }
+}
+
+/// Reads a response body under [`UpdateTimeoutPolicy::ReadIdle`]: every chunk must arrive
+/// within `idle` of the previous one, so a stalled transfer fails while a progressing one
+/// can finish however slow the connection is.
+async fn read_idle_body(
+    response: &mut reqwest::Response,
+    idle: Duration,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    loop {
+        match tokio::time::timeout(idle, response.chunk()).await {
+            Err(_elapsed) => {
+                return Err(format!(
+                    "GitHub update download stalled: no data received for {} ms",
+                    idle.as_millis()
+                ));
+            }
+            Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+            Ok(Ok(None)) => break,
+            Ok(Err(error)) => return Err(error.without_url().to_string()),
+        }
+    }
+    Ok(body)
+}
+
 async fn fetch_update_resource(
     client: &reqwest::Client,
     mut url: url::Url,
     accept: &str,
     allow_redirect: fn(&url::Url) -> bool,
+    timeout: UpdateTimeoutPolicy,
     requests: &mut Vec<NetworkLogEntry>,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
-    let deadline = Instant::now() + UPDATE_REQUEST_TIMEOUT;
+    let deadline = match timeout {
+        UpdateTimeoutPolicy::OverallDeadline(budget) => Some(Instant::now() + budget),
+        UpdateTimeoutPolicy::ReadIdle(_) => None,
+    };
     let mut redirect_count = 0;
     loop {
         let started = Instant::now();
-        let remaining = deadline.saturating_duration_since(started);
-        if remaining.is_zero() {
-            return Err("GitHub update request timed out".to_string());
-        }
-        let response = client
+        let mut request = client
             .get(url.clone())
-            .header(reqwest::header::ACCEPT, accept)
-            .timeout(remaining)
-            .send()
-            .await;
+            .header(reqwest::header::ACCEPT, accept);
+        if let Some(deadline) = deadline {
+            let remaining = deadline.saturating_duration_since(started);
+            if remaining.is_zero() {
+                return Err("GitHub update request timed out".to_string());
+            }
+            request = request.timeout(remaining);
+        }
+        let response = send_update_request(request, timeout).await;
         let response = match response {
             Ok(response) => response,
-            Err(error) => {
-                let message = error.without_url().to_string();
+            Err(message) => {
                 requests.push(updater_network_log_entry(
                     url.as_str(),
                     None,
@@ -204,11 +266,16 @@ async fn fetch_update_resource(
         };
         let status = response.status();
         if status.is_success() {
-            let body = response
-                .bytes()
-                .await
-                .map(|bytes| bytes.to_vec())
-                .map_err(|error| error.without_url().to_string());
+            let mut response = response;
+            let body = match timeout {
+                // `.timeout(remaining)` above already bounds this read.
+                UpdateTimeoutPolicy::OverallDeadline(_) => response
+                    .bytes()
+                    .await
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(|error| error.without_url().to_string()),
+                UpdateTimeoutPolicy::ReadIdle(idle) => read_idle_body(&mut response, idle).await,
+            };
             requests.push(updater_network_log_entry(
                 url.as_str(),
                 Some(status.as_u16()),
@@ -329,6 +396,7 @@ impl UpdateSource for TauriUpdateSource<'_> {
             endpoint,
             "application/json",
             is_update_redirect_allowed,
+            UpdateTimeoutPolicy::OverallDeadline(UPDATE_REQUEST_TIMEOUT),
             requests,
         )
         .await?;
@@ -450,11 +518,15 @@ pub async fn install_update(
         .ok_or_else(|| "No update is available. Check for updates first.".to_string())?;
 
     let mut requests = Vec::new();
+    // The artifact body can legitimately take minutes on a slow connection, so it is bounded
+    // by a read-idle timeout rather than an overall deadline: a stalled transfer fails, while
+    // a transfer that keeps making progress finishes.
     let outcome = fetch_update_resource(
         &update_client()?,
         update.download_url.clone(),
         "application/octet-stream",
         is_update_redirect_allowed,
+        UpdateTimeoutPolicy::ReadIdle(UPDATE_REQUEST_TIMEOUT),
         &mut requests,
     )
     .await;
@@ -597,6 +669,7 @@ mod tests {
                 url,
                 mime,
                 |url| url.host_str() == Some("localhost"),
+                UpdateTimeoutPolicy::OverallDeadline(UPDATE_REQUEST_TIMEOUT),
                 &mut requests,
             )
             .await
@@ -619,6 +692,159 @@ mod tests {
             assert_eq!(asset.status_code, Some(status));
             assert_eq!(asset.bytes_received, 2);
         }
+    }
+
+    #[tokio::test]
+    async fn artifact_download_outlives_the_manifest_deadline_while_stalls_still_fail() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::time::sleep;
+
+        // The artifact is served as three chunks 250 ms apart, so the transfer takes well
+        // over the short manifest deadline below. Every gap is far inside the read-idle
+        // window, so a download that keeps making progress is never cut off.
+        let chunk_gap = Duration::from_millis(250);
+        let manifest_deadline = Duration::from_millis(400);
+        let artifact: Vec<u8> = b"hearth-synthetic-artifact".to_vec();
+        let artifact_for_server = artifact.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // One scripted response per request, in order: the manifest, the artifact under an
+        // overall deadline (the client gives up mid-transfer), the same artifact under a
+        // read-idle policy, and finally a transfer that stalls after its first chunk.
+        let server = tokio::spawn(async move {
+            for path in [
+                "latest.json",
+                "artifact.tar.gz",
+                "artifact.tar.gz",
+                "stall.tar.gz",
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 1024];
+                while !request.ends_with(b"\r\n\r\n") {
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert_ne!(read, 0);
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                assert!(request.starts_with(format!("GET /{path} ").as_bytes()));
+                if path == "latest.json" {
+                    let body: Vec<u8> = br#"{"version":"9.9.9"}"#.to_vec();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(head.as_bytes()).await.unwrap();
+                    stream.write_all(&body).await.unwrap();
+                } else {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        artifact_for_server.len()
+                    );
+                    if path == "artifact.tar.gz" {
+                        stream.write_all(head.as_bytes()).await.unwrap();
+                        // Dribble the body out. Writes after the first may fail because the
+                        // overall-deadline client gives up mid-transfer; that is the point.
+                        for (index, chunk) in artifact_for_server.chunks(8).enumerate() {
+                            if index > 0 {
+                                sleep(chunk_gap).await;
+                            }
+                            let _ = stream.write_all(chunk).await;
+                            let _ = stream.flush().await;
+                        }
+                    } else {
+                        // stall.tar.gz: advertise the full body, send one chunk, then stall.
+                        stream.write_all(head.as_bytes()).await.unwrap();
+                        let _ = stream.write_all(&artifact_for_server[..4]).await;
+                        let _ = stream.flush().await;
+                        sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let mut requests = Vec::new();
+
+        // The manifest obeys the short overall deadline and succeeds.
+        let (status, body) = fetch_update_resource(
+            &client,
+            url::Url::parse(&format!("http://{addr}/latest.json")).unwrap(),
+            "application/json",
+            |_| true,
+            UpdateTimeoutPolicy::OverallDeadline(manifest_deadline),
+            &mut requests,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.as_u16(), 200);
+        assert_eq!(body, br#"{"version":"9.9.9"}"#.to_vec());
+
+        // The same chunked artifact under the same overall budget dies mid-transfer: this is
+        // the regression the read-idle policy exists to prevent.
+        let outcome = fetch_update_resource(
+            &client,
+            url::Url::parse(&format!("http://{addr}/artifact.tar.gz")).unwrap(),
+            "application/octet-stream",
+            |_| true,
+            UpdateTimeoutPolicy::OverallDeadline(manifest_deadline),
+            &mut requests,
+        )
+        .await;
+        assert!(
+            outcome.is_err(),
+            "an overall budget must cut off a slow download"
+        );
+        let last = requests.last().unwrap();
+        assert_eq!(last.status_code, Some(200));
+        assert!(last.error.is_some(), "the cut-off transfer is logged with an error");
+
+        // Under a read-idle policy the artifact that keeps making progress completes, even
+        // though it takes far longer than the manifest deadline.
+        let started = Instant::now();
+        let (status, body) = fetch_update_resource(
+            &client,
+            url::Url::parse(&format!("http://{addr}/artifact.tar.gz")).unwrap(),
+            "application/octet-stream",
+            |_| true,
+            UpdateTimeoutPolicy::ReadIdle(Duration::from_millis(1_000)),
+            &mut requests,
+        )
+        .await
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(status.as_u16(), 200);
+        assert_eq!(body, artifact);
+        assert!(
+            elapsed > manifest_deadline,
+            "the download outlived the manifest deadline ({elapsed:?})"
+        );
+
+        // A stalled transfer still fails under the read-idle policy.
+        let outcome = fetch_update_resource(
+            &client,
+            url::Url::parse(&format!("http://{addr}/stall.tar.gz")).unwrap(),
+            "application/octet-stream",
+            |_| true,
+            UpdateTimeoutPolicy::ReadIdle(Duration::from_millis(500)),
+            &mut requests,
+        )
+        .await;
+        let error = outcome.expect_err("a stalled download must fail");
+        assert!(error.contains("stalled"), "unexpected error: {error}");
+        let last = requests.last().unwrap();
+        assert_eq!(last.status_code, Some(200));
+        assert!(last
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("stalled"));
+
+        server.abort();
     }
 
     #[test]
