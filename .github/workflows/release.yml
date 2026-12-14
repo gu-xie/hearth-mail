@@ -74,19 +74,81 @@ jobs:
           pnpm typecheck
           pnpm test
 
-      - name: Build macOS .app and .dmg bundles
+      - name: Prepare Apple Developer ID signing
         if: steps.skip_check.outputs.skip != 'true'
-        # Optional Apple Developer code-signing & notarization:
-        # Configure these repository secrets when an Apple Developer ID certificate is available.
-        # Unsigned builds continue to succeed when these variables are unset.
-        # env:
-        #   APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-        #   APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        #   APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        #   APPLE_ID: ${{ secrets.APPLE_ID }}
-        #   APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-        #   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: cargo tauri build --ci --bundles app,dmg
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          # Releases must be signed + notarized: fail fast rather than publish a Gatekeeper-blocked build.
+          for var_name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "::error::Missing required secret ${var_name} for notarization" >&2
+              exit 1
+            fi
+          done
+
+          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
+            # Portable mode: import the Developer ID cert into an isolated temporary keychain.
+            : "${MACOS_CERT_PASSWORD:?MACOS_CERT_PASSWORD is required with MACOS_CERT_P12_BASE64}"
+            KEYCHAIN_PATH="${RUNNER_TEMP}/hearth-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.keychain-db"
+            CERT_PATH="${RUNNER_TEMP}/hearth-cert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.p12"
+            ORIG_KEYCHAINS_FILE="${RUNNER_TEMP}/hearth-orig-keychains-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            echo "::add-mask::${KEYCHAIN_PASS}"
+
+            {
+              echo "SIGNING_KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+              echo "SIGNING_CERT_PATH=${CERT_PATH}"
+              echo "SIGNING_ORIG_KEYCHAINS_FILE=${ORIG_KEYCHAINS_FILE}"
+            } >> "$GITHUB_ENV"
+
+            printf '%s' "${MACOS_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+            security list-keychains -d user | tr -d '"' | sed 's/^ *//' > "${ORIG_KEYCHAINS_FILE}"
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" -k "${KEYCHAIN_PATH}" -P "${MACOS_CERT_PASSWORD}" \
+              -T /usr/bin/codesign -T /usr/bin/security
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}" >/dev/null
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" $(cat "${ORIG_KEYCHAINS_FILE}")
+
+            SIGN_ID="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk '/Developer ID Application/ {print $2; exit}')"
+          else
+            # Self-hosted mode: use an identity that already lives in this runner's keychain.
+            SIGN_ID="${APPLE_SIGNING_IDENTITY:-}"
+          fi
+
+          if [ -z "${SIGN_ID}" ]; then
+            echo "::error::No Developer ID Application signing identity available (set APPLE_SIGNING_IDENTITY or MACOS_CERT_P12_BASE64)" >&2
+            exit 1
+          fi
+          echo "::add-mask::${SIGN_ID}"
+          echo "SIGN_ID=${SIGN_ID}" >> "$GITHUB_ENV"
+
+      - name: Build signed macOS .app bundle (Hardened Runtime)
+        if: steps.skip_check.outputs.skip != 'true'
+        timeout-minutes: 30
+        env:
+          # Tauri signs the .app with Hardened Runtime + secure timestamp. Notarization is done
+          # explicitly below, so APPLE_ID / APPLE_PASSWORD are deliberately NOT passed to Tauri.
+          APPLE_SIGNING_IDENTITY: ${{ env.SIGN_ID }}
+        run: cargo tauri build --ci --bundles app
+
+      - name: Verify code signature
+        if: steps.skip_check.outputs.skip != 'true'
+        run: |
+          APP="target/release/bundle/macos/Hearth Mail.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          FLAGS="$(codesign -dvv "$APP" 2>&1)"
+          grep -E "Authority=Developer ID Application|flags=|Timestamp=|TeamIdentifier=" <<<"$FLAGS"
+          grep -q "flags=.*runtime" <<<"$FLAGS" || { echo "::error::Hardened Runtime is not enabled" >&2; exit 1; }
+          grep -q "^Timestamp=" <<<"$FLAGS" || { echo "::error::Secure timestamp missing" >&2; exit 1; }
 
       - name: Run built-binary smoke test
         if: steps.skip_check.outputs.skip != 'true'
@@ -99,33 +161,65 @@ jobs:
           "./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
 
-      - name: Stage release artifacts and generate SHA256SUMS.txt
+      - name: Notarize and staple Hearth Mail.app
+        if: steps.skip_check.outputs.skip != 'true'
+        timeout-minutes: 60
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          APP="target/release/bundle/macos/Hearth Mail.app"
+          NOTARY_ZIP="${{ runner.temp }}/Hearth-Mail-notarize.zip"
+          rm -f "$NOTARY_ZIP"
+          ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
+          scripts/notarize-macos.sh "$NOTARY_ZIP"
+          rm -f "$NOTARY_ZIP"
+
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute --verbose=4 "$APP"
+
+      - name: Stage, sign, notarize and staple release artifacts
         id: package
         if: steps.skip_check.outputs.skip != 'true'
+        timeout-minutes: 60
         env:
           NEXT_TAG: ${{ steps.bump.outputs.tag }}
           COPYFILE_DISABLE: "1"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           STAGE_DIR="${{ runner.temp }}/release-artifacts-${NEXT_TAG}"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
+          DMG_ROOT="${{ runner.temp }}/dmg-root-${NEXT_TAG}"
+          APP_DIR="target/release/bundle/macos"
+          DMG_NAME="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
+          rm -rf "$STAGE_DIR" "$DMG_ROOT"
+          mkdir -p "$STAGE_DIR" "$DMG_ROOT"
 
-          DMG_PATH="$(find target/release/bundle/dmg -maxdepth 1 -name 'Hearth Mail_*.dmg' | head -n 1)"
-          if [ -z "$DMG_PATH" ] || [ ! -f "$DMG_PATH" ]; then
-            echo "Expected .dmg artifact under target/release/bundle/dmg/" >&2
-            ls -la target/release/bundle/dmg || true
-            exit 1
-          fi
+          # .app.tar.gz of the stapled app
+          tar -C "$APP_DIR" -czf "$STAGE_DIR/Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz" "Hearth Mail.app"
 
-          cp "$DMG_PATH" "$STAGE_DIR/Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
-          tar -C target/release/bundle/macos -czf \
-            "$STAGE_DIR/Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz" \
-            "Hearth Mail.app"
+          # Clean DMG (app + Applications symlink) built with hdiutil; Tauri's bundle_dmg.sh needs
+          # Finder/AppleScript GUI access, which is unavailable under a headless LaunchAgent.
+          ditto "$APP_DIR/Hearth Mail.app" "$DMG_ROOT/Hearth Mail.app"
+          ln -s /Applications "$DMG_ROOT/Applications"
+          hdiutil create -volname "Hearth Mail" -srcfolder "$DMG_ROOT" -ov -format UDZO "$STAGE_DIR/$DMG_NAME"
+          rm -rf "$DMG_ROOT"
 
+          codesign --force --timestamp --sign "$SIGN_ID" "$STAGE_DIR/$DMG_NAME"
+          codesign --verify --strict --verbose=2 "$STAGE_DIR/$DMG_NAME"
+          scripts/notarize-macos.sh "$STAGE_DIR/$DMG_NAME"
+          xcrun stapler staple "$STAGE_DIR/$DMG_NAME"
+          xcrun stapler validate "$STAGE_DIR/$DMG_NAME"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$STAGE_DIR/$DMG_NAME"
+
+          # Checksums over the final, stapled artifacts
           (
             cd "$STAGE_DIR"
             shasum -a 256 \
-              "Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg" \
+              "$DMG_NAME" \
               "Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz" \
               > SHA256SUMS.txt
             cat SHA256SUMS.txt
@@ -167,3 +261,13 @@ jobs:
       - name: Clean up release staging directory
         if: always() && steps.package.outputs.stage_dir != ''
         run: rm -rf "${{ steps.package.outputs.stage_dir }}"
+
+      - name: Remove temporary signing keychain
+        if: always() && env.SIGNING_KEYCHAIN_PATH != ''
+        run: |
+          if [ -s "${SIGNING_ORIG_KEYCHAINS_FILE:-}" ]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "${SIGNING_ORIG_KEYCHAINS_FILE}") || true
+          fi
+          security delete-keychain "${SIGNING_KEYCHAIN_PATH}" || true
+          rm -f "${SIGNING_CERT_PATH:-}" "${SIGNING_ORIG_KEYCHAINS_FILE:-}"

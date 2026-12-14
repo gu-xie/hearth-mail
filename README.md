@@ -159,6 +159,7 @@ Every merge to `main` triggers [`.github/workflows/release.yml`](.github/workflo
     - Anything else (`fix:`, `ci:`, `docs:`, `chore:`, etc.) → **patch**
   - Commits starting with `chore(release):` or containing `[skip release]` are skipped automatically (manual runs are also available via `workflow_dispatch` with an optional `bump` override: `auto`, `patch`, `minor`, `major`).
 - **Lockstep manifests & artifacts:** Updates `Cargo.toml` (`[workspace.package]`), `package.json`, and `src-tauri/tauri.conf.json`, verifies `pnpm typecheck && pnpm test` and `HEARTH_DEMO_MODE=1 --smoke-test`, tags `vX.Y.Z`, and uploads `Hearth-Mail-vX.Y.Z-macos-aarch64.dmg`, `Hearth-Mail-vX.Y.Z-macos-aarch64.app.tar.gz`, and `SHA256SUMS.txt` to GitHub Releases.
+- **Signed, notarized, and stapled:** Official macOS releases are signed with an Apple Developer ID Application certificate (Hardened Runtime + secure timestamp), notarized by Apple (`xcrun notarytool`, see [`scripts/notarize-macos.sh`](scripts/notarize-macos.sh)), and stapled (`xcrun stapler`), so the `.dmg` and `.app.tar.gz` open without Gatekeeper "damaged" / "move to Trash" warnings. The release job fails rather than publishing an unsigned build. `SHA256SUMS.txt` covers the final stapled artifacts. Required repository secrets (never committed): `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, and either `APPLE_SIGNING_IDENTITY` (identity already in the runner's keychain) or `MACOS_CERT_P12_BASE64` + `MACOS_CERT_PASSWORD` (imported into an isolated temporary keychain for the job).
 
 ---
 
