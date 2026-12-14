@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use hearth_core::{AppConfig, NetworkLogEntry, OpStatus, ProviderHealth};
+use hearth_core::{Account, AppConfig, MailProviderKind, NetworkLogEntry, OpStatus, ProviderHealth};
 
 pub const EVENT_SYNC_PROGRESS: &str = "hearth://sync-progress";
 pub const EVENT_THREAD_UPDATED: &str = "hearth://thread-updated";
@@ -11,6 +11,8 @@ pub const EVENT_PROVIDER_HEALTH: &str = "hearth://provider-health";
 pub const EVENT_CONFIG_UPDATED: &str = "hearth://config-updated";
 /// Payload: [`crate::updater::UpdateCheckResult`], emitted after every update check.
 pub const EVENT_UPDATE_STATUS: &str = "hearth://update-status";
+/// Payload: [`OAuthCompleteEvent`], emitted when a background Gmail OAuth sign-in finishes.
+pub const EVENT_OAUTH_COMPLETE: &str = "hearth://oauth-complete";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -52,4 +54,14 @@ pub struct ProviderHealthEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigUpdatedEvent {
     pub config: AppConfig,
+}
+
+/// Outcome of a background OAuth sign-in started with `start_oauth_login`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthCompleteEvent {
+    pub provider: MailProviderKind,
+    /// `connected` or `failed`.
+    pub status: String,
+    pub account: Option<Account>,
+    pub error: Option<String>,
 }

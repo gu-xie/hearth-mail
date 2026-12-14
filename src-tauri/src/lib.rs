@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod events;
 pub mod fake_provider;
+pub mod onboarding;
 pub mod smoke;
 pub mod state;
 pub mod storage;
@@ -38,6 +39,11 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "check_for_update",
     "get_update_status",
     "install_update",
+    "get_gmail_oauth_client_status",
+    "import_gmail_oauth_client",
+    "set_gmail_oauth_client",
+    "clear_gmail_oauth_client",
+    "open_external_url",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -209,6 +215,11 @@ pub fn run() {
             updater::check_for_update,
             updater::get_update_status,
             updater::install_update,
+            onboarding::get_gmail_oauth_client_status,
+            onboarding::import_gmail_oauth_client,
+            onboarding::set_gmail_oauth_client,
+            onboarding::clear_gmail_oauth_client,
+            onboarding::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hearth Mail");
@@ -288,6 +299,7 @@ mod tests {
             events::EVENT_PROVIDER_HEALTH,
             events::EVENT_CONFIG_UPDATED,
             events::EVENT_UPDATE_STATUS,
+            events::EVENT_OAUTH_COMPLETE,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));

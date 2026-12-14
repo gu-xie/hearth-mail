@@ -20,9 +20,9 @@ use hearth_ops::{
 };
 
 use crate::events::{
-    ConfigUpdatedEvent, NetworkLoggedEvent, OpStatusEvent, ProviderHealthEvent, SyncProgressEvent,
+    ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent, OpStatusEvent, ProviderHealthEvent, SyncProgressEvent,
     ThreadUpdatedEvent, EVENT_CONFIG_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OP_STATUS,
-    EVENT_PROVIDER_HEALTH, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
+    EVENT_OAUTH_COMPLETE, EVENT_PROVIDER_HEALTH, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 use crate::state::AppState;
 use crate::storage;
@@ -456,6 +456,7 @@ pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, S
 
 #[tauri::command]
 pub async fn start_oauth_login(
+    app: AppHandle,
     state: State<'_, AppState>,
     provider: MailProviderKind,
 ) -> Result<OAuthLoginStart, String> {
@@ -467,7 +468,7 @@ pub async fn start_oauth_login(
         MailProviderKind::Gmail => {
             if state.demo_mode {
                 return Err(HearthError::Unsupported(
-                    "Running in HEARTH_DEMO_MODE with synthetic accounts; unset HEARTH_DEMO_MODE and configure HEARTH_GMAIL_CLIENT_ID for Gmail OAuth login"
+                    "Running in HEARTH_DEMO_MODE with synthetic accounts; unset HEARTH_DEMO_MODE to connect a real Gmail account"
                         .to_string(),
                 )
                 .to_string());
@@ -483,32 +484,41 @@ pub async fn start_oauth_login(
                 loopback_redirect_uri: session.loopback_redirect_uri.clone(),
                 state: session.state.clone(),
             };
-            let gmail = Arc::clone(&state.gmail_provider);
-            let db = state.db.clone();
+            let bg_state = state.inner().clone();
             let verifier = session.code_verifier.clone();
+            let started_at = Utc::now();
             tokio::spawn(async move {
-                if let Ok(cb) = session.wait_for_callback(Duration::from_secs(180)).await {
-                    let account_id = format!("acc-gmail-{}", uuid::Uuid::new_v4());
-                    if gmail
-                        .exchange_code(&account_id, &cb.code, &verifier, &cb.redirect_uri)
+                let outcome = match session.wait_for_callback(Duration::from_secs(300)).await {
+                    Ok(cb) => {
+                        crate::onboarding::finish_gmail_login(
+                            &bg_state.gmail_provider,
+                            &bg_state.db,
+                            bg_state.secrets.as_ref(),
+                            &cb.code,
+                            &verifier,
+                            &cb.redirect_uri,
+                        )
                         .await
-                        .is_ok()
-                    {
-                        let now = Utc::now();
-                        let account = Account {
-                            id: account_id,
-                            provider: MailProviderKind::Gmail,
-                            email: "connected@gmail.example".to_string(),
-                            display_name: Some("Gmail Account".to_string()),
-                            avatar_url: None,
-                            sync_cursor: None,
-                            last_sync_at: None,
-                            created_at: now,
-                            updated_at: now,
-                        };
-                        let _ = storage::upsert_account(&db, &account);
                     }
-                }
+                    Err(e) => Err(e),
+                };
+                let event = match outcome {
+                    Ok(account) => OAuthCompleteEvent {
+                        provider: MailProviderKind::Gmail,
+                        status: "connected".to_string(),
+                        account: Some(account),
+                        error: None,
+                    },
+                    Err(e) => OAuthCompleteEvent {
+                        provider: MailProviderKind::Gmail,
+                        status: "failed".to_string(),
+                        account: None,
+                        error: Some(e.to_string()),
+                    },
+                };
+                let sink = TauriEventSink::new(app.clone());
+                emit_new_network_logs(&bg_state, &sink, started_at);
+                let _ = app.emit(EVENT_OAUTH_COMPLETE, event);
             });
             Ok(start)
         }

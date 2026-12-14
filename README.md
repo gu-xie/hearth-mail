@@ -170,11 +170,9 @@ Every merge to `main` triggers [`.github/workflows/release.yml`](.github/workflo
 ### 1. Gmail OAuth (Desktop Loopback + PKCE)
 1. In Google Cloud Console, create an **OAuth 2.0 Client ID** of type **Desktop app** and enable the **Gmail API**.
 2. On the **OAuth consent screen**, set **Publishing status** to **External / In Production (Unverified)** for personal BYO Desktop OAuth. Keeping it in *Testing* mode causes refresh tokens to expire every 7 days; publishing as *In Production (Unverified)* avoids that 7-day expiry without needing a CASA security assessment (for personal use, you simply confirm Google's unverified-app prompt once during sign-in).
-3. Export your client ID before launching Hearth Mail (never commit credentials to the repo):
-   ```bash
-   export HEARTH_GMAIL_CLIENT_ID="your-desktop-client-id.apps.googleusercontent.com"
-   ```
-4. Launch Hearth Mail without `HEARTH_DEMO_MODE=1` and start Gmail login. Hearth Mail binds an ephemeral `127.0.0.1:<port>` loopback listener, uses PKCE (`S256`), and stores OAuth access/refresh tokens exclusively in macOS Keychain (`hearth.gmail.<account_id>.tokens`).
+3. Click **Download JSON** for the Desktop client, then open **Settings (`⌘,`) → Accounts & Connections** and drop the `client_secret_*.json` file onto the drop zone (or paste the Client ID). Hearth Mail stores the client only in macOS Keychain (`hearth.gmail.oauth_client`), never in `config.toml` or the repo. The tab also has a short checklist with links to each Google Cloud Console page.
+   - Fallback: the legacy `HEARTH_GMAIL_CLIENT_ID` / `HEARTH_GMAIL_CLIENT_SECRET` environment variables still work when no client is in Keychain.
+4. Click **Connect Gmail**. Hearth Mail opens Google's sign-in page in your browser, binds an ephemeral `127.0.0.1:<port>` loopback listener, uses PKCE (`S256`), and stores OAuth access/refresh tokens exclusively in macOS Keychain (`hearth.gmail.<account_id>.tokens`).
 
 ### 2. Configuring Jev or a LAN AI Server (e.g. `10.110.30.99`)
 Open **Settings (`⌘,`)** or edit `~/Library/Application Support/Hearth Mail/config.toml`:

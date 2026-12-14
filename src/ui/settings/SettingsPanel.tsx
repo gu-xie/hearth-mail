@@ -10,6 +10,7 @@ import {
   type UpdateCheckResult,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
+import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
 import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
 import {
   AiClassifierSettings,
@@ -28,6 +29,7 @@ import {
 import "./settings.css";
 
 export type SettingsTabId =
+  | "accounts"
   | "classification"
   | "drafting"
   | "notifications"
@@ -65,7 +67,7 @@ export interface SettingsPanelProps {
 
 export function SettingsPanel({
   config: controlledConfig,
-  initialTab = "classification",
+  initialTab = "accounts",
   accounts: providedAccounts,
   categories: providedCategories,
   networkEntries: providedNetworkEntries,
@@ -284,6 +286,11 @@ export function SettingsPanel({
     meta: string;
   }> = [
     {
+      id: "accounts",
+      label: "Accounts & Connections",
+      meta: String(accounts.length),
+    },
+    {
       id: "classification",
       label: "AI Classification",
       meta: config.classifier.active,
@@ -402,6 +409,10 @@ export function SettingsPanel({
 
         <main className="hearth-settings-content">
           <div className="hearth-settings-content-inner">
+            {activeTab === "accounts" && (
+              <AccountsConnectionsSettings accounts={accounts} />
+            )}
+
             {activeTab === "classification" && (
               <AiClassifierSettings
                 config={config}

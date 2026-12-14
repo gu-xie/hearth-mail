@@ -211,6 +211,17 @@ export function App() {
     );
 
     register(
+      listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
+        if (!active || payload.status !== "connected" || !payload.account) return;
+        const accountId = payload.account.id;
+        void refreshInboxData()
+          .then(() => hearthApi.triggerSync(accountId))
+          .then(() => refreshInboxData())
+          .catch(() => {});
+      }),
+    );
+
+    register(
       listenHearthEvent(HEARTH_EVENTS.ZOOM, (action) => {
         if (!active) return;
         setZoomFactor((prev) => {

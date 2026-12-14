@@ -9,6 +9,7 @@ import type {
   DraftResponse,
   EnqueueOpRequest,
   FetchedThread,
+  GmailOAuthClientStatus,
   ListThreadsRequest,
   MailProviderKind,
   NetworkLogEntry,
@@ -48,6 +49,11 @@ export const HEARTH_COMMANDS = {
   CHECK_FOR_UPDATE: "check_for_update",
   GET_UPDATE_STATUS: "get_update_status",
   INSTALL_UPDATE: "install_update",
+  GET_GMAIL_OAUTH_CLIENT_STATUS: "get_gmail_oauth_client_status",
+  IMPORT_GMAIL_OAUTH_CLIENT: "import_gmail_oauth_client",
+  SET_GMAIL_OAUTH_CLIENT: "set_gmail_oauth_client",
+  CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
+  OPEN_EXTERNAL_URL: "open_external_url",
 } as const;
 
 export const hearthApi = {
@@ -144,4 +150,28 @@ export const hearthApi = {
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();
   },
+
+  getGmailOAuthClientStatus: (): Promise<GmailOAuthClientStatus> =>
+    invoke(HEARTH_COMMANDS.GET_GMAIL_OAUTH_CLIENT_STATUS),
+
+  /** Parses a Google Cloud `client_secret_*.json` (Desktop app) and stores it in Keychain. */
+  importGmailOAuthClient: (json: string): Promise<GmailOAuthClientStatus> =>
+    invoke(HEARTH_COMMANDS.IMPORT_GMAIL_OAUTH_CLIENT, { json }),
+
+  /** Stores a pasted Client ID (and optional secret) in Keychain. */
+  setGmailOAuthClient: (
+    clientId: string,
+    clientSecret?: string | null,
+  ): Promise<GmailOAuthClientStatus> =>
+    invoke(HEARTH_COMMANDS.SET_GMAIL_OAUTH_CLIENT, {
+      clientId,
+      clientSecret: clientSecret ?? null,
+    }),
+
+  clearGmailOAuthClient: (): Promise<GmailOAuthClientStatus> =>
+    invoke(HEARTH_COMMANDS.CLEAR_GMAIL_OAUTH_CLIENT),
+
+  /** Opens Google sign-in or a Google Cloud Console page in the browser (allow-listed). */
+  openExternalUrl: (url: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_EXTERNAL_URL, { url }),
 };
