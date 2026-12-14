@@ -13,7 +13,7 @@
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-out: cubic-bezier(0, 0, 0.2, 1);
   --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent);
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent), 0 2px 10px color-mix(in srgb, var(--accent) 16%, transparent);
   --send-bg: #047857;
   --send-fg: #ffffff;
   --space-0-5: 2px;
@@ -41,7 +41,7 @@
   --leading-relaxed: 1.58;
   --radius-round: 50%;
   --radius-pill: 999px;
-  --titlebar-inset: 78px;
+  --titlebar-inset: 88px;
   --hairline: 1px;
   --focus-width: 2px;
   --focus-offset: 2px;

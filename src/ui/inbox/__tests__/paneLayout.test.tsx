@@ -61,17 +61,99 @@ it("switches between list and reader at narrow widths without losing selection",
   expect(document.querySelector('[data-thread-id="one"]')?.getAttribute("aria-selected")).toBe("true");
 });
 
-it("drags a divider and clamps it to the allowed width", () => {
+it("drags a divider smoothly via CSS vars without spamming localStorage and commits on pointerup", () => {
   render();
+  const shell = document.querySelector<HTMLElement>(".app-shell")!;
   const divider = document.querySelector<HTMLElement>('[aria-label="Resize sidebar"]')!;
   divider.setPointerCapture = vi.fn();
+  const setItemSpy = vi.spyOn(window.localStorage, "setItem");
+  setItemSpy.mockClear();
+
   const pointer = (type: string, x: number) => {
     const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: x });
     Object.defineProperty(event, "pointerId", { value: 1 });
     act(() => divider.dispatchEvent(event));
   };
   pointer("pointerdown", 224);
+  expect(shell.dataset.resizing).toBe("true");
+  pointer("pointermove", 260);
+  pointer("pointermove", 300);
   pointer("pointermove", 1000);
   expect(divider.getAttribute("aria-valuenow")).toBe("320");
+  expect(shell.style.getPropertyValue("--sidebar-width")).toBe("320px");
+  // Zero React/localStorage persistence writes during drag frames
+  expect(setItemSpy).not.toHaveBeenCalled();
+
   pointer("pointerup", 1000);
+  expect(shell.dataset.resizing).toBeUndefined();
+  expect(setItemSpy).toHaveBeenCalledTimes(1);
+});
+
+it("toggles sidebar cleanly between expanded and rail via button and Cmd+Alt+S", () => {
+  render();
+  const shell = document.querySelector(".app-shell")!;
+  const toggle = () => document.querySelector<HTMLButtonElement>('button[aria-controls="inbox-sidebar"]')!;
+
+  expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+  expect(toggle().getAttribute("aria-label")).toBe("Collapse sidebar");
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+
+  act(() => toggle().click());
+  expect(shell.getAttribute("data-sidebar")).toBe("rail");
+  expect(toggle().getAttribute("aria-label")).toBe("Expand sidebar");
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector('.list-title-group select[aria-label="Account"]')).toBeNull();
+
+  act(() => toggle().click());
+  expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+  expect(toggle().getAttribute("aria-label")).toBe("Collapse sidebar");
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+
+  key(document, "s", { metaKey: true, altKey: true });
+  expect(shell.getAttribute("data-sidebar")).toBe("rail");
+
+  key(document, "s", { metaKey: true, altKey: true });
+  expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+});
+
+it("normalizes legacy hidden sidebar layout to rail and expands on toggle", () => {
+  window.localStorage.setItem("hearth-pane-layout:main", JSON.stringify({ sidebar: "hidden" }));
+  render();
+  const shell = document.querySelector(".app-shell")!;
+  const toggle = document.querySelector<HTMLButtonElement>('button[aria-controls="inbox-sidebar"]')!;
+
+  expect(shell.getAttribute("data-sidebar")).toBe("rail");
+  expect(document.querySelector('.list-title-group select[aria-label="Account"]')).toBeNull();
+  act(() => toggle.click());
+  expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+});
+
+it("expands and collapses sidebar inbox categories and switches active list title", () => {
+  render();
+  const chevron = document.querySelector<HTMLButtonElement>('button[aria-label="Toggle inbox categories"]')!;
+  expect(chevron.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("#inbox-category-list")).not.toBeNull();
+  expect(document.querySelector(".list-title")?.textContent).toBe("Important");
+
+  // Collapse category list
+  act(() => chevron.click());
+  expect(chevron.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector("#inbox-category-list")).toBeNull();
+
+  // Clicking Inbox selects All Inbox even when collapsed
+  const inboxBtn = document.querySelector<HTMLButtonElement>(".nav-inbox-btn")!;
+  act(() => inboxBtn.click());
+  expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
+  expect(inboxBtn.getAttribute("aria-current")).toBe("page");
+
+  // Expand again and pick Needs Reply via click, then return via keyboard 0
+  act(() => chevron.click());
+  const needsReplyBtn = [...document.querySelectorAll<HTMLButtonElement>(".nav-category-item")]
+    .find((btn) => btn.textContent?.includes("Needs Reply"))!;
+  act(() => needsReplyBtn.click());
+  expect(document.querySelector(".list-title")?.textContent).toBe("Needs Reply");
+  expect(needsReplyBtn.getAttribute("aria-current")).toBe("page");
+
+  key(document, "0");
+  expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
 });

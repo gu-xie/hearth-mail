@@ -1,8 +1,10 @@
 /* Pane widths are stored separately from the current viewport's adaptive mode. */
 .sidebar, .list-pane { transition: width var(--dur-mid) var(--ease-snappy); }
+.app-shell[data-resizing] .sidebar,
+.app-shell[data-resizing] .list-pane { transition: none; }
+.app-shell[data-resizing] { cursor: col-resize; user-select: none; -webkit-user-select: none; }
 .app-shell[data-sidebar="rail"] { --rail-width: 52px; }
 .app-shell[data-sidebar="rail"] .sidebar { width: var(--rail-width); }
-.app-shell[data-sidebar="hidden"] .sidebar { width: 0; border: 0; overflow: hidden; }
 .app-shell[data-sidebar="rail"] .titlebar { padding: 0; }
 .app-shell[data-sidebar="rail"] .brand-tag { visibility: hidden; }
 .app-shell[data-sidebar="rail"] .sidebar-top-actions { flex-direction: column; align-items: center; }
@@ -10,6 +12,8 @@
 .app-shell[data-sidebar="rail"] .nav-label,
 .app-shell[data-sidebar="rail"] .shortcuts-legend { display: none; }
 .app-shell[data-sidebar="rail"] .nav-item { justify-content: center; padding: 0; }
+.app-shell[data-sidebar="rail"] .nav-disclosure-btn { display: none; }
+.app-shell[data-sidebar="rail"] .nav-inbox-btn { flex: 0 0 auto; justify-content: center; }
 .app-shell[data-sidebar="rail"] .settings-launch-btn { justify-content: center; padding: 0; }
 /* Clip labels visually, but keep them in accessible names. */
 .app-shell[data-sidebar="rail"] .nav-item .truncate,
@@ -25,21 +29,44 @@
 .pane-divider { position: relative; flex: 0 0 5px; cursor: col-resize; touch-action: none; outline: none; z-index: 1; }
 .pane-divider::after { content: ""; position: absolute; inset: 0 2px; background: transparent; }
 .pane-divider:hover::after, .pane-divider:focus-visible::after, .pane-divider[data-dragging]::after { background: var(--accent); }
-.pane-control { flex: none; min-width: 26px; height: 26px; padding: 0 var(--space-1-5); color: var(--text-secondary); background: var(--bg-surface); border: var(--hairline) solid var(--border-hairline); border-radius: var(--radius-sm); cursor: pointer; font: inherit; }
-.pane-control:hover, .pane-control:focus-visible { color: var(--text-primary); border-color: var(--accent); }
+.pane-control {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 var(--space-2);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  transition: border-color var(--dur-fast) var(--ease-snappy),
+    background var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+.pane-control-icon {
+  width: 26px;
+  padding: 0;
+}
+.pane-control:hover,
+.pane-control:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
 .reader-wrapper { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .reader-wrapper .reader-pane { height: auto; }
 .list-pane[hidden], .reader-wrapper[hidden] { display: none; }
 .app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
 .reader-layout-controls { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-3); border-bottom: var(--hairline) solid var(--border-hairline); }
-.app-shell[data-sidebar="hidden"] .list-topbar,
-.app-shell[data-sidebar="hidden"] .reader-layout-controls { padding-left: var(--titlebar-inset); }
 .app-shell[data-sidebar="rail"] .list-topbar,
 .app-shell[data-sidebar="rail"] .reader-layout-controls { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
-.list-title-group select { min-width: 0; max-width: 120px; }
 @media (max-width: 760px) {
   .list-pane { width: 100%; flex: 1; border-right: 0; }
-  .cmd-trigger .kbd { display: none; }
   .reader-scroll { padding-left: var(--space-3); padding-right: var(--space-3); }
   .hearth-settings-root { min-height: 0; }
   .hearth-settings-subnav { flex-direction: row; overflow-x: auto; padding: var(--space-2); }
@@ -62,10 +89,13 @@
 }
 
 /* Percent heights track the zoomed root; viewport units stay unscaled in WebKit. */
-.app-shell, .hearth-first-run { height: 100%; }
-.list-title-group .badge { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-frame { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.app-frame[hidden] { display: none; }
+.app-shell { flex: 1; min-height: 0; height: 100%; }
+.hearth-first-run { height: 100%; }
+.list-title-group .badge { flex-shrink: 0; white-space: nowrap; }
 .list-title-group { flex: 1; container-type: inline-size; }
-@container (max-width: 230px) {
+@container (max-width: 150px) {
   .list-title-group .badge { display: none; }
 }
 /* Compose is mounted only while open; the inbox's generic overlay defaults to hidden. */
