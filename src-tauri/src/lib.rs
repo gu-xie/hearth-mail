@@ -1,5 +1,6 @@
 pub mod ai_discovery;
 pub mod commands;
+pub mod connections_health;
 pub mod events;
 pub mod fake_provider;
 pub mod onboarding;
@@ -222,6 +223,7 @@ pub fn run() {
             onboarding::clear_gmail_oauth_client,
             onboarding::open_external_url,
             ai_discovery::discover_ai_servers,
+            connections_health::get_connections_health,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Hearth Mail");

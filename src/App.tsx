@@ -464,6 +464,7 @@ export function App() {
         onTestClassifierConnection={handleTestClassifierConnection}
         onExportData={handleExportData}
         onClose={() => setView("inbox")}
+        onAccountsChanged={() => void refreshInboxData()}
         updateStatus={updater.status}
         updateChecking={updater.checking}
         updateInstalling={updater.installing}

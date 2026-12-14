@@ -484,3 +484,117 @@
   flex: 1;
   min-width: 160px;
 }
+
+/* Accounts & Connections health bar */
+
+.hearth-health-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.hearth-health-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  font-size: 11.5px;
+}
+
+.hearth-health-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.hearth-health-chip.ok .hearth-health-dot {
+  background: var(--green);
+}
+
+.hearth-health-chip.warn .hearth-health-dot {
+  background: var(--amber);
+}
+
+.hearth-health-chip.error {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.hearth-health-chip.error .hearth-health-dot {
+  background: var(--red);
+}
+
+.hearth-health-label {
+  color: var(--text-muted);
+}
+
+.hearth-health-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hearth-health-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.hearth-account-row.attention {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.hearth-account-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.hearth-account-main .hearth-account-email {
+  margin-right: 0;
+}
+
+.hearth-account-detail {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.hearth-account-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hearth-health-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: var(--bg-surface-hover);
+  color: var(--text-secondary);
+}
+
+.hearth-health-pill.ok {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.hearth-health-pill.warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.hearth-health-pill.error {
+  background: var(--red-soft);
+  color: var(--red);
+}

@@ -33,7 +33,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("defines unique Tauri command names and hearth:// event names", () => {
     const commandValues = Object.values(HEARTH_COMMANDS);
     expect(new Set(commandValues).size).toBe(commandValues.length);
-    expect(commandValues).toHaveLength(30);
+    expect(commandValues).toHaveLength(31);
 
     const eventValues = Object.values(HEARTH_EVENTS);
     expect(new Set(eventValues).size).toBe(eventValues.length);

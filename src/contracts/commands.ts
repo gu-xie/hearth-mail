@@ -5,6 +5,7 @@ import type {
   AppConfig,
   Category,
   ClassifyThreadRequest,
+  ConnectionsHealth,
   DecisionResponse,
   DraftRequest,
   DraftResponse,
@@ -56,6 +57,7 @@ export const HEARTH_COMMANDS = {
   CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
   OPEN_EXTERNAL_URL: "open_external_url",
   DISCOVER_AI_SERVERS: "discover_ai_servers",
+  GET_CONNECTIONS_HEALTH: "get_connections_health",
 } as const;
 
 export const hearthApi = {
@@ -183,4 +185,8 @@ export const hearthApi = {
    */
   discoverAiServers: (host?: string | null): Promise<AiDiscoveryResult> =>
     invoke(HEARTH_COMMANDS.DISCOVER_AI_SERVERS, { host: host?.trim() || null }),
+
+  /** Offline snapshot of account tokens, sync freshness, the OAuth client and AI endpoints. */
+  getConnectionsHealth: (): Promise<ConnectionsHealth> =>
+    invoke(HEARTH_COMMANDS.GET_CONNECTIONS_HEALTH),
 };

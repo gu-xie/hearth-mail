@@ -55,3 +55,16 @@ export {
   type AiDiscoveryApi,
   type DiscoveryUse,
 } from "./aiDiscovery";
+export {
+  accountHealthById,
+  defaultConnectionsApi,
+  previewConnectionsHealth,
+  summarizeHealth,
+  syncLabel,
+  tauriConnectionsApi,
+  tokenLabel,
+  tokenTone,
+  type ConnectionsApi,
+  type HealthChip,
+  type HealthTone,
+} from "./connectionsHealth";
