@@ -1,0 +1,1056 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{Duration as ChronoDuration, Utc};
+use hearth_core::{
+    Account, Database, EmailAddress, HearthError, InMemorySecretStore, LabelKind, MailProvider,
+    MailProviderKind, NetworkLogPurpose, OpKind, OpStatus, Operation, SecretStore,
+    UserInitiatedSend,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use url::Url;
+
+use hearth_mail_gmail::{
+    base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256, token_secret_key,
+    GmailConfig, GmailProvider, OAuthTokens,
+};
+
+#[derive(Debug, Clone)]
+struct RecordedHttpRequest {
+    method: String,
+    target: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+type MockResponder =
+    Arc<dyn Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static>;
+
+struct MockHttpServer {
+    base_url: String,
+    requests: Arc<Mutex<Vec<RecordedHttpRequest>>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockHttpServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl MockHttpServer {
+    async fn start<F>(responder: F) -> Self
+    where
+        F: Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let reqs_clone = Arc::clone(&requests);
+        let responder: MockResponder = Arc::new(responder);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let reqs_inner = Arc::clone(&reqs_clone);
+                let resp_fn = Arc::clone(&responder);
+                tokio::spawn(async move {
+                    if let Some(req) = read_http_request(&mut stream).await {
+                        let (status, body) = resp_fn(&req);
+                        reqs_inner.lock().unwrap().push(req);
+                        let reason = match status {
+                            200 => "OK",
+                            400 => "Bad Request",
+                            401 => "Unauthorized",
+                            404 => "Not Found",
+                            500 => "Internal Server Error",
+                            _ => "Status",
+                        };
+                        let reply = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        let _ = stream.flush().await;
+                    }
+                });
+            }
+        });
+
+        Self {
+            base_url,
+            requests,
+            handle,
+        }
+    }
+
+    fn requests(&self) -> Vec<RecordedHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<RecordedHttpRequest> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let header_end;
+
+    loop {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+    }
+
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+
+    let mut headers = HashMap::new();
+    let mut content_length = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_length = val.parse().unwrap_or(0);
+            }
+            headers.insert(key, val);
+        }
+    }
+
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+
+    let body_end = (header_end + content_length).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[header_end..body_end]).into_owned();
+
+    Some(RecordedHttpRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+fn sample_account(sync_cursor: Option<&str>) -> Account {
+    let now = Utc::now();
+    Account {
+        id: "acc-gmail-1".to_string(),
+        provider: MailProviderKind::Gmail,
+        email: "alex@example.com".to_string(),
+        display_name: Some("Alex Synthetic".to_string()),
+        avatar_url: None,
+        sync_cursor: sync_cursor.map(ToString::to_string),
+        last_sync_at: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn store_valid_tokens(secrets: &dyn SecretStore, account_id: &str, access_token: &str) {
+    let tokens = OAuthTokens {
+        access_token: access_token.to_string(),
+        refresh_token: Some("synthetic-refresh-token".to_string()),
+        token_type: "Bearer".to_string(),
+        scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
+        expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+    };
+    secrets
+        .set_secret(
+            &token_secret_key(account_id),
+            &serde_json::to_string(&tokens).unwrap(),
+        )
+        .unwrap();
+}
+
+fn make_op(account_id: &str, thread_id: &str, kind: OpKind, payload: Option<Value>) -> Operation {
+    let now = Utc::now();
+    Operation {
+        id: "op-test-1".to_string(),
+        account_id: account_id.to_string(),
+        thread_id: thread_id.to_string(),
+        message_id: None,
+        kind,
+        payload_json: payload,
+        status: OpStatus::Pending,
+        attempts: 0,
+        max_attempts: 5,
+        last_error: None,
+        undo_of_op_id: None,
+        available_at: now,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[tokio::test]
+async fn oauth_loopback_pkce_exchange_storage_and_refresh() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST" && req.target == "/token" {
+            let params: HashMap<String, String> =
+                url::form_urlencoded::parse(req.body.as_bytes())
+                    .into_owned()
+                    .collect();
+            match params.get("grant_type").map(String::as_str) {
+                Some("authorization_code") => {
+                    assert_eq!(params.get("code").map(String::as_str), Some("auth-code-42"));
+                    assert_eq!(
+                        params.get("client_id").map(String::as_str),
+                        Some("synthetic-client-id")
+                    );
+                    assert!(params.contains_key("code_verifier"));
+                    (
+                        200,
+                        json!({
+                            "access_token": "synthetic-access-token-1",
+                            "refresh_token": "synthetic-refresh-token-1",
+                            "expires_in": 3600,
+                            "token_type": "Bearer",
+                            "scope": "https://www.googleapis.com/auth/gmail.modify"
+                        })
+                        .to_string(),
+                    )
+                }
+                Some("refresh_token") => {
+                    assert_eq!(
+                        params.get("refresh_token").map(String::as_str),
+                        Some("synthetic-refresh-token-1")
+                    );
+                    (
+                        200,
+                        json!({
+                            "access_token": "synthetic-access-token-2",
+                            "expires_in": 3600,
+                            "token_type": "Bearer"
+                        })
+                        .to_string(),
+                    )
+                }
+                _ => (400, json!({ "error": "unsupported_grant_type" }).to_string()),
+            }
+        } else {
+            (404, json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        oauth_auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
+        oauth_token_url: format!("{}/token", server.base_url),
+        client_id: "synthetic-client-id".to_string(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets.clone(), db.clone());
+
+    let session = provider.start_oauth_flow().await.unwrap();
+    let auth_url = Url::parse(&session.authorize_url).unwrap();
+    let query: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(query.get("code_challenge_method").unwrap(), "S256");
+    assert_eq!(
+        query.get("code_challenge").unwrap(),
+        &compute_pkce_challenge_s256(&session.code_verifier)
+    );
+    assert_eq!(query.get("state").unwrap(), &session.state);
+    assert_eq!(
+        query.get("redirect_uri").unwrap(),
+        &session.loopback_redirect_uri
+    );
+
+    let redirect_base = session.loopback_redirect_uri.clone();
+    let expected_state = session.state.clone();
+    let code_verifier = session.code_verifier.clone();
+    let redirect_uri = session.loopback_redirect_uri.clone();
+
+    let wait_task = tokio::spawn(async move {
+        session.wait_for_callback(Duration::from_secs(5)).await
+    });
+
+    // Simulate browser redirect back to loopback listener.
+    let mut callback_url = Url::parse(&redirect_base).unwrap();
+    callback_url
+        .query_pairs_mut()
+        .append_pair("code", "auth-code-42")
+        .append_pair("state", &expected_state);
+    let browser_resp = reqwest::get(callback_url.as_str()).await.unwrap();
+    assert_eq!(browser_resp.status().as_u16(), 200);
+
+    let callback = wait_task.await.unwrap().unwrap();
+    assert_eq!(callback.code, "auth-code-42");
+
+    let tokens = provider
+        .exchange_code("acc-gmail-1", &callback.code, &code_verifier, &redirect_uri)
+        .await
+        .unwrap();
+    assert_eq!(tokens.access_token, "synthetic-access-token-1");
+    assert_eq!(
+        tokens.refresh_token.as_deref(),
+        Some("synthetic-refresh-token-1")
+    );
+    // Debug formatting must never leak tokens.
+    let debug_str = format!("{tokens:?}");
+    assert!(!debug_str.contains("synthetic-access-token-1"));
+    assert!(!debug_str.contains("synthetic-refresh-token-1"));
+
+    // Tokens persisted in SecretStore under per-account key.
+    assert!(secrets
+        .has_secret("hearth.gmail.acc-gmail-1.tokens")
+        .unwrap());
+
+    // Refresh flow updates access token while preserving refresh token.
+    let refreshed = provider.refresh_access_token("acc-gmail-1").await.unwrap();
+    assert_eq!(refreshed.access_token, "synthetic-access-token-2");
+    assert_eq!(
+        refreshed.refresh_token.as_deref(),
+        Some("synthetic-refresh-token-1")
+    );
+
+    // Verify network_log entries for both OAuth calls without token leakage.
+    let logs = db.list_network_log(20).unwrap();
+    assert_eq!(logs.len(), 2);
+    for entry in &logs {
+        assert_eq!(entry.purpose, NetworkLogPurpose::OAuth);
+        assert_eq!(entry.method, "POST");
+        assert_eq!(entry.path, "/token");
+        assert_eq!(entry.status_code, Some(200));
+        let entry_json = serde_json::to_string(entry).unwrap();
+        assert!(!entry_json.contains("synthetic-access-token"));
+        assert!(!entry_json.contains("synthetic-refresh-token"));
+    }
+}
+
+#[tokio::test]
+async fn oauth_loopback_rejects_state_mismatch() {
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let config = GmailConfig {
+        client_id: "synthetic-client-id".to_string(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::with_dependencies(
+        config,
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+
+    let session = provider.start_oauth_flow().await.unwrap();
+    let redirect_base = session.loopback_redirect_uri.clone();
+    let wait_task =
+        tokio::spawn(async move { session.wait_for_callback(Duration::from_secs(5)).await });
+
+    let mut bad_url = Url::parse(&redirect_base).unwrap();
+    bad_url
+        .query_pairs_mut()
+        .append_pair("code", "auth-code-42")
+        .append_pair("state", "wrong-state");
+    let resp = reqwest::get(bad_url.as_str()).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+
+    let err = wait_task.await.unwrap().unwrap_err();
+    assert!(matches!(err, HearthError::Provider { .. }));
+    assert!(err.to_string().contains("state mismatch"));
+}
+
+#[tokio::test]
+async fn initial_sync_and_history_incremental_sync_with_404_fallback() {
+    let server = MockHttpServer::start(|req| {
+        assert_eq!(
+            req.headers.get("authorization").map(String::as_str),
+            Some("Bearer synthetic-sync-token")
+        );
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            (
+                200,
+                json!({
+                    "threads": [
+                        { "id": "thr-1", "historyId": "1001" },
+                        { "id": "thr-2", "historyId": "1005" }
+                    ]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-1?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-1",
+                    "historyId": "1002",
+                    "messages": [{
+                        "id": "msg-1",
+                        "threadId": "thr-1",
+                        "labelIds": ["INBOX", "UNREAD"],
+                        "snippet": "Hello synthetic one",
+                        "internalDate": "1734179400000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Sam <sam@example.com>" },
+                                { "name": "To", "value": "alex@example.com" },
+                                { "name": "Subject", "value": "Initial Thread 1" }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Body one") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-2?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-2",
+                    "historyId": "1005",
+                    "messages": [{
+                        "id": "msg-2",
+                        "threadId": "thr-2",
+                        "labelIds": ["INBOX", "STARRED"],
+                        "snippet": "Hello synthetic two",
+                        "internalDate": "1734179500000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Pat <pat@example.com>" },
+                                { "name": "To", "value": "alex@example.com" },
+                                { "name": "Subject", "value": "Initial Thread 2" }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Body two") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/history?startHistoryId=1005"
+        {
+            (
+                200,
+                json!({
+                    "history": [
+                        {
+                            "id": "1006",
+                            "messagesAdded": [{ "message": { "id": "msg-3", "threadId": "thr-3" } }]
+                        },
+                        {
+                            "id": "1007",
+                            "labelsAdded": [{ "message": { "id": "msg-1", "threadId": "thr-1" } }]
+                        },
+                        {
+                            "id": "1008",
+                            "messagesDeleted": [{ "message": { "id": "msg-2", "threadId": "thr-deleted" } }]
+                        }
+                    ],
+                    "historyId": "1010"
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-3?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-3",
+                    "historyId": "1009",
+                    "messages": [{
+                        "id": "msg-3",
+                        "threadId": "thr-3",
+                        "labelIds": ["INBOX", "UNREAD"],
+                        "snippet": "New message",
+                        "internalDate": "1734180000000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Lee <lee@example.com>" },
+                                { "name": "Subject", "value": "Incremental Thread 3" }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Body three") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/threads/thr-deleted?format=full"
+        {
+            (404, json!({ "error": { "message": "Requested entity was not found." } }).to_string())
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/history?startHistoryId=999"
+        {
+            // Expired historyId -> 404 triggers fallback to initial sync.
+            (404, json!({ "error": { "message": "History id expired" } }).to_string())
+        } else {
+            (404, json!({ "error": { "message": "unexpected mock path" } }).to_string())
+        }
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-sync-token");
+
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets, db.clone());
+
+    // 1. Initial sync (sync_cursor == None)
+    let initial = provider.sync(&sample_account(None)).await.unwrap();
+    assert_eq!(initial.new_sync_cursor.as_deref(), Some("1005"));
+    assert_eq!(initial.threads_upserted, 2);
+    assert_eq!(initial.messages_upserted, 2);
+
+    // 2. Incremental sync (sync_cursor == Some("1005"))
+    let inc = provider
+        .sync_detailed(&sample_account(Some("1005")))
+        .await
+        .unwrap();
+    assert_eq!(inc.result.new_sync_cursor.as_deref(), Some("1010"));
+    assert_eq!(inc.result.threads_upserted, 2); // thr-3 + thr-1
+    assert_eq!(inc.deleted_thread_ids, vec!["thr-deleted".to_string()]);
+
+    // 3. Expired historyId (404) falls back to initial sync cleanly
+    let fallback = provider.sync(&sample_account(Some("999"))).await.unwrap();
+    assert_eq!(fallback.new_sync_cursor.as_deref(), Some("1005"));
+    assert_eq!(fallback.threads_upserted, 2);
+
+    let logs = db.list_network_log(50).unwrap();
+    assert!(!logs.is_empty());
+    assert!(logs.iter().all(|e| e.purpose == NetworkLogPurpose::MailSync));
+    assert!(logs.iter().any(|e| e.status_code == Some(404)));
+}
+
+#[tokio::test]
+async fn fetch_thread_decodes_headers_multipart_mime_and_labels() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-mime?format=full" {
+            (
+                200,
+                json!({
+                    "id": "thr-mime",
+                    "historyId": "2048",
+                    "messages": [
+                        {
+                            "id": "msg-a",
+                            "threadId": "thr-mime",
+                            "labelIds": ["INBOX", "UNREAD", "STARRED", "Label_Custom"],
+                            "snippet": "Quarterly update",
+                            "internalDate": "1734179400000",
+                            "payload": {
+                                "mimeType": "multipart/mixed",
+                                "headers": [
+                                    { "name": "From", "value": "\"Sender, Pat\" <pat@example.com>" },
+                                    { "name": "To", "value": "Alex <alex@example.com>, team@example.com" },
+                                    { "name": "Cc", "value": "Sam <sam@example.com>" },
+                                    { "name": "Bcc", "value": "audit@example.com" },
+                                    { "name": "Subject", "value": "Quarterly Update" },
+                                    { "name": "Date", "value": "Sat, 14 Dec 2024 12:30:00 +0000" }
+                                ],
+                                "parts": [
+                                    {
+                                        "partId": "0",
+                                        "mimeType": "multipart/alternative",
+                                        "parts": [
+                                            {
+                                                "partId": "0.0",
+                                                "mimeType": "text/plain; charset=utf-8",
+                                                "body": { "data": base64url_encode_no_pad(b"Hello plain text!") }
+                                            },
+                                            {
+                                                "partId": "0.1",
+                                                "mimeType": "text/html; charset=utf-8",
+                                                "body": { "data": base64url_encode_no_pad(b"<p>Hello <b>HTML</b>!</p>") }
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "partId": "1",
+                                        "mimeType": "application/pdf",
+                                        "filename": "report.pdf",
+                                        "body": { "attachmentId": "att-1", "size": 1024 }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "id": "msg-b",
+                            "threadId": "thr-mime",
+                            "labelIds": ["DRAFT"],
+                            "snippet": "Draft reply",
+                            "internalDate": "1734180000000",
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [
+                                    { "name": "From", "value": "alex@example.com" },
+                                    { "name": "To", "value": "pat@example.com" },
+                                    { "name": "Subject", "value": "Re: Quarterly Update" }
+                                ],
+                                "body": { "data": base64url_encode_no_pad(b"Draft body") }
+                            }
+                        }
+                    ]
+                })
+                .to_string(),
+            )
+        } else {
+            (404, json!({}).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-fetch-token");
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::with_dependencies(
+        config,
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+
+    let fetched = provider
+        .fetch_thread(&sample_account(None), "thr-mime")
+        .await
+        .unwrap();
+
+    assert_eq!(fetched.thread.provider_thread_id, "thr-mime");
+    assert_eq!(fetched.thread.subject, "Quarterly Update");
+    assert_eq!(fetched.thread.message_count, 2);
+    assert!(fetched.thread.is_unread);
+    assert!(fetched.thread.is_starred);
+    assert!(!fetched.thread.is_archived);
+    assert!(!fetched.thread.is_trashed);
+
+    let m0 = &fetched.messages[0];
+    assert_eq!(m0.from_addr.name.as_deref(), Some("Sender, Pat"));
+    assert_eq!(m0.from_addr.email, "pat@example.com");
+    assert_eq!(m0.to_addrs.len(), 2);
+    assert_eq!(m0.cc_addrs.len(), 1);
+    assert_eq!(m0.bcc_addrs.len(), 1);
+    assert_eq!(m0.body_text.as_deref(), Some("Hello plain text!"));
+    assert_eq!(m0.body_html.as_deref(), Some("<p>Hello <b>HTML</b>!</p>"));
+    assert!(m0.has_attachments);
+    assert!(m0.is_unread);
+    assert!(!m0.is_draft);
+
+    let m1 = &fetched.messages[1];
+    assert!(m1.is_draft);
+    assert!(!m1.is_unread);
+    assert_eq!(m1.body_text.as_deref(), Some("Draft body"));
+
+    assert!(fetched
+        .labels
+        .iter()
+        .any(|l| l.provider_label_id == "INBOX" && l.kind == LabelKind::System));
+    assert!(fetched
+        .labels
+        .iter()
+        .any(|l| l.provider_label_id == "Label_Custom" && l.kind == LabelKind::User));
+}
+
+#[tokio::test]
+async fn apply_op_maps_all_mutations_and_never_sends_email() {
+    let server = MockHttpServer::start(|req| {
+        assert!(!req.target.contains("/send"), "apply_op must never send email");
+        (200, json!({ "id": "thr-1" }).to_string())
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-op-token");
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets, db.clone());
+    let account = sample_account(None);
+
+    let cases = vec![
+        (
+            OpKind::Archive,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": [], "removeLabelIds": ["INBOX"] })),
+        ),
+        (
+            OpKind::Unarchive,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": ["INBOX"], "removeLabelIds": [] })),
+        ),
+        (
+            OpKind::MarkRead,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": [], "removeLabelIds": ["UNREAD"] })),
+        ),
+        (
+            OpKind::MarkUnread,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": ["UNREAD"], "removeLabelIds": [] })),
+        ),
+        (
+            OpKind::Star,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": ["STARRED"], "removeLabelIds": [] })),
+        ),
+        (
+            OpKind::Unstar,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": [], "removeLabelIds": ["STARRED"] })),
+        ),
+        (
+            OpKind::ApplyLabel,
+            Some(json!({ "provider_label_id": "Label_42" })),
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": ["Label_42"], "removeLabelIds": [] })),
+        ),
+        (
+            OpKind::RemoveLabel,
+            Some(json!({ "provider_label_id": "Label_42" })),
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": [], "removeLabelIds": ["Label_42"] })),
+        ),
+        (
+            OpKind::MoveCategory,
+            Some(json!({ "category_id": "important" })),
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": ["IMPORTANT"], "removeLabelIds": [] })),
+        ),
+        (
+            OpKind::Snooze,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": [], "removeLabelIds": ["INBOX"] })),
+        ),
+        (
+            OpKind::Unsnooze,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/modify",
+            Some(json!({ "addLabelIds": ["INBOX"], "removeLabelIds": [] })),
+        ),
+        (
+            OpKind::Trash,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/trash",
+            None,
+        ),
+        (
+            OpKind::Untrash,
+            None,
+            "/gmail/v1/users/me/threads/thr-1/untrash",
+            None,
+        ),
+    ];
+
+    for (kind, payload, expected_path, expected_body) in &cases {
+        let op = make_op(&account.id, "thr-1", kind.clone(), payload.clone());
+        provider.apply_op(&account, &op).await.unwrap();
+        let reqs = server.requests();
+        let last = reqs.last().unwrap();
+        assert_eq!(last.method, "POST");
+        assert_eq!(last.target, *expected_path);
+        if let Some(expected_json) = expected_body {
+            let actual_json: Value = serde_json::from_str(&last.body).unwrap();
+            assert_eq!(&actual_json, expected_json);
+        }
+    }
+
+    let logs = db.list_network_log(50).unwrap();
+    assert_eq!(logs.len(), cases.len());
+    assert!(logs
+        .iter()
+        .all(|e| e.purpose == NetworkLogPurpose::MailMutation && e.status_code == Some(200)));
+}
+
+#[tokio::test]
+async fn send_message_builds_rfc2822_raw_and_logs_without_leaking_body_or_tokens() {
+    let server = MockHttpServer::start(|req| {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.target, "/gmail/v1/users/me/messages/send");
+        (
+            200,
+            json!({
+                "id": "sent-msg-99",
+                "threadId": "thr-reply-1",
+                "labelIds": ["SENT"]
+            })
+            .to_string(),
+        )
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-send-token");
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets, db.clone());
+    let account = sample_account(None);
+
+    // Unconfirmed send must be rejected at construction.
+    let unconfirmed = UserInitiatedSend::from_explicit_user_action(
+        account.id.clone(),
+        vec![EmailAddress {
+            name: Some("Sam".to_string()),
+            email: "sam@example.com".to_string(),
+        }],
+        vec![],
+        vec![],
+        "Blocked".to_string(),
+        "Should not send".to_string(),
+        None,
+        None,
+        None,
+        false,
+    );
+    assert!(matches!(
+        unconfirmed,
+        Err(HearthError::ExplicitSendConfirmationRequired)
+    ));
+
+    let confirmed = UserInitiatedSend::from_explicit_user_action(
+        account.id.clone(),
+        vec![EmailAddress {
+            name: Some("Sam".to_string()),
+            email: "sam@example.com".to_string(),
+        }],
+        vec![EmailAddress {
+            name: None,
+            email: "cc@example.com".to_string(),
+        }],
+        vec![],
+        "Synthetic Subject".to_string(),
+        "CONFIDENTIAL_SYNTHETIC_BODY_TEXT".to_string(),
+        Some("<p>CONFIDENTIAL_SYNTHETIC_BODY_HTML</p>".to_string()),
+        Some("orig-msg-1@example.com".to_string()),
+        Some("thr-reply-1".to_string()),
+        true,
+    )
+    .unwrap();
+
+    let sent = provider.send_message(&account, &confirmed).await.unwrap();
+    assert_eq!(sent.provider_message_id, "sent-msg-99");
+    assert_eq!(sent.provider_thread_id, "thr-reply-1");
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    let sent_json: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(sent_json["threadId"], "thr-reply-1");
+    let raw_decoded = String::from_utf8(
+        base64_decode_lenient(sent_json["raw"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert!(raw_decoded.contains("From: Alex Synthetic <alex@example.com>\r\n"));
+    assert!(raw_decoded.contains("To: Sam <sam@example.com>\r\n"));
+    assert!(raw_decoded.contains("Cc: cc@example.com\r\n"));
+    assert!(raw_decoded.contains("Subject: Synthetic Subject\r\n"));
+    assert!(raw_decoded.contains("In-Reply-To: <orig-msg-1@example.com>\r\n"));
+    assert!(raw_decoded.contains("CONFIDENTIAL_SYNTHETIC_BODY_TEXT"));
+    assert!(raw_decoded.contains("CONFIDENTIAL_SYNTHETIC_BODY_HTML"));
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].purpose, NetworkLogPurpose::MailSend);
+    assert_eq!(logs[0].path, "/gmail/v1/users/me/messages/send");
+    assert_eq!(logs[0].status_code, Some(200));
+    let log_str = serde_json::to_string(&logs[0]).unwrap();
+    assert!(!log_str.contains("synthetic-send-token"));
+    assert!(!log_str.contains("CONFIDENTIAL_SYNTHETIC_BODY"));
+}
+
+#[tokio::test]
+async fn expired_token_automatically_refreshes_before_gmail_call() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST" && req.target == "/token" {
+            (
+                200,
+                json!({
+                    "access_token": "synthetic-fresh-token",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-1?format=full"
+        {
+            if req.headers.get("authorization").map(String::as_str)
+                == Some("Bearer synthetic-fresh-token")
+            {
+                (
+                    200,
+                    json!({
+                        "id": "thr-1",
+                        "historyId": "3000",
+                        "messages": []
+                    })
+                    .to_string(),
+                )
+            } else {
+                (401, json!({ "error": { "message": "Invalid Credentials" } }).to_string())
+            }
+        } else {
+            (404, json!({}).to_string())
+        }
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let expired_tokens = OAuthTokens {
+        access_token: "synthetic-expired-token".to_string(),
+        refresh_token: Some("synthetic-refresh-token".to_string()),
+        token_type: "Bearer".to_string(),
+        scope: None,
+        expires_at: Some(Utc::now() - ChronoDuration::minutes(5)),
+    };
+    secrets
+        .set_secret(
+            &token_secret_key("acc-gmail-1"),
+            &serde_json::to_string(&expired_tokens).unwrap(),
+        )
+        .unwrap();
+
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        oauth_token_url: format!("{}/token", server.base_url),
+        client_id: "synthetic-client-id".to_string(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets.clone(), db.clone());
+
+    let fetched = provider
+        .fetch_thread(&sample_account(None), "thr-1")
+        .await
+        .unwrap();
+    assert_eq!(fetched.thread.provider_thread_id, "thr-1");
+
+    let stored_raw = secrets
+        .get_secret(&token_secret_key("acc-gmail-1"))
+        .unwrap()
+        .unwrap();
+    let stored: OAuthTokens = serde_json::from_str(&stored_raw).unwrap();
+    assert_eq!(stored.access_token, "synthetic-fresh-token");
+
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(logs.iter().any(|e| e.purpose == NetworkLogPurpose::OAuth));
+    assert!(logs.iter().any(|e| e.purpose == NetworkLogPurpose::MailSync));
+}
+
+#[tokio::test]
+async fn default_provider_identity_empty_mailbox_profile_cursor_and_trash_archived_flags() {
+    let default_provider = GmailProvider::new();
+    assert_eq!(default_provider.id(), "gmail");
+    assert_eq!(default_provider.kind(), MailProviderKind::Gmail);
+
+    let server = MockHttpServer::start(|req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            (200, json!({ "threads": [] }).to_string())
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/profile" {
+            (
+                200,
+                json!({ "emailAddress": "alex@example.com", "historyId": "7777" }).to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/threads/thr-trashed?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-trashed",
+                    "historyId": "7778",
+                    "messages": [{
+                        "id": "msg-t",
+                        "labelIds": ["TRASH"],
+                        "payload": { "mimeType": "text/plain", "body": { "data": base64url_encode_no_pad(b"Trash") } }
+                    }]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/threads/thr-archived?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-archived",
+                    "historyId": "7779",
+                    "messages": [{
+                        "id": "msg-a",
+                        "labelIds": ["SENT"],
+                        "payload": { "mimeType": "text/plain", "body": { "data": base64url_encode_no_pad(b"Archived") } }
+                    }]
+                })
+                .to_string(),
+            )
+        } else {
+            (500, json!({ "error": { "message": "synthetic backend error" } }).to_string())
+        }
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-edge-token");
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets, db.clone());
+    let account = sample_account(None);
+
+    let empty_sync = provider.sync(&account).await.unwrap();
+    assert_eq!(empty_sync.new_sync_cursor.as_deref(), Some("7777"));
+    assert_eq!(empty_sync.threads_upserted, 0);
+
+    let trashed = provider.fetch_thread(&account, "thr-trashed").await.unwrap();
+    assert!(trashed.thread.is_trashed);
+    assert!(!trashed.thread.is_archived);
+
+    let archived = provider.fetch_thread(&account, "thr-archived").await.unwrap();
+    assert!(!archived.thread.is_trashed);
+    assert!(archived.thread.is_archived);
+
+    let err = provider.fetch_thread(&account, "thr-500").await.unwrap_err();
+    assert!(matches!(err, HearthError::Provider { .. }));
+
+    let logs = db.list_network_log(20).unwrap();
+    assert!(logs
+        .iter()
+        .any(|e| e.status_code == Some(500) && e.error.as_deref() == Some("HTTP 500")));
+}
