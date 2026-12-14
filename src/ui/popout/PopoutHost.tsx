@@ -22,6 +22,7 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
   const sent = useRef(false);
   const closeRef = useRef<null | (() => Promise<boolean>)>(null);
   const [privacyBadge, setPrivacyBadge] = useState<PrivacyBadge | null>(null);
+  const [configLoaded, setConfigLoaded] = useState(false);
   const [zoom, setZoom] = useState(() => {
     try { const n = Number(localStorage.getItem("hearth.zoomFactor") ?? 1); return Number.isFinite(n) ? Math.max(0.75, Math.min(1.5, n)) : 1; } catch { return 1; }
   });
@@ -49,7 +50,16 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     })).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
   }, []);
-  useEffect(() => { void hearthApi.getConfig().then((config) => { const profile = config.drafting.profiles[config.drafting.active]; setPrivacyBadge(profile ? getDraftProfilePrivacyBadge(profile) : null); }).catch(() => {}); }, []);
+  useEffect(() => {
+    let active = true;
+    void hearthApi.getConfig().then((config) => {
+      if (!active) return;
+      const profile = config.drafting.profiles[config.drafting.active];
+      setPrivacyBadge(profile ? getDraftProfilePrivacyBadge(profile) : null);
+      setConfigLoaded(true);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const refresh = useCallback(() => {
     if (route.kind === "compose") return;
     const generation = ++refreshGeneration.current;
@@ -199,11 +209,21 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
       onSent={() => { sent.current = true; close(); }}
     />
   </div>;
+  const demoPrivacyBadge: PrivacyBadge = {
+    scope: "on_this_mac",
+    host: "127.0.0.1",
+    label: "Stays on this Mac",
+    leaves_device: false,
+    is_cloud: false,
+  };
+  const effectivePrivacyBadge = isDemoFallback
+    ? (privacyBadge ?? demoPrivacyBadge)
+    : (configLoaded ? privacyBadge : null);
   const account = accounts.find((a) => a.id === thread?.thread.account_id);
   const message = thread?.messages[thread.messages.length - 1];
   return <div className="popout-host">
     {error && <p role="alert">{error}</p>}
-    {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={privacyBadge} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
+    {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={effectivePrivacyBadge} autoDraftOnOpen={isDemoFallback || configLoaded} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
     {lastOp && <button type="button" onClick={undo}>Undo</button>}
   </div>;
 }

@@ -406,6 +406,13 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
   it("cancels or clears ghost text when the user types before or after resolution", async () => {
     let resolvePending!: (value: DraftResponse) => void;
     const generatePending = vi.fn(() => new Promise<DraftResponse>((r) => { resolvePending = r; }));
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
 
     await act(async () => root.render(
       <ReplyDraftCard
@@ -413,6 +420,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         threadId="thr-race-1"
         subject="Race"
         to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
         onGenerateDraft={generatePending}
       />,
     ));
@@ -433,6 +441,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         threadId="thr-race-2"
         subject="After"
         to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
         onGenerateDraft={generateReady}
       />,
     ));
@@ -448,6 +457,13 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
   it("dismisses ghost draft on first Esc without collapsing, then collapses on second Esc", async () => {
     const generate = vi.fn(async () => ({ ...response, body_text: "Ghost suggestion" }));
     const onCollapse = vi.fn();
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
 
     await act(async () => root.render(
       <ReplyDraftCard
@@ -455,6 +471,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         threadId="thr-esc"
         subject="Esc Test"
         to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
         onGenerateDraft={generate}
         onCollapse={onCollapse}
       />,
@@ -565,6 +582,45 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     ));
     await settle();
     expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("fails closed while privacyBadge is null and only auto-drafts once a local privacyBadge resolves", async () => {
+    const generate = vi.fn(async () => ({ ...response, body_text: "Deferred local ghost" }));
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-fail-closed"
+        subject="Fail Closed"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={null}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+    expect(generate).not.toHaveBeenCalled();
+    expect(container.querySelector(".ghost-editor-text")).toBeNull();
+
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-local"
+        threadId="thr-fail-closed"
+        subject="Fail Closed"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={localBadge}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Deferred local ghost");
   });
 
 });

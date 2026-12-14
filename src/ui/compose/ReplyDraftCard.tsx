@@ -265,8 +265,8 @@ export function ReplyDraftCard({
   }, [threadId, accountId, message?.id]);
 
   useEffect(() => {
-    if (privacyBadge?.leaves_device) cancelAutoGhost();
-  }, [privacyBadge?.leaves_device]);
+    if (!privacyBadge || privacyBadge.leaves_device) cancelAutoGhost();
+  }, [privacyBadge]);
 
   useEffect(() => () => {
     autoGhostVersion.current++;
@@ -313,7 +313,8 @@ export function ReplyDraftCard({
       localDraft.pendingSend ||
       bodyText.trim().length > 0 ||
       !onGenerateDraftRef.current ||
-      privacyBadge?.leaves_device
+      !privacyBadge ||
+      privacyBadge.leaves_device
     ) {
       return;
     }
@@ -355,7 +356,7 @@ export function ReplyDraftCard({
     localDraft.owned,
     localDraft.pendingSend,
     bodyText,
-    privacyBadge?.leaves_device,
+    privacyBadge,
     threadId,
     message?.id,
   ]);

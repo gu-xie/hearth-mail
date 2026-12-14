@@ -712,6 +712,7 @@ function MainApp() {
               inReplyToMessageId={messageHeader(targetMsg?.headers_json, "message-id")}
               threadContext={targetMsg ? renderSafeEmailBody(targetMsg) : ctx.thread.snippet}
               privacyBadge={draftPrivacyBadge}
+              autoDraftOnOpen={showDemoData || configReady}
               onGenerateDraft={handleGenerateDraft}
               onSend={handleSendMessage}
               onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
