@@ -1,6 +1,7 @@
 //! Phase 1A Gmail provider: OAuth loopback + PKCE (S256), `history.list` sync,
 //! MIME thread fetching, queued mutation ops, and explicit user-only send.
 
+pub mod client_config;
 pub mod crypto;
 pub mod mime;
 pub mod network;
@@ -32,6 +33,12 @@ use crate::oauth::{
     DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
 };
 
+pub use crate::client_config::{
+    client_from_parts, delete_oauth_client, env_oauth_client, load_oauth_client,
+    mask_client_id, oauth_client_status, parse_client_secret_json, resolve_oauth_client,
+    save_oauth_client, validate_client_id, GmailOAuthClient, GmailOAuthClientSource,
+    GmailOAuthClientStatus, GMAIL_OAUTH_CLIENT_SECRET_KEY,
+};
 pub use crate::crypto::{
     base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
     generate_oauth_state, generate_pkce_s256, sha256, PkceChallenge,
@@ -137,12 +144,66 @@ impl GmailProvider {
 
     /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session.
     pub async fn start_oauth_flow(&self) -> Result<OAuthFlowSession> {
+        let client = self.require_oauth_client()?;
         oauth::start_oauth_flow(
             &self.config.oauth_auth_url,
-            &self.config.client_id,
+            &client.client_id,
             &self.config.scopes,
         )
         .await
+    }
+
+    /// The effective OAuth client: the Keychain-imported client first, then the client from
+    /// `GmailConfig` (the legacy `HEARTH_GMAIL_CLIENT_ID` env var fallback).
+    pub fn effective_oauth_client(&self) -> (Option<GmailOAuthClient>, GmailOAuthClientSource) {
+        let fallback = self.config_fallback_client();
+        resolve_oauth_client(self.secrets.as_ref(), fallback.as_ref())
+    }
+
+    /// Non-secret status of the effective OAuth client for the UI.
+    pub fn oauth_client_status(&self) -> GmailOAuthClientStatus {
+        let fallback = self.config_fallback_client();
+        oauth_client_status(self.secrets.as_ref(), fallback.as_ref())
+    }
+
+    fn config_fallback_client(&self) -> Option<GmailOAuthClient> {
+        let id = self.config.client_id.trim();
+        (!id.is_empty()).then(|| GmailOAuthClient {
+            client_id: id.to_string(),
+            client_secret: self.config.client_secret.clone(),
+            project_id: None,
+        })
+    }
+
+    fn require_oauth_client(&self) -> Result<GmailOAuthClient> {
+        self.effective_oauth_client().0.ok_or_else(|| {
+            HearthError::Config(
+                "No Gmail OAuth client is set up. Import your client_secret JSON (or paste the Client ID) in Settings → Accounts & Connections."
+                    .to_string(),
+            )
+        })
+    }
+
+    /// Fetches the connected mailbox address (`users/me/profile` → `emailAddress`).
+    pub async fn fetch_account_email(&self, account: &Account) -> Result<Option<String>> {
+        let url = self.endpoint_url("/gmail/v1/users/me/profile")?;
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::OAuth,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+            )
+            .await?;
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+        let profile: GmailProfileResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail profile response: {e}"))
+        })?;
+        Ok(profile.email_address.filter(|e| !e.trim().is_empty()))
     }
 
     /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`.
@@ -153,14 +214,15 @@ impl GmailProvider {
         code_verifier: &str,
         redirect_uri: &str,
     ) -> Result<OAuthTokens> {
+        let client = self.require_oauth_client()?;
         oauth::exchange_code(
             &self.http,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             self.id(),
             &self.config.oauth_token_url,
-            &self.config.client_id,
-            self.config.client_secret.as_deref(),
+            &client.client_id,
+            client.client_secret.as_deref(),
             account_id,
             code,
             code_verifier,
@@ -171,14 +233,15 @@ impl GmailProvider {
 
     /// Refreshes the stored access token for `account_id` and updates `SecretStore`.
     pub async fn refresh_access_token(&self, account_id: &str) -> Result<OAuthTokens> {
+        let client = self.require_oauth_client()?;
         oauth::refresh_access_token(
             &self.http,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
             self.id(),
             &self.config.oauth_token_url,
-            &self.config.client_id,
-            self.config.client_secret.as_deref(),
+            &client.client_id,
+            client.client_secret.as_deref(),
             account_id,
         )
         .await
@@ -945,6 +1008,7 @@ struct GmailHistoryMessageRef {
 #[serde(rename_all = "camelCase")]
 struct GmailProfileResponse {
     history_id: Option<String>,
+    email_address: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

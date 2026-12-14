@@ -10,7 +10,8 @@ use hearth_core::{
 };
 use hearth_draft::{sqlite_network_log_sink, DraftRouter};
 use hearth_mail_gmail::{
-    network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig, GmailProvider,
+    env_oauth_client, network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
+    GmailProvider,
 };
 use hearth_mail_outlook::OutlookProvider;
 use hearth_ops::{OpEngine, OpEventSink};
@@ -46,11 +47,15 @@ impl AppState {
         demo_mode: bool,
     ) -> hearth_core::Result<Self> {
         let initial_config = load_or_default_config(&config_path)?;
+        // The Keychain-imported OAuth client (Settings → Accounts & Connections) wins; the
+        // legacy HEARTH_GMAIL_CLIENT_ID / HEARTH_GMAIL_CLIENT_SECRET env vars are a fallback.
+        let env_client = env_oauth_client();
         let gmail_cfg = GmailConfig {
-            client_id: std::env::var("HEARTH_GMAIL_CLIENT_ID").unwrap_or_default(),
-            client_secret: std::env::var("HEARTH_GMAIL_CLIENT_SECRET")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
+            client_id: env_client
+                .as_ref()
+                .map(|c| c.client_id.clone())
+                .unwrap_or_default(),
+            client_secret: env_client.and_then(|c| c.client_secret),
             ..GmailConfig::default()
         };
         let gmail_provider = Arc::new(GmailProvider::with_dependencies(

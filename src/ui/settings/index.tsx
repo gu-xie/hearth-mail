@@ -2,6 +2,11 @@ import type { AppConfig } from "../../contracts";
 import { SettingsPanel } from "./SettingsPanel";
 
 export {
+  AccountsConnectionsSettings,
+  type AccountsConnectionsSettingsProps,
+} from "./AccountsConnectionsSettings";
+
+export {
   AiClassifierSettings,
   type AiClassifierSettingsProps,
   type ClassifierConnectionTestResult,

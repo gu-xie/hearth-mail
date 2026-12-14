@@ -15,7 +15,8 @@ use url::Url;
 
 use hearth_mail_gmail::{
     base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256, token_secret_key,
-    GmailConfig, GmailProvider, OAuthTokens,
+    parse_client_secret_json, save_oauth_client, GmailConfig, GmailOAuthClientSource,
+    GmailProvider, OAuthTokens,
 };
 
 #[derive(Debug, Clone)]
@@ -1053,4 +1054,104 @@ async fn default_provider_identity_empty_mailbox_profile_cursor_and_trash_archiv
     assert!(logs
         .iter()
         .any(|e| e.status_code == Some(500) && e.error.as_deref() == Some("HTTP 500")));
+}
+
+#[tokio::test]
+async fn keychain_imported_client_overrides_env_client_and_fetches_profile_email() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST" && req.target == "/token" {
+            let params: HashMap<String, String> =
+                url::form_urlencoded::parse(req.body.as_bytes())
+                    .into_owned()
+                    .collect();
+            assert_eq!(
+                params.get("client_id").map(String::as_str),
+                Some("222222222222-keychainclient.apps.googleusercontent.com")
+            );
+            assert_eq!(
+                params.get("client_secret").map(String::as_str),
+                Some("SYNTHETIC-keychain-secret")
+            );
+            (
+                200,
+                json!({
+                    "access_token": "synthetic-access-token-kc",
+                    "refresh_token": "synthetic-refresh-token-kc",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/profile" {
+            (
+                200,
+                json!({ "emailAddress": "sam.rivera@synthetic-mail.example", "historyId": "77" })
+                    .to_string(),
+            )
+        } else {
+            (404, json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        oauth_token_url: format!("{}/token", server.base_url),
+        // Legacy env fallback: must lose to the Keychain-imported client.
+        client_id: "111111111111-envclient.apps.googleusercontent.com".to_string(),
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets.clone(), db.clone());
+    assert_eq!(provider.effective_oauth_client().1, GmailOAuthClientSource::Env);
+
+    let imported = parse_client_secret_json(
+        r#"{"installed":{"client_id":"222222222222-keychainclient.apps.googleusercontent.com","client_secret":"SYNTHETIC-keychain-secret","project_id":"synthetic-project"}}"#,
+    )
+    .unwrap();
+    save_oauth_client(secrets.as_ref(), &imported).unwrap();
+    assert_eq!(
+        provider.effective_oauth_client().1,
+        GmailOAuthClientSource::Keychain
+    );
+
+    let session = provider.start_oauth_flow().await.unwrap();
+    assert!(session
+        .authorize_url
+        .contains("client_id=222222222222-keychainclient.apps.googleusercontent.com"));
+
+    provider
+        .exchange_code("acc-kc", "code-1", &session.code_verifier, &session.loopback_redirect_uri)
+        .await
+        .unwrap();
+
+    let account = Account {
+        id: "acc-kc".to_string(),
+        provider: MailProviderKind::Gmail,
+        email: "pending@synthetic-mail.example".to_string(),
+        display_name: None,
+        avatar_url: None,
+        sync_cursor: None,
+        last_sync_at: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+    let email = provider.fetch_account_email(&account).await.unwrap();
+    assert_eq!(email.as_deref(), Some("sam.rivera@synthetic-mail.example"));
+
+    let logs = db.list_network_log(10).unwrap();
+    assert!(logs.iter().all(|e| e.error.is_none() || e.status_code.is_some()));
+    assert!(logs.iter().any(|e| e.path == "/gmail/v1/users/me/profile"));
+}
+
+#[tokio::test]
+async fn start_oauth_flow_without_any_client_explains_how_to_import() {
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig::default(),
+        Arc::new(InMemorySecretStore::new()),
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let err = provider.start_oauth_flow().await.err().unwrap().to_string();
+    assert!(err.contains("Accounts & Connections"));
 }

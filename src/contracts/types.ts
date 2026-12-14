@@ -370,6 +370,18 @@ export interface UpdateCheckResult {
   error?: string | null;
 }
 
+export type GmailOAuthClientSource = "keychain" | "env" | "none";
+
+/** Non-secret summary of the Gmail OAuth client (the client itself lives only in Keychain). */
+export interface GmailOAuthClientStatus {
+  configured: boolean;
+  source: GmailOAuthClientSource;
+  /** Masked Client ID such as `1234…apps.googleusercontent.com`. */
+  client_id_hint?: string | null;
+  has_client_secret: boolean;
+  project_id?: string | null;
+}
+
 export interface OAuthLoginStart {
   provider: MailProviderKind;
   authorize_url: string;

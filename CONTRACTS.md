@@ -17,6 +17,7 @@ Hearth Mail is a Mac-first desktop email client (Tauri 2 + Rust + TypeScript/Rea
    - Runtime secrets (OAuth tokens, Jev API keys, LLM API keys) live exclusively in macOS Keychain via `SecretStore` (`KeychainSecretStore` with service `com.hearthmail.app`).
    - `config.toml` only stores `keychain_item` references; `#[serde(deny_unknown_fields)]` rejects secret fields such as `api_key`.
    - Tests use `InMemorySecretStore` and synthetic fixtures only.
+   - The Gmail OAuth "Desktop app" client (imported from Google Cloud's `client_secret_*.json` or a pasted Client ID) is stored only in Keychain item `hearth.gmail.oauth_client` (`{"client_id","client_secret"?,"project_id"?}`). The UI only ever sees a masked `GmailOAuthClientStatus`. The legacy `HEARTH_GMAIL_CLIENT_ID` / `HEARTH_GMAIL_CLIENT_SECRET` env vars are a fallback used only when that Keychain item is absent.
 3. **No telemetry, analytics, or crash reporting:** Hearth Mail never phones home.
 4. **Network transparency & approval:** Any network call other than the user's configured mail and AI providers requires explicit user approval, and every remote call is recorded in `network_log`.
    - The built-in updater is the one approved exception: it requests only `https://github.com/gu-xie/hearth-mail/releases/latest/download/latest.json` (no templated version/target/arch, no identifiers) and the signed `.app.tar.gz` that manifest names. Every check and download is logged with `purpose: external_approved`, `user_approved: true`, `provider_id: hearth-updater`. Nothing is requested while `privacy.local_only_mode` is on. Updates install only from an explicit user click (`install_update`), never automatically.
@@ -265,6 +266,16 @@ Computed strictly from the provider URL (never user-chosen):
 | `get_update_status` | `() -> UpdateCheckResult` (last result this session, or `idle`) | `hearthApi.getUpdateStatus()` |
 | `install_update` | `() -> ()` (downloads, verifies and installs the update from the last check; user click only) | `hearthApi.installUpdate()`, then `hearthApi.relaunchApp()` (`@tauri-apps/plugin-process`, capability `process:allow-restart`) |
 
+| `get_gmail_oauth_client_status` | `() -> GmailOAuthClientStatus` (`src-tauri/src/onboarding.rs`) | `hearthApi.getGmailOAuthClientStatus()` |
+| `import_gmail_oauth_client` | `(json: String) -> GmailOAuthClientStatus` (Desktop app `"installed"` JSON only; `"web"` clients are rejected) | `hearthApi.importGmailOAuthClient(json)` |
+| `set_gmail_oauth_client` | `(client_id: String, client_secret: Option<String>) -> GmailOAuthClientStatus` | `hearthApi.setGmailOAuthClient(clientId, clientSecret)` |
+| `clear_gmail_oauth_client` | `() -> GmailOAuthClientStatus` | `hearthApi.clearGmailOAuthClient()` |
+| `open_external_url` | `(url: String) -> ()` (opens the default browser; `https` on `accounts.google.com`, `console.cloud.google.com`, `developers.google.com`, `support.google.com` only) | `hearthApi.openExternalUrl(url)` |
+
+`GmailOAuthClientStatus`: `configured`, `source` (`keychain` \| `env` \| `none`), `client_id_hint?` (masked, e.g. `1234…apps.googleusercontent.com`), `has_client_secret`, `project_id?`.
+
+`start_oauth_login(gmail)` returns the authorize URL (the UI opens it with `open_external_url`) and finishes in the background: it exchanges the code, reads the mailbox address from `users/me/profile`, stores the account, and emits `hearth://oauth-complete`. Signing in again with an already-connected address refreshes that account's Keychain tokens instead of adding a duplicate.
+
 `UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
 
 ### Events (`HEARTH_EVENTS`)
@@ -278,3 +289,4 @@ Computed strictly from the provider URL (never user-chosen):
 | `hearth://config-updated` | `ConfigUpdatedEvent` (`config: AppConfig`) |
 | `hearth://zoom` | `ZoomAction` (`"in"` \| `"out"` \| `"reset"`), emitted by the native View menu (⌘= / ⌘- / ⌘0) |
 | `hearth://update-status` | `UpdateCheckResult`, emitted after every update check (manual or automatic) |
+| `hearth://oauth-complete` | `OAuthCompleteEvent` (`provider`, `status`: `"connected"` \| `"failed"`, `account?`, `error?`) |
