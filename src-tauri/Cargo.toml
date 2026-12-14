@@ -1,0 +1,27 @@
+[package]
+name = "hearth-mail"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "hearth_mail_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+hearth-core = { path = "../crates/core" }
+hearth-ops = { path = "../crates/core/ops" }
+hearth-mail-gmail = { path = "../crates/mail-gmail" }
+hearth-mail-outlook = { path = "../crates/mail-outlook" }
+hearth-classify = { path = "../crates/classify" }
+hearth-draft = { path = "../crates/draft" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

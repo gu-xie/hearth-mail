@@ -1,0 +1,621 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{HearthError, Result};
+use crate::privacy::{classify_endpoint_privacy, offline_privacy_badge};
+use crate::types::PrivacyBadge;
+
+pub const DEFAULT_JEV_BASE_URL: &str = "https://api.jev.ai";
+pub const APP_SUPPORT_DIR_NAME: &str = "Hearth Mail";
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub classifier: ClassifierConfig,
+    #[serde(default)]
+    pub drafting: DraftingConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
+    #[serde(default)]
+    pub layout: LayoutConfig,
+    #[serde(default)]
+    pub privacy: PrivacyConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassifierConfig {
+    pub active: String,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    #[serde(default = "default_classifier_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_min_confidence")]
+    pub min_confidence: f64,
+    #[serde(default = "default_true")]
+    pub ask_before_cloud_fallback: bool,
+    #[serde(default)]
+    pub compare: Option<ClassifierCompareConfig>,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, ClassifierProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassifierCompareConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub primary: String,
+    pub secondary: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassifierProfileKind {
+    Jev,
+    JevCompatible,
+    Logprob,
+    Off,
+}
+
+/// Classifier profile configuration.
+///
+/// HARD RULE #2: Never store API keys or tokens in `config.toml`; use `keychain_item`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassifierProfile {
+    pub kind: ClassifierProfileKind,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub keychain_item: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftingConfig {
+    pub active: String,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    #[serde(default = "default_draft_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub ask_before_cloud_fallback: bool,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, DraftProfile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftProfileKind {
+    OpenaiCompatible,
+    Off,
+}
+
+/// Drafting profile configuration.
+///
+/// HARD RULE #2: Never store API keys or tokens in `config.toml`; use `keychain_item`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftProfile {
+    pub kind: DraftProfileKind,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub keychain_item: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub accounts: Vec<String>,
+    #[serde(default = "default_notification_categories")]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub quiet_hours: QuietHoursConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietHoursConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_quiet_start")]
+    pub start: String,
+    #[serde(default = "default_quiet_end")]
+    pub end: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutDensity {
+    Compact,
+    Comfortable,
+    Spacious,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutConfig {
+    #[serde(default = "default_true")]
+    pub split_inbox: bool,
+    #[serde(default = "default_shortcut_map")]
+    pub shortcut_map: String,
+    #[serde(default = "default_density")]
+    pub density: LayoutDensity,
+    #[serde(default = "default_theme")]
+    pub theme: ThemeMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivacyConfig {
+    #[serde(default)]
+    pub local_only_mode: bool,
+    #[serde(default = "default_true")]
+    pub ask_before_cloud_fallback: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            classifier: ClassifierConfig::default(),
+            drafting: DraftingConfig::default(),
+            notifications: NotificationsConfig::default(),
+            layout: LayoutConfig::default(),
+            privacy: PrivacyConfig::default(),
+        }
+    }
+}
+
+impl Default for ClassifierConfig {
+    fn default() -> Self {
+        let mut profiles = BTreeMap::new();
+        profiles.insert(
+            "jev".to_string(),
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Jev,
+                base_url: None,
+                model: Some("jev-1.14".to_string()),
+                keychain_item: Some("hearth.jev".to_string()),
+            },
+        );
+        profiles.insert(
+            "strix".to_string(),
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some("http://10.110.30.99:8081".to_string()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        profiles.insert(
+            "local".to_string(),
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some("http://127.0.0.1:11434".to_string()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        profiles.insert(
+            "off".to_string(),
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Off,
+                base_url: None,
+                model: None,
+                keychain_item: None,
+            },
+        );
+
+        Self {
+            active: "local".to_string(),
+            fallback: vec!["off".to_string()],
+            timeout_ms: default_classifier_timeout_ms(),
+            min_confidence: default_min_confidence(),
+            ask_before_cloud_fallback: true,
+            compare: None,
+            profiles,
+        }
+    }
+}
+
+impl Default for DraftingConfig {
+    fn default() -> Self {
+        let mut profiles = BTreeMap::new();
+        profiles.insert(
+            "local".to_string(),
+            DraftProfile {
+                kind: DraftProfileKind::OpenaiCompatible,
+                base_url: Some("http://127.0.0.1:11434/v1".to_string()),
+                model: Some("qwen2.5:7b".to_string()),
+                keychain_item: None,
+            },
+        );
+        profiles.insert(
+            "off".to_string(),
+            DraftProfile {
+                kind: DraftProfileKind::Off,
+                base_url: None,
+                model: None,
+                keychain_item: None,
+            },
+        );
+
+        Self {
+            active: "off".to_string(),
+            fallback: Vec::new(),
+            timeout_ms: default_draft_timeout_ms(),
+            ask_before_cloud_fallback: true,
+            profiles,
+        }
+    }
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            accounts: Vec::new(),
+            categories: default_notification_categories(),
+            quiet_hours: QuietHoursConfig::default(),
+        }
+    }
+}
+
+impl Default for QuietHoursConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: default_quiet_start(),
+            end: default_quiet_end(),
+        }
+    }
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            split_inbox: true,
+            shortcut_map: default_shortcut_map(),
+            density: default_density(),
+            theme: default_theme(),
+        }
+    }
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            local_only_mode: false,
+            ask_before_cloud_fallback: true,
+        }
+    }
+}
+
+fn default_classifier_timeout_ms() -> u64 {
+    1500
+}
+fn default_draft_timeout_ms() -> u64 {
+    8000
+}
+fn default_min_confidence() -> f64 {
+    0.6
+}
+fn default_true() -> bool {
+    true
+}
+fn default_notification_categories() -> Vec<String> {
+    vec!["important".to_string(), "needs-reply".to_string()]
+}
+fn default_quiet_start() -> String {
+    "22:00".to_string()
+}
+fn default_quiet_end() -> String {
+    "08:00".to_string()
+}
+fn default_shortcut_map() -> String {
+    "hearth".to_string()
+}
+fn default_density() -> LayoutDensity {
+    LayoutDensity::Comfortable
+}
+fn default_theme() -> ThemeMode {
+    ThemeMode::System
+}
+
+/// Returns `~/Library/Application Support/Hearth Mail/config.toml` on macOS
+/// (or the OS equivalent config dir).
+pub fn default_config_path() -> Result<PathBuf> {
+    let base = dirs::config_dir().ok_or_else(|| {
+        HearthError::Config("could not resolve platform config directory".to_string())
+    })?;
+    Ok(base.join(APP_SUPPORT_DIR_NAME).join(CONFIG_FILE_NAME))
+}
+
+pub fn parse_config(toml_str: &str) -> Result<AppConfig> {
+    let config: AppConfig = toml::from_str(toml_str)
+        .map_err(|e| HearthError::Config(format!("failed to parse config.toml: {e}")))?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+pub fn serialize_config(config: &AppConfig) -> Result<String> {
+    validate_config(config)?;
+    toml::to_string_pretty(config)
+        .map_err(|e| HearthError::Config(format!("failed to serialize config.toml: {e}")))
+}
+
+pub fn load_config(path: &Path) -> Result<AppConfig> {
+    let raw = fs::read_to_string(path)?;
+    parse_config(&raw)
+}
+
+pub fn load_or_default_config(path: &Path) -> Result<AppConfig> {
+    if !path.exists() {
+        return Ok(AppConfig::default());
+    }
+    load_config(path)
+}
+
+pub fn save_config(path: &Path, config: &AppConfig) -> Result<()> {
+    let serialized = serialize_config(config)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serialized)?;
+    Ok(())
+}
+
+pub fn validate_config(config: &AppConfig) -> Result<()> {
+    if !(0.0..=1.0).contains(&config.classifier.min_confidence) {
+        return Err(HearthError::Config(
+            "classifier.min_confidence must be between 0.0 and 1.0".to_string(),
+        ));
+    }
+    if !config.classifier.profiles.is_empty()
+        && !config
+            .classifier
+            .profiles
+            .contains_key(&config.classifier.active)
+    {
+        return Err(HearthError::Config(format!(
+            "classifier.active '{}' not found in classifier.profiles",
+            config.classifier.active
+        )));
+    }
+    for fb in &config.classifier.fallback {
+        if !config.classifier.profiles.contains_key(fb) {
+            return Err(HearthError::Config(format!(
+                "classifier.fallback '{}' not found in classifier.profiles",
+                fb
+            )));
+        }
+    }
+    if let Some(compare) = &config.classifier.compare {
+        if compare.enabled {
+            if !config.classifier.profiles.contains_key(&compare.primary) {
+                return Err(HearthError::Config(format!(
+                    "classifier.compare.primary '{}' not found in classifier.profiles",
+                    compare.primary
+                )));
+            }
+            if !config.classifier.profiles.contains_key(&compare.secondary) {
+                return Err(HearthError::Config(format!(
+                    "classifier.compare.secondary '{}' not found in classifier.profiles",
+                    compare.secondary
+                )));
+            }
+        }
+    }
+    for (name, profile) in &config.classifier.profiles {
+        if let Some(url) = &profile.base_url {
+            classify_endpoint_privacy(url).map_err(|e| {
+                HearthError::Config(format!("invalid base_url for classifier '{name}': {e}"))
+            })?;
+        } else if matches!(
+            profile.kind,
+            ClassifierProfileKind::JevCompatible | ClassifierProfileKind::Logprob
+        ) {
+            return Err(HearthError::Config(format!(
+                "classifier profile '{name}' requires base_url"
+            )));
+        }
+    }
+
+    if !config.drafting.profiles.is_empty()
+        && !config.drafting.profiles.contains_key(&config.drafting.active)
+    {
+        return Err(HearthError::Config(format!(
+            "drafting.active '{}' not found in drafting.profiles",
+            config.drafting.active
+        )));
+    }
+    for fb in &config.drafting.fallback {
+        if !config.drafting.profiles.contains_key(fb) {
+            return Err(HearthError::Config(format!(
+                "drafting.fallback '{}' not found in drafting.profiles",
+                fb
+            )));
+        }
+    }
+    for (name, profile) in &config.drafting.profiles {
+        if let Some(url) = &profile.base_url {
+            classify_endpoint_privacy(url).map_err(|e| {
+                HearthError::Config(format!("invalid base_url for drafting '{name}': {e}"))
+            })?;
+        } else if profile.kind == DraftProfileKind::OpenaiCompatible {
+            return Err(HearthError::Config(format!(
+                "drafting profile '{name}' requires base_url"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn classifier_profile_privacy_badge(profile: &ClassifierProfile) -> Result<PrivacyBadge> {
+    match profile.kind {
+        ClassifierProfileKind::Off => Ok(offline_privacy_badge()),
+        ClassifierProfileKind::Jev => {
+            let url = profile.base_url.as_deref().unwrap_or(DEFAULT_JEV_BASE_URL);
+            classify_endpoint_privacy(url)
+        }
+        ClassifierProfileKind::JevCompatible | ClassifierProfileKind::Logprob => {
+            let url = profile.base_url.as_deref().ok_or_else(|| {
+                HearthError::Config("classifier profile missing base_url".to_string())
+            })?;
+            classify_endpoint_privacy(url)
+        }
+    }
+}
+
+pub fn draft_profile_privacy_badge(profile: &DraftProfile) -> Result<PrivacyBadge> {
+    match profile.kind {
+        DraftProfileKind::Off => Ok(offline_privacy_badge()),
+        DraftProfileKind::OpenaiCompatible => {
+            let url = profile.base_url.as_deref().ok_or_else(|| {
+                HearthError::Config("drafting profile missing base_url".to_string())
+            })?;
+            classify_endpoint_privacy(url)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PrivacyScope;
+
+    const SPEC_TOML: &str = r#"
+[classifier]
+active = "strix"
+fallback = ["jev"]
+timeout_ms = 1500
+min_confidence = 0.6
+ask_before_cloud_fallback = true
+
+[classifier.compare]
+enabled = true
+primary = "strix"
+secondary = "local"
+
+[classifier.profiles.jev]
+kind = "jev"
+model = "jev-1.14"
+keychain_item = "hearth.jev"
+
+[classifier.profiles.strix]
+kind = "jev_compatible"
+base_url = "http://10.110.30.99:8081"
+model = "clef-flash"
+
+[classifier.profiles.local]
+kind = "jev_compatible"
+base_url = "http://127.0.0.1:11434"
+model = "clef-flash"
+
+[drafting]
+active = "strix"
+fallback = []
+timeout_ms = 8000
+
+[drafting.profiles.strix]
+kind = "openai_compatible"
+base_url = "http://10.110.30.99:8081/v1"
+model = "qwen2.5-14b-instruct"
+
+[notifications]
+enabled = true
+accounts = []
+categories = ["important", "needs-reply"]
+
+[notifications.quiet_hours]
+enabled = false
+start = "22:00"
+end = "08:00"
+
+[layout]
+split_inbox = true
+shortcut_map = "superhuman"
+density = "compact"
+theme = "dark"
+
+[privacy]
+local_only_mode = false
+ask_before_cloud_fallback = true
+"#;
+
+    #[test]
+    fn parses_exact_spec_config_toml_and_privacy_badges() {
+        let cfg = parse_config(SPEC_TOML).expect("spec toml should parse");
+        assert_eq!(cfg.classifier.active, "strix");
+        assert_eq!(cfg.classifier.fallback, vec!["jev"]);
+        assert_eq!(cfg.classifier.timeout_ms, 1500);
+        assert!((cfg.classifier.min_confidence - 0.6).abs() < f64::EPSILON);
+        assert!(cfg.classifier.ask_before_cloud_fallback);
+        assert!(cfg.classifier.compare.as_ref().is_some_and(|c| c.enabled));
+
+        let strix = &cfg.classifier.profiles["strix"];
+        assert_eq!(strix.kind, ClassifierProfileKind::JevCompatible);
+        let strix_badge = classifier_profile_privacy_badge(strix).unwrap();
+        assert_eq!(strix_badge.scope, PrivacyScope::OnYourNetwork);
+        assert_eq!(strix_badge.label, "Stays on your network");
+
+        let local = &cfg.classifier.profiles["local"];
+        let local_badge = classifier_profile_privacy_badge(local).unwrap();
+        assert_eq!(local_badge.scope, PrivacyScope::OnThisMac);
+        assert_eq!(local_badge.label, "Stays on this Mac");
+
+        let jev = &cfg.classifier.profiles["jev"];
+        assert_eq!(jev.keychain_item.as_deref(), Some("hearth.jev"));
+        let jev_badge = classifier_profile_privacy_badge(jev).unwrap();
+        assert_eq!(jev_badge.scope, PrivacyScope::ExternalHost);
+        assert_eq!(jev_badge.label, "Sends email text to api.jev.ai");
+    }
+
+    #[test]
+    fn rejects_plaintext_secret_fields_in_config() {
+        let bad_toml = r#"
+[classifier]
+active = "jev"
+
+[classifier.profiles.jev]
+kind = "jev"
+model = "jev-1.14"
+api_key = "should-not-be-here"
+"#;
+        let err = parse_config(bad_toml).expect_err("unknown api_key field must be rejected");
+        assert!(err.to_string().contains("failed to parse config.toml"));
+    }
+
+    #[test]
+    fn round_trips_default_config_to_disk() {
+        let dir = std::env::temp_dir().join(format!("hearth-cfg-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        let cfg = AppConfig::default();
+        save_config(&path, &cfg).expect("save config");
+        let loaded = load_config(&path).expect("load config");
+        assert_eq!(cfg, loaded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

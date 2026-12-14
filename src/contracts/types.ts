@@ -1,0 +1,377 @@
+export type MailProviderKind = "gmail" | "outlook";
+
+export interface EmailAddress {
+  name?: string | null;
+  email: string;
+}
+
+export interface Account {
+  id: string;
+  provider: MailProviderKind;
+  email: string;
+  display_name?: string | null;
+  avatar_url?: string | null;
+  sync_cursor?: string | null;
+  last_sync_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type LabelKind = "system" | "user" | "category";
+
+export interface Label {
+  id: string;
+  account_id: string;
+  provider_label_id: string;
+  name: string;
+  kind: LabelKind;
+  color?: string | null;
+  created_at: string;
+}
+
+export interface Category {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string | null;
+  sort_order: number;
+  is_system: boolean;
+  color?: string | null;
+  icon?: string | null;
+}
+
+export interface Thread {
+  id: string;
+  account_id: string;
+  provider_thread_id: string;
+  subject: string;
+  snippet: string;
+  participants: EmailAddress[];
+  category_id?: string | null;
+  is_unread: boolean;
+  is_starred: boolean;
+  is_archived: boolean;
+  is_trashed: boolean;
+  snoozed_until?: string | null;
+  last_message_at: string;
+  message_count: number;
+  label_ids: string[];
+  ai_confidence?: number | null;
+  ai_provider_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Message {
+  id: string;
+  thread_id: string;
+  account_id: string;
+  provider_message_id: string;
+  from_addr: EmailAddress;
+  to_addrs: EmailAddress[];
+  cc_addrs: EmailAddress[];
+  bcc_addrs: EmailAddress[];
+  subject: string;
+  snippet: string;
+  body_text?: string | null;
+  body_html?: string | null;
+  sent_at: string;
+  is_unread: boolean;
+  is_draft: boolean;
+  has_attachments: boolean;
+  headers_json?: Record<string, unknown> | null;
+  label_ids: string[];
+  created_at: string;
+}
+
+/**
+ * Non-sending mutations permitted in `op_queue`.
+ * HARD RULE #1: Email sending must never be represented as a queued operation.
+ */
+export const ALLOWED_OP_KINDS = [
+  "archive",
+  "unarchive",
+  "mark_read",
+  "mark_unread",
+  "star",
+  "unstar",
+  "trash",
+  "untrash",
+  "apply_label",
+  "remove_label",
+  "move_category",
+  "snooze",
+  "unsnooze",
+] as const;
+
+export type OpKind = (typeof ALLOWED_OP_KINDS)[number];
+
+export type OpStatus =
+  | "pending"
+  | "in_flight"
+  | "succeeded"
+  | "failed"
+  | "undone";
+
+export interface Operation {
+  id: string;
+  account_id: string;
+  thread_id: string;
+  message_id?: string | null;
+  kind: OpKind;
+  payload_json?: Record<string, unknown> | null;
+  status: OpStatus;
+  attempts: number;
+  max_attempts: number;
+  last_error?: string | null;
+  undo_of_op_id?: string | null;
+  available_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SendMessageRequest {
+  account_id: string;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  body_text: string;
+  body_html?: string | null;
+  in_reply_to_message_id?: string | null;
+  thread_id?: string | null;
+  /** HARD RULE #1: Must be true only when user explicitly clicks Send. */
+  user_confirmed_send: true;
+}
+
+export interface SendResult {
+  provider_message_id: string;
+  provider_thread_id: string;
+  sent_at: string;
+}
+
+export interface SyncResult {
+  account_id: string;
+  new_sync_cursor?: string | null;
+  threads_upserted: number;
+  messages_upserted: number;
+  synced_at: string;
+}
+
+export interface FetchedThread {
+  thread: Thread;
+  messages: Message[];
+  labels: Label[];
+}
+
+export type DecisionTaskKind = "choice" | "score" | "yes_no";
+
+export interface DecisionRequest {
+  request_id: string;
+  task: DecisionTaskKind;
+  question: string;
+  input_text: string;
+  labels: string[];
+  context?: Record<string, unknown> | null;
+}
+
+export interface LabelScore {
+  label: string;
+  probability: number;
+}
+
+export interface DecisionResponse {
+  request_id: string;
+  provider_id: string;
+  model: string;
+  label?: string | null;
+  confidence: number;
+  scores: LabelScore[];
+  raw_score?: number | null;
+  latency_ms: number;
+  leaves_device: boolean;
+}
+
+export type HealthStatus =
+  | "healthy"
+  | "degraded"
+  | "unavailable"
+  | "disabled";
+
+export interface ProviderHealth {
+  provider_id: string;
+  status: HealthStatus;
+  latency_ms?: number | null;
+  message?: string | null;
+  checked_at: string;
+}
+
+export type DraftTone = "concise" | "warm" | "formal" | "direct";
+
+export interface DraftRequest {
+  request_id: string;
+  account_id: string;
+  thread_id?: string | null;
+  prompt: string;
+  thread_context?: string | null;
+  tone?: DraftTone | null;
+}
+
+export interface DraftResponse {
+  request_id: string;
+  provider_id: string;
+  model: string;
+  subject_suggestion?: string | null;
+  body_text: string;
+  latency_ms: number;
+  leaves_device: boolean;
+}
+
+export type NetworkLogPurpose =
+  | "mail_sync"
+  | "mail_mutation"
+  | "mail_send"
+  | "oauth"
+  | "classify"
+  | "draft"
+  | "external_approved";
+
+export interface NetworkLogEntry {
+  id: string;
+  purpose: NetworkLogPurpose;
+  provider_id: string;
+  method: string;
+  host: string;
+  path: string;
+  status_code?: number | null;
+  bytes_sent: number;
+  bytes_received: number;
+  duration_ms: number;
+  user_approved: boolean;
+  error?: string | null;
+  created_at: string;
+}
+
+export type PrivacyScope =
+  | "on_this_mac"
+  | "on_your_network"
+  | "external_host";
+
+export interface PrivacyBadge {
+  scope: PrivacyScope;
+  host: string;
+  label: string;
+  leaves_device: boolean;
+  is_cloud: boolean;
+}
+
+export type ClassifierProfileKind =
+  | "jev"
+  | "jev_compatible"
+  | "logprob"
+  | "off";
+
+export interface ClassifierProfile {
+  kind: ClassifierProfileKind;
+  base_url?: string | null;
+  model?: string | null;
+  keychain_item?: string | null;
+}
+
+export interface ClassifierCompareConfig {
+  enabled: boolean;
+  primary: string;
+  secondary: string;
+}
+
+export interface ClassifierConfig {
+  active: string;
+  fallback: string[];
+  timeout_ms: number;
+  min_confidence: number;
+  ask_before_cloud_fallback: boolean;
+  compare?: ClassifierCompareConfig | null;
+  profiles: Record<string, ClassifierProfile>;
+}
+
+export type DraftProfileKind = "openai_compatible" | "off";
+
+export interface DraftProfile {
+  kind: DraftProfileKind;
+  base_url?: string | null;
+  model?: string | null;
+  keychain_item?: string | null;
+}
+
+export interface DraftingConfig {
+  active: string;
+  fallback: string[];
+  timeout_ms: number;
+  ask_before_cloud_fallback: boolean;
+  profiles: Record<string, DraftProfile>;
+}
+
+export interface QuietHoursConfig {
+  enabled: boolean;
+  start: string;
+  end: string;
+}
+
+export interface NotificationsConfig {
+  enabled: boolean;
+  accounts: string[];
+  categories: string[];
+  quiet_hours: QuietHoursConfig;
+}
+
+export type LayoutDensity = "compact" | "comfortable" | "spacious";
+export type ThemeMode = "system" | "light" | "dark";
+
+export interface LayoutConfig {
+  split_inbox: boolean;
+  shortcut_map: string;
+  density: LayoutDensity;
+  theme: ThemeMode;
+}
+
+export interface PrivacyConfig {
+  local_only_mode: boolean;
+  ask_before_cloud_fallback: boolean;
+}
+
+export interface AppConfig {
+  classifier: ClassifierConfig;
+  drafting: DraftingConfig;
+  notifications: NotificationsConfig;
+  layout: LayoutConfig;
+  privacy: PrivacyConfig;
+}
+
+export interface OAuthLoginStart {
+  provider: MailProviderKind;
+  authorize_url: string;
+  loopback_redirect_uri: string;
+  state: string;
+}
+
+export interface ListThreadsRequest {
+  account_id?: string | null;
+  category_id?: string | null;
+  limit?: number | null;
+}
+
+export interface EnqueueOpRequest {
+  account_id: string;
+  thread_id: string;
+  message_id?: string | null;
+  kind: OpKind;
+  payload_json?: Record<string, unknown> | null;
+}
+
+export interface ClassifyThreadRequest {
+  thread_id: string;
+  subject: string;
+  body_excerpt: string;
+  labels: string[];
+  profile_id?: string | null;
+}
