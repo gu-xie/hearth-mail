@@ -25,6 +25,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
 
 jobs:
   release-macos:
@@ -67,12 +68,13 @@ jobs:
         if: steps.skip_check.outputs.skip != 'true'
         run: cargo check --workspace --offline
 
-      - name: Install frontend dependencies, typecheck, and test
+      - name: Install frontend dependencies, typecheck, test, and run clippy
         if: steps.skip_check.outputs.skip != 'true'
         run: |
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test
+          cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Prepare Apple Developer ID signing
         if: steps.skip_check.outputs.skip != 'true'
@@ -143,7 +145,7 @@ jobs:
       - name: Verify code signature
         if: steps.skip_check.outputs.skip != 'true'
         run: |
-          APP="target/release/bundle/macos/Hearth Mail.app"
+          APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
           FLAGS="$(codesign -dvv "$APP" 2>&1)"
           grep -E "Authority=Developer ID Application|flags=|Timestamp=|TeamIdentifier=" <<<"$FLAGS"
@@ -158,7 +160,7 @@ jobs:
           HEARTH_CONFIG_PATH: ${{ runner.temp }}/hearth-release-smoke.toml
         run: |
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
-          "./target/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
+          "${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app/Contents/MacOS/hearth-mail" --smoke-test
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
 
       - name: Notarize and staple Hearth Mail.app
@@ -169,7 +171,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          APP="target/release/bundle/macos/Hearth Mail.app"
+          APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
           NOTARY_ZIP="${{ runner.temp }}/Hearth-Mail-notarize.zip"
           rm -f "$NOTARY_ZIP"
           ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
@@ -193,7 +195,7 @@ jobs:
         run: |
           STAGE_DIR="${{ runner.temp }}/release-artifacts-${NEXT_TAG}"
           DMG_ROOT="${{ runner.temp }}/dmg-root-${NEXT_TAG}"
-          APP_DIR="target/release/bundle/macos"
+          APP_DIR="${CARGO_TARGET_DIR}/release/bundle/macos"
           DMG_NAME="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
           rm -rf "$STAGE_DIR" "$DMG_ROOT"
           mkdir -p "$STAGE_DIR" "$DMG_ROOT"
