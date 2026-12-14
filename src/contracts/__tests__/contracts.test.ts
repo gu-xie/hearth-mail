@@ -33,13 +33,20 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("defines unique Tauri command names and hearth:// event names", () => {
     const commandValues = Object.values(HEARTH_COMMANDS);
     expect(new Set(commandValues).size).toBe(commandValues.length);
-    expect(commandValues).toHaveLength(21);
+    expect(commandValues).toHaveLength(24);
 
     const eventValues = Object.values(HEARTH_EVENTS);
     expect(new Set(eventValues).size).toBe(eventValues.length);
     for (const ev of eventValues) {
       expect(ev.startsWith("hearth://")).toBe(true);
     }
+  });
+
+  it("exposes the built-in updater commands and update-status event", () => {
+    expect(HEARTH_COMMANDS.CHECK_FOR_UPDATE).toBe("check_for_update");
+    expect(HEARTH_COMMANDS.GET_UPDATE_STATUS).toBe("get_update_status");
+    expect(HEARTH_COMMANDS.INSTALL_UPDATE).toBe("install_update");
+    expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
   });
 
   it("models Jev-compatible DecisionRequest/DecisionResponse and AppConfig 1:1", () => {
@@ -110,7 +117,11 @@ describe("Hearth Mail Phase 0 contracts", () => {
         local_only_mode: false,
         ask_before_cloud_fallback: true,
       },
+      updates: {
+        auto_check: true,
+      },
     };
+    expect(cfg.updates.auto_check).toBe(true);
     expect(cfg.classifier.profiles.jev.keychain_item).toBe("hearth.jev");
   });
 });

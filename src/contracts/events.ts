@@ -4,6 +4,7 @@ import type {
   NetworkLogEntry,
   OpStatus,
   ProviderHealth,
+  UpdateCheckResult,
 } from "./types";
 
 export const HEARTH_EVENTS = {
@@ -14,6 +15,7 @@ export const HEARTH_EVENTS = {
   PROVIDER_HEALTH: "hearth://provider-health",
   CONFIG_UPDATED: "hearth://config-updated",
   ZOOM: "hearth://zoom",
+  UPDATE_STATUS: "hearth://update-status",
 } as const;
 
 export interface SyncProgressEvent {
@@ -62,6 +64,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.PROVIDER_HEALTH]: ProviderHealthEvent;
   [HEARTH_EVENTS.CONFIG_UPDATED]: ConfigUpdatedEvent;
   [HEARTH_EVENTS.ZOOM]: ZoomAction;
+  [HEARTH_EVENTS.UPDATE_STATUS]: UpdateCheckResult;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(

@@ -339,12 +339,35 @@ export interface PrivacyConfig {
   ask_before_cloud_fallback: boolean;
 }
 
+export interface UpdatesConfig {
+  /** Check the approved GitHub Releases endpoint in the background (default on). */
+  auto_check: boolean;
+}
+
 export interface AppConfig {
   classifier: ClassifierConfig;
   drafting: DraftingConfig;
   notifications: NotificationsConfig;
   layout: LayoutConfig;
   privacy: PrivacyConfig;
+  updates: UpdatesConfig;
+}
+
+export type UpdateCheckStatus =
+  | "idle"
+  | "up_to_date"
+  | "available"
+  | "disabled"
+  | "error";
+
+export interface UpdateCheckResult {
+  status: UpdateCheckStatus;
+  current_version: string;
+  available_version?: string | null;
+  notes?: string | null;
+  pub_date?: string | null;
+  checked_at?: string | null;
+  error?: string | null;
 }
 
 export interface OAuthLoginStart {

@@ -36,6 +36,11 @@ export {
 } from "./PrivacyControlsSettings";
 
 export {
+  UpdatesSettings,
+  type UpdatesSettingsProps,
+} from "./UpdatesSettings";
+
+export {
   SettingsPanel,
   type SettingsPanelProps,
   type SettingsTabId,

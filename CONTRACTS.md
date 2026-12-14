@@ -19,6 +19,7 @@ Hearth Mail is a Mac-first desktop email client (Tauri 2 + Rust + TypeScript/Rea
    - Tests use `InMemorySecretStore` and synthetic fixtures only.
 3. **No telemetry, analytics, or crash reporting:** Hearth Mail never phones home.
 4. **Network transparency & approval:** Any network call other than the user's configured mail and AI providers requires explicit user approval, and every remote call is recorded in `network_log`.
+   - The built-in updater is the one approved exception: it requests only `https://github.com/gu-xie/hearth-mail/releases/latest/download/latest.json` (no templated version/target/arch, no identifiers) and the signed `.app.tar.gz` that manifest names. Every check and download is logged with `purpose: external_approved`, `user_approved: true`, `provider_id: hearth-updater`. Nothing is requested while `privacy.local_only_mode` is on. Updates install only from an explicit user click (`install_update`), never automatically.
 
 ---
 
@@ -220,6 +221,9 @@ theme = "system"
 [privacy]
 local_only_mode = false
 ask_before_cloud_fallback = true
+
+[updates]
+auto_check = true   # background check ~15s after launch, then daily; ignored (off) in local-only mode
 ```
 
 ### Privacy Badge Classification (`crates/core/src/privacy.rs`)
@@ -257,6 +261,11 @@ Computed strictly from the provider URL (never user-chosen):
 | `has_provider_secret` | `(item_key: String) -> bool` | `hearthApi.hasProviderSecret(itemKey)` |
 | `delete_provider_secret` | `(item_key: String) -> ()` | `hearthApi.deleteProviderSecret(itemKey)` |
 | `set_zoom` | `(factor: f64) -> f64` (clamped to `0.75..=1.5`, non-finite → `1.0`) | `hearthApi.setZoom(factor)` |
+| `check_for_update` | `() -> UpdateCheckResult` (`src-tauri/src/updater.rs`; status `disabled` without a request in local-only mode) | `hearthApi.checkForUpdate()` |
+| `get_update_status` | `() -> UpdateCheckResult` (last result this session, or `idle`) | `hearthApi.getUpdateStatus()` |
+| `install_update` | `() -> ()` (downloads, verifies and installs the update from the last check; user click only) | `hearthApi.installUpdate()`, then `hearthApi.relaunchApp()` (`@tauri-apps/plugin-process`, capability `process:allow-restart`) |
+
+`UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |
@@ -268,3 +277,4 @@ Computed strictly from the provider URL (never user-chosen):
 | `hearth://provider-health` | `ProviderHealthEvent` (`health: ProviderHealth`) |
 | `hearth://config-updated` | `ConfigUpdatedEvent` (`config: AppConfig`) |
 | `hearth://zoom` | `ZoomAction` (`"in"` \| `"out"` \| `"reset"`), emitted by the native View menu (⌘= / ⌘- / ⌘0) |
+| `hearth://update-status` | `UpdateCheckResult`, emitted after every update check (manual or automatic) |

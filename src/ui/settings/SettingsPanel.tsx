@@ -7,6 +7,7 @@ import {
   type AppConfig,
   type Category,
   type NetworkLogEntry,
+  type UpdateCheckResult,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
 import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
@@ -18,6 +19,7 @@ import { AiDraftingSettings } from "./AiDraftingSettings";
 import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
+import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DEFAULT_APP_CONFIG,
   stripSecretsFromConfig,
@@ -31,6 +33,7 @@ export type SettingsTabId =
   | "notifications"
   | "layout"
   | "privacy_controls"
+  | "updates"
   | "network_log";
 
 export interface SettingsPanelProps {
@@ -51,6 +54,13 @@ export interface SettingsPanelProps {
     config: AppConfig;
   }) => Promise<void> | void;
   autoSave?: boolean;
+  /** Built-in updater state and actions (Settings → Updates). */
+  updateStatus?: UpdateCheckResult | null;
+  updateChecking?: boolean;
+  updateInstalling?: boolean;
+  updateInstallError?: string | null;
+  onCheckForUpdates?: () => void;
+  onInstallUpdate?: () => void;
 }
 
 export function SettingsPanel({
@@ -65,6 +75,12 @@ export function SettingsPanel({
   onTestClassifierConnection,
   onExportData,
   autoSave = true,
+  updateStatus = null,
+  updateChecking = false,
+  updateInstalling = false,
+  updateInstallError = null,
+  onCheckForUpdates,
+  onInstallUpdate,
 }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [internalConfig, setInternalConfig] = useState<AppConfig>(
@@ -293,6 +309,17 @@ export function SettingsPanel({
       meta: config.privacy.local_only_mode ? "Local" : "Std",
     },
     {
+      id: "updates",
+      label: "Updates",
+      meta: config.privacy.local_only_mode
+        ? "Off"
+        : updateStatus?.status === "available"
+          ? "New"
+          : (config.updates?.auto_check ?? true)
+            ? "Auto"
+            : "Manual",
+    },
+    {
       id: "network_log",
       label: "What Left My Mac",
       meta: String(networkEntries.length),
@@ -410,6 +437,19 @@ export function SettingsPanel({
                 onChange={handleConfigChange}
                 onOpenNetworkLog={() => setActiveTab("network_log")}
                 onExportData={onExportData}
+              />
+            )}
+
+            {activeTab === "updates" && (
+              <UpdatesSettings
+                config={config}
+                onChange={handleConfigChange}
+                status={updateStatus}
+                checking={updateChecking}
+                installing={updateInstalling}
+                installError={updateInstallError}
+                onCheckNow={onCheckForUpdates}
+                onInstall={onInstallUpdate}
               />
             )}
 

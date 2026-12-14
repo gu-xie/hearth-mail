@@ -89,6 +89,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     local_only_mode: false,
     ask_before_cloud_fallback: true,
   },
+  updates: {
+    auto_check: true,
+  },
 };
 
 export const DEFAULT_CATEGORIES = [
@@ -223,6 +226,10 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     privacy: {
       local_only_mode: config.privacy.local_only_mode,
       ask_before_cloud_fallback: config.privacy.ask_before_cloud_fallback,
+    },
+    updates: {
+      // Configs from older builds have no [updates] table: default to automatic checks.
+      auto_check: config.updates?.auto_check ?? true,
     },
   };
 }
