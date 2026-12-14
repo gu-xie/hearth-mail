@@ -1,0 +1,706 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use hearth_core::{
+    AppConfig, Database, DraftProfile, DraftProfileKind, DraftProvider, DraftRequest, DraftTone,
+    DraftingConfig, HealthStatus, HearthError, InMemorySecretStore, NetworkLogPurpose,
+    PrivacyBadge, PrivacyConfig, SecretStore,
+};
+use hearth_draft::{
+    sqlite_network_log_sink, AllowCloudFallbackApprover, CloudFallbackApprover,
+    DenyCloudFallbackApprover, DraftRouter, OffDraftProvider, OpenAiCompatibleDraftProvider,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+#[derive(Debug, Clone)]
+struct CapturedHttpRequest {
+    method: String,
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+#[derive(Debug, Clone)]
+struct MockHttpResponse {
+    status_line: String,
+    body: String,
+    delay: Duration,
+}
+
+impl MockHttpResponse {
+    fn ok_json(body: serde_json::Value) -> Self {
+        Self {
+            status_line: "200 OK".to_string(),
+            body: body.to_string(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn status(status_line: &str, body: &str) -> Self {
+        Self {
+            status_line: status_line.to_string(),
+            body: body.to_string(),
+            delay: Duration::ZERO,
+        }
+    }
+
+    fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+}
+
+async fn spawn_mock_server(
+    responses: Vec<MockHttpResponse>,
+) -> (String, Arc<Mutex<Vec<CapturedHttpRequest>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock tcp listener");
+    let addr = listener.local_addr().expect("local addr");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured);
+    let queue = Arc::new(Mutex::new(responses.into_iter().collect::<Vec<_>>()));
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let captured_inner = Arc::clone(&captured_clone);
+            let queue_inner = Arc::clone(&queue);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+
+                loop {
+                    let n = match stream.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let header_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in header_str.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(end) = header_end {
+                    let header_text = String::from_utf8_lossy(&buf[..end - 4]);
+                    let mut lines = header_text.lines();
+                    let request_line = lines.next().unwrap_or_default();
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_string();
+                    let path = parts.next().unwrap_or_default().to_string();
+                    let mut headers = BTreeMap::new();
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                        }
+                    }
+                    let body = String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
+                    captured_inner
+                        .lock()
+                        .expect("capture lock")
+                        .push(CapturedHttpRequest {
+                            method,
+                            path,
+                            headers,
+                            body,
+                        });
+                }
+
+                let next_resp = {
+                    let mut guard = queue_inner.lock().expect("queue lock");
+                    if guard.is_empty() {
+                        MockHttpResponse::status("500 Internal Server Error", "{}")
+                    } else {
+                        guard.remove(0)
+                    }
+                };
+
+                if !next_resp.delay.is_zero() {
+                    tokio::time::sleep(next_resp.delay).await;
+                }
+
+                let raw = format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    next_resp.status_line,
+                    next_resp.body.len(),
+                    next_resp.body
+                );
+                let _ = stream.write_all(raw.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    (format!("http://127.0.0.1:{}/v1", addr.port()), captured)
+}
+
+fn sample_draft_request(tone: Option<DraftTone>) -> DraftRequest {
+    DraftRequest {
+        request_id: "req-draft-1".to_string(),
+        account_id: "acc-synthetic-1".to_string(),
+        thread_id: Some("thr-synthetic-1".to_string()),
+        prompt: "Confirm Tuesday at 10am works and ask for the agenda.".to_string(),
+        thread_context: Some(
+            "From: sender@example.com\nSubject: Project sync\nCan we meet Tuesday morning?"
+                .to_string(),
+        ),
+        tone,
+    }
+}
+
+struct RecordingApprover {
+    allow: bool,
+    calls: AtomicUsize,
+    saw_cloud_badge: AtomicBool,
+}
+
+impl RecordingApprover {
+    fn new(allow: bool) -> Self {
+        Self {
+            allow,
+            calls: AtomicUsize::new(0),
+            saw_cloud_badge: AtomicBool::new(false),
+        }
+    }
+}
+
+#[async_trait]
+impl CloudFallbackApprover for RecordingApprover {
+    async fn approve_cloud_fallback(
+        &self,
+        from_profile: &str,
+        to_profile: &str,
+        badge: &PrivacyBadge,
+    ) -> hearth_core::Result<bool> {
+        assert_eq!(from_profile, "local");
+        assert_eq!(to_profile, "cloud");
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.saw_cloud_badge.store(badge.is_cloud, Ordering::SeqCst);
+        Ok(self.allow)
+    }
+}
+
+#[tokio::test]
+async fn off_draft_provider_disables_drafting_and_stays_on_device() {
+    let provider = OffDraftProvider::new();
+    assert_eq!(provider.id(), "off");
+    assert!(!provider.leaves_device());
+
+    let health = provider.health().await.expect("off health");
+    assert_eq!(health.status, HealthStatus::Disabled);
+
+    let err = provider
+        .draft(sample_draft_request(Some(DraftTone::Concise)))
+        .await
+        .expect_err("off provider must reject draft");
+    assert!(matches!(err, HearthError::Unsupported(_)));
+}
+
+#[tokio::test]
+async fn generates_draft_with_tone_and_context_and_logs_to_sqlite() {
+    let (base_url, captured) = spawn_mock_server(vec![MockHttpResponse::ok_json(
+        serde_json::json!({
+            "id": "chatcmpl-1",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Hi there,\n\nTuesday at 10am works great for me. Could you share the agenda ahead of time?\n\nBest,\nAlex"
+                }
+            }]
+        }),
+    )])
+    .await;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+
+    // Trailing slashes on base_url must normalize cleanly.
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "local",
+        format!("{base_url}///"),
+        "qwen2.5:7b",
+        None,
+        Duration::from_secs(5),
+        secrets,
+        sink,
+    )
+    .expect("build provider");
+
+    assert!(!provider.leaves_device());
+    assert_eq!(provider.base_url(), base_url);
+
+    let resp = provider
+        .draft(sample_draft_request(Some(DraftTone::Warm)))
+        .await
+        .expect("draft response");
+
+    assert_eq!(resp.request_id, "req-draft-1");
+    assert_eq!(resp.provider_id, "local");
+    assert_eq!(resp.model, "qwen2.5:7b");
+    assert!(!resp.leaves_device);
+    assert!(resp.body_text.contains("Tuesday at 10am works great"));
+
+    let reqs = captured.lock().expect("captured lock");
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].path, "/v1/chat/completions");
+    assert!(!reqs[0].headers.contains_key("authorization"));
+
+    let payload: serde_json::Value = serde_json::from_str(&reqs[0].body).expect("json body");
+    assert_eq!(payload["model"], "qwen2.5:7b");
+    assert_eq!(payload["stream"], false);
+    let system_msg = payload["messages"][0]["content"].as_str().unwrap();
+    let user_msg = payload["messages"][1]["content"].as_str().unwrap();
+    assert!(system_msg.contains("Tone: warm"));
+    assert!(system_msg.contains("human review only"));
+    assert!(user_msg.contains("Project sync"));
+    assert!(user_msg.contains("Confirm Tuesday at 10am"));
+
+    let logs = db.list_network_log(10).expect("list network log");
+    assert_eq!(logs.len(), 1);
+    let entry = &logs[0];
+    assert_eq!(entry.purpose, NetworkLogPurpose::Draft);
+    assert_eq!(entry.provider_id, "local");
+    assert_eq!(entry.method, "POST");
+    assert_eq!(entry.host, "127.0.0.1");
+    assert_eq!(entry.path, "/v1/chat/completions");
+    assert_eq!(entry.status_code, Some(200));
+    assert!(entry.bytes_sent > 0);
+    assert!(entry.bytes_received > 0);
+    assert!(entry.user_approved);
+    assert!(entry.error.is_none());
+}
+
+#[tokio::test]
+async fn attaches_bearer_key_exclusively_from_secret_store() {
+    let (base_url, captured) = spawn_mock_server(vec![MockHttpResponse::ok_json(
+        serde_json::json!({
+            "choices": [{"message": {"content": "Draft ready."}}]
+        }),
+    )])
+    .await;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "authed-local",
+        &base_url,
+        "qwen2.5-14b-instruct",
+        Some("hearth.draft.test".to_string()),
+        Duration::from_secs(5),
+        secrets.clone(),
+        sink,
+    )
+    .expect("build provider");
+
+    // Missing secret must fail cleanly before any HTTP call.
+    let err = provider
+        .draft(sample_draft_request(Some(DraftTone::Direct)))
+        .await
+        .expect_err("missing keychain secret must fail");
+    assert!(matches!(err, HearthError::SecretStore(_)));
+    assert!(captured.lock().unwrap().is_empty());
+
+    // Store synthetic token in SecretStore and retry.
+    secrets
+        .set_secret("hearth.draft.test", "synthetic-bearer-token")
+        .expect("set secret");
+
+    let resp = provider
+        .draft(sample_draft_request(Some(DraftTone::Formal)))
+        .await
+        .expect("draft with secret");
+    assert_eq!(resp.body_text, "Draft ready.");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer synthetic-bearer-token")
+    );
+}
+
+#[tokio::test]
+async fn health_checks_models_endpoint_and_records_network_log() {
+    let (base_url, captured) = spawn_mock_server(vec![
+        MockHttpResponse::ok_json(serde_json::json!({"data": [{"id": "qwen2.5:7b"}]})),
+        MockHttpResponse::status("401 Unauthorized", r#"{"error":"unauthorized"}"#),
+        MockHttpResponse::status("503 Service Unavailable", r#"{"error":"busy"}"#),
+    ])
+    .await;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "local",
+        &base_url,
+        "qwen2.5:7b",
+        None,
+        Duration::from_secs(5),
+        secrets,
+        sink,
+    )
+    .expect("build provider");
+
+    let h1 = provider.health().await.expect("health 1");
+    assert_eq!(h1.status, HealthStatus::Healthy);
+    assert!(h1.latency_ms.is_some());
+
+    let h2 = provider.health().await.expect("health 2");
+    assert_eq!(h2.status, HealthStatus::Degraded);
+
+    let h3 = provider.health().await.expect("health 3");
+    assert_eq!(h3.status, HealthStatus::Unavailable);
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs.iter().all(|r| r.method == "GET" && r.path == "/v1/models"));
+
+    let logs = db.list_network_log(10).expect("logs");
+    assert_eq!(logs.len(), 3);
+    assert!(logs.iter().all(|l| l.purpose == NetworkLogPurpose::Draft && l.method == "GET"));
+}
+
+#[tokio::test]
+async fn router_falls_back_on_http_error_and_timeout_and_logs_both_calls() {
+    // Primary returns 500 first, then times out on second request.
+    let (primary_url, _) = spawn_mock_server(vec![
+        MockHttpResponse::status("500 Internal Server Error", r#"{"error":"boom"}"#),
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{"message": {"content": "Too late"}}]
+        }))
+        .with_delay(Duration::from_millis(250)),
+    ])
+    .await;
+
+    let (backup_url, _) = spawn_mock_server(vec![
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{"message": {"content": "Fallback reply 1"}}]
+        })),
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{"message": {"content": "Fallback reply 2"}}]
+        })),
+    ])
+    .await;
+
+    let cfg = AppConfig {
+        drafting: DraftingConfig {
+            active: "primary".to_string(),
+            fallback: vec!["backup".to_string()],
+            timeout_ms: 80,
+            ask_before_cloud_fallback: true,
+            profiles: BTreeMap::from([
+                (
+                    "primary".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(primary_url),
+                        model: Some("model-a".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+                (
+                    "backup".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(backup_url),
+                        model: Some("model-b".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+            ]),
+        },
+        ..AppConfig::default()
+    };
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+    let router = DraftRouter::from_config(&cfg, secrets, sink).expect("build router");
+
+    // 1) Fallback on HTTP 500
+    let r1 = router
+        .draft(sample_draft_request(Some(DraftTone::Concise)))
+        .await
+        .expect("fallback on 500");
+    assert_eq!(r1.provider_id, "backup");
+    assert_eq!(r1.body_text, "Fallback reply 1");
+
+    // 2) Fallback on timeout
+    let r2 = router
+        .draft(sample_draft_request(Some(DraftTone::Direct)))
+        .await
+        .expect("fallback on timeout");
+    assert_eq!(r2.provider_id, "backup");
+    assert_eq!(r2.body_text, "Fallback reply 2");
+
+    let logs = db.list_network_log(20).expect("network logs");
+    assert_eq!(logs.len(), 4);
+    assert_eq!(
+        logs.iter().filter(|l| l.provider_id == "primary" && l.error.is_some()).count(),
+        2
+    );
+    assert_eq!(
+        logs.iter().filter(|l| l.provider_id == "backup" && l.status_code == Some(200)).count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn router_blocks_cloud_profiles_in_local_only_mode() {
+    let (local_url, _) = spawn_mock_server(vec![MockHttpResponse::status(
+        "500 Internal Server Error",
+        "{}",
+    )])
+    .await;
+
+    let mut cfg = AppConfig {
+        privacy: PrivacyConfig {
+            local_only_mode: true,
+            ask_before_cloud_fallback: false,
+        },
+        drafting: DraftingConfig {
+            active: "cloud".to_string(),
+            fallback: vec![],
+            timeout_ms: 500,
+            ask_before_cloud_fallback: false,
+            profiles: BTreeMap::from([(
+                "cloud".to_string(),
+                DraftProfile {
+                    kind: DraftProfileKind::OpenaiCompatible,
+                    base_url: Some("https://api.example.invalid/v1".to_string()),
+                    model: Some("cloud-model".to_string()),
+                    keychain_item: None,
+                },
+            )]),
+        },
+        ..AppConfig::default()
+    };
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+
+    let router = DraftRouter::from_config(&cfg, secrets.clone(), sink.clone()).expect("router");
+    let err = router
+        .draft(sample_draft_request(None))
+        .await
+        .expect_err("cloud active must be blocked in local_only_mode");
+    assert!(matches!(err, HearthError::ApprovalRequired(_)));
+    assert!(db.list_network_log(10).unwrap().is_empty());
+
+    // Also block cloud fallback after local failure when local_only_mode = true.
+    cfg.drafting = DraftingConfig {
+        active: "local".to_string(),
+        fallback: vec!["cloud".to_string()],
+        timeout_ms: 500,
+        ask_before_cloud_fallback: false,
+        profiles: BTreeMap::from([
+            (
+                "local".to_string(),
+                DraftProfile {
+                    kind: DraftProfileKind::OpenaiCompatible,
+                    base_url: Some(local_url),
+                    model: Some("local-model".to_string()),
+                    keychain_item: None,
+                },
+            ),
+            (
+                "cloud".to_string(),
+                DraftProfile {
+                    kind: DraftProfileKind::OpenaiCompatible,
+                    base_url: Some("https://api.example.invalid/v1".to_string()),
+                    model: Some("cloud-model".to_string()),
+                    keychain_item: None,
+                },
+            ),
+        ]),
+    };
+
+    let router2 = DraftRouter::from_config(&cfg, secrets, sink).expect("router2");
+    let err2 = router2
+        .draft(sample_draft_request(None))
+        .await
+        .expect_err("cloud fallback must be blocked in local_only_mode");
+    assert!(matches!(err2, HearthError::ApprovalRequired(_)));
+    let logs = db.list_network_log(10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].provider_id, "local");
+}
+
+#[tokio::test]
+async fn router_enforces_ask_before_cloud_fallback_guard() {
+    let (local_url, _) = spawn_mock_server(vec![
+        MockHttpResponse::status("500 Internal Server Error", "{}"),
+        MockHttpResponse::status("500 Internal Server Error", "{}"),
+    ])
+    .await;
+
+    let cfg = AppConfig {
+        privacy: PrivacyConfig {
+            local_only_mode: false,
+            ask_before_cloud_fallback: true,
+        },
+        drafting: DraftingConfig {
+            active: "local".to_string(),
+            fallback: vec!["cloud".to_string()],
+            timeout_ms: 200,
+            ask_before_cloud_fallback: true,
+            profiles: BTreeMap::from([
+                (
+                    "local".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(local_url),
+                        model: Some("local-model".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+                (
+                    "cloud".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some("https://api.example.invalid/v1".to_string()),
+                        model: Some("cloud-model".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+            ]),
+        },
+        ..AppConfig::default()
+    };
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+
+    // 1) Denied by approver -> 0 network calls to cloud host.
+    let deny_approver = Arc::new(RecordingApprover::new(false));
+    let router_deny = DraftRouter::from_config_with_approver(
+        &cfg,
+        secrets.clone(),
+        sink.clone(),
+        deny_approver.clone(),
+    )
+    .expect("router deny");
+
+    let err = router_deny
+        .draft(sample_draft_request(None))
+        .await
+        .expect_err("denied cloud fallback must fail");
+    assert!(matches!(err, HearthError::ApprovalRequired(_)));
+    assert_eq!(deny_approver.calls.load(Ordering::SeqCst), 1);
+    assert!(deny_approver.saw_cloud_badge.load(Ordering::SeqCst));
+
+    let logs_after_deny = db.list_network_log(10).unwrap();
+    assert_eq!(logs_after_deny.len(), 1);
+    assert_eq!(logs_after_deny[0].provider_id, "local");
+
+    // 2) Default approver also denies.
+    let router_default = DraftRouter::from_config(&cfg, secrets.clone(), sink.clone())
+        .expect("router default");
+    assert!(matches!(
+        router_default.draft(sample_draft_request(None)).await,
+        Err(HearthError::ApprovalRequired(_))
+    ));
+
+    // 3) Approved -> attempts cloud fallback (logs attempt to api.example.invalid).
+    let allow_approver = Arc::new(RecordingApprover::new(true));
+    let router_allow = DraftRouter::from_config_with_approver(
+        &cfg,
+        secrets,
+        sink,
+        allow_approver.clone(),
+    )
+    .expect("router allow");
+    let _ = router_allow.draft(sample_draft_request(None)).await;
+    assert_eq!(allow_approver.calls.load(Ordering::SeqCst), 1);
+    let logs_after_allow = db.list_network_log(20).unwrap();
+    assert!(logs_after_allow
+        .iter()
+        .any(|l| l.provider_id == "cloud" && l.host == "api.example.invalid" && l.user_approved));
+}
+
+#[test]
+fn leaves_device_strictly_computed_from_endpoint_url() {
+    let db = Database::open_in_memory().expect("db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db);
+
+    let loopback = OpenAiCompatibleDraftProvider::new(
+        "mac",
+        "http://127.0.0.1:11434/v1",
+        "qwen2.5:7b",
+        None,
+        Duration::from_secs(1),
+        secrets.clone(),
+        sink.clone(),
+    )
+    .unwrap();
+    assert!(!loopback.leaves_device());
+    assert_eq!(loopback.privacy_badge().label, "Stays on this Mac");
+
+    let lan = OpenAiCompatibleDraftProvider::new(
+        "strix",
+        "http://10.110.30.99:8081/v1",
+        "qwen2.5-14b-instruct",
+        None,
+        Duration::from_secs(1),
+        secrets.clone(),
+        sink.clone(),
+    )
+    .unwrap();
+    assert!(lan.leaves_device());
+    assert!(!lan.privacy_badge().is_cloud);
+    assert_eq!(lan.privacy_badge().label, "Stays on your network");
+
+    let cloud = OpenAiCompatibleDraftProvider::new(
+        "cloud",
+        "https://api.openai.com/v1",
+        "gpt-4o-mini",
+        None,
+        Duration::from_secs(1),
+        secrets,
+        sink,
+    )
+    .unwrap();
+    assert!(cloud.leaves_device());
+    assert!(cloud.privacy_badge().is_cloud);
+    assert_eq!(cloud.privacy_badge().label, "Sends email text to api.openai.com");
+
+    // Ensure unused helper constructors compile cleanly.
+    let _ = DenyCloudFallbackApprover;
+    let _ = AllowCloudFallbackApprover;
+}
