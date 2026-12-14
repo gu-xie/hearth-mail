@@ -177,7 +177,9 @@ On first launch (no mail account yet), Hearth Mail opens a 3-step setup wizard: 
 4. Click **Connect Gmail**. Hearth Mail opens Google's sign-in page in your browser, binds an ephemeral `127.0.0.1:<port>` loopback listener, uses PKCE (`S256`), and stores OAuth access/refresh tokens exclusively in macOS Keychain (`hearth.gmail.<account_id>.tokens`).
 
 ### 2. Configuring Jev or a LAN AI Server (e.g. `10.110.30.99`)
-Open **Settings (`⌘,`)** or edit `~/Library/Application Support/Hearth Mail/config.toml`:
+The quickest way is **Settings (`⌘,`) → Accounts & Connections → AI servers** (also in the first-run wizard): click **Scan this Mac**, or type a LAN host such as `10.110.30.99` or `studio.local:8081` and click **Scan host**. Hearth Mail checks Ollama (11434), LM Studio (1234), llama.cpp (8080, 8081) and vLLM (8000) only when you click, lists each server's models with its privacy badge, and **Use for sorting** / **Use for drafting** adds or updates a profile (`jev_compatible` at `<server>/v1/chat/completions`, or `openai_compatible` at `<server>/v1`) and makes it active. Public hosts are never scanned, and every probe appears in **What Left My Mac**.
+
+Or open **Settings (`⌘,`)** or edit `~/Library/Application Support/Hearth Mail/config.toml` by hand:
 
 ```toml
 [classifier]

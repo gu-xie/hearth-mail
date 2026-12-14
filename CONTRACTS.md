@@ -274,6 +274,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `set_gmail_oauth_client` | `(client_id: String, client_secret: Option<String>) -> GmailOAuthClientStatus` | `hearthApi.setGmailOAuthClient(clientId, clientSecret)` |
 | `clear_gmail_oauth_client` | `() -> GmailOAuthClientStatus` | `hearthApi.clearGmailOAuthClient()` |
 | `open_external_url` | `(url: String) -> ()` (opens the default browser; `https` on `accounts.google.com`, `console.cloud.google.com`, `developers.google.com`, `support.google.com` only) | `hearthApi.openExternalUrl(url)` |
+| `discover_ai_servers` | `(host: Option<String>) -> AiDiscoveryResult` (user-initiated only; no host = `127.0.0.1`; accepts `host`, `host:port` or a URL; refuses hosts outside loopback / RFC 1918 / `*.local`; probes 11434 `/api/tags` then `/v1/models`, and 1234, 8080, 8081, 8000 `/v1/models`, or only the given port; each probe is logged as `purpose = classify`, `provider_id = ai-discovery`) | `hearthApi.discoverAiServers(host)` |
 
 `GmailOAuthClientStatus`: `configured`, `source` (`keychain` \| `env` \| `none`), `client_id_hint?` (masked, e.g. `1234…apps.googleusercontent.com`), `has_client_secret`, `project_id?`.
 

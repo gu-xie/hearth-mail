@@ -378,6 +378,36 @@ export interface UpdateCheckResult {
 
 export type GmailOAuthClientSource = "keychain" | "env" | "none";
 
+export type AiServerKind =
+  | "ollama"
+  | "lm_studio"
+  | "llama_cpp"
+  | "vllm"
+  | "openai_compatible";
+
+/** An AI server found by `discover_ai_servers` (user-initiated, this Mac or one LAN host). */
+export interface DiscoveredAiServer {
+  /** `http://host:port`, no path. */
+  base_url: string;
+  kind: AiServerKind;
+  label: string;
+  models: string[];
+  latency_ms: number;
+  badge: PrivacyBadge;
+  /** `base_url` for a `jev_compatible` classifier profile (OpenAI chat format). */
+  classifier_url: string;
+  /** `base_url` for an `openai_compatible` drafting profile. */
+  drafting_url: string;
+}
+
+export interface AiDiscoveryResult {
+  host: string;
+  badge: PrivacyBadge;
+  /** `host:port` pairs that were tried. */
+  probed: string[];
+  servers: DiscoveredAiServer[];
+}
+
 /** Non-secret summary of the Gmail OAuth client (the client itself lives only in Keychain). */
 export interface GmailOAuthClientStatus {
   configured: boolean;

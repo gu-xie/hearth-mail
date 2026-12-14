@@ -63,11 +63,14 @@ const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
 
 export const AI_MODES: readonly AiMode[] = ["this_mac", "network", "cloud", "off"];
 
-/** Finds the classifier profile that backs a mode, judged by its URL-derived privacy scope. */
+/** Finds the classifier profile that backs a mode: the active one if it fits, else the stock id, else the first match. */
 export function profileForMode(config: AppConfig, mode: AiMode): string | null {
   const profiles = config.classifier.profiles;
   const matches = (profile: ClassifierProfile | undefined) =>
     profile !== undefined && modeOfProfile(profile) === mode;
+  // The active profile wins (e.g. one just added by AI server discovery), then the stock id.
+  const active = config.classifier.active;
+  if (matches(profiles[active])) return active;
   const preferred = PREFERRED_PROFILE[mode];
   if (matches(profiles[preferred])) return preferred;
   const ids = Object.keys(profiles).sort();
