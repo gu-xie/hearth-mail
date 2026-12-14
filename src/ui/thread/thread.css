@@ -42,6 +42,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-snappy),
     border-color var(--dur-fast) var(--ease-snappy),
