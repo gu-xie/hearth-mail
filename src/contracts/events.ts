@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Account,
   AttachmentDownloadPhase,
+  ContactSourcesStatus,
   MailProviderKind,
   AppConfig,
   NetworkLogEntry,
@@ -25,6 +26,7 @@ export const HEARTH_EVENTS = {
   OAUTH_COMPLETE: "hearth://oauth-complete",
   ACCOUNT_AUTH_CHANGED: "hearth://account-auth-changed",
   NOTIFICATION_OPEN_THREAD: "hearth://notification-open-thread",
+  CONTACT_SOURCES_UPDATED: "hearth://contact-sources-updated",
   ATTACHMENT_PROGRESS: "attachment-progress",
 } as const;
 
@@ -116,6 +118,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.OAUTH_COMPLETE]: OAuthCompleteEvent;
   [HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED]: AccountAuthChangedEvent;
   [HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD]: NotificationOpenThreadEvent;
+  [HEARTH_EVENTS.CONTACT_SOURCES_UPDATED]: ContactSourcesStatus;
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
 }
 

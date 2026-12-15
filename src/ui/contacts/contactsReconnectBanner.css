@@ -1,0 +1,202 @@
+/* Hearth Mail — One-time Google Contacts Reconnect Banner
+ * Dark:  Smoked Glass & Cast Iron
+ * Light: Warm Stone & Frosted Paper
+ */
+
+.hearth-contacts-reconnect-banner {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-4);
+  border-top: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-glass);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  box-shadow: var(--specular-top);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-normal);
+  -webkit-font-smoothing: antialiased;
+  animation: hearthContactsBannerIn var(--dur-enter) var(--ease-out) both;
+}
+
+@keyframes hearthContactsBannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hearth-contacts-reconnect-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.hearth-contacts-reconnect-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hearth-contacts-reconnect-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: var(--radius-round);
+  background: var(--accent);
+  box-shadow: var(--shadow-active-dot);
+}
+
+.hearth-contacts-reconnect-title {
+  color: var(--text-primary);
+  font-weight: 550;
+}
+
+.hearth-contacts-reconnect-accounts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.hearth-contacts-reconnect-account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+
+button.hearth-contacts-reconnect-account-chip {
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+button.hearth-contacts-reconnect-account-chip:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--accent-outline);
+  color: var(--text-primary);
+}
+
+button.hearth-contacts-reconnect-account-chip:disabled {
+  cursor: default;
+  color: var(--fg-disabled);
+}
+
+.hearth-contacts-reconnect-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
+}
+
+.hearth-contacts-reconnect-primary {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 var(--space-2-5);
+  border: var(--hairline) solid var(--accent-outline);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-none);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-contacts-reconnect-primary:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--border-specular);
+  color: var(--text-on-accent);
+  box-shadow: var(--specular-top);
+}
+
+.hearth-contacts-reconnect-primary:disabled {
+  cursor: default;
+  background: var(--bg-disabled);
+  border-color: var(--border-hairline);
+  color: var(--fg-disabled);
+  box-shadow: none;
+}
+
+.hearth-contacts-reconnect-dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-none);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-contacts-reconnect-dismiss:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.hearth-contacts-reconnect-dismiss:disabled {
+  cursor: default;
+  color: var(--fg-disabled);
+}
+
+.hearth-contacts-reconnect-error {
+  font-size: var(--text-xs);
+  color: var(--red);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hearth-contacts-reconnect-banner {
+    animation: none;
+  }
+  .hearth-contacts-reconnect-primary,
+  .hearth-contacts-reconnect-dismiss,
+  button.hearth-contacts-reconnect-account-chip {
+    transition: none;
+  }
+}

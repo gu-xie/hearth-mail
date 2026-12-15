@@ -20,6 +20,8 @@ pub const EVENT_OAUTH_COMPLETE: &str = "hearth://oauth-complete";
 pub const EVENT_ACCOUNT_AUTH_CHANGED: &str = "hearth://account-auth-changed";
 /// Payload: [`NotificationOpenThreadEvent`], emitted when the user clicks a local macOS notification.
 pub const EVENT_NOTIFICATION_OPEN_THREAD: &str = "hearth://notification-open-thread";
+/// Payload: [`crate::contact_sources::ContactSourcesStatus`], emitted when background contact-source imports finish or update status.
+pub const EVENT_CONTACT_SOURCES_UPDATED: &str = "hearth://contact-sources-updated";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {

@@ -93,6 +93,7 @@ import {
   useInstallLocation,
   useUpdater,
 } from "./ui/updates";
+import { GoogleContactsReconnectBanner } from "./ui/contacts";
 
 function isTauriRuntime(): boolean {
   return (
@@ -1714,6 +1715,7 @@ function MainApp() {
       />
       </ThreadMessageActionContext.Provider>
       {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
+      {!showDemoData && <GoogleContactsReconnectBanner />}
       </div>
 
       {composeDraftId && <ComposeModal

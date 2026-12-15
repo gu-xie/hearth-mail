@@ -130,6 +130,9 @@ export const HEARTH_COMMANDS = {
   REFRESH_MACOS_CONTACTS: "refresh_macos_contacts",
   SET_GOOGLE_PEOPLE_CONTACTS_ENABLED: "set_google_people_contacts_enabled",
   REFRESH_GOOGLE_PEOPLE_CONTACTS: "refresh_google_people_contacts",
+  GRANT_GOOGLE_PEOPLE_CONTACTS_ACCESS: "grant_google_people_contacts_access",
+  DISMISS_GOOGLE_CONTACTS_RECONNECT_BANNER:
+    "dismiss_google_contacts_reconnect_banner",
 } as const;
 
 export const hearthApi = {
@@ -454,7 +457,7 @@ export const hearthApi = {
   setContactSelfAliases: (aliases: string[]): Promise<string[]> =>
     invoke(HEARTH_COMMANDS.SET_CONTACT_SELF_ALIASES, { aliases }),
 
-  /** Reads optional contact-source status (macOS Contacts & Google People) with zero network calls and no OS permission prompt. */
+  /** Reads contact-source status (macOS Contacts & Google contacts) with zero network calls and no OS permission prompt. */
   getContactSourcesStatus: (): Promise<ContactSourcesStatus> =>
     invoke(HEARTH_COMMANDS.GET_CONTACT_SOURCES_STATUS),
 
@@ -466,7 +469,7 @@ export const hearthApi = {
   refreshMacosContacts: (): Promise<ContactSourcesStatus> =>
     invoke(HEARTH_COMMANDS.REFRESH_MACOS_CONTACTS),
 
-  /** Turns Google People on (requesting incremental BYO consent and syncing) or off (deleting all `people` rows for the account). */
+  /** Turns Google contacts on (re-importing immediately when scopes are granted) or off (deleting imported rows for the account). */
   setGooglePeopleContactsEnabled: (
     accountId: string,
     enabled: boolean,
@@ -476,9 +479,19 @@ export const hearthApi = {
       enabled,
     }),
 
-  /** Re-syncs Google People saved and other contacts for an enabled BYO Google account. */
+  /** Re-syncs Google saved and Other contacts for an enabled Google account. */
   refreshGooglePeopleContacts: (
     accountId: string,
   ): Promise<ContactSourcesStatus> =>
     invoke(HEARTH_COMMANDS.REFRESH_GOOGLE_PEOPLE_CONTACTS, { accountId }),
+
+  /** Runs incremental Google contacts consent for an existing Google account without signing it out or modifying mail tokens. */
+  grantGooglePeopleContactsAccess: (
+    accountId: string,
+  ): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.GRANT_GOOGLE_PEOPLE_CONTACTS_ACCESS, { accountId }),
+
+  /** Permanently dismisses the one-time Google contacts reconnect banner in app_metadata. */
+  dismissGoogleContactsReconnectBanner: (): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.DISMISS_GOOGLE_CONTACTS_RECONNECT_BANNER),
 };

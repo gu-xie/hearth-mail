@@ -488,11 +488,24 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(HEARTH_COMMANDS.REFRESH_GOOGLE_PEOPLE_CONTACTS).toBe(
       "refresh_google_people_contacts",
     );
+    expect(HEARTH_COMMANDS.GRANT_GOOGLE_PEOPLE_CONTACTS_ACCESS).toBe(
+      "grant_google_people_contacts_access",
+    );
+    expect(HEARTH_COMMANDS.DISMISS_GOOGLE_CONTACTS_RECONNECT_BANNER).toBe(
+      "dismiss_google_contacts_reconnect_banner",
+    );
+    expect(HEARTH_EVENTS.CONTACT_SOURCES_UPDATED).toBe(
+      "hearth://contact-sources-updated",
+    );
     expect(typeof hearthApi.getContactSourcesStatus).toBe("function");
     expect(typeof hearthApi.setMacosContactsEnabled).toBe("function");
     expect(typeof hearthApi.refreshMacosContacts).toBe("function");
     expect(typeof hearthApi.setGooglePeopleContactsEnabled).toBe("function");
     expect(typeof hearthApi.refreshGooglePeopleContacts).toBe("function");
+    expect(typeof hearthApi.grantGooglePeopleContactsAccess).toBe("function");
+    expect(typeof hearthApi.dismissGoogleContactsReconnectBanner).toBe(
+      "function",
+    );
 
     const perms: MacOsContactsPermission[] = [
       "not_determined",
@@ -512,12 +525,14 @@ describe("Hearth Mail Phase 0 contracts", () => {
       last_error: null,
     };
     const people: GooglePeopleAccountStatus = {
-      account_id: "acc-byo-1",
+      account_id: "acc-google-1",
       email: "alex@example.com",
       eligible: true,
       ineligible_reason: null,
       enabled: false,
       authorized: false,
+      saved_contacts_granted: false,
+      other_contacts_granted: false,
       synced_count: 0,
       last_synced_at: null,
       last_error: null,
@@ -525,8 +540,15 @@ describe("Hearth Mail Phase 0 contracts", () => {
     const sources: ContactSourcesStatus = {
       macos_contacts: macos,
       google_people: [people],
+      google_contacts_reconnect_prompt: {
+        should_show: true,
+        dismissed: false,
+        accounts: [{ account_id: "acc-google-1", email: "alex@example.com" }],
+      },
     };
     expect(sources.macos_contacts.enabled).toBe(false);
     expect(sources.google_people[0].eligible).toBe(true);
+    expect(sources.google_people[0].saved_contacts_granted).toBe(false);
+    expect(sources.google_contacts_reconnect_prompt.should_show).toBe(true);
   });
 });

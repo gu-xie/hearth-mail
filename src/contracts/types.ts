@@ -916,15 +916,19 @@ export interface MacOsContactsSourceStatus {
 export interface GooglePeopleAccountStatus {
   account_id: string;
   email: string;
-  /** True only for connected bring-your-own (BYO) Google OAuth accounts. */
+  /** True for any connected Gmail account with stored OAuth tokens, independent of client_kind. */
   eligible: boolean;
-  /** Explanation when the account cannot enable Google People (e.g. official Hearth sign-in). */
+  /** Only set when eligible === false. */
   ineligible_reason?: string | null;
-  /** Off by default; persisted locally per account in SQLite app_metadata. */
+  /** True when Google contacts is enabled for this account AND authorized === true. */
   enabled: boolean;
-  /** Whether incremental People API consent tokens are stored in Keychain. */
+  /** True when at least one contacts scope is granted (saved_contacts_granted || other_contacts_granted). */
   authorized: boolean;
-  /** Number of distinct contact addresses currently imported from Google People for this account. */
+  /** True when https://www.googleapis.com/auth/contacts.readonly is granted. */
+  saved_contacts_granted: boolean;
+  /** True when https://www.googleapis.com/auth/contacts.other.readonly is granted. */
+  other_contacts_granted: boolean;
+  /** Number of distinct contact addresses currently imported from Google contacts for this account. */
   synced_count: number;
   /** RFC 3339 UTC timestamp of the last completed sync, if any. */
   last_synced_at?: string | null;
@@ -932,7 +936,22 @@ export interface GooglePeopleAccountStatus {
   last_error?: string | null;
 }
 
+export interface GoogleContactsReconnectAccount {
+  account_id: string;
+  email: string;
+}
+
+export interface GoogleContactsReconnectPrompt {
+  /** True when not demo mode, not dismissed, and accounts.length > 0. */
+  should_show: boolean;
+  /** True once user clicked "Not now" (persisted in app_metadata). */
+  dismissed: boolean;
+  /** Connected Gmail accounts lacking contacts scopes (and not explicitly turned off or declined at sign-in). */
+  accounts: GoogleContactsReconnectAccount[];
+}
+
 export interface ContactSourcesStatus {
   macos_contacts: MacOsContactsSourceStatus;
   google_people: GooglePeopleAccountStatus[];
+  google_contacts_reconnect_prompt: GoogleContactsReconnectPrompt;
 }
