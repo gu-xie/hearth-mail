@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "../shared/Icon";
+import { formatShortcut, isWindows } from "../shared/platform";
 
 export type SlashCommandId =
   | "draft"
@@ -57,6 +58,12 @@ export function getSlashMenuItems(options: {
     attachmentsDisabled = false,
   } = options;
 
+  const askAiKey = formatShortcut({ mod: true, key: "J" });
+  const bulletKey = formatShortcut({ mod: true, shift: true, key: "8" });
+  const orderedKey = formatShortcut({ mod: true, shift: true, key: "7" });
+  const quoteKey = formatShortcut({ mod: true, shift: true, key: "9" });
+  const codeBlockKey = isWindows() ? "Ctrl+Alt+C" : "⌥⌘C";
+  const linkKey = formatShortcut({ mod: true, key: "K" });
   const allItems: SlashMenuItem[] = [
     {
       id: "draft",
@@ -73,11 +80,11 @@ export function getSlashMenuItems(options: {
       id: "ask",
       group: "AI",
       label: "Ask AI…",
-      hint: "⌘J",
+      hint: askAiKey,
       icon: "sparkle",
       isAi: true,
       disabled: aiDisabled,
-      title: aiDisabled ? "Local AI is offline" : "Open Ask AI bar (⌘J)",
+      title: aiDisabled ? "Local AI is offline" : `Open Ask AI bar (${askAiKey})`,
       keywords: ["ask", "ai", "prompt", "custom"],
     },
     {
@@ -132,50 +139,50 @@ export function getSlashMenuItems(options: {
       id: "bulletList",
       group: "Format",
       label: "Bulleted list",
-      hint: "⌘⇧8",
+      hint: bulletKey,
       icon: "listUnordered",
       disabled: false,
-      title: "Bulleted list (⌘⇧8)",
+      title: `Bulleted list (${bulletKey})`,
       keywords: ["bullet", "bulleted", "list", "ul"],
     },
     {
       id: "orderedList",
       group: "Format",
       label: "Numbered list",
-      hint: "⌘⇧7",
+      hint: orderedKey,
       icon: "listOrdered",
       disabled: false,
-      title: "Numbered list (⌘⇧7)",
+      title: `Numbered list (${orderedKey})`,
       keywords: ["numbered", "ordered", "list", "ol"],
     },
     {
       id: "blockquote",
       group: "Format",
       label: "Quote",
-      hint: "⌘⇧9",
+      hint: quoteKey,
       icon: "quote",
       disabled: false,
-      title: "Quote (⌘⇧9)",
+      title: `Quote (${quoteKey})`,
       keywords: ["quote", "blockquote"],
     },
     {
       id: "codeBlock",
       group: "Format",
       label: "Code block",
-      hint: "⌥⌘C",
+      hint: codeBlockKey,
       icon: "codeBlock",
       disabled: false,
-      title: "Code block (⌥⌘C)",
+      title: `Code block (${codeBlockKey})`,
       keywords: ["code", "codeblock", "pre", "snippet"],
     },
     {
       id: "link",
       group: "Format",
       label: "Link",
-      hint: "⌘K",
+      hint: linkKey,
       icon: "link",
       disabled: false,
-      title: "Insert or edit link (⌘K)",
+      title: `Insert or edit link (${linkKey})`,
       keywords: ["link", "url", "href"],
     },
     {

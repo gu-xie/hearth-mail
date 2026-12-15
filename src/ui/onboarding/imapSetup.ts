@@ -13,6 +13,7 @@ import {
   type SwitchAccountToAppPasswordResult,
 } from "../../contracts";
 import { isTauriRuntime } from "./gmailSetup";
+import { secretStoreName } from "../shared/platform";
 
 export interface ImapAppPasswordStep {
   id: string;
@@ -239,10 +240,20 @@ export const IMAP_TLS_OPTIONS: ReadonlyArray<{ value: ImapTlsMode; label: string
 ];
 
 export function getImapPresetMeta(preset: ImapPreset): ImapProviderPresetMeta {
-  return (
+  const base =
     IMAP_PROVIDER_PRESETS.find((item) => item.preset === preset) ??
-    IMAP_PROVIDER_PRESETS[IMAP_PROVIDER_PRESETS.length - 1]
-  );
+    IMAP_PROVIDER_PRESETS[IMAP_PROVIDER_PRESETS.length - 1];
+  const storeName = secretStoreName();
+  if (storeName === "macOS Keychain") {
+    return base;
+  }
+  return {
+    ...base,
+    appPasswordSteps: base.appPasswordSteps.map((step) => ({
+      ...step,
+      detail: step.detail.replace(/macOS Keychain/g, storeName),
+    })),
+  };
 }
 
 export function isGooglePreset(preset: ImapPreset | null | undefined): boolean {

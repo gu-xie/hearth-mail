@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { hearthApi } from "../../contracts";
+import { secretStoreShortName } from "../shared/platform";
 
 export interface KeychainSecretControlProps {
   /** Keychain item key stored in config.toml (`profile.keychain_item`). */
@@ -97,6 +98,7 @@ export function KeychainSecretControl({
     }
   }
 
+  const storeLabel = secretStoreShortName();
   return (
     <div className="hearth-keychain-box">
       <div className="hearth-keychain-meta">
@@ -105,10 +107,10 @@ export function KeychainSecretControl({
             hasSecret ? "badge-mac" : "hearth-badge-neutral"
           }`}
         >
-          {hasSecret ? "Stored in Keychain" : "Not set"}
+          {hasSecret ? `Stored in ${storeLabel}` : "Not set"}
         </span>
         <span className="hearth-mono hearth-keychain-label">
-          Keychain item: {effectiveKey}
+          {storeLabel} item: {effectiveKey}
         </span>
       </div>
 
@@ -118,7 +120,7 @@ export function KeychainSecretControl({
           className="hearth-input compact"
           aria-label={`API key for ${effectiveKey}`}
           placeholder={
-            hasSecret ? "Replace Keychain secret..." : "Enter API key (Keychain only)..."
+            hasSecret ? `Replace ${storeLabel} secret...` : `Enter API key (${storeLabel} only)...`
           }
           autoComplete="off"
           value={secretInput}
@@ -130,7 +132,7 @@ export function KeychainSecretControl({
           className="hearth-btn small primary"
           disabled={busy || !secretInput.trim()}
         >
-          Save to Keychain
+          Save to {storeLabel}
         </button>
         {hasSecret && (
           <button
@@ -139,14 +141,14 @@ export function KeychainSecretControl({
             disabled={busy}
             onClick={() => void handleRemoveSecret()}
           >
-            Remove Keychain secret
+            Remove {storeLabel} secret
           </button>
         )}
       </form>
 
       {statusError && (
         <div role="alert" className="hearth-keychain-error">
-          Keychain error: {statusError}
+          {storeLabel} error: {statusError}
         </div>
       )}
     </div>

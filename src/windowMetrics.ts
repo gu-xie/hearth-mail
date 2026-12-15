@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect } from "react";
+import { isWindows } from "./ui/shared/platform";
 
 /** Keep native titlebar clearance and one-device-pixel borders in CSS pixels. */
 export function useWindowMetrics(tauri: boolean, zoom: number) {
@@ -19,7 +20,8 @@ export function useWindowMetrics(tauri: boolean, zoom: number) {
       }
       if (!active || current !== generation) return;
       const style = document.documentElement.style;
-      style.setProperty("--titlebar-inset", fullscreen ? "0px" : `${88 / zoom}px`);
+      const inset = isWindows() || fullscreen ? "0px" : `${88 / zoom}px`;
+      style.setProperty("--titlebar-inset", inset);
       style.setProperty("--hairline", `${1 / (scale * zoom)}px`);
     };
     void update();

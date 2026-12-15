@@ -376,21 +376,46 @@ fn focus_main_window(app: &AppHandle) {
     }
 }
 
-fn handle_incoming_urls(app: &AppHandle, urls: Vec<url::Url>) {
+fn dispatch_parsed_payloads(app: &AppHandle, payloads: Vec<MailtoPayload>) -> bool {
     let Some(queue) = app.try_state::<MailtoQueueState>() else {
-        return;
+        return false;
     };
     let mut delivered_any = false;
-    for url in urls {
-        let Some(payload) = parse_mailto_url(url.as_str()) else {
-            continue;
-        };
+    for payload in payloads {
         delivered_any = true;
         if let Some(live_payload) = queue.enqueue_or_dispatch(payload) {
             let _ = app.emit_to("main", EVENT_MAILTO_OPEN, live_payload);
         }
     }
     if delivered_any {
+        focus_main_window(app);
+    }
+    delivered_any
+}
+
+fn handle_incoming_urls(app: &AppHandle, urls: Vec<url::Url>) {
+    let payloads = urls
+        .into_iter()
+        .filter_map(|url| parse_mailto_url(url.as_str()))
+        .collect();
+    let _ = dispatch_parsed_payloads(app, payloads);
+}
+
+/// Extracts and validates ONLY `mailto:` URLs from process CLI arguments (`args[1..]`),
+/// reusing [`parse_mailto_url`] (scheme allowlist, sanitization, and size caps).
+pub fn extract_single_instance_mailto_payloads(args: &[String]) -> Vec<MailtoPayload> {
+    args.iter()
+        .skip(1)
+        .filter_map(|arg| parse_mailto_url(arg))
+        .collect()
+}
+
+/// Handles a second-instance launch forwarded by `tauri-plugin-single-instance` on Windows:
+/// forwards any valid `mailto:` URLs into the running instance's Compose queue and focuses
+/// the main window.
+pub fn handle_single_instance_args(app: &AppHandle, args: &[String]) {
+    let payloads = extract_single_instance_mailto_payloads(args);
+    if !dispatch_parsed_payloads(app, payloads) {
         focus_main_window(app);
     }
 }
@@ -400,6 +425,16 @@ fn handle_incoming_urls(app: &AppHandle, urls: Vec<url::Url>) {
 pub fn setup_deep_link_handler(app: &tauri::App) {
     if let Ok(Some(startup_urls)) = app.deep_link().get_current() {
         handle_incoming_urls(app.handle(), startup_urls);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows, `tauri.windows.conf.json` keeps `plugins.deep-link.desktop` empty so NSIS
+        // never overwrites `HKCU\Software\Classes\mailto`. Read cold-start CLI args directly so
+        // launching Hearth Mail from a Windows `mailto:` link pre-fills Compose on startup.
+        let startup_args: Vec<String> = std::env::args().collect();
+        let payloads = extract_single_instance_mailto_payloads(&startup_args);
+        let _ = dispatch_parsed_payloads(app.handle(), payloads);
     }
 
     let handle = app.handle().clone();
@@ -662,5 +697,58 @@ mod tests {
         // Second drain is empty, and subsequent links dispatch live instead of buffering.
         assert!(queue.take_pending().is_empty());
         assert_eq!(queue.enqueue_or_dispatch(third.clone()), Some(third));
+    }
+
+    #[test]
+    fn single_instance_arg_extraction_filters_non_mailto_and_reuses_caps() {
+        let oversized = format!(
+            "mailto:huge@example.com?body={}",
+            "x".repeat(MAX_MAILTO_URL_BYTES + 32)
+        );
+        let args = vec![
+            // argv[0] is always the executable path (even if named suspiciously, must be skipped).
+            "mailto:ignored-argv0@example.com".to_string(),
+            "--some-flag".to_string(),
+            "https://example.com".to_string(),
+            "javascript:alert(1)".to_string(),
+            "file:///C:/Users/alex/secret.txt".to_string(),
+            "mailto:alice@example.com?subject=Hello%0D%0ABcc:%20bad@example.com&attach=C:\\boot.ini&body=Hi%20there".to_string(),
+            "MAILTO:bob@example.com?cc=carol@example.com".to_string(),
+            oversized,
+        ];
+
+        let payloads = extract_single_instance_mailto_payloads(&args);
+        assert_eq!(payloads.len(), 3);
+
+        assert_eq!(payloads[0].to, vec!["alice@example.com"]);
+        assert_eq!(payloads[0].subject, "Hello Bcc: bad@example.com");
+        assert_eq!(payloads[0].body, "Hi there");
+        assert!(!payloads[0].truncated);
+
+        assert_eq!(payloads[1].to, vec!["bob@example.com"]);
+        assert_eq!(payloads[1].cc, vec!["carol@example.com"]);
+        assert!(!payloads[1].truncated);
+
+        // Oversized URL obeys MAX_MAILTO_URL_BYTES cap and returns empty truncated payload.
+        assert!(payloads[2].to.is_empty());
+        assert!(payloads[2].body.is_empty());
+        assert!(payloads[2].truncated);
+
+        // Forwarding extracted payloads through MailtoQueueState works for both cold and warm start.
+        let queue = MailtoQueueState::default();
+        for p in payloads.clone() {
+            assert!(queue.enqueue_or_dispatch(p).is_none());
+        }
+        assert_eq!(queue.take_pending(), payloads);
+
+        let warm = extract_single_instance_mailto_payloads(&[
+            r"C:\Users\alex\AppData\Local\Hearth Mail\hearth-mail.exe".to_string(),
+            "mailto:warm@example.com".to_string(),
+        ]);
+        assert_eq!(warm.len(), 1);
+        assert_eq!(
+            queue.enqueue_or_dispatch(warm[0].clone()),
+            Some(warm[0].clone())
+        );
     }
 }

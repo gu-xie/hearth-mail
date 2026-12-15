@@ -45,6 +45,11 @@ import {
 } from "../privacy";
 import { resolveSendingDelaySeconds } from "../settings/configUtils";
 import { Icon } from "../shared/Icon";
+import {
+  applyPlatformAttribute,
+  isWindows,
+  staysOnDeviceLabel,
+} from "../shared/platform";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useWindowMetrics } from "../../windowMetrics";
 import { openPopout, type PopoutRoute } from "./popout";
@@ -153,6 +158,7 @@ export function PopoutHost({
 
   useLayoutEffect(() => {
     if (typeof document === "undefined") return;
+    applyPlatformAttribute();
     document.documentElement.dataset.theme = resolvedTheme;
     delete document.documentElement.dataset.palette;
     if (!browserDemo) {
@@ -168,9 +174,14 @@ export function PopoutHost({
     void hearthApi.setZoom(zoom).catch(() => {});
   }, [browserDemo, zoom]);
   useEffect(() => {
-    if (browserDemo || typeof window === "undefined") return;
-    const onSettingsShortcut = (event: KeyboardEvent) => {
+    if (typeof window === "undefined") return;
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (isWindows() && event.ctrlKey && !event.metaKey && !event.altKey && event.key === "0") {
+        event.preventDefault();
+        return;
+      }
       if (
+        !browserDemo &&
         !event.isComposing &&
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
@@ -181,9 +192,9 @@ export function PopoutHost({
         void hearthApi.openMainSettings().catch(() => {});
       }
     };
-    window.addEventListener("keydown", onSettingsShortcut, true);
+    window.addEventListener("keydown", onGlobalKeyDown, true);
     return () => {
-      window.removeEventListener("keydown", onSettingsShortcut, true);
+      window.removeEventListener("keydown", onGlobalKeyDown, true);
     };
   }, [browserDemo]);
   useEffect(() => {
@@ -489,7 +500,7 @@ export function PopoutHost({
   const handleTitlebarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
     if (browserDemo) return;
     if (event.button !== 0 || event.detail > 1) return;
-    if (event.clientX > 0 && event.clientX < 88) return;
+    if (!isWindows() && event.clientX > 0 && event.clientX < 88) return;
     if ((event.target as HTMLElement).closest("button, a, input, select")) return;
     void getCurrentWindow().startDragging().catch(() => {});
   };
@@ -539,7 +550,7 @@ export function PopoutHost({
   const demoPrivacyBadge: PrivacyBadge = {
     scope: "on_this_mac",
     host: "127.0.0.1",
-    label: "Stays on this Mac",
+    label: staysOnDeviceLabel(),
     leaves_device: false,
     is_cloud: false,
   };

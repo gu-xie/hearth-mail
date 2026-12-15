@@ -6,6 +6,7 @@ import type {
   LocalDraftListEntry,
 } from "../compose/localDraftStore";
 import { PrivacyBadgePill } from "../compose/PrivacyBadgePill";
+import { enterKeyLabel } from "../shared/platform";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
@@ -649,7 +650,7 @@ export function DraftsView({
                 >
                   <Icon name="pen" size={14} />
                   <span>{selectedDraft.pendingAiReply ? "Review reply" : "Resume"}</span>
-                  <KeyboardHint>↵</KeyboardHint>
+                  <KeyboardHint>{enterKeyLabel()}</KeyboardHint>
                 </button>
               </div>
             </div>

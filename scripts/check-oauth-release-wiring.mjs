@@ -255,26 +255,27 @@ export function validateReleaseWorkflow(yamlText) {
     step.runLines.some((l) => /\bcargo\s+tauri\s+build\b/.test(l.text))
   );
 
-  if (buildSteps.length !== 1) {
+  if (buildSteps.length === 0) {
     errors.push(
-      `release.yml must contain exactly one step running "cargo tauri build" (found ${buildSteps.length})`
+      'release.yml must contain at least one step running "cargo tauri build" (found 0)'
     );
   } else {
-    const buildStep = buildSteps[0];
-    const hasClientId = buildStep.envLines.some((l) => EXPECTED_CLIENT_ID_LINE.test(l.text));
-    const hasClientSecret = buildStep.envLines.some((l) =>
-      EXPECTED_CLIENT_SECRET_LINE.test(l.text)
-    );
+    for (const buildStep of buildSteps) {
+      const hasClientId = buildStep.envLines.some((l) => EXPECTED_CLIENT_ID_LINE.test(l.text));
+      const hasClientSecret = buildStep.envLines.some((l) =>
+        EXPECTED_CLIENT_SECRET_LINE.test(l.text)
+      );
 
-    if (!hasClientId) {
-      errors.push(
-        `release.yml build step "${buildStep.name}" must set HEARTH_GOOGLE_CLIENT_ID: \${{ vars.HEARTH_GOOGLE_CLIENT_ID }} in env`
-      );
-    }
-    if (!hasClientSecret) {
-      errors.push(
-        `release.yml build step "${buildStep.name}" must set HEARTH_GOOGLE_CLIENT_SECRET: \${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }} in env`
-      );
+      if (!hasClientId) {
+        errors.push(
+          `release.yml build step "${buildStep.name}" must set HEARTH_GOOGLE_CLIENT_ID: \${{ vars.HEARTH_GOOGLE_CLIENT_ID }} in env`
+        );
+      }
+      if (!hasClientSecret) {
+        errors.push(
+          `release.yml build step "${buildStep.name}" must set HEARTH_GOOGLE_CLIENT_SECRET: \${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }} in env`
+        );
+      }
     }
   }
 

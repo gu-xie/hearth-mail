@@ -5,6 +5,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { closeHistory } from "@tiptap/pm/history";
 import type { AiPromptScope, AiRewriteAction } from "./aiStatus";
 import { sanitizeOutgoingHtml } from "./composeHtml";
+import { formatShortcut } from "../shared/platform";
 
 export interface InlineDiffSession {
   id: string;
@@ -256,7 +257,7 @@ export function formatDiffActionLabel(
       if (trimmed) {
         const clipped =
           trimmed.length > 28 ? `${trimmed.slice(0, 27).trimEnd()}…` : trimmed;
-        return `⌘J · “${clipped}”`;
+        return `${formatShortcut({ mod: true, key: "J" })} · “${clipped}”`;
       }
       return "Draft reply";
     }
@@ -267,7 +268,7 @@ export function formatDiffActionLabel(
       if (trimmed) {
         const clipped =
           trimmed.length > 28 ? `${trimmed.slice(0, 27).trimEnd()}…` : trimmed;
-        return `⌘J · “${clipped}”`;
+        return `${formatShortcut({ mod: true, key: "J" })} · “${clipped}”`;
       }
       return "Rewrite";
     }

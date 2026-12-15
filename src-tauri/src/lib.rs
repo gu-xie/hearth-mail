@@ -243,6 +243,31 @@ fn resolve_menu_event(menu_id: &str) -> Option<MenuEventDispatch> {
     }
 }
 
+/// Returns the top-level menu bar titles for the given platform.
+///
+/// - macOS: App menu (`Hearth Mail`), `Edit`, `View`, `Window`.
+/// - Windows / non-macOS: `Edit`, `View`, `Window` only (no macOS App menu).
+#[cfg_attr(not(test), allow(dead_code))]
+fn top_level_menu_titles_for_platform(is_macos: bool) -> &'static [&'static str] {
+    if is_macos {
+        &["Hearth Mail", "Edit", "View", "Window"]
+    } else {
+        &["Edit", "View", "Window"]
+    }
+}
+
+/// Returns the menu accelerator for `View -> Actual Size` on the given platform.
+///
+/// On macOS this stays `CmdOrCtrl+0` (`Cmd+0`). On Windows `Ctrl+0..9` switch accounts,
+/// so `Actual Size` must NOT bind `Ctrl+0`.
+fn zoom_reset_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
+    if is_macos {
+        Some("CmdOrCtrl+0")
+    } else {
+        None
+    }
+}
+
 fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let settings = MenuItemBuilder::with_id(MENU_ID_SETTINGS, MENU_LABEL_SETTINGS)
         .accelerator("CmdOrCtrl+,")
@@ -264,6 +289,7 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::quit(app, None)?)
         .build()?;
 
+    #[cfg(target_os = "macos")]
     let edit_menu = SubmenuBuilder::new(app, "Edit")
         .item(&PredefinedMenuItem::undo(app, None)?)
         .item(&PredefinedMenuItem::redo(app, None)?)
@@ -274,31 +300,46 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::select_all(app, None)?)
         .build()?;
 
+    #[cfg(not(target_os = "macos"))]
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .separator()
+        .item(&settings)
+        .item(&check_updates)
+        .build()?;
+
     let zoom_in = MenuItemBuilder::with_id("view_zoom_in", "Zoom In")
         .accelerator("CmdOrCtrl+=")
         .build(app)?;
     let zoom_out = MenuItemBuilder::with_id("view_zoom_out", "Zoom Out")
         .accelerator("CmdOrCtrl+-")
         .build(app)?;
-    let zoom_reset = MenuItemBuilder::with_id("view_zoom_reset", "Actual Size")
-        .accelerator("CmdOrCtrl+0")
-        .build(app)?;
+    let mut zoom_reset_builder = MenuItemBuilder::with_id("view_zoom_reset", "Actual Size");
+    if let Some(accel) = zoom_reset_accelerator_for_platform(cfg!(target_os = "macos")) {
+        zoom_reset_builder = zoom_reset_builder.accelerator(accel);
+    }
+    let zoom_reset = zoom_reset_builder.build(app)?;
 
     let sidebar = MenuItemBuilder::with_id("view_sidebar", "Toggle Sidebar")
         .accelerator("CmdOrCtrl+Alt+S")
         .build(app)?;
     let list = MenuItemBuilder::with_id("view_list", "Toggle Thread List").build(app)?;
 
-    let view_menu = SubmenuBuilder::new(app, "View")
+    let view_builder = SubmenuBuilder::new(app, "View")
         .item(&sidebar)
         .item(&list)
         .separator()
         .item(&zoom_in)
         .item(&zoom_out)
-        .item(&zoom_reset)
+        .item(&zoom_reset);
+    #[cfg(target_os = "macos")]
+    let view_builder = view_builder
         .separator()
-        .item(&PredefinedMenuItem::fullscreen(app, None)?)
-        .build()?;
+        .item(&PredefinedMenuItem::fullscreen(app, None)?);
+    let view_menu = view_builder.build()?;
 
     let window_menu = SubmenuBuilder::new(app, "Window")
         .item(&PredefinedMenuItem::minimize(app, None)?)
@@ -309,23 +350,30 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     #[cfg(target_os = "macos")]
     window_menu.set_as_windows_menu_for_nsapp()?;
 
-    #[cfg(not(target_os = "macos"))]
-    let help_menu = SubmenuBuilder::new(app, "Help")
-        .item(&settings)
-        .item(&check_updates)
-        .build()?;
-
     let mut builder = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
     {
         builder = builder.item(&app_menu);
     }
     builder = builder.item(&edit_menu).item(&view_menu).item(&window_menu);
-    #[cfg(not(target_os = "macos"))]
-    {
-        builder = builder.item(&help_menu);
-    }
     builder.build()
+}
+
+fn evaluate_quit_guard(app_handle: &tauri::AppHandle) -> lifecycle::QuitDecision {
+    let (in_flight, queued, allow_quit_with_queued) = app_handle
+        .try_state::<AppState>()
+        .map(|s| {
+            let intents_in_flight = hearth_core::count_in_flight_send_intents(&s.db).unwrap_or(0);
+            let queue_sending = hearth_core::count_sending_sends(&s.db).unwrap_or(0);
+            let queue_queued = hearth_core::count_queued_sends(&s.db).unwrap_or(0);
+            (
+                intents_in_flight + queue_sending,
+                queue_queued,
+                s.allow_quit_with_queued(),
+            )
+        })
+        .unwrap_or((0, 0, false));
+    lifecycle::quit_guard_for_sends(in_flight, queued, allow_quit_with_queued)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -371,10 +419,19 @@ pub fn run() {
     let app_state = AppState::from_env().expect("failed to initialize Hearth Mail state");
     let scheduler_state = app_state.clone();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        mailto::handle_single_instance_args(app, &argv);
+    }));
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_deep_link::init());
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+
+    builder
         .manage(app_state)
         .manage(updater::UpdaterState::default())
         .manage(SettingsMenuDedupe::default())
@@ -468,6 +525,7 @@ pub fn run() {
             }
             updater::spawn_auto_checker(app.handle().clone());
             mailto::setup_deep_link_handler(app);
+            default_mail::ensure_registered_on_startup();
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -507,13 +565,47 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 popout::remember_geometry(window);
-                #[cfg(target_os = "macos")]
-                if lifecycle::close_action(window.label()) == lifecycle::CloseAction::HideMainWindow
-                {
-                    // HEA-42: keep Hearth Mail running in the background so SyncScheduler
-                    // continues syncing mail; clicking the Dock icon re-shows the window.
-                    api.prevent_close();
-                    let _ = window.hide();
+                match lifecycle::close_action_for_platform(
+                    window.label(),
+                    cfg!(target_os = "macos"),
+                ) {
+                    lifecycle::CloseAction::HideMainWindow => {
+                        // HEA-42: keep Hearth Mail running in the background so SyncScheduler
+                        // continues syncing mail; clicking the Dock icon re-shows the window.
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    lifecycle::CloseAction::QuitApp => {
+                        // Windows phase 1 (no tray icon): closing the main window quits the app,
+                        // while honoring the pending/queued send interlock before tearing down.
+                        match evaluate_quit_guard(window.app_handle()) {
+                            lifecycle::QuitDecision::AllowQuit => {
+                                let app_handle = window.app_handle();
+                                for (label, other) in app_handle.webview_windows() {
+                                    if label != window.label() {
+                                        let _ = other.destroy();
+                                    }
+                                }
+                            }
+                            lifecycle::QuitDecision::WarnPendingSends { .. } => {
+                                api.prevent_close();
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                            lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
+                                api.prevent_close();
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                                let _ = window.app_handle().emit(
+                                    events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+                                    events::QuitRequestedWithQueuedEvent { queued_count },
+                                );
+                            }
+                        }
+                    }
+                    lifecycle::CloseAction::CloseWindow => {}
                 }
             }
             if let WindowEvent::Focused(focused) = event {
@@ -634,26 +726,7 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
-                    let (in_flight, queued, allow_quit_with_queued) = app_handle
-                        .try_state::<AppState>()
-                        .map(|s| {
-                            let intents_in_flight =
-                                hearth_core::count_in_flight_send_intents(&s.db).unwrap_or(0);
-                            let queue_sending =
-                                hearth_core::count_sending_sends(&s.db).unwrap_or(0);
-                            let queue_queued = hearth_core::count_queued_sends(&s.db).unwrap_or(0);
-                            (
-                                intents_in_flight + queue_sending,
-                                queue_queued,
-                                s.allow_quit_with_queued(),
-                            )
-                        })
-                        .unwrap_or((0, 0, false));
-                    match lifecycle::quit_guard_for_sends(
-                        in_flight,
-                        queued,
-                        allow_quit_with_queued,
-                    ) {
+                    match evaluate_quit_guard(app_handle) {
                         lifecycle::QuitDecision::AllowQuit => {}
                         lifecycle::QuitDecision::WarnPendingSends { .. } => {
                             api.prevent_exit();
@@ -846,6 +919,20 @@ mod tests {
     }
 
     #[test]
+    fn windows_menu_omits_app_menu_and_avoids_ctrl_zero_zoom_reset_collision() {
+        assert_eq!(
+            top_level_menu_titles_for_platform(true),
+            &["Hearth Mail", "Edit", "View", "Window"]
+        );
+        assert_eq!(
+            top_level_menu_titles_for_platform(false),
+            &["Edit", "View", "Window"]
+        );
+        assert_eq!(zoom_reset_accelerator_for_platform(true), Some("CmdOrCtrl+0"));
+        assert_eq!(zoom_reset_accelerator_for_platform(false), None);
+    }
+
+    #[test]
     fn settings_menu_dedupe_suppresses_paired_popout_and_menu_within_window() {
         let dedupe = SettingsMenuDedupe::default();
         let t0 = std::time::Instant::now();
@@ -878,9 +965,36 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                            for line in headers.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if req_buf.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&req_buf);
                 let first_line = req_str.lines().next().unwrap_or("");
 
                 let body = if first_line.contains("/v1/chat/completions") {
@@ -921,6 +1035,7 @@ mod tests {
                 );
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
 

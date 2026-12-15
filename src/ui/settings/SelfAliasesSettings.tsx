@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { hearthApi } from "../../contracts";
+import { deviceNoun } from "../shared/platform";
 import { parseRecipientList } from "../compose/helpers";
 import { readSelfAliases, saveSelfAliases } from "../compose/selfAliases";
 
@@ -54,7 +55,7 @@ export function SelfAliasesSettings({ onSyncAliases }: SelfAliasesSettingsProps 
         <span className="hearth-disclosure-main">
           <span className="hearth-disclosure-title">Your other email addresses</span>
           <span className="hearth-disclosure-meta hearth-tabular">
-            {savedCount > 0 ? `${savedCount} saved · ` : ""}Stored on this Mac
+            {savedCount > 0 ? `${savedCount} saved · ` : ""}Stored on this {deviceNoun()}
           </span>
         </span>
         <span className="hearth-disclosure-end">

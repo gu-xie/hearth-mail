@@ -16,6 +16,12 @@ import {
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { KeychainSecretControl } from "./KeychainSecretControl";
 import {
+  deviceNoun,
+  secretStoreName,
+  secretStoreShortName,
+  staysOnDeviceLabel,
+} from "../shared/platform";
+import {
   defaultKeychainItemForProfile,
   deleteDraftProfile,
   duplicateDraftProfile,
@@ -230,7 +236,7 @@ export function AiDraftingSettings({
           <h2 className="hearth-section-title">General Intelligence</h2>
           <p className="hearth-toggle-desc">
             Drafting, summaries, and general LLM tasks via OpenAI-compatible
-            endpoints and Keychain credentials. Mirrors{" "}
+            endpoints and {secretStoreShortName()} credentials. Mirrors{" "}
             <code className="hearth-mono">[drafting]</code> in{" "}
             <code className="hearth-mono">config.toml</code>.
           </p>
@@ -239,8 +245,8 @@ export function AiDraftingSettings({
         <>
           <h1 className="hearth-page-h1">AI Drafting</h1>
           <p className="hearth-page-sub">
-            Configure OpenAI-compatible reply drafting endpoints and Keychain
-            credentials. Mirrors <code className="hearth-mono">[drafting]</code> in{" "}
+            Configure OpenAI-compatible reply drafting endpoints and {secretStoreShortName()}
+            {" "}credentials. Mirrors <code className="hearth-mono">[drafting]</code> in{" "}
             <code className="hearth-mono">config.toml</code>.
           </p>
         </>
@@ -256,7 +262,7 @@ export function AiDraftingSettings({
         <div className="hearth-section-head">
           <span className="hearth-section-title">Active Drafting Profile &amp; Timeout</span>
           <span className="hearth-badge hearth-badge-neutral">
-            Keychain: com.hearthmail.app
+            {secretStoreShortName()}: com.hearthmail.app
           </span>
         </div>
 
@@ -545,7 +551,7 @@ export function AiDraftingSettings({
                   <strong>Cloud AI opt-in ({providerName}):</strong> Hearth hosts
                   no AI model. Cloud drafting activates only once you enter your
                   own API key below; mail context then goes straight from your
-                  Mac to {providerName} (
+                  {deviceNoun()} to {providerName} (
                   <code className="hearth-mono">{badge.host}</code>).
                 </div>
               )}
@@ -638,7 +644,7 @@ export function AiDraftingSettings({
                 url={editor.kind === "off" ? null : editor.base_url}
                 fallbackLabel={
                   editor.kind === "off"
-                    ? "Stays on this Mac"
+                    ? staysOnDeviceLabel()
                     : "Enter endpoint URL to compute badge"
                 }
               />
@@ -734,7 +740,7 @@ export function AiDraftingSettings({
                       htmlFor="draft-edit-keychain"
                       className="hearth-config-field-label"
                     >
-                      keychain_item (macOS Keychain reference only — never an API key)
+                      keychain_item ({secretStoreName()} reference only — never an API key)
                     </label>
                     <input
                       id="draft-edit-keychain"

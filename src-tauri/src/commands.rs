@@ -4377,6 +4377,55 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    /// Reads a complete HTTP/1.1 request (headers + full `Content-Length` body) so mock servers
+    /// never close the socket with unread request bytes in the kernel buffer (which causes Winsock
+    /// on Windows to send a TCP RST that races with `reqwest` reading the HTTP response).
+    async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> Option<String> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+
+        loop {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if buf.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+
+        if buf.is_empty() {
+            None
+        } else {
+            Some(String::from_utf8_lossy(&buf).into_owned())
+        }
+    }
+
+    async fn write_http_response_and_shutdown(stream: &mut tokio::net::TcpStream, resp: &[u8]) {
+        let _ = stream.write_all(resp).await;
+        let _ = stream.flush().await;
+        let _ = stream.shutdown().await;
+    }
+
     fn sample_send_request(account_id: &str) -> SendMessageRequest {
         SendMessageRequest {
             account_id: account_id.to_string(),
@@ -4497,8 +4546,7 @@ mod tests {
         tokio::spawn(async move {
             for idx in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await.unwrap();
+                let _ = read_full_http_request(&mut stream).await;
                 let body = if idx == 0 {
                     r#"{"messages":[{"id":"gmail-confirmed-1","threadId":"thr-1"}]}"#
                 } else {
@@ -4509,7 +4557,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                stream.write_all(resp.as_bytes()).await.unwrap();
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -4820,8 +4868,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut call_idx = 0usize;
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 8192];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_full_http_request(&mut stream).await;
                 let label = if call_idx == 1 { "other" } else { "updates" };
                 let confidence = if call_idx == 1 { 0.35 } else { 0.92 };
                 call_idx += 1;
@@ -4842,7 +4889,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -4976,15 +5023,14 @@ mod tests {
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 request_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_full_http_request(&mut stream).await;
                 let body = r#"{"error":"invalid api key"}"#;
                 let resp = format!(
                     "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -5135,37 +5181,9 @@ mod tests {
 
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let mut header_end = None;
-                let mut content_length = 0usize;
-                loop {
-                    let n = match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let end = pos + 4;
-                            header_end = Some(end);
-                            let headers = String::from_utf8_lossy(&buf[..pos]);
-                            for line in headers.lines().skip(1) {
-                                if let Some((k, v)) = line.split_once(':') {
-                                    if k.trim().eq_ignore_ascii_case("content-length") {
-                                        content_length = v.trim().parse::<usize>().unwrap_or(0);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(end) = header_end {
-                        if buf.len() >= end + content_length {
-                            let body =
-                                String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
-                            captured_srv.lock().unwrap().push(body);
-                            break;
-                        }
+                if let Some(raw) = read_full_http_request(&mut stream).await {
+                    if let Some((_, body)) = raw.split_once("\r\n\r\n") {
+                        captured_srv.lock().unwrap().push(body.to_string());
                     }
                 }
                 let resp_body = r#"{"choices":[{"message":{"content":"Sounds good everyone, let's ship Friday."}}]}"#;
@@ -5174,7 +5192,7 @@ mod tests {
                     resp_body.len(),
                     resp_body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -5250,8 +5268,7 @@ mod tests {
 
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_full_http_request(&mut stream).await;
                 let resp_body = serde_json::json!({
                     "request_id": "req-filtered",
                     "provider_id": "mock-jev",
@@ -5268,7 +5285,7 @@ mod tests {
                     resp_body.len(),
                     resp_body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -5372,9 +5389,7 @@ mod tests {
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 request_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req_text = String::from_utf8_lossy(&buf[..n]);
+                let req_text = read_full_http_request(&mut stream).await.unwrap_or_default();
                 let (label, confidence) = if req_text.contains("Crypto Scam") {
                     ("spam", 0.96)
                 } else {
@@ -5396,7 +5411,7 @@ mod tests {
                     resp_body.len(),
                     resp_body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -6124,12 +6139,8 @@ mod tests {
 
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                captured_srv
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let req = read_full_http_request(&mut stream).await.unwrap_or_default();
+                captured_srv.lock().unwrap().push(req);
                 let resp_body = serde_json::json!({
                     "request_id": "req-domain-check",
                     "provider_id": "mock-jev",
@@ -6146,7 +6157,7 @@ mod tests {
                     resp_body.len(),
                     resp_body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -6585,15 +6596,14 @@ mod tests {
         // Always return 500 to simulate a broken model mid-batch after rule-decided threads succeed.
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_full_http_request(&mut stream).await;
                 let body = r#"{"error":"upstream unavailable"}"#;
                 let resp = format!(
                     "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -7123,13 +7133,11 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).await.unwrap();
-            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let raw = read_full_http_request(&mut stream).await.unwrap_or_default();
             let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
             *seen_body_clone.lock().unwrap() = body;
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-            stream.write_all(resp.as_bytes()).await.unwrap();
+            write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
         });
 
         let dir =
@@ -7262,15 +7270,14 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).await.unwrap();
+            let _ = read_full_http_request(&mut stream).await;
             let body = r#"{"error":"server_error","error_description":"revoke unavailable"}"#;
             let resp = format!(
                 "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
-            stream.write_all(resp.as_bytes()).await.unwrap();
+            write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
         });
 
         let dir =
@@ -7617,12 +7624,8 @@ mod tests {
 
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                captured_srv
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let req = read_full_http_request(&mut stream).await.unwrap_or_default();
+                captured_srv.lock().unwrap().push(req);
                 let resp_body = serde_json::json!({
                     "request_id": "req-ac4",
                     "provider_id": "mock-jev",
@@ -7639,7 +7642,7 @@ mod tests {
                     resp_body.len(),
                     resp_body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -8470,13 +8473,11 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).await.unwrap();
-            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let raw = read_full_http_request(&mut stream).await.unwrap_or_default();
             let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
             *seen_body_clone.lock().unwrap() = body;
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-            stream.write_all(resp.as_bytes()).await.unwrap();
+            write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
         });
 
         let dir = std::env::temp_dir().join(format!(
@@ -8652,7 +8653,6 @@ mod tests {
 
     #[tokio::test]
     async fn gmail_rate_limit_and_dead_token_emit_structured_sync_and_preflight_status() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         // 1) Mock Gmail server returning 403 rateLimitExceeded ("Units per minute per user")
         let rl_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -8662,15 +8662,14 @@ mod tests {
                 let Ok((mut stream, _)) = rl_listener.accept().await else {
                     break;
                 };
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_full_http_request(&mut stream).await;
                 let body = r#"{"error":{"code":403,"message":"User-rate limit exceeded. Units per minute per user.","errors":[{"reason":"rateLimitExceeded"}]}}"#;
                 let resp = format!(
                     "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nRetry-After: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -8741,15 +8740,14 @@ mod tests {
                 let Ok((mut stream, _)) = dead_listener.accept().await else {
                     break;
                 };
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
+                let _ = read_full_http_request(&mut stream).await;
                 let body = r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#;
                 let resp = format!(
                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -8882,7 +8880,6 @@ mod tests {
     #[tokio::test]
     async fn one_time_archive_repair_is_one_way_resumable_after_rate_limit_and_idempotent() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let modified_threads = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let modified_clone = Arc::clone(&modified_threads);
@@ -8898,14 +8895,9 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let Ok(n) = stream.read(&mut buf).await else {
+                let Some(req) = read_full_http_request(&mut stream).await else {
                     continue;
                 };
-                if n == 0 {
-                    continue;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
                 let mut parts = first_line.split_whitespace();
                 let method = parts.next().unwrap_or("");
@@ -8960,7 +8952,7 @@ mod tests {
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -9122,15 +9114,13 @@ mod tests {
 
     #[tokio::test]
     async fn get_thread_hydrates_metadata_only_messages_on_demand() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let body_b64 = "SGVsbG8gZnJvbSBoeWRyYXRlZCBmdWxsIGJvZHk="; // "Hello from hydrated full body"
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf).await;
+            let _ = read_full_http_request(&mut stream).await;
             let body = serde_json::json!({
                 "id": "pt-meta-1",
                 "messages": [{
@@ -9155,7 +9145,7 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
-            let _ = stream.write_all(resp.as_bytes()).await;
+            write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
         });
 
         let dir = std::env::temp_dir().join(format!(
@@ -9263,7 +9253,6 @@ mod tests {
 
     #[tokio::test]
     async fn trigger_sync_runs_archive_repair_before_sync_and_never_pulls_archived_back_to_inbox() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let request_log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let request_log_clone = Arc::clone(&request_log);
@@ -9277,14 +9266,9 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let Ok(n) = stream.read(&mut buf).await else {
+                let Some(req) = read_full_http_request(&mut stream).await else {
                     continue;
                 };
-                if n == 0 {
-                    continue;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
                 let mut parts = first_line.split_whitespace();
                 let method = parts.next().unwrap_or("");
@@ -9337,7 +9321,7 @@ mod tests {
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 

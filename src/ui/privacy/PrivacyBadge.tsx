@@ -1,4 +1,5 @@
 import { Icon } from "../shared/Icon";
+import { deviceNoun, staysOnDeviceLabel } from "../shared/platform";
 import { useEffect, useState } from "react";
 import { hearthApi, type PrivacyBadge as PrivacyBadgeType } from "../../contracts";
 import { safeClassifyEndpointPrivacy } from "./privacyBadge";
@@ -31,9 +32,14 @@ export function badgeClassForScope(
 export function PrivacyBadge({ badge, className = "" }: PrivacyBadgeProps) {
   const scopeClass = badgeClassForScope(badge.scope, badge.host);
   const iconName = scopeIcons[badge.scope];
+  const device = deviceNoun();
+  const displayLabel =
+    badge.scope === "on_this_mac" && badge.label === "Stays on this Mac"
+      ? staysOnDeviceLabel()
+      : badge.label;
   const title = badge.leaves_device
-    ? `Host: ${badge.host} — Email data leaves this Mac (${badge.is_cloud ? "external cloud" : "local network"})`
-    : `Host: ${badge.host} — Email data stays strictly on this Mac`;
+    ? `Host: ${badge.host} — Email data leaves this ${device} (${badge.is_cloud ? "external cloud" : "local network"})`
+    : `Host: ${badge.host} — Email data stays strictly on this ${device}`;
 
   return (
     <span
@@ -42,7 +48,7 @@ export function PrivacyBadge({ badge, className = "" }: PrivacyBadgeProps) {
       title={title}
     >
       <Icon name={iconName} size={14} />
-      <span>{badge.label}</span>
+      <span>{displayLabel}</span>
     </span>
   );
 }

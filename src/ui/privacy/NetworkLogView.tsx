@@ -6,6 +6,7 @@ import {
   type NetworkLogEntry,
 } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { onThisDeviceTitle, whatLeftMyDeviceTitle } from "../shared/platform";
 import { PrivacyBadge } from "./PrivacyBadge.tsx";
 import {
   NETWORK_LOG_PURPOSES,
@@ -41,12 +42,14 @@ export interface NetworkLogViewProps {
   defaultPurposeFilter?: NetworkPurposeFilter;
 }
 
-const SCOPE_FILTERS: ReadonlyArray<{ id: NetworkScopeFilter; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "on_this_mac", label: "On This Mac" },
-  { id: "on_your_network", label: "Network" },
-  { id: "external_host", label: "Cloud" },
-];
+function getScopeFilters(): ReadonlyArray<{ id: NetworkScopeFilter; label: string }> {
+  return [
+    { id: "all", label: "All" },
+    { id: "on_this_mac", label: onThisDeviceTitle() },
+    { id: "on_your_network", label: "Network" },
+    { id: "external_host", label: "Cloud" },
+  ];
+}
 
 export function NetworkLogView({
   entries: controlledEntries,
@@ -182,12 +185,15 @@ export function NetworkLogView({
     setSearch("");
   }
 
+  const onThisDevice = onThisDeviceTitle();
+  const whatLeftTitle = whatLeftMyDeviceTitle();
+  const scopeFilters = getScopeFilters();
   const distributionSegments = useMemo(() => {
     const total = overallDistribution.total;
     const items = [
       {
         id: "mac",
-        label: "On This Mac",
+        label: onThisDevice,
         count: overallDistribution.onThisMac,
         tone: "mac",
       },
@@ -209,16 +215,16 @@ export function NetworkLogView({
       pct: total > 0 ? Math.round((item.count / total) * 100) : 0,
       exactPct: total > 0 ? (item.count / total) * 100 : 0,
     }));
-  }, [overallDistribution]);
+  }, [overallDistribution, onThisDevice]);
 
   return (
     <section
       className="hearth-netlog-root"
-      aria-label="What Left My Mac Network Log"
+      aria-label={`${whatLeftTitle} Network Log`}
     >
       <div className="hearth-netlog-header">
         <div className="hearth-netlog-title-wrap">
-          <h1 className="hearth-netlog-title">What Left My Mac</h1>
+          <h1 className="hearth-netlog-title">{whatLeftTitle}</h1>
           <p className="hearth-netlog-sub">
             Live overview of every outbound destination recorded locally in SQLite{" "}
             <code className="hearth-mono">network_log</code>.
@@ -237,7 +243,7 @@ export function NetworkLogView({
             role="group"
             aria-label="Filter by privacy scope"
           >
-            {SCOPE_FILTERS.map((f) => (
+            {scopeFilters.map((f) => (
               <button
                 key={f.id}
                 type="button"

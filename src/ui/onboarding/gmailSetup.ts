@@ -4,6 +4,7 @@ import {
   type GmailOAuthClientStatus,
   type OAuthLoginStart,
 } from "../../contracts";
+import { deviceNoun, secretStoreShortName } from "../shared/platform";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -56,6 +57,15 @@ export const GOOGLE_CLOUD_CHECKLIST: readonly GoogleCloudChecklistStep[] = [
   },
 ];
 
+export function getGoogleCloudChecklist(): readonly GoogleCloudChecklistStep[] {
+  const device = deviceNoun();
+  return GOOGLE_CLOUD_CHECKLIST.map((step) =>
+    step.id === "gmail-api"
+      ? { ...step, detail: `Hearth Mail talks to Gmail directly from this ${device}.` }
+      : step,
+  );
+}
+
 export const EMPTY_GMAIL_CLIENT_STATUS: GmailOAuthClientStatus = {
   configured: false,
   source: "none",
@@ -87,16 +97,17 @@ export function describeGmailClientStatus(status: GmailOAuthClientStatus): {
       detail: "Import your Desktop app client to connect Gmail.",
     };
   }
+  const storeLabel = secretStoreShortName();
   const id = status.client_id_hint ?? "client";
   if (status.source === "env") {
     return {
       label: "From environment",
       tone: "warn",
-      detail: `Using HEARTH_GMAIL_CLIENT_ID (${id}). Import the JSON to keep it in Keychain instead.`,
+      detail: `Using HEARTH_GMAIL_CLIENT_ID (${id}). Import the JSON to keep it in ${storeLabel} instead.`,
     };
   }
   return {
-    label: "Stored in Keychain",
+    label: `Stored in ${storeLabel}`,
     tone: "ok",
     detail: status.project_id
       ? `${id} · project ${status.project_id}`

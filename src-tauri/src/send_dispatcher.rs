@@ -473,6 +473,52 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> Option<String> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+
+        loop {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if buf.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+
+        if buf.is_empty() {
+            None
+        } else {
+            Some(String::from_utf8_lossy(&buf).into_owned())
+        }
+    }
+
+    async fn write_http_response_and_shutdown(stream: &mut tokio::net::TcpStream, resp: &[u8]) {
+        let _ = stream.write_all(resp).await;
+        let _ = stream.flush().await;
+        let _ = stream.shutdown().await;
+    }
+
     use crate::commands::{
         confirm_quit_with_queued_with_sink, edit_queued_send_with_sink, list_outbox_with_state,
         list_threads_with_state, queue_send_with_sink, retry_queued_send_with_sink,
@@ -880,9 +926,7 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_full_http_request(&mut stream).await.unwrap_or_default();
                 let first_line = req.lines().next().unwrap_or("");
                 if first_line.contains("/messages/send") {
                     send_hits_srv.fetch_add(1, Ordering::SeqCst);
@@ -905,7 +949,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 
@@ -1050,9 +1094,7 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     break;
                 };
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_full_http_request(&mut stream).await.unwrap_or_default();
                 let first_line = req.lines().next().unwrap_or("");
                 let is_fail_account = req.contains("Bearer tok-fail");
 
@@ -1100,7 +1142,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                write_http_response_and_shutdown(&mut stream, resp.as_bytes()).await;
             }
         });
 

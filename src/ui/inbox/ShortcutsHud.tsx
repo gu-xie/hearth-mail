@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { enterKeyLabel, formatShortcut, isWindows } from "../shared/platform";
 import "./shortcutsHud.css";
 
 export interface ShortcutsHudProps {
@@ -18,69 +19,100 @@ interface ShortcutGroup {
   rows: ShortcutRow[];
 }
 
-const SHORTCUT_GROUPS: ShortcutGroup[] = [
-  {
-    title: "Navigation",
-    rows: [
-      { label: "Next / previous thread", keys: ["J", "K"] },
-      { label: "Previous / next category", keys: ["←", "→"] },
-      { label: "Open thread / expand bundle", keys: ["↵"] },
-      { label: "Scroll reader down / up", keys: ["Space", "⇧Space"] },
-      { label: "Go to Inbox", keys: ["G I"] },
-      { label: "Go to Drafts", keys: ["G D"] },
-      { label: "Go to Archived", keys: ["G A"] },
-      { label: "Go to Starred", keys: ["G S"] },
-      { label: "All Inbox", keys: ["0"] },
-      { label: "Jump to inbox category", keys: ["1–5"] },
-      { label: "Needs Reply / Spam", keys: ["6", "9"] },
-      { label: "Updates sub-labels (All, Receipts–Notifications)", keys: ["[", "]", "⌥0–⌥4"] },
-      { label: "Switch account", keys: ["⌃0–⌃9"] },
-      { label: "Search local mail", keys: ["/"] },
-    ],
-  },
-  {
-    title: "Triage",
-    rows: [
-      { label: "Archive", keys: ["E"] },
-      { label: "Trash", keys: ["Delete", "D"] },
-      { label: "Move to category", keys: ["V"] },
-      { label: "Star / unstar", keys: ["S"] },
-      { label: "Mark read / unread", keys: ["U"] },
-      { label: "Toggle select thread", keys: ["X"] },
-      { label: "Extend selection", keys: ["⇧J", "⇧K"] },
-      { label: "Select all in view", keys: ["⌘A"] },
-      { label: "Undo last action", keys: ["Z"] },
-      { label: "Clear selection / close", keys: ["Esc"] },
-    ],
-  },
-  {
-    title: "Compose",
-    rows: [
-      { label: "Compose new message", keys: ["C"] },
-      { label: "Reply", keys: ["R"] },
-      { label: "Reply all", keys: ["A"] },
-      { label: "Forward", keys: ["F"] },
-      { label: "Drafts: next / previous draft", keys: ["J", "K"] },
-      { label: "Drafts: resume / review draft", keys: ["↵"] },
-      { label: "Drafts: delete draft", keys: ["#"] },
-      { label: "Drafts: undo delete / undo send", keys: ["Z"] },
-    ],
-  },
-  {
-    title: "Workspace",
-    rows: [
-      { label: "Command Palette", keys: ["⌘K"] },
-      { label: "Sync now", keys: ["⌘R"] },
-      { label: "Settings & Privacy", keys: ["⌘,"] },
-      { label: "Toggle light / dark", keys: ["L"] },
-      { label: "Toggle sidebar", keys: ["⌘⌥S"] },
-      { label: "Reveal sidebar shortcut hints", keys: ["Hold ⌃"] },
-      { label: "Keyboard shortcuts", keys: ["?"] },
-    ],
-  },
-];
+function getShortcutGroups(): ShortcutGroup[] {
+  const win = isWindows();
+  return [
+    {
+      title: "Navigation",
+      rows: [
+        { label: "Next / previous thread", keys: ["J", "K"] },
+        { label: "Previous / next category", keys: ["←", "→"] },
+        { label: "Open thread / expand bundle", keys: [enterKeyLabel()] },
+        {
+          label: "Scroll reader down / up",
+          keys: ["Space", formatShortcut({ shift: true, key: "Space" })],
+        },
+        { label: "Go to Inbox", keys: ["G I"] },
+        { label: "Go to Drafts", keys: ["G D"] },
+        { label: "Go to Archived", keys: ["G A"] },
+        { label: "Go to Starred", keys: ["G S"] },
+        { label: "All Inbox", keys: ["0"] },
+        { label: "Jump to inbox category", keys: ["1–5"] },
+        { label: "Needs Reply / Spam", keys: ["6", "9"] },
+        {
+          label: "Updates sub-labels (All, Receipts–Notifications)",
+          keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
+        },
+        { label: "Switch account", keys: [win ? "Ctrl+0–9" : "⌃0–⌃9"] },
+        { label: "Search local mail", keys: ["/"] },
+      ],
+    },
+    {
+      title: "Triage",
+      rows: [
+        { label: "Archive", keys: ["E"] },
+        { label: "Trash", keys: ["Delete", "D"] },
+        { label: "Move to category", keys: ["V"] },
+        { label: "Star / unstar", keys: ["S"] },
+        { label: "Mark read / unread", keys: ["U"] },
+        { label: "Toggle select thread", keys: ["X"] },
+        {
+          label: "Extend selection",
+          keys: [
+            formatShortcut({ shift: true, key: "J" }),
+            formatShortcut({ shift: true, key: "K" }),
+          ],
+        },
+        {
+          label: "Select all in view",
+          keys: [formatShortcut({ mod: true, key: "A" })],
+        },
+        { label: "Undo last action", keys: ["Z"] },
+        { label: "Clear selection / close", keys: ["Esc"] },
+      ],
+    },
+    {
+      title: "Compose",
+      rows: [
+        { label: "Compose new message", keys: ["C"] },
+        { label: "Reply", keys: ["R"] },
+        { label: "Reply all", keys: ["A"] },
+        { label: "Forward", keys: ["F"] },
+        { label: "Drafts: next / previous draft", keys: ["J", "K"] },
+        { label: "Drafts: resume / review draft", keys: [enterKeyLabel()] },
+        { label: "Drafts: delete draft", keys: ["#"] },
+        { label: "Drafts: undo delete / undo send", keys: ["Z"] },
+      ],
+    },
+    {
+      title: "Workspace",
+      rows: [
+        {
+          label: "Command Palette",
+          keys: [formatShortcut({ mod: true, key: "K" })],
+        },
+        { label: "Sync now", keys: [formatShortcut({ mod: true, key: "R" })] },
+        {
+          label: "Settings & Privacy",
+          keys: [formatShortcut({ mod: true, key: "," })],
+        },
+        { label: "Toggle light / dark", keys: ["L"] },
+        {
+          label: "Toggle sidebar",
+          keys: [formatShortcut({ mod: true, alt: true, key: "S" })],
+        },
+        {
+          label: "Reveal sidebar shortcut hints",
+          keys: [win ? "Hold Ctrl" : "Hold ⌃"],
+        },
+        { label: "Keyboard shortcuts", keys: ["?"] },
+      ],
+    },
+  ];
+}
 
 export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
+  const shortcutGroups = getShortcutGroups();
   const [present, setPresent] = useState(open);
   const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -208,7 +240,7 @@ export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
         </div>
 
         <div className="shortcuts-hud-grid">
-          {SHORTCUT_GROUPS.map((group) => (
+          {shortcutGroups.map((group) => (
             <section key={group.title} className="shortcuts-hud-section">
               <h3 className="shortcuts-hud-group-title type-caps">{group.title}</h3>
               <dl className="shortcuts-hud-list">

@@ -314,6 +314,11 @@ fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         }
     }
 
+    #[cfg(windows)]
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+
     if let Err(e) = std::fs::rename(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("Could not finalize preview cache file: {e}"));
@@ -380,8 +385,12 @@ fn open_native_quick_look(path: &Path) -> Result<(), String> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(path);
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = Command::new("rundll32.exe");
+        c.arg("shell32.dll,ShellExec_RunDLL")
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW);
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]

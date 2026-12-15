@@ -6,6 +6,7 @@ import {
   type DiscoveredAiServer,
 } from "../../contracts";
 import { isTauriRuntime } from "./gmailSetup";
+import { deviceNoun } from "../shared/platform";
 
 /** What a discovered model is used for. */
 export type DiscoveryUse = "classification" | "drafting";
@@ -66,7 +67,7 @@ export function applyDiscoveredServer(
     throw new Error(`${server.label} at ${server.base_url} does not list the model “${model}”.`);
   }
   if (server.badge.is_cloud) {
-    throw new Error("Discovered servers must be on this Mac or your local network.");
+    throw new Error(`Discovered servers must be on this ${deviceNoun()} or your local network.`);
   }
 
   if (use === "classification") {

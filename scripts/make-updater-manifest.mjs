@@ -8,9 +8,12 @@
 //     --platform darwin-aarch64 \
 //     --url https://github.com/gu-xie/hearth-mail/releases/download/v0.3.0/Hearth-Mail-v0.3.0-macos-aarch64.app.tar.gz \
 //     --sig-file Hearth-Mail-v0.3.0-macos-aarch64.app.tar.gz.sig \
+//     --platform windows-x86_64 \
+//     --url https://github.com/gu-xie/hearth-mail/releases/download/v0.3.0/Hearth-Mail-v0.3.0-windows-x86_64-setup.exe \
+//     --sig-file Hearth-Mail-v0.3.0-windows-x86_64-setup.exe.sig \
 //     --out latest.json
 //
-// Repeat --platform/--url/--sig-file (in the same order) for more targets.
+// Repeat --platform/--url/--sig-file (in the same order) for each release target.
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -66,36 +69,42 @@ export function buildUpdaterManifest({ version, notes = "", pubDate = new Date()
 
 function parseArgs(argv) {
   const opts = { platforms: [], urls: [], sigFiles: [] };
+  const requireValue = (flag, value) => {
+    if (value === undefined) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return value;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = argv[i + 1];
     switch (arg) {
       case "--version":
-        opts.version = value;
+        opts.version = requireValue(arg, value);
         i += 1;
         break;
       case "--notes-file":
-        opts.notesFile = value;
+        opts.notesFile = requireValue(arg, value);
         i += 1;
         break;
       case "--pub-date":
-        opts.pubDate = value;
+        opts.pubDate = requireValue(arg, value);
         i += 1;
         break;
       case "--platform":
-        opts.platforms.push(value);
+        opts.platforms.push(requireValue(arg, value));
         i += 1;
         break;
       case "--url":
-        opts.urls.push(value);
+        opts.urls.push(requireValue(arg, value));
         i += 1;
         break;
       case "--sig-file":
-        opts.sigFiles.push(value);
+        opts.sigFiles.push(requireValue(arg, value));
         i += 1;
         break;
       case "--out":
-        opts.out = value;
+        opts.out = requireValue(arg, value);
         i += 1;
         break;
       default:
@@ -107,6 +116,13 @@ function parseArgs(argv) {
     opts.platforms.length !== opts.sigFiles.length
   ) {
     throw new Error("--platform, --url and --sig-file must be given the same number of times");
+  }
+  const seen = new Set();
+  for (const platform of opts.platforms) {
+    if (seen.has(platform)) {
+      throw new Error(`Duplicate --platform entry: ${platform}`);
+    }
+    seen.add(platform);
   }
   return opts;
 }

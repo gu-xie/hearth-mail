@@ -1,3 +1,4 @@
+import { formatShortcut } from "../shared/platform";
 import {
   forwardRef,
   useCallback,
@@ -157,7 +158,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isBold ? " is-active" : ""}`}
             data-format="bold"
             aria-label="Bold"
-            title="Bold (⌘B)"
+            title={`Bold (${formatShortcut({ mod: true, key: "B" })})`}
             aria-pressed={isBold}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -173,7 +174,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isItalic ? " is-active" : ""}`}
             data-format="italic"
             aria-label="Italic"
-            title="Italic (⌘I)"
+            title={`Italic (${formatShortcut({ mod: true, key: "I" })})`}
             aria-pressed={isItalic}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -189,7 +190,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isUnderline ? " is-active" : ""}`}
             data-format="underline"
             aria-label="Underline"
-            title="Underline (⌘U)"
+            title={`Underline (${formatShortcut({ mod: true, key: "U" })})`}
             aria-pressed={isUnderline}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -207,7 +208,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isStrike ? " is-active" : ""}`}
             data-format="strike"
             aria-label="Strikethrough"
-            title="Strikethrough (⌘⇧S)"
+            title={`Strikethrough (${formatShortcut({ mod: true, shift: true, key: "S" })})`}
             aria-pressed={isStrike}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -226,7 +227,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isLink ? " is-active" : ""}`}
             data-format="link"
             aria-label="Link"
-            title="Link (⌘K)"
+            title={`Link (${formatShortcut({ mod: true, key: "K" })})`}
             aria-pressed={isLink}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -243,7 +244,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isBulletList ? " is-active" : ""}`}
             data-format="bulletList"
             aria-label="Bulleted list"
-            title="Bulleted list (⌘⇧8)"
+            title={`Bulleted list (${formatShortcut({ mod: true, shift: true, key: "8" })})`}
             aria-pressed={isBulletList}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -259,7 +260,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isOrderedList ? " is-active" : ""}`}
             data-format="orderedList"
             aria-label="Numbered list"
-            title="Numbered list (⌘⇧7)"
+            title={`Numbered list (${formatShortcut({ mod: true, shift: true, key: "7" })})`}
             aria-pressed={isOrderedList}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -275,7 +276,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isBlockquote ? " is-active" : ""}`}
             data-format="blockquote"
             aria-label="Block quote"
-            title="Quote (⌘⇧9)"
+            title={`Quote (${formatShortcut({ mod: true, shift: true, key: "9" })})`}
             aria-pressed={isBlockquote}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -289,7 +290,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             className={`selection-toolbar-btn${isCode ? " is-active" : ""}`}
             data-format="code"
             aria-label="Inline code"
-            title="Inline code (⌘E)"
+            title={`Inline code (${formatShortcut({ mod: true, key: "E" })})`}
             aria-pressed={isCode}
             disabled={controlsDisabled}
             onMouseDown={(e) => e.preventDefault()}
@@ -344,7 +345,7 @@ export const SelectionToolbar = forwardRef<HTMLDivElement, SelectionToolbarProps
             tabIndex={-1}
             className="selection-toolbar-btn is-ai"
             data-ai-action="custom"
-            title={`Ask AI to rewrite selection (⌘J)${aiTitleSuffix}`}
+            title={`Ask AI to rewrite selection (${formatShortcut({ mod: true, key: "J" })})${aiTitleSuffix}`}
             disabled={controlsDisabled || aiDisabled}
             onMouseDown={(e) => e.preventDefault()}
             onClick={onOpenCustomAsk}

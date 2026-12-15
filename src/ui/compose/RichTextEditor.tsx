@@ -1,3 +1,4 @@
+import { formatShortcut } from "../shared/platform";
 import {
   forwardRef,
   useCallback,
@@ -135,8 +136,9 @@ export interface RichTextEditorProps {
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
 
-const DEFAULT_PLACEHOLDER =
-  "Write your message, press ⌘J to ask AI, or type / for commands…";
+function getDefaultPlaceholder(): string {
+  return `Write your message, press ${formatShortcut({ mod: true, key: "J" })} to ask AI, or type / for commands…`;
+}
 
 const GHOST_DECORATION_KEY = new PluginKey("hearthGhostDecoration");
 const HISTORY_BOUNDARY_KEY = new PluginKey("hearthHistoryBoundary");
@@ -706,7 +708,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     ref,
   ) {
     const resolvedPlaceholder =
-      placeholder !== undefined ? placeholder : DEFAULT_PLACEHOLDER;
+      placeholder !== undefined ? placeholder : getDefaultPlaceholder();
     const effectiveAiDisabled = Boolean(aiOffline || aiDisabled);
 
     const [linkEditorOpen, setLinkEditorOpen] = useState(false);
@@ -2791,11 +2793,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               title={
                 effectiveAiDisabled
                   ? "Local AI offline"
-                  : "Open Ask AI (⌘J)"
+                  : `Open Ask AI (${formatShortcut({ mod: true, key: "J" })})`
               }
               onClick={() => openAskAi(false)}
             >
-              <KeyboardHint>⌘J</KeyboardHint>
+              <KeyboardHint>{formatShortcut({ mod: true, key: "J" })}</KeyboardHint>
               <span>Ask AI</span>
             </button>
           </div>

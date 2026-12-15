@@ -1,5 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { formatShortcut } from "../shared/platform";
 import {
   useCallback,
   useEffect,
@@ -1434,7 +1435,7 @@ export function ComposeModal({
                       type="button"
                       className="recipient-row-toggle"
                       data-testid="toggle-cc"
-                      title="Add Cc recipients (⌘⇧C)"
+                      title={`Add Cc recipients (${formatShortcut({ mod: true, shift: true, key: "C" })})`}
                       disabled={isSending}
                       onClick={revealAndFocusCc}
                     >
@@ -1446,7 +1447,7 @@ export function ComposeModal({
                       type="button"
                       className="recipient-row-toggle"
                       data-testid="toggle-bcc"
-                      title="Add Bcc recipients (⌘⇧B)"
+                      title={`Add Bcc recipients (${formatShortcut({ mod: true, shift: true, key: "B" })})`}
                       disabled={isSending}
                       onClick={revealAndFocusBcc}
                     >
@@ -1566,7 +1567,7 @@ export function ComposeModal({
                 !localDraft.owned ||
                 (localDraft.pendingSend && !editingWhileUnknown)
               }
-              placeholder="Write your message, press ⌘J to ask AI, or type / for commands…"
+              placeholder={`Write your message, press ${formatShortcut({ mod: true, key: "J" })} to ask AI, or type / for commands…`}
               initialHtml={editorHtml || null}
               initialText={bodyText}
               quotedForward={quotedForward}
@@ -1704,7 +1705,7 @@ export function ComposeModal({
                   >
                     <Icon name="send" size={14} />
                     <span>{isSending ? "Sending..." : "Send"}</span>
-                    <KeyboardHint>⌘↵</KeyboardHint>
+                    <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>
                   </button>
                   <button
                     type="button"

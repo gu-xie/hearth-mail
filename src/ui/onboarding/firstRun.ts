@@ -20,6 +20,11 @@ import {
   stripSecretsFromConfig,
 } from "../settings/configUtils";
 import { isTauriRuntime } from "./gmailSetup";
+import {
+  deviceNoun,
+  onThisDeviceLabel,
+  secretStoreShortName,
+} from "../shared/platform";
 
 /** Where AI sorting runs. Each mode maps to one existing classifier profile. */
 export type AiMode = "this_mac" | "network" | "cloud" | "off";
@@ -56,25 +61,27 @@ const PREFERRED_PROFILE: Record<AiMode, string> = {
   off: "off",
 };
 
-const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
-  cloud: {
-    title: "Cloud AI (Optional)",
-    detail:
-      "Hearth hosts no classifier. Optional cloud AI activates only after you enter your own API key; mail goes straight from your Mac to the provider you choose.",
-  },
-  this_mac: {
-    title: "On this Mac",
-    detail: "Ollama, LM Studio or llama.cpp running locally. Nothing leaves your Mac.",
-  },
-  network: {
-    title: "On my network",
-    detail: "An AI server on your LAN. Mail text stays on your network.",
-  },
-  off: {
-    title: "No AI sorting",
-    detail: "Keep the Split Inbox manual. You can turn AI on later in Settings.",
-  },
-};
+function getModeCopy(): Record<AiMode, { title: string; detail: string }> {
+  const device = deviceNoun();
+  return {
+    cloud: {
+      title: "Cloud AI (Optional)",
+      detail: `Hearth hosts no classifier. Optional cloud AI activates only after you enter your own API key; mail goes straight from your ${device} to the provider you choose.`,
+    },
+    this_mac: {
+      title: onThisDeviceLabel(),
+      detail: `Ollama, LM Studio or llama.cpp running locally. Nothing leaves your ${device}.`,
+    },
+    network: {
+      title: "On my network",
+      detail: "An AI server on your LAN. Mail text stays on your network.",
+    },
+    off: {
+      title: "No AI sorting",
+      detail: "Keep the Split Inbox manual. You can turn AI on later in Settings.",
+    },
+  };
+}
 
 export const AI_MODES: readonly AiMode[] = ["this_mac", "network", "cloud", "off"];
 
@@ -93,12 +100,13 @@ export function profileForMode(config: AppConfig, mode: AiMode): string | null {
 }
 
 export function aiModeOptions(config: AppConfig): AiModeOption[] {
+  const modeCopy = getModeCopy();
   return AI_MODES.map((mode) => {
     const profileId = profileForMode(config, mode);
     const profile = profileId ? config.classifier.profiles[profileId] : undefined;
     return {
       mode,
-      ...MODE_COPY[mode],
+      ...modeCopy[mode],
       profileId,
       badge: profile ? getClassifierProfilePrivacyBadge(profile) : null,
     };
@@ -126,7 +134,7 @@ export function applyAiMode(
   }
   const profileId = profileForMode(config, mode);
   if (!profileId) {
-    throw new Error(`No AI profile is set up for “${MODE_COPY[mode].title}”.`);
+    throw new Error(`No AI profile is set up for “${getModeCopy()[mode].title}”.`);
   }
   const offId = profileForMode(config, "off");
   const fallback = offId && offId !== profileId ? [offId] : [];
@@ -158,7 +166,7 @@ export const tauriSecretApi: SecretApi = {
 export const browserSecretApi: SecretApi = {
   hasProviderSecret: async () => false,
   setProviderSecret: async () => {
-    throw new Error("Keychain storage is available in the Hearth Mail desktop app.");
+    throw new Error(`${secretStoreShortName()} storage is available in the Hearth Mail desktop app.`);
   },
 };
 
@@ -298,7 +306,7 @@ export function applyClassifierChoice(
     }
     if (input.localOnly && badge.is_cloud) {
       throw new Error(
-        "Local-only mode blocks cloud endpoints. Use a Mac or LAN address, or turn off local-only mode.",
+        `Local-only mode blocks cloud endpoints. Use a ${deviceNoun()} or LAN address, or turn off local-only mode.`,
       );
     }
     const model = (input.localModel ?? defaults.model).trim();
@@ -449,7 +457,7 @@ export function applyDraftingChoice(
     }
     if (config.privacy.local_only_mode && badge.is_cloud) {
       throw new Error(
-        "Local-only mode blocks cloud endpoints. Use a Mac or LAN address, or select Off.",
+        `Local-only mode blocks cloud endpoints. Use a ${deviceNoun()} or LAN address, or select Off.`,
       );
     }
     const model = (input.localModel ?? defaults.localModel).trim();
@@ -791,10 +799,14 @@ export async function runPreflight(
           set(
             "drafting",
             "ok",
-            `${draftProfile.model ?? draftId} · Keychain ready (${badge?.label ?? draftId}).`,
+            `${draftProfile.model ?? draftId} · ${secretStoreShortName()} ready (${badge?.label ?? draftId}).`,
           );
         } else {
-          set("drafting", "warn", `${draftId} needs an API key saved in Keychain before drafting.`);
+          set(
+            "drafting",
+            "warn",
+            `${draftId} needs an API key saved in ${secretStoreShortName()} before drafting.`,
+          );
         }
       } catch (err) {
         set("drafting", "warn", message(err));

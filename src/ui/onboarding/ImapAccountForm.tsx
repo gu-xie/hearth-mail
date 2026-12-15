@@ -6,6 +6,7 @@ import type {
   ImapTlsMode,
 } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { secretStoreName } from "../shared/platform";
 import { errorMessage } from "./gmailSetup";
 import {
   GOOGLE_IMAP_AUTH_FAILURE_MESSAGE,
@@ -229,7 +230,7 @@ export function ImapAccountForm({
           </button>
         </div>
         <span className="hearth-toggle-desc">
-          Stored only in your macOS Keychain — never written to config.toml or SQLite.
+          Stored only in your {secretStoreName()} — never written to config.toml or SQLite.
         </span>
       </label>
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hearthApi, type DefaultMailAppStatus } from "../../contracts";
 import { isTauriRuntime } from "../onboarding";
+import { isWindows } from "../shared/platform";
 
 export interface DefaultMailAppApi {
   getStatus: () => Promise<DefaultMailAppStatus>;
@@ -24,6 +25,12 @@ export function formatDefaultMailAppStatus(
     return "Hearth is your default mail app.";
   }
   const current = status.current_handler_name?.trim();
+  if (isWindows()) {
+    if (current) {
+      return `Hearth is not your default mail app. ${current} is. Choose Hearth Mail for MAILTO in Windows Settings.`;
+    }
+    return "Choose Hearth Mail for MAILTO in Windows Settings";
+  }
   if (current) {
     return `Hearth is not your default mail app. ${current} is.`;
   }
@@ -148,8 +155,9 @@ export function DefaultMailAppRow({ api }: DefaultMailAppRowProps) {
             {statusText}
           </div>
           <div className="hearth-toggle-desc">
-            Open <code className="hearth-mono">mailto:</code> links from Safari,
-            Chrome, and other apps in Hearth Mail.
+            Open <code className="hearth-mono">mailto:</code> links from{" "}
+            {isWindows() ? "Edge" : "Safari"}, Chrome, and other apps in Hearth
+            Mail.
           </div>
         </div>
         {!isDefault && status?.supported && (
@@ -160,7 +168,13 @@ export function DefaultMailAppRow({ api }: DefaultMailAppRowProps) {
             disabled={updating}
             onClick={() => void handleSetDefault()}
           >
-            {updating ? "Updating…" : "Make Hearth my default mail app"}
+            {isWindows()
+              ? updating
+                ? "Opening Windows Settings…"
+                : "Open Windows Settings"
+              : updating
+                ? "Updating…"
+                : "Make Hearth my default mail app"}
           </button>
         )}
       </div>

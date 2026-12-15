@@ -9,8 +9,23 @@ struct Geometry {
     height: f64,
 }
 
+fn geometry_file_in_dir(dir: &std::path::Path, kind: &str) -> std::path::PathBuf {
+    dir.join(format!("{kind}-window.json"))
+}
+
 fn geometry_path(app: &AppHandle, kind: &str) -> Option<std::path::PathBuf> {
-    app.path().app_config_dir().ok().map(|dir| dir.join(format!("{kind}-window.json")))
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        crate::state::resolve_app_data_dir().map(|dir| geometry_file_in_dir(&dir, kind))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        app.path()
+            .app_config_dir()
+            .ok()
+            .map(|dir| geometry_file_in_dir(&dir, kind))
+    }
 }
 
 fn is_valid_geometry(g: Geometry) -> bool {
@@ -105,7 +120,8 @@ pub async fn open_popout(app: AppHandle, kind: String, id: String, account_id: O
         .title(title).inner_size(800.0, 700.0).min_inner_size(480.0, 400.0);
     if let Some(g) = geometry { builder = builder.inner_size(g.width, g.height).position(g.x, g.y); }
     let builder = crate::window_craft::configure_popout_builder(builder, theme_mode);
-    builder.build().map_err(|e| e.to_string())?;
+    let window = builder.build().map_err(|e| e.to_string())?;
+    crate::window_craft::apply_popout_window_post_build_craft(&window, theme_mode);
     Ok(())
 }
 
@@ -193,5 +209,18 @@ mod tests {
         assert!(l1.starts_with("thread-"));
         assert!(l2.starts_with("thread-"));
         assert_ne!(l1, l2);
+    }
+
+    #[test]
+    fn geometry_file_lives_directly_in_app_data_dir() {
+        let win_dir = std::path::PathBuf::from(r"C:\Users\alex\AppData\Roaming").join("Hearth Mail");
+        assert_eq!(
+            geometry_file_in_dir(&win_dir, "thread"),
+            win_dir.join("thread-window.json")
+        );
+        assert_eq!(
+            geometry_file_in_dir(&win_dir, "compose"),
+            win_dir.join("compose-window.json")
+        );
     }
 }

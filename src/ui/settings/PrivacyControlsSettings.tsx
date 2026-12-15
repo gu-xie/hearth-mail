@@ -1,4 +1,10 @@
 import { Icon } from "../shared/Icon";
+import {
+  deviceNoun,
+  secretStoreName,
+  secretStoreShortName,
+  whatLeftMyDeviceTitle,
+} from "../shared/platform";
 import { useState } from "react";
 import { hearthApi, type AppConfig } from "../../contracts";
 import { PRIVACY_POLICY_URL, openPrivacyPolicy } from "../privacy/privacyBadge";
@@ -74,7 +80,7 @@ export function PrivacyControlsSettings({
       }
 
       setExportStatus(
-        "Exported sanitized config & network log JSON (zero Keychain secrets included).",
+        `Exported sanitized config & network log JSON (zero ${secretStoreShortName()} secrets included).`,
       );
     } catch (err) {
       setExportStatus(
@@ -208,7 +214,7 @@ export function PrivacyControlsSettings({
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
-          <span className="hearth-section-title">What Left My Mac</span>
+          <span className="hearth-section-title">{whatLeftMyDeviceTitle()}</span>
           {networkLogCount !== undefined && (
             <span className="hearth-badge hearth-badge-neutral hearth-tabular">
               {networkLogCount} entries
@@ -225,18 +231,20 @@ export function PrivacyControlsSettings({
           className="hearth-btn primary"
           onClick={onOpenNetworkLog}
         >
-          <span>Open What Left My Mac</span>
+          <span>Open {whatLeftMyDeviceTitle()}</span>
           <Icon name="forward" size={14} />
         </button>
       </div>
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
-          <span className="hearth-section-title">Data Export &amp; Keychain Hygiene</span>
+          <span className="hearth-section-title">
+            Data Export &amp; {secretStoreShortName()} Hygiene
+          </span>
         </div>
         <p className="hearth-section-copy">
           Export your sanitized configuration and network audit log as JSON.
-          API keys and OAuth tokens remain solely in macOS Keychain (
+          API keys and OAuth tokens remain solely in {secretStoreName()} (
           <code className="hearth-mono">com.hearthmail.app</code>) and are
           never included.
         </p>
@@ -260,7 +268,7 @@ export function PrivacyControlsSettings({
           <span className="hearth-section-title">About &amp; Privacy Policy</span>
         </div>
         <p className="hearth-section-copy">
-          Hearth Mail runs locally on your Mac with no Hearth servers,
+          Hearth Mail runs locally on your {deviceNoun()} with no Hearth servers,
           telemetry, or analytics. Read the full policy for how Google API data,
           local storage, optional AI providers, and account disconnection work.
         </p>

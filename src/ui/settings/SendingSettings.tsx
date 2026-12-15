@@ -10,6 +10,7 @@ import {
   formatSendDelayLabel,
   resolveSendingDelaySeconds,
 } from "./configUtils";
+import { deviceNoun } from "../shared/platform";
 
 export interface SendingSettingsProps {
   config: AppConfig;
@@ -53,7 +54,7 @@ export function SendingSettings({
     <div>
       <h1 className="hearth-page-h1">Sending</h1>
       <p className="hearth-page-sub">
-        Hold outgoing mail briefly in Outbox before it leaves your Mac so you
+        Hold outgoing mail briefly in Outbox before it leaves your {deviceNoun()} so you
         can undo, edit, or send immediately.
       </p>
 
@@ -114,7 +115,7 @@ export function SendingSettings({
         <div className="hearth-section-head">
           <span className="hearth-section-title">Email signatures</span>
           <span className="hearth-badge hearth-badge-neutral">
-            Stored on this Mac
+            Stored on this {deviceNoun()}
           </span>
         </div>
 

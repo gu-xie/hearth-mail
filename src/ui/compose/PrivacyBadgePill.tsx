@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon, type IconName } from "../shared/Icon";
+import { deviceNoun, staysOnDeviceLabel } from "../shared/platform";
 import type { PrivacyBadge } from "../../contracts/types";
 import { resolvePrivacyBadge } from "./helpers";
 
@@ -19,7 +20,7 @@ function resolveCompactLabel(
 ): string {
   switch (scope) {
     case "on_this_mac":
-      return "Stays on this Mac";
+      return staysOnDeviceLabel();
     case "on_your_network":
       return "Stays on your network";
     case "external_host":
@@ -36,7 +37,7 @@ function resolveDestinationDescription(
   }
   switch (scope) {
     case "on_this_mac":
-      return "AI prompts and draft text stay on this Mac.";
+      return `AI prompts and draft text stay on this ${deviceNoun()}.`;
     case "on_your_network":
       return "AI prompts and draft text stay on your local network.";
     case "external_host":

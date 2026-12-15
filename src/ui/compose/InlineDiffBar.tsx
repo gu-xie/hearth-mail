@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import type { PrivacyBadge } from "../../contracts/types";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { enterKeyLabel } from "../shared/platform";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import type { InlineDiffSession } from "./inlineDiffExtension";
 
@@ -160,7 +161,7 @@ export function InlineDiffBar({
             onClick={onAccept}
           >
             <span>{isDraft ? "Keep" : "Accept"}</span>
-            <KeyboardHint>↵</KeyboardHint>
+            <KeyboardHint>{enterKeyLabel()}</KeyboardHint>
           </button>
         </>
       )}

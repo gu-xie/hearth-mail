@@ -9,6 +9,7 @@ import {
   formatDefaultMailAppStatus,
   type DefaultMailAppApi,
 } from "../DefaultMailAppRow";
+import { setPlatformOverrideForTest } from "../../shared/platform";
 
 let root: ReturnType<typeof createRoot>;
 
@@ -20,6 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  setPlatformOverrideForTest(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -221,5 +223,99 @@ describe("DefaultMailAppRow", () => {
     const cards = Array.from(document.querySelectorAll(".hearth-section-card"));
     expect(cards.length).toBeGreaterThanOrEqual(2);
     expect(cards[0]?.getAttribute("data-testid")).toBe("default-mail-app-row");
+  });
+
+  it("formats Windows default mail app status with live handler and Windows Settings guidance", () => {
+    setPlatformOverrideForTest("windows");
+
+    expect(
+      formatDefaultMailAppStatus({
+        supported: true,
+        is_default: true,
+        current_handler_name: "Hearth Mail",
+        current_handler_id: "HearthMail.mailto",
+      }),
+    ).toBe("Hearth is your default mail app.");
+
+    expect(
+      formatDefaultMailAppStatus({
+        supported: true,
+        is_default: false,
+        current_handler_name: "Outlook",
+        current_handler_id: "AppXmailto",
+      }),
+    ).toBe(
+      "Hearth is not your default mail app. Outlook is. Choose Hearth Mail for MAILTO in Windows Settings.",
+    );
+
+    expect(
+      formatDefaultMailAppStatus({
+        supported: true,
+        is_default: false,
+        current_handler_name: null,
+        current_handler_id: null,
+      }),
+    ).toBe("Choose Hearth Mail for MAILTO in Windows Settings");
+  });
+
+  it("opens Windows Settings via setDefault on Windows and updates when focus returns", async () => {
+    setPlatformOverrideForTest("windows");
+
+    const getStatus = vi
+      .fn<() => Promise<DefaultMailAppStatus>>()
+      .mockResolvedValueOnce({
+        supported: true,
+        is_default: false,
+        current_handler_name: null,
+        current_handler_id: null,
+      })
+      .mockResolvedValueOnce({
+        supported: true,
+        is_default: true,
+        current_handler_name: "Hearth Mail",
+        current_handler_id: "HearthMail.mailto",
+      });
+    const setDefault = vi.fn<() => Promise<DefaultMailAppStatus>>().mockResolvedValue({
+      supported: true,
+      is_default: false,
+      current_handler_name: null,
+      current_handler_id: null,
+    });
+
+    const api: DefaultMailAppApi = { getStatus, setDefault };
+
+    await act(async () => {
+      root.render(<DefaultMailAppRow api={api} />);
+    });
+
+    const row = document.querySelector('[data-testid="default-mail-app-row"]')!;
+    expect(row.textContent).toContain("Edge, Chrome, and other apps");
+    expect(row.textContent).not.toContain("Safari");
+    expect(
+      document.querySelector('[data-testid="default-mail-app-status"]')?.textContent,
+    ).toBe("Choose Hearth Mail for MAILTO in Windows Settings");
+
+    const button = document.querySelector<HTMLButtonElement>(
+      '[data-testid="make-default-mail-app-btn"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button?.textContent).toBe("Open Windows Settings");
+
+    await act(async () => {
+      button!.click();
+    });
+    expect(setDefault).toHaveBeenCalledTimes(1);
+
+    // User switches MAILTO to Hearth Mail in Windows Settings and returns to Hearth
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(
+      document.querySelector('[data-testid="default-mail-app-status"]')?.textContent,
+    ).toBe("Hearth is your default mail app.");
+    expect(
+      document.querySelector('[data-testid="make-default-mail-app-btn"]'),
+    ).toBeNull();
   });
 });

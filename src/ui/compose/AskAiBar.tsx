@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { PrivacyBadge } from "../../contracts/types";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { enterKeyLabel } from "../shared/platform";
 import type { AiRewriteAction } from "./aiStatus";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 
@@ -184,7 +185,7 @@ export function AskAiBar({
           onClick={triggerSubmit}
         >
           <span>{submitLabel}</span>
-          <KeyboardHint>↵</KeyboardHint>
+          <KeyboardHint>{enterKeyLabel()}</KeyboardHint>
         </button>
       </div>
 
