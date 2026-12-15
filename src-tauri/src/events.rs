@@ -26,6 +26,8 @@ pub const EVENT_CONTACT_SOURCES_UPDATED: &str = "hearth://contact-sources-update
 pub const EVENT_SEND_QUEUE_CHANGED: &str = "hearth://send-queue-changed";
 /// Payload: [`QuitRequestedWithQueuedEvent`], emitted when the user requests Quit while delayed sends are queued.
 pub const EVENT_QUIT_REQUESTED_WITH_QUEUED: &str = "hearth://quit-requested-with-queued";
+/// Payload: [`crate::mailto::MailtoPayload`], emitted when a `mailto:` deep link arrives after the main webview is ready.
+pub const EVENT_MAILTO_OPEN: &str = "hearth://mailto-open";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {

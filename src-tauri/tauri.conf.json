@@ -52,6 +52,11 @@
     "createUpdaterArtifacts": true
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["mailto"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRFMzYwMjM4RkUwRDNBNzUKUldSMU9nMytPQUkyVG9SK21yT1lIM2ExS3VaMERaY0JFb3paWUs3ZUtTVVIwUnFFZWYzclZlK1UK",
       "endpoints": [

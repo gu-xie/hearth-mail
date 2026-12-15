@@ -20,6 +20,7 @@ import type {
   ContactSourcesStatus,
   ContactSuggestion,
   DecisionResponse,
+  DefaultMailAppStatus,
   DisconnectAccountResult,
   DraftRequest,
   DraftResponse,
@@ -34,6 +35,7 @@ import type {
   InstallLocationStatus,
   ListThreadsRequest,
   MailProviderKind,
+  MailtoPayload,
   NetworkLogEntry,
   OAuthLoginStart,
   Operation,
@@ -155,6 +157,9 @@ export const HEARTH_COMMANDS = {
   GRANT_GOOGLE_PEOPLE_CONTACTS_ACCESS: "grant_google_people_contacts_access",
   DISMISS_GOOGLE_CONTACTS_RECONNECT_BANNER:
     "dismiss_google_contacts_reconnect_banner",
+  TAKE_PENDING_MAILTO_LINKS: "take_pending_mailto_links",
+  GET_DEFAULT_MAIL_APP_STATUS: "get_default_mail_app_status",
+  SET_DEFAULT_MAIL_APP: "set_default_mail_app",
 } as const;
 
 export const hearthApi = {
@@ -579,4 +584,16 @@ export const hearthApi = {
   /** Permanently dismisses the one-time Google contacts reconnect banner in app_metadata. */
   dismissGoogleContactsReconnectBanner: (): Promise<ContactSourcesStatus> =>
     invoke(HEARTH_COMMANDS.DISMISS_GOOGLE_CONTACTS_RECONNECT_BANNER),
+
+  /** Marks the main webview ready for `hearth://mailto-open` events and returns buffered cold-start links. */
+  takePendingMailtoLinks: (): Promise<MailtoPayload[]> =>
+    invoke(HEARTH_COMMANDS.TAKE_PENDING_MAILTO_LINKS),
+
+  /** Checks which app is currently the OS default handler for `mailto:` links (no OS prompt). */
+  getDefaultMailAppStatus: (): Promise<DefaultMailAppStatus> =>
+    invoke(HEARTH_COMMANDS.GET_DEFAULT_MAIL_APP_STATUS),
+
+  /** Asks the OS to set Hearth Mail as the default `mailto:` handler and returns the updated status. */
+  setDefaultMailApp: (): Promise<DefaultMailAppStatus> =>
+    invoke(HEARTH_COMMANDS.SET_DEFAULT_MAIL_APP),
 };
