@@ -14,9 +14,12 @@ export function NotificationsSettings({
   categories,
   onChange,
 }: NotificationsSettingsProps) {
+  const visibleCategories = categories?.filter(
+    (c) => !c.is_hidden && c.slug !== "important" && c.slug !== "spam" && c.id !== "cat-spam",
+  );
   const categoryOptions =
-    categories && categories.length > 0
-      ? categories.map((c) => ({ slug: c.slug, name: c.name }))
+    visibleCategories && visibleCategories.length > 0
+      ? visibleCategories.map((c) => ({ slug: c.slug, name: c.name }))
       : [...DEFAULT_CATEGORIES];
 
   const selectedAccounts = config.notifications.accounts;

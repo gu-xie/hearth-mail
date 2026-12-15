@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { isSpamThread, OTHER_CATEGORY_ID } from "./inboxState";
+import { isHiddenCategory, isSpamCategory, isSpamThread } from "./inboxState";
 import "./threadContextMenu.css";
 
 export interface ThreadContextMenuProps {
@@ -72,7 +72,9 @@ export function ThreadContextMenu({
   const anyUnread = targets.some((t) => t.is_unread);
   const allStarred = targets.every((t) => t.is_starred);
   const allSpam = targets.every((t) => isSpamThread(t));
-  const assignableCategories = categories.filter((c) => c.id !== OTHER_CATEGORY_ID);
+  const assignableCategories = categories.filter(
+    (c) => !isHiddenCategory(c) && !isSpamCategory(c),
+  );
 
   useLayoutEffect(() => {
     const el = menuRef.current;

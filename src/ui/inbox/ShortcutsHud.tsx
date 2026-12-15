@@ -24,10 +24,10 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     rows: [
       { label: "Next / previous thread", keys: ["J", "K"] },
       { label: "Previous / next category", keys: ["←", "→"] },
-      { label: "Open focused thread", keys: ["↵"] },
+      { label: "Open thread / expand bundle", keys: ["↵"] },
       { label: "Scroll reader down / up", keys: ["Space", "⇧Space"] },
       { label: "All Inbox", keys: ["0"] },
-      { label: "Jump to split category", keys: ["1–5"] },
+      { label: "Jump to split category / Spam", keys: ["1–9"] },
       { label: "Switch account", keys: ["⌃0–⌃9"] },
       { label: "Search local mail", keys: ["/"] },
     ],

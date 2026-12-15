@@ -36,7 +36,7 @@ function makeThreads(count = 5): Thread[] {
     subject: `Subject ${i + 1}`,
     snippet: `Snippet ${i + 1}`,
     participants: [{ name: `Sender ${i + 1}`, email: `sender${i + 1}@example.com` }],
-    category_id: "important",
+    category_id: "needs-reply",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -271,7 +271,7 @@ describe("Fix 4: Immediate post-launch & empty-to-loaded navigation", () => {
       root.render(<App />);
     });
 
-    // Switch from initial Important split to Inbox (All split categories) with 5 demo threads
+    // Switch from initial Needs Reply split to Inbox (All split categories)
     await press("ArrowLeft");
     expect(activeTitle()).toBe("Inbox");
     const marker = container.querySelector<HTMLElement>(".thread-selection-marker");
@@ -281,16 +281,16 @@ describe("Fix 4: Immediate post-launch & empty-to-loaded navigation", () => {
     const demoInboxIds = BROWSER_DEMO_THREADS.filter((t) => t.category_id !== "cat-spam").map(
       (t) => t.id,
     );
-    expect(selectedRowId()).toBe("thr-demo-2");
-
-    await press("ArrowUp");
     expect(selectedRowId()).toBe(demoInboxIds[0]);
+
     await press("ArrowDown");
     expect(selectedRowId()).toBe(demoInboxIds[1]);
     await press("j");
     expect(selectedRowId()).toBe(demoInboxIds[2]);
     await press("k");
     expect(selectedRowId()).toBe(demoInboxIds[1]);
+    await press("ArrowUp");
+    expect(selectedRowId()).toBe(demoInboxIds[0]);
   });
 
   it("supports arrow navigation and 76px .thread-selection-marker in <App /> after deferred Tauri IPC threads load", async () => {
@@ -316,6 +316,8 @@ describe("Fix 4: Immediate post-launch & empty-to-loaded navigation", () => {
           return { thread, labels: [], messages: [] };
         }
         if (cmd === "list_network_log") return [];
+        if (cmd === "list_sender_rules") return [];
+        if (cmd === "list_sender_bundle_prefs") return [];
         if (cmd === "plugin:window|scale_factor") return 1;
         return null;
       },
@@ -338,12 +340,12 @@ describe("Fix 4: Immediate post-launch & empty-to-loaded navigation", () => {
       const marker = container.querySelector<HTMLElement>(".thread-selection-marker");
       expect(marker).not.toBeNull();
       expect(marker!.style.height).toBe("76px");
-      expect(selectedRowId()).toBe("thr-demo-2");
+      expect(selectedRowId()).toBe("thr-demo-1");
 
       await press("ArrowDown");
-      expect(selectedRowId()).toBe("thr-demo-3");
-      await press("ArrowUp");
       expect(selectedRowId()).toBe("thr-demo-2");
+      await press("ArrowUp");
+      expect(selectedRowId()).toBe("thr-demo-1");
     } finally {
       await act(async () => root.unmount());
       clearMocks();
@@ -355,18 +357,18 @@ describe("Fix 4: Immediate post-launch & empty-to-loaded navigation", () => {
 
 describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => {
   async function assertArrowsAndCategoryCycleWork() {
-    expect(selectedRowId()).toBe("thr-demo-2");
+    expect(selectedRowId()).toBe("thr-demo-1");
     await press("ArrowDown");
-    expect(selectedRowId()).toBe("thr-demo-3");
-    await press("ArrowUp");
     expect(selectedRowId()).toBe("thr-demo-2");
+    await press("ArrowUp");
+    expect(selectedRowId()).toBe("thr-demo-1");
 
     expect(activeTitle()).toBe("Inbox");
     await press("ArrowRight");
-    expect(activeTitle()).toBe("Important");
+    expect(activeTitle()).toBe("Needs Reply");
     await press("ArrowLeft");
     expect(activeTitle()).toBe("Inbox");
-    expect(selectedRowId()).toBe("thr-demo-2");
+    expect(selectedRowId()).toBe("thr-demo-1");
   }
 
   async function verifyOverlayCloseTransition(
@@ -404,7 +406,7 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
       });
       await press("0");
       expect(activeTitle()).toBe("Inbox");
-      expect(selectedRowId()).toBe("thr-demo-2");
+      expect(selectedRowId()).toBe("thr-demo-1");
 
       // 1a. ComposeModal: c -> Escape
       await press("c");
@@ -433,17 +435,17 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
       expect(container.querySelector(".command-palette-overlay.is-open")).toBeNull();
       await verifyOverlayCloseTransition(".command-palette-overlay", reducedMotion);
 
-      // 2b. CommandPalette: Meta+k -> Enter executing a non-modal item (Star Selected Thread)
+      // 2b. CommandPalette: Meta+k -> Enter executing a non-modal item (Star/Unstar Selected Thread)
       await press("k", { metaKey: true });
       expect(container.querySelector(".command-palette-overlay.is-open")).not.toBeNull();
       for (let step = 0; step < 15; step += 1) {
         const activeOption = container.querySelector('.palette-item[aria-selected="true"]');
-        if (activeOption?.textContent?.includes("Star Selected Thread")) break;
+        if (/(Star|Unstar) Selected Thread/.test(activeOption?.textContent ?? "")) break;
         await press("ArrowDown");
       }
       expect(
         container.querySelector('.palette-item[aria-selected="true"]')?.textContent,
-      ).toContain("Star Selected Thread");
+      ).toMatch(/(Star|Unstar) Selected Thread/);
       await press("Enter");
       expect(container.querySelector(".command-palette-overlay.is-open")).toBeNull();
       await verifyOverlayCloseTransition(".command-palette-overlay", reducedMotion);
@@ -591,7 +593,6 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
 
     await press("0");
     expect(activeTitle()).toBe("Inbox");
-    await press("ArrowUp");
     expect(selectedRowId()).toBe("thr-demo-1");
 
     // Open inline ReplyDraftCard on thread 1
@@ -607,9 +608,9 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
     await settleUntil(() => !container.querySelector(".ai-draft-card"));
     expect(selectedRowId()).toBe("thr-demo-2");
 
-    // ArrowDown must immediately move from thr-demo-2 to thr-demo-3
+    // ArrowDown must immediately move from thr-demo-2 to thr-demo-esig
     await press("ArrowDown");
-    expect(selectedRowId()).toBe("thr-demo-3");
+    expect(selectedRowId()).toBe("thr-demo-esig");
   });
 
   it("clears inline ReplyDraftCard when archiving the active thread or switching categories/folders so ArrowDown/ArrowUp stay enabled", async () => {
@@ -619,7 +620,6 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
 
     await press("0");
     expect(activeTitle()).toBe("Inbox");
-    await press("ArrowUp");
     expect(selectedRowId()).toBe("thr-demo-1");
 
     // Open inline ReplyDraftCard on thr-demo-1, then leave via Archive toolbar button
@@ -637,7 +637,7 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
 
     // Keyboard list navigation must work immediately without clicking a thread row
     await press("ArrowDown");
-    expect(selectedRowId()).toBe("thr-demo-3");
+    expect(selectedRowId()).toBe("thr-demo-esig");
     await press("ArrowUp");
     expect(selectedRowId()).toBe("thr-demo-2");
 
@@ -665,14 +665,14 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
     // Returning via keyboard (ArrowRight cycles back to Inbox / All categories) and switching accounts enables arrow nav immediately
     await press("ArrowRight");
     expect(activeTitle()).toBe("Alex Morgan (Personal)");
-    expect(selectedRowId()).toBe("thr-demo-3");
+    expect(selectedRowId()).toBe("thr-demo-2");
     await press("0", { ctrlKey: true });
     expect(activeTitle()).toBe("Inbox");
-    expect(selectedRowId()).toBe("thr-demo-3");
+    expect(selectedRowId()).toBe("thr-demo-2");
     await press("ArrowDown");
-    expect(selectedRowId()).toBe("thr-demo-4");
+    expect(selectedRowId()).toBe("thr-demo-esig");
     await press("ArrowUp");
-    expect(selectedRowId()).toBe("thr-demo-3");
+    expect(selectedRowId()).toBe("thr-demo-2");
   });
 });
 

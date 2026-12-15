@@ -347,6 +347,7 @@ export interface UseInboxShortcutsOptions {
   onMoveSelection: (delta: 1 | -1) => void;
   onExtendSelection?: (delta: 1 | -1) => void;
   onToggleSelect?: (thread: Thread) => void;
+  onActivateFocused?: () => boolean;
   onOpenThread: (thread: Thread) => void;
   onArchive: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
@@ -383,6 +384,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onMoveSelection,
     onExtendSelection,
     onToggleSelect,
+    onActivateFocused,
     onOpenThread,
     onArchive,
     onTrash,
@@ -459,7 +461,9 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           }
           break;
         case "open_thread":
-          if (selectedThread) {
+          if (onActivateFocused?.()) {
+            event.preventDefault();
+          } else if (selectedThread) {
             event.preventDefault();
             onOpenThread(selectedThread);
           }
@@ -566,6 +570,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onMoveSelection,
     onExtendSelection,
     onToggleSelect,
+    onActivateFocused,
     onOpenThread,
     onArchive,
     onTrash,

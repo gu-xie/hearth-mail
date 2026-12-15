@@ -2,12 +2,14 @@ import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import "./triageMotion.css";
-import type { UndoToastState } from "./inboxState";
+import type { MoveRuleToastMeta, UndoToastState } from "./inboxState";
 
 export interface UndoToastProps {
   toast: UndoToastState | null;
   onUndo: () => void;
   onDismiss: () => void;
+  onToggleAlwaysForSender?: (meta: MoveRuleToastMeta) => void;
+  onToggleSubjectScope?: (meta: MoveRuleToastMeta) => void;
   autoHideMs?: number;
 }
 
@@ -17,6 +19,8 @@ export function UndoToast({
   toast,
   onUndo,
   onDismiss,
+  onToggleAlwaysForSender,
+  onToggleSubjectScope,
   autoHideMs = 5000,
 }: UndoToastProps) {
   const dismiss = useRef(onDismiss);
@@ -63,6 +67,7 @@ export function UndoToast({
   }, [toastKey, autoHideMs, persistent, paused]);
 
   const activeToast = toast ?? renderedToast;
+  const moveRule = activeToast?.moveRule ?? null;
   const showCountdown = Boolean(toast && autoHideMs > 0 && !persistent);
 
   return (
@@ -87,6 +92,45 @@ export function UndoToast({
       }}
     >
       <span className="toast-message">{activeToast?.message ?? ""}</span>
+      {moveRule && onToggleAlwaysForSender && (
+        <button
+          type="button"
+          className={`btn-toast-rule ${moveRule.ruleActive ? "active" : ""}`}
+          aria-pressed={moveRule.ruleActive}
+          data-testid="toast-always-sender-toggle"
+          title={
+            moveRule.ruleActive
+              ? `Always moving mail from ${moveRule.senderKey} — click to apply only to this thread`
+              : `Click to always move mail from ${moveRule.senderKey} to ${moveRule.categoryName}`
+          }
+          onClick={() => onToggleAlwaysForSender(moveRule)}
+        >
+          <span>
+            {moveRule.ruleActive ? "Always for this sender" : "Only this thread"}
+          </span>
+        </button>
+      )}
+      {moveRule &&
+        moveRule.ruleActive &&
+        moveRule.suggestedSubjectPattern &&
+        onToggleSubjectScope && (
+          <button
+            type="button"
+            className={`btn-toast-rule ${moveRule.subjectPattern ? "active" : ""}`}
+            aria-pressed={Boolean(moveRule.subjectPattern)}
+            data-testid="toast-subject-scope-toggle"
+            title={
+              moveRule.subjectPattern
+                ? `Scoped to subject "${moveRule.subjectPattern}" — click to match all mail from ${moveRule.senderKey}`
+                : `Limit this rule to subjects matching "${moveRule.suggestedSubjectPattern}"`
+            }
+            onClick={() => onToggleSubjectScope(moveRule)}
+          >
+            <span>
+              {moveRule.subjectPattern ? "Subject scoped" : "This subject only"}
+            </span>
+          </button>
+        )}
       {activeToast?.canUndo && (
         <button
           type="button"

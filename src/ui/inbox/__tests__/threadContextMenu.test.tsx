@@ -26,7 +26,7 @@ function makeThreads(): Thread[] {
       subject: "First Important Thread",
       snippet: "First snippet",
       participants: [{ name: "Alice", email: "alice@example.com" }],
-      category_id: "important",
+      category_id: "needs-reply",
       is_unread: true,
       is_starred: false,
       is_archived: false,
@@ -47,7 +47,7 @@ function makeThreads(): Thread[] {
       subject: "Second Important Thread",
       snippet: "Second snippet",
       participants: [{ name: "Bob", email: "bob@example.com" }],
-      category_id: "important",
+      category_id: "needs-reply",
       is_unread: false,
       is_starred: true,
       is_archived: false,
@@ -68,7 +68,7 @@ function makeThreads(): Thread[] {
       subject: "Third Important Thread",
       snippet: "Third snippet",
       participants: [{ name: "Carol", email: "carol@example.com" }],
-      category_id: "important",
+      category_id: "needs-reply",
       is_unread: true,
       is_starred: false,
       is_archived: false,
@@ -89,7 +89,7 @@ function makeThreads(): Thread[] {
       subject: "Fourth Important Thread",
       snippet: "Fourth snippet",
       participants: [{ name: "Dave", email: "dave@example.com" }],
-      category_id: "important",
+      category_id: "needs-reply",
       is_unread: false,
       is_starred: false,
       is_archived: false,
@@ -239,7 +239,7 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
           threads={threads}
           accounts={ACCOUNTS}
           fetchedThreadsById={makeFetchedThreads(threads)}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
           onOpenThreadWindow={onOpenThreadWindow}
         />,
@@ -261,10 +261,14 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
     expect(menu?.textContent).toContain("Star");
     expect(menu?.textContent).toContain("Move…");
     expect(menu?.textContent).toContain("Move to Category");
-    expect(menu?.textContent).toContain("Important");
+    expect(menu?.textContent).not.toContain("Important");
     expect(menu?.textContent).toContain("Needs Reply");
+    expect(menu?.textContent).toContain("Receipts & Purchases");
+    expect(menu?.textContent).toContain("Shipping & Deliveries");
+    expect(menu?.textContent).toContain("Security & Account");
     expect(menu?.textContent).toContain("Newsletters");
-    expect(menu?.textContent).toContain("Receipts");
+    expect(menu?.textContent).toContain("Promotions");
+    expect(menu?.textContent).toContain("Social");
     expect(menu?.textContent).toContain("Notifications");
     expect(menu?.textContent).toContain("Select thread");
     expect(menu?.textContent).toContain("Select all in view");
@@ -333,7 +337,7 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
           threads={threads}
           accounts={ACCOUNTS}
           fetchedThreadsById={makeFetchedThreads(threads)}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
           onReply={onReply}
           onOpenThreadWindow={onOpenThreadWindow}
@@ -391,14 +395,18 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
       payload_json: null,
     });
 
-    // Move to Category (Receipts)
+    // Move to Category (Receipts & Purchases)
     dispatchContextMenu(getRow("t-3"));
-    await act(async () => { findMenuItem("Receipts").click(); });
+    await act(async () => { findMenuItem("Receipts & Purchases").click(); });
     expect(api.enqueueOp).toHaveBeenCalledWith({
       account_id: "acc-1",
       thread_id: "t-3",
       kind: "move_category",
-      payload_json: { category_id: "receipts" },
+      payload_json: expect.objectContaining({
+        category_id: "receipts",
+        create_sender_rule: true,
+        sender_key: "carol@example.com",
+      }),
     });
     expect(document.querySelector('[data-thread-id="t-3"]')).toBeNull();
 
@@ -425,7 +433,7 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
           threads={threads}
           accounts={ACCOUNTS}
           fetchedThreadsById={makeFetchedThreads(threads)}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
         />,
       );
@@ -477,7 +485,7 @@ describe("Multi-select & bulk triage", () => {
           threads={threads}
           accounts={ACCOUNTS}
           fetchedThreadsById={makeFetchedThreads(threads)}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
         />,
       );
@@ -575,7 +583,7 @@ describe("Multi-select & bulk triage", () => {
           threads={threads}
           accounts={ACCOUNTS}
           fetchedThreadsById={makeFetchedThreads(threads)}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
         />,
       );
@@ -602,13 +610,21 @@ describe("Multi-select & bulk triage", () => {
       account_id: "acc-1",
       thread_id: "t-1",
       kind: "move_category",
-      payload_json: { category_id: "newsletters" },
+      payload_json: expect.objectContaining({
+        category_id: "newsletters",
+        create_sender_rule: true,
+        sender_key: "alice@example.com",
+      }),
     });
     expect(api.enqueueOp).toHaveBeenCalledWith({
       account_id: "acc-1",
       thread_id: "t-2",
       kind: "move_category",
-      payload_json: { category_id: "newsletters" },
+      payload_json: expect.objectContaining({
+        category_id: "newsletters",
+        create_sender_rule: true,
+        sender_key: "bob@example.com",
+      }),
     });
     expect(document.querySelector(".bulk-triage-bar")).toBeNull();
 
