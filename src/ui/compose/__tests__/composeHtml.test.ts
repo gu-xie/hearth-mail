@@ -94,10 +94,11 @@ describe("validateLinkUrl / isSafeLinkUrl", () => {
 describe("sanitizeOutgoingHtml", () => {
   it("preserves only allowlisted tags and adds rel=noopener noreferrer to safe links", () => {
     const input =
-      '<p><strong>Bold</strong> <b>B</b> <em>Italic</em> <i>I</i> <u>Under</u> <s>Strike</s><br>' +
+      '<p><strong>Bold</strong> <b>B</b> <em>Italic</em> <i>I</i> <u>Under</u> <s>Strike</s> <code>inline_code()</code><br>' +
       '<a href="https://example.com/docs" target="_blank" title="Docs">Docs</a> ' +
       '<a href="http://example.com">HTTP</a> ' +
       '<a href="mailto:alex@example.com">Mail</a></p>' +
+      '<pre class="lang-ts"><code>const x = 1;\nreturn x;</code></pre>' +
       "<ul><li>Item</li></ul><ol><li>One</li></ol><blockquote><p>Quote</p></blockquote><div>Wrap</div>";
 
     const clean = sanitizeOutgoingHtml(input);
@@ -401,6 +402,8 @@ describe("hasRichFormatting & prepareOutgoingBody", () => {
       "<ul><li><p>Bullet</p></li></ul>",
       "<ol><li><p>Numbered</p></li></ol>",
       "<blockquote><p>Quoted</p></blockquote>",
+      "<p><code>wal_autocheckpoint</code></p>",
+      "<pre><code>line 1\n  line 2</code></pre>",
     ];
 
     for (const html of formattedCases) {
@@ -528,6 +531,26 @@ describe("extractQuotedForwardFromHtml", () => {
     expect(extracted?.quotedForward.headerText).toBe(outerHeader);
     expect(extracted?.quotedForward.bodyHtml).toContain("Inner note");
     expect(extracted?.quotedForward.bodyHtml).toContain("<strong>details</strong>");
+  });
+
+  it("preserves inline code and code blocks across sanitize, paste, plain text, and send", () => {
+    const pasted =
+      '<p>Check <code class="hl" style="color:red">wal_autocheckpoint</code>:</p>' +
+      '<pre class="code" style="background:black"><code>const ms = 42;\n  return ms;</code></pre>';
+    const cleanPaste = sanitizePastedHtml(pasted);
+    expect(cleanPaste).toBe(
+      "<p>Check <code>wal_autocheckpoint</code>:</p><pre><code>const ms = 42;\n  return ms;</code></pre>",
+    );
+    expect(hasRichFormatting(cleanPaste)).toBe(true);
+    expect(htmlToPlainText(cleanPaste)).toBe(
+      "Check wal_autocheckpoint:\n\nconst ms = 42;\n  return ms;",
+    );
+
+    const outgoing = prepareOutgoingBody({ editorHtml: cleanPaste });
+    expect(outgoing.bodyHtml).toBe(cleanPaste);
+    expect(outgoing.bodyText).toBe(
+      "Check wal_autocheckpoint:\n\nconst ms = 42;\n  return ms;",
+    );
   });
 
   it("returns null for ordinary rich messages and plain-text forwards", () => {
