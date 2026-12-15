@@ -166,15 +166,19 @@ pub const MIGRATIONS: &[Migration] = &[
         INSERT OR IGNORE INTO sender_rules (
             id, account_id, sender_key, subject_pattern, category_id, source, hit_count, last_used_at, created_at
         ) VALUES
-            ('allowlist-swappa-buyer', NULL, 'swappa.com', 'buyer comment|new comment|comment on|offer on|new offer|question about|buyer message|replied to your listing|commented on your listing', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-docusign-net', NULL, 'docusign.net', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-docusign-com', NULL, 'docusign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-hellosign', NULL, 'hellosign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-dropboxsign', NULL, 'dropboxsign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-adobesign', NULL, 'adobesign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-echosign', NULL, 'echosign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-pandadoc', NULL, 'pandadoc.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
-            ('allowlist-esign-signnow', NULL, 'signnow.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now'));
+            ('allowlist-swappa-buyer', NULL, 'swappa.com', 'new comment|buyer comment|comment on|new offer|offer on|question about|buyer question|buyer message|new message on|replied to your listing|commented on your listing|listing comment|!listing expired|!price drop|!weekly|!newsletter|!digest|!promoted|!receipt|!shipped|!payment received|!sold confirmation', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-docusign-net', NULL, 'docusign.net', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-docusign-com', NULL, 'docusign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-hellosign', NULL, 'hellosign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-dropboxsign', NULL, 'dropboxsign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-sign-dropbox', NULL, 'sign.dropbox.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-adobesign', NULL, 'adobesign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-echosign', NULL, 'echosign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-pandadoc', NULL, 'pandadoc.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-signnow', NULL, 'signnow.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-signrequest', NULL, 'signrequest.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-boldsign', NULL, 'boldsign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-zohosign', NULL, 'zohosign.com', 'please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|requesting your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired|!signed document|!certificate of completion', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now'));
 
         CREATE TABLE IF NOT EXISTS sender_bundle_prefs (
             sender_key TEXT PRIMARY KEY,
@@ -2152,14 +2156,38 @@ mod tests {
             "Please sign: Rental Agreement",
             docusign.subject_pattern.as_deref()
         ));
+        assert!(matches_subject_pattern(
+            "Please DocuSign: Consulting Agreement 2026",
+            docusign.subject_pattern.as_deref()
+        ));
+        assert!(matches_subject_pattern(
+            "Waiting for your signature: Vendor NDA",
+            docusign.subject_pattern.as_deref()
+        ));
         assert!(!matches_subject_pattern(
             "Completed: Please sign: Rental Agreement",
+            docusign.subject_pattern.as_deref()
+        ));
+        assert!(!matches_subject_pattern(
+            "Completed: Please DocuSign: Consulting Agreement 2026",
             docusign.subject_pattern.as_deref()
         ));
         assert!(!matches_subject_pattern(
             "Everyone has signed Rental Agreement",
             docusign.subject_pattern.as_deref()
         ));
+        assert!(!matches_subject_pattern(
+            "Canceled: Please DocuSign: Consulting Agreement",
+            docusign.subject_pattern.as_deref()
+        ));
+        assert!(!matches_subject_pattern(
+            "Expired: Action required: sign NDA",
+            docusign.subject_pattern.as_deref()
+        ));
+        assert!(allowlist.iter().any(|r| r.sender_key == "sign.dropbox.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "signrequest.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "boldsign.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "zohosign.com"));
     }
 
     #[test]

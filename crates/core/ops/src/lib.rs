@@ -1602,4 +1602,98 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+
+    #[test]
+    fn move_category_ignores_self_account_sender_key_and_falls_back_to_counterparty() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+
+        // User-initiated thread where message 0 is from acc-1's own email (user1@example.com)
+        // and message 1 is the counterparty reply (partner@vendor.test).
+        seed_sibling_thread(
+            &db,
+            "thr-self-started",
+            "Project Proposal",
+            "user1@example.com",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+        );
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                    sent_at, is_unread, is_draft, has_attachments, created_at
+                 ) VALUES (
+                    'msg-partner-reply', 'thr-self-started', 'acc-1', 'p-partner-reply',
+                    '{\"email\":\"partner@vendor.test\"}', 'Re: Project Proposal', 'Reply',
+                    '2026-12-14T13:00:00Z', 1, 0, 0, '2026-12-14T13:00:00Z'
+                 )",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Pure note-to-self thread with only the account owner's own address.
+        seed_sibling_thread(
+            &db,
+            "thr-note-to-self",
+            "Personal Reminder",
+            "user1@example.com",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+        );
+
+        let engine = OpEngine::new(db.clone());
+
+        // Passing the account's own email as sender_key must fall back to partner@vendor.test.
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-self-started".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({
+                    "category_id": "needs-reply",
+                    "sender_key": "USER1@example.com"
+                })),
+            })
+            .unwrap();
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].sender_key, "partner@vendor.test");
+        assert_eq!(
+            op.payload_json.as_ref().unwrap()["created_sender_rule"]["sender_key"],
+            "partner@vendor.test"
+        );
+
+        // On a note-to-self thread, passing self email must NOT create any sender rule.
+        let (self_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-note-to-self".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({
+                    "category_id": "receipts",
+                    "sender_key": "user1@example.com"
+                })),
+            })
+            .unwrap();
+        assert!(self_op
+            .payload_json
+            .as_ref()
+            .unwrap()
+            .get("created_sender_rule")
+            .is_none());
+        let rules_after = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules_after.len(), 1);
+        assert_eq!(rules_after[0].sender_key, "partner@vendor.test");
+    }
 }
