@@ -426,7 +426,14 @@ export function SplitInboxView({
   const selectedThreadIdRef = useRef<string | null>(null);
   const triageChannelRef = useRef<BroadcastChannel | null>(null);
   const undoEntriesRef = useRef<UndoEntry[]>([]);
+  const createdRuleIdByLocalIdRef = useRef<Map<string, string>>(new Map());
+  const resolvedSenderKeyByLocalIdRef = useRef<Map<string, string>>(new Map());
+  const ruleOverrideByLocalIdRef = useRef<Map<string, "reverted" | "replaced">>(new Map());
   const operations = useMemo(() => new TriageOperations(api), [api]);
+  const selfEmails = useMemo(
+    () => accounts.map((a) => a.email.trim().toLowerCase()).filter(Boolean),
+    [accounts],
+  );
 
   const lastSnapshot = useRef<Thread[] | null>(null);
   const [arrivals, setArrivals] = useState<Set<string>>(() => new Set());
@@ -708,6 +715,7 @@ export function SplitInboxView({
         kind,
         payload,
         categories: resolvedCategories,
+        selfEmails,
       });
 
       operations.enqueue(localId, {
@@ -717,6 +725,9 @@ export function SplitInboxView({
         payload_json: payload ?? null,
       }, () => {
         undoEntriesRef.current = undoEntriesRef.current.filter((item) => item.localId !== localId);
+        createdRuleIdByLocalIdRef.current.delete(localId);
+        resolvedSenderKeyByLocalIdRef.current.delete(localId);
+        ruleOverrideByLocalIdRef.current.delete(localId);
         triageChannelRef.current?.postMessage({ type: "error", id: localId } satisfies TriageMessage);
         dispatch({ type: "REVERT_LOCAL_OP", localId, errorMessage: `Failed to ${kind.replace("_", " ")} thread` });
       }, (op) => {
@@ -730,11 +741,30 @@ export function SplitInboxView({
           typeof createdRule === "object" &&
           typeof (createdRule as Record<string, unknown>).id === "string"
         ) {
-          const ruleId = (createdRule as Record<string, unknown>).id as string;
-          undoEntriesRef.current = undoEntriesRef.current.map((item) =>
-            item.localId === localId ? { ...item, createdRuleId: ruleId } : item,
-          );
-          dispatch({ type: "ATTACH_CREATED_RULE_ID", localId, ruleId });
+          const ruleObj = createdRule as Record<string, unknown>;
+          const ruleId = ruleObj.id as string;
+          const senderKey =
+            typeof ruleObj.sender_key === "string" && ruleObj.sender_key.trim()
+              ? ruleObj.sender_key.trim().toLowerCase()
+              : undefined;
+          createdRuleIdByLocalIdRef.current.set(localId, ruleId);
+          if (createdRuleIdByLocalIdRef.current.size > 50) {
+            const oldest = createdRuleIdByLocalIdRef.current.keys().next().value;
+            if (oldest !== undefined) createdRuleIdByLocalIdRef.current.delete(oldest);
+          }
+          if (senderKey) {
+            resolvedSenderKeyByLocalIdRef.current.set(localId, senderKey);
+            if (resolvedSenderKeyByLocalIdRef.current.size > 50) {
+              const oldest = resolvedSenderKeyByLocalIdRef.current.keys().next().value;
+              if (oldest !== undefined) resolvedSenderKeyByLocalIdRef.current.delete(oldest);
+            }
+          }
+          if (!ruleOverrideByLocalIdRef.current.has(localId)) {
+            undoEntriesRef.current = undoEntriesRef.current.map((item) =>
+              item.localId === localId ? { ...item, createdRuleId: ruleId } : item,
+            );
+            dispatch({ type: "ATTACH_CREATED_RULE_ID", localId, ruleId, senderKey });
+          }
           onSenderRulesChanged?.();
         } else if (kind === "move_category") {
           onSenderRulesChanged?.();
@@ -743,7 +773,7 @@ export function SplitInboxView({
         triageChannelRef.current?.postMessage({ type: "settled", id: localId, threadId: thread.id } satisfies TriageMessage);
       });
     },
-    [operations, resolvedCategories, state.folder, state.categoryId, onSenderRulesChanged],
+    [operations, resolvedCategories, selfEmails, state.folder, state.categoryId, onSenderRulesChanged],
   );
 
   const handleArchive = useCallback(
@@ -875,9 +905,16 @@ export function SplitInboxView({
     void operations.undo(top.localId).then((result) => {
       if (result !== "failed") {
         if (top.kind === "move_category") {
-          if (top.createdRuleId && api.deleteSenderRule) {
+          const shouldDeleteExtraRule =
+            Boolean(top.createdRuleId) &&
+            Boolean(api.deleteSenderRule) &&
+            (Boolean(top.ruleReplacedViaToast) || !api.revertMoveCategorySenderRule);
+          if (shouldDeleteExtraRule && top.createdRuleId && api.deleteSenderRule) {
             void Promise.resolve(api.deleteSenderRule(top.createdRuleId)).catch(() => {});
           }
+          createdRuleIdByLocalIdRef.current.delete(top.localId);
+          resolvedSenderKeyByLocalIdRef.current.delete(top.localId);
+          ruleOverrideByLocalIdRef.current.delete(top.localId);
           onSenderRulesChanged?.();
         }
         dispatch({ type: "TRIAGE_SETTLED", localId: top.localId, phase: "undo" });
@@ -893,14 +930,10 @@ export function SplitInboxView({
   const handleToggleAlwaysForSender = useCallback(
     (meta: MoveRuleToastMeta) => {
       if (meta.ruleActive) {
-        if (meta.ruleId && api.deleteSenderRule) {
-          void Promise.resolve(api.deleteSenderRule(meta.ruleId))
-            .then(() => onSenderRulesChanged?.())
-            .catch(() => {});
-        }
+        ruleOverrideByLocalIdRef.current.set(meta.opLocalId, "reverted");
         undoEntriesRef.current = undoEntriesRef.current.map((entry) =>
           entry.localId === meta.opLocalId
-            ? { ...entry, createdRuleId: null }
+            ? { ...entry, createdRuleId: null, ruleReplacedViaToast: false }
             : entry,
         );
         dispatch({
@@ -908,19 +941,40 @@ export function SplitInboxView({
           localId: meta.opLocalId,
           ruleActive: false,
           ruleId: null,
+          ruleFromInitialMove: false,
         });
-        onSenderRulesChanged?.();
+        const revertRule = async () => {
+          if (meta.ruleFromInitialMove) {
+            const reverted = await operations.revertMoveCategorySenderRule(meta.opLocalId);
+            if (!reverted) {
+              await operations.waitForOpId(meta.opLocalId);
+              const fallbackRuleId =
+                meta.ruleId ?? createdRuleIdByLocalIdRef.current.get(meta.opLocalId) ?? null;
+              if (fallbackRuleId && api.deleteSenderRule) {
+                await api.deleteSenderRule(fallbackRuleId);
+              }
+            }
+          } else if (meta.ruleId && api.deleteSenderRule) {
+            await api.deleteSenderRule(meta.ruleId);
+          }
+          onSenderRulesChanged?.();
+        };
+        void revertRule().catch(() => {});
       } else {
+        ruleOverrideByLocalIdRef.current.set(meta.opLocalId, "replaced");
         dispatch({
           type: "UPDATE_MOVE_RULE_TOAST",
           localId: meta.opLocalId,
           ruleActive: true,
+          ruleFromInitialMove: false,
         });
         if (api.upsertSenderRule) {
+          const senderKey =
+            resolvedSenderKeyByLocalIdRef.current.get(meta.opLocalId) ?? meta.senderKey;
           void Promise.resolve(
             api.upsertSenderRule({
               account_id: meta.accountId,
-              sender_key: meta.senderKey,
+              sender_key: senderKey,
               subject_pattern: meta.subjectPattern,
               category_id: meta.categoryId,
               source: "correction",
@@ -929,13 +983,14 @@ export function SplitInboxView({
             .then((created) => {
               undoEntriesRef.current = undoEntriesRef.current.map((entry) =>
                 entry.localId === meta.opLocalId
-                  ? { ...entry, createdRuleId: created.id }
+                  ? { ...entry, createdRuleId: created.id, ruleReplacedViaToast: true }
                   : entry,
               );
               dispatch({
                 type: "ATTACH_CREATED_RULE_ID",
                 localId: meta.opLocalId,
                 ruleId: created.id,
+                senderKey,
               });
               onSenderRulesChanged?.();
             })
@@ -943,46 +998,61 @@ export function SplitInboxView({
         }
       }
     },
-    [api, onSenderRulesChanged],
+    [api, operations, onSenderRulesChanged],
   );
 
   const handleToggleSubjectScope = useCallback(
     (meta: MoveRuleToastMeta) => {
       const nextPattern = meta.subjectPattern ? null : meta.suggestedSubjectPattern;
+      ruleOverrideByLocalIdRef.current.set(meta.opLocalId, "replaced");
       dispatch({
         type: "UPDATE_MOVE_RULE_TOAST",
         localId: meta.opLocalId,
         ruleActive: true,
         subjectPattern: nextPattern,
+        ruleFromInitialMove: false,
       });
       const replaceRule = async () => {
-        if (meta.ruleId && api.deleteSenderRule) {
+        if (meta.ruleFromInitialMove) {
+          const reverted = await operations.revertMoveCategorySenderRule(meta.opLocalId);
+          if (!reverted) {
+            await operations.waitForOpId(meta.opLocalId);
+            const fallbackRuleId =
+              meta.ruleId ?? createdRuleIdByLocalIdRef.current.get(meta.opLocalId) ?? null;
+            if (fallbackRuleId && api.deleteSenderRule) {
+              await Promise.resolve(api.deleteSenderRule(fallbackRuleId)).catch(() => {});
+            }
+          }
+        } else if (meta.ruleId && api.deleteSenderRule) {
           await Promise.resolve(api.deleteSenderRule(meta.ruleId)).catch(() => {});
         }
+        const senderKey =
+          resolvedSenderKeyByLocalIdRef.current.get(meta.opLocalId) ?? meta.senderKey;
         if (api.upsertSenderRule) {
           const created = await api.upsertSenderRule({
             account_id: meta.accountId,
-            sender_key: meta.senderKey,
+            sender_key: senderKey,
             subject_pattern: nextPattern,
             category_id: meta.categoryId,
             source: "correction",
           });
           undoEntriesRef.current = undoEntriesRef.current.map((entry) =>
             entry.localId === meta.opLocalId
-              ? { ...entry, createdRuleId: created.id }
+              ? { ...entry, createdRuleId: created.id, ruleReplacedViaToast: true }
               : entry,
           );
           dispatch({
             type: "ATTACH_CREATED_RULE_ID",
             localId: meta.opLocalId,
             ruleId: created.id,
+            senderKey,
           });
-          onSenderRulesChanged?.();
         }
+        onSenderRulesChanged?.();
       };
       void replaceRule().catch(() => {});
     },
-    [api, onSenderRulesChanged],
+    [api, operations, onSenderRulesChanged],
   );
 
   useEffect(() => {
@@ -1226,7 +1296,7 @@ export function SplitInboxView({
           thread.category_id !== categoryId &&
           (!targetCat || thread.category_id !== targetCat.slug)
         ) {
-          const senderKey = extractPrimarySenderEmail(thread);
+          const senderKey = extractPrimarySenderEmail(thread, selfEmails);
           runOptimisticOp(thread, "move_category", {
             category_id: categoryId,
             ...(senderKey
@@ -1250,7 +1320,7 @@ export function SplitInboxView({
         });
       }
     },
-    [runOptimisticOp, handleBulkMarkSpam, resolvedCategories, state.categoryId],
+    [runOptimisticOp, handleBulkMarkSpam, resolvedCategories, selfEmails, state.categoryId],
   );
 
   const handleToggleBundleExpanded = useCallback((bundle: NotificationBundle) => {

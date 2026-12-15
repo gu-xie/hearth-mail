@@ -355,7 +355,8 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       'button[role="switch"][aria-label="Auto-suggest ghost replies"]',
     )!;
     expect(toggle).not.toBeNull();
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    // Fresh installs keep auto-suggest off by default
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
 
     act(() => {
       toggle.click();
@@ -363,9 +364,9 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const nextConfig = onChange.mock.calls[0][0];
-    expect(nextConfig.drafting.auto_draft_on_reply).toBe(false);
+    expect(nextConfig.drafting.auto_draft_on_reply).toBe(true);
 
-    // Rerender with explicit false value and confirm aria-checked reflects false.
+    // Rerender with existing saved true value and confirm aria-checked reflects true.
     act(() => {
       root.render(
         <AiDraftingSettings config={nextConfig} onChange={onChange} />,
@@ -374,7 +375,7 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     const updatedToggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Auto-suggest ghost replies"]',
     )!;
-    expect(updatedToggle.getAttribute("aria-checked")).toBe("false");
+    expect(updatedToggle.getAttribute("aria-checked")).toBe("true");
   });
 
   it("renders and toggles Load remote images automatically in Privacy & Controls", async () => {
@@ -557,7 +558,69 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       profile_id: "local",
     });
     expect(container.textContent).toContain(
-      "[local] 2 classified · 2 categorized · 0 in Other · 0 failed (of 2 candidates)",
+      "[local] 2 classified · 2 categorized · 0 failed (of 2 candidates)",
+    );
+    expect(container.textContent).not.toContain("in Other");
+  });
+
+  it("shows explicit Cloud AI opt-in disclosures in Settings → AI and blocks activating cloud profiles without an API key", async () => {
+    const onChange = vi.fn();
+    vi.spyOn(hearthApi, "setProviderSecret").mockResolvedValueOnce(undefined);
+
+    await act(async () => {
+      root.render(
+        <AiClassifierSettings config={DEFAULT_APP_CONFIG} onChange={onChange} />,
+      );
+    });
+
+    // Jev Cloud is NEVER labeled Recommended
+    expect(container.textContent).not.toContain("Recommended");
+    // Explicit disclosure on the Jev Cloud profile names the provider, Hearth hosts no classifier, and discloses subject + 1,200 body chars
+    const disclosure = container.querySelector<HTMLElement>(
+      '[data-testid="cloud-classifier-disclosure-jev"]',
+    )!;
+    expect(disclosure).not.toBeNull();
+    expect(disclosure.textContent).toContain("TypeSafe Jev Cloud");
+    expect(disclosure.textContent).toContain("Hearth hosts no classifier");
+    expect(disclosure.textContent).toContain("straight from your Mac");
+    expect(disclosure.textContent).toContain("own API key");
+    expect(disclosure.textContent).toContain("subject");
+    expect(disclosure.textContent).toContain("1,200");
+
+    // Cannot activate Jev Cloud while no API key is stored
+    const jevRow = disclosure.closest(".hearth-profile-row")!;
+    const activateBtn = Array.from(
+      jevRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.includes("API key required"))!;
+    expect(activateBtn).not.toBeNull();
+    expect(activateBtn.disabled).toBe(true);
+
+    // Save an API key to Keychain -> Use Active becomes enabled and activates Jev Cloud
+    const keyInput = jevRow.querySelector<HTMLInputElement>(
+      'input[aria-label="API key for hearth.jev"]',
+    )!;
+    await act(async () => {
+      setControlValue(keyInput, "jev-user-key-123");
+    });
+    const saveBtn = Array.from(
+      jevRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Save to Keychain")!;
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    const useActiveBtn = Array.from(
+      jevRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Use Active")!;
+    expect(useActiveBtn).not.toBeNull();
+    expect(useActiveBtn.disabled).toBe(false);
+    await act(async () => {
+      useActiveBtn.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        classifier: expect.objectContaining({ active: "jev" }),
+      }),
     );
   });
 

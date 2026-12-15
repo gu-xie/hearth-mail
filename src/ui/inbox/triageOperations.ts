@@ -30,6 +30,20 @@ export class TriageOperations {
     this.remember(localId, { promise, undoing: false });
   }
 
+  async waitForOpId(localId: string): Promise<string | null> {
+    const entry = this.entries.get(localId);
+    if (!entry) return null;
+    return entry.promise;
+  }
+
+  async revertMoveCategorySenderRule(localId: string): Promise<boolean> {
+    if (!this.api.revertMoveCategorySenderRule) return false;
+    const id = await this.waitForOpId(localId);
+    if (!id) return false;
+    await this.api.revertMoveCategorySenderRule(id);
+    return true;
+  }
+
   async undo(localId: string): Promise<"undone" | "enqueue-failed" | "failed"> {
     const entry = this.entries.get(localId);
     if (!entry || entry.undoing) return "failed";

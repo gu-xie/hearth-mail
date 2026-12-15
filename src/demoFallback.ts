@@ -18,6 +18,7 @@ import type {
 import {
   DEFAULT_SENDER_BUNDLE_PREFS,
   DEFAULT_SPLIT_CATEGORIES,
+  extractPrimarySenderEmail,
   type InboxApiAdapter,
 } from "./ui/inbox";
 import type { PreflightApi } from "./ui/onboarding";
@@ -700,6 +701,120 @@ export const BROWSER_DEMO_SENDER_RULES: SenderRule[] = [
   },
 ];
 
+export function matchesDemoSenderRule(
+  rule: SenderRule,
+  thread: Pick<Thread, "account_id" | "subject" | "participants">,
+  selfEmails?: readonly string[],
+): boolean {
+  if (rule.account_id && rule.account_id !== thread.account_id) {
+    return false;
+  }
+  const senderEmail = extractPrimarySenderEmail(thread, selfEmails);
+  if (!senderEmail) return false;
+  const key = rule.sender_key.trim().toLowerCase();
+  if (!key) return false;
+  const senderDomain = senderEmail.includes("@")
+    ? senderEmail.slice(senderEmail.lastIndexOf("@") + 1)
+    : "";
+  const senderMatches = key.includes("@")
+    ? senderEmail === key
+    : senderDomain === key || senderDomain.endsWith(`.${key}`);
+  if (!senderMatches) return false;
+
+  if (rule.subject_pattern && rule.subject_pattern.trim()) {
+    const subjectLower = thread.subject.toLowerCase();
+    const tokens = rule.subject_pattern
+      .split("|")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const positives: string[] = [];
+    const exclusions: string[] = [];
+    for (const token of tokens) {
+      if (token.startsWith("!")) {
+        const neg = token.slice(1).trim();
+        if (neg) exclusions.push(neg);
+      } else {
+        positives.push(token);
+      }
+    }
+    if (exclusions.some((neg) => subjectLower.includes(neg))) {
+      return false;
+    }
+    if (positives.length > 0 && !positives.some((pos) => subjectLower.includes(pos))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function classifyDemoThread(
+  thread: Thread,
+  activeRules: readonly SenderRule[],
+  selfEmails?: readonly string[],
+): { category_id: string; classification_source: NonNullable<Thread["classification_source"]> } {
+  const senderEmail = extractPrimarySenderEmail(thread, selfEmails) ?? "";
+  const senderDomain = senderEmail.includes("@")
+    ? senderEmail.slice(senderEmail.lastIndexOf("@") + 1)
+    : "";
+  const text = `${thread.subject} ${thread.snippet}`.toLowerCase();
+
+  const correction = activeRules.find(
+    (r) => r.source === "correction" && matchesDemoSenderRule(r, thread, selfEmails),
+  );
+  if (correction) {
+    return { category_id: correction.category_id, classification_source: "sender_rule" };
+  }
+
+  const allowlist = activeRules.find(
+    (r) => r.source === "allowlist" && matchesDemoSenderRule(r, thread, selfEmails),
+  );
+  if (allowlist) {
+    return { category_id: allowlist.category_id, classification_source: "allowlist" };
+  }
+
+  if (/security|sign-in|verification code|password|fraud/.test(text)) {
+    return { category_id: "security", classification_source: "rule" };
+  }
+  if (/delivered|out for delivery|shipped|tracking|flight confirmation|usps/.test(text)) {
+    return { category_id: "shipping", classification_source: "rule" };
+  }
+  if (senderDomain === "robinhood.com" || senderDomain.endsWith(".robinhood.com")) {
+    if (/(?:card|credit).*(?:statement|payment|bill)|statement is ready/.test(text)) {
+      return { category_id: "receipts", classification_source: "rule" };
+    }
+    return { category_id: "notifications", classification_source: "rule" };
+  }
+  if (
+    thread.label_ids?.includes("CATEGORY_PROMOTIONS") ||
+    /\b(?:sale|coupon|promo|deal|limited-time offer)\b|% off/.test(text)
+  ) {
+    return { category_id: "promotions", classification_source: "rule" };
+  }
+  if (/receipt|invoice|refund|payment|statement|bill|charged/.test(text)) {
+    return { category_id: "receipts", classification_source: "rule" };
+  }
+  if (/reddit|linkedin/.test(senderEmail) || /messaged you|r\//.test(text)) {
+    return { category_id: "social", classification_source: "rule" };
+  }
+  if (/newsletter|weekly|digest/.test(text)) {
+    return { category_id: "newsletters", classification_source: "rule" };
+  }
+  if (/\[ci\]|alert|notification|build|passed/.test(text)) {
+    return { category_id: "notifications", classification_source: "rule" };
+  }
+  const isAutomatedRelaySender =
+    /(?:^|[._+-])(?:no-?reply|donotreply|do-not-reply|mailer-daemon|dse)(?:@|$)/.test(
+      senderEmail,
+    ) ||
+    /(?:^|\.)(?:docusign\.(?:net|com)|swappa\.com|hellosign\.com|dropboxsign\.com|adobesign\.com|echosign\.com|pandadoc\.com|signnow\.com)$/.test(
+      senderDomain,
+    );
+  if (!isAutomatedRelaySender && /\?|confirm|reply|review/.test(text)) {
+    return { category_id: "needs-reply", classification_source: "model" };
+  }
+  return { category_id: "notifications", classification_source: "fallback" };
+}
+
 export interface BrowserFallbackRuleCallbacks {
   onUpsertRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule> | SenderRule;
   onDeleteRule?: (ruleId: string) => Promise<void> | void;
@@ -801,6 +916,13 @@ export function createBrowserFallbackInboxApi(
           await callbacks.onDeleteRule!(ruleId);
         }
       : undefined,
+    revertMoveCategorySenderRule: async (opId) => {
+      const ruleId = createdRuleByOpId.get(opId);
+      if (ruleId) {
+        createdRuleByOpId.delete(opId);
+        await callbacks?.onDeleteRule?.(ruleId);
+      }
+    },
   };
 }
 

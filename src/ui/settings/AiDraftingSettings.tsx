@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import "./connectionMotion.css";
 import {
   hearthApi,
@@ -9,7 +9,10 @@ import {
   type ProviderHealth,
 } from "../../contracts";
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
-import { getDraftProfilePrivacyBadge } from "../privacy/privacyBadge";
+import {
+  cloudProviderDisplayName,
+  getDraftProfilePrivacyBadge,
+} from "../privacy/privacyBadge";
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { KeychainSecretControl } from "./KeychainSecretControl";
 import {
@@ -62,6 +65,12 @@ export function AiDraftingSettings({
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] =
     useState<DraftConnectionTestResult | null>(null);
+  const [secretStatusByItem, setSecretStatusByItem] = useState<Record<string, boolean>>({});
+  const handleSecretStatusChange = useCallback((itemKey: string, hasSecret: boolean) => {
+    setSecretStatusByItem((prev) =>
+      prev[itemKey] === hasSecret ? prev : { ...prev, [itemKey]: hasSecret },
+    );
+  }, []);
 
   const profileEntries = useMemo(
     () => Object.entries(config.drafting.profiles),
@@ -263,23 +272,50 @@ export function AiDraftingSettings({
               id="drafting-active-select"
               className="hearth-select"
               value={config.drafting.active}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextId = e.target.value;
+                const nextProf = config.drafting.profiles[nextId];
+                if (nextProf) {
+                  const nextBadge = getDraftProfilePrivacyBadge(nextProf);
+                  const nextKey =
+                    nextProf.keychain_item?.trim() ||
+                    defaultKeychainItemForProfile("drafting", nextId);
+                  if (
+                    nextBadge?.is_cloud &&
+                    !secretStatusByItem[nextKey] &&
+                    nextId !== config.drafting.active
+                  ) {
+                    return;
+                  }
+                }
                 onChange({
                   ...config,
                   drafting: {
                     ...config.drafting,
-                    active: e.target.value,
+                    active: nextId,
                   },
-                })
-              }
+                });
+              }}
             >
               {profileEntries.map(([id, prof]) => {
                 const blocked = isDraftProfileBlockedByLocalOnly(config, prof);
+                const profBadge = getDraftProfilePrivacyBadge(prof);
+                const profKey =
+                  prof.keychain_item?.trim() ||
+                  defaultKeychainItemForProfile("drafting", id);
+                const missingKey =
+                  Boolean(profBadge?.is_cloud) &&
+                  !secretStatusByItem[profKey] &&
+                  id !== config.drafting.active;
                 return (
-                  <option key={id} value={id} disabled={blocked}>
+                  <option key={id} value={id} disabled={blocked || missingKey}>
                     {id} ({prof.kind}
                     {prof.model ? ` · ${prof.model}` : ""})
-                    {blocked ? " [Blocked by Local-Only]" : ""}
+                    {blocked
+                      ? " [Blocked by Local-Only]"
+                      : missingKey
+                        ? " [API key required]"
+                        : ""}
                   </option>
                 );
               })}
@@ -332,10 +368,10 @@ export function AiDraftingSettings({
           <button
             type="button"
             role="switch"
-            aria-checked={config.drafting.auto_draft_on_reply ?? true}
+            aria-checked={config.drafting.auto_draft_on_reply ?? false}
             aria-label="Auto-suggest ghost replies"
             className={`hearth-switch ${
-              (config.drafting.auto_draft_on_reply ?? true) ? "on" : ""
+              (config.drafting.auto_draft_on_reply ?? false) ? "on" : ""
             }`}
             onClick={() =>
               onChange({
@@ -343,7 +379,7 @@ export function AiDraftingSettings({
                 drafting: {
                   ...config.drafting,
                   auto_draft_on_reply: !(
-                    config.drafting.auto_draft_on_reply ?? true
+                    config.drafting.auto_draft_on_reply ?? false
                   ),
                 },
               })
@@ -401,6 +437,14 @@ export function AiDraftingSettings({
           const isActive = config.drafting.active === id;
           const badge = getDraftProfilePrivacyBadge(profile);
           const blocked = isDraftProfileBlockedByLocalOnly(config, profile);
+          const isCloud = Boolean(badge?.is_cloud);
+          const keychainKey =
+            profile.keychain_item?.trim() ||
+            defaultKeychainItemForProfile("drafting", id);
+          const missingCloudKey = isCloud && !secretStatusByItem[keychainKey];
+          const providerName = isCloud
+            ? cloudProviderDisplayName(badge?.host, profile.kind)
+            : null;
 
           return (
             <div
@@ -450,15 +494,20 @@ export function AiDraftingSettings({
                   <button
                     type="button"
                     className={`hearth-btn small ${isActive ? "" : "primary"}`}
-                    disabled={isActive || blocked}
-                    onClick={() =>
+                    disabled={isActive || blocked || missingCloudKey}
+                    onClick={() => {
+                      if (missingCloudKey) return;
                       onChange({
                         ...config,
                         drafting: { ...config.drafting, active: id },
-                      })
-                    }
+                      });
+                    }}
                   >
-                    {isActive ? "Selected" : "Use Active"}
+                    {isActive
+                      ? "Selected"
+                      : missingCloudKey
+                        ? "API key required"
+                        : "Use Active"}
                   </button>
                   <button
                     type="button"
@@ -488,6 +537,19 @@ export function AiDraftingSettings({
                 </div>
               </div>
 
+              {isCloud && providerName && badge && (
+                <div
+                  className="hearth-alert-banner hearth-section-gap-sm"
+                  data-testid={`cloud-drafting-disclosure-${id}`}
+                >
+                  <strong>Cloud AI opt-in ({providerName}):</strong> Hearth hosts
+                  no AI model. Cloud drafting activates only once you enter your
+                  own API key below; mail context then goes straight from your
+                  Mac to {providerName} (
+                  <code className="hearth-mono">{badge.host}</code>).
+                </div>
+              )}
+
               {profile.kind !== "off" && (
                 <KeychainSecretControl
                   itemKey={profile.keychain_item}
@@ -495,6 +557,7 @@ export function AiDraftingSettings({
                     "drafting",
                     id,
                   )}
+                  onSecretStatusChange={handleSecretStatusChange}
                   onAssignItemKey={(newItemKey) =>
                     onChange(
                       upsertDraftProfile(config, id, {

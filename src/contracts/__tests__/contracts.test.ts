@@ -286,11 +286,15 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(HEARTH_COMMANDS.DELETE_SENDER_RULE).toBe("delete_sender_rule");
     expect(HEARTH_COMMANDS.LIST_SENDER_BUNDLE_PREFS).toBe("list_sender_bundle_prefs");
     expect(HEARTH_COMMANDS.SET_SENDER_BUNDLE_ENABLED).toBe("set_sender_bundle_enabled");
+    expect(HEARTH_COMMANDS.REVERT_MOVE_CATEGORY_SENDER_RULE).toBe(
+      "revert_move_category_sender_rule",
+    );
     expect(typeof hearthApi.listSenderRules).toBe("function");
     expect(typeof hearthApi.upsertSenderRule).toBe("function");
     expect(typeof hearthApi.deleteSenderRule).toBe("function");
     expect(typeof hearthApi.listSenderBundlePrefs).toBe("function");
     expect(typeof hearthApi.setSenderBundleEnabled).toBe("function");
+    expect(typeof hearthApi.revertMoveCategorySenderRule).toBe("function");
 
     const rule: SenderRule = {
       id: "rule-1",

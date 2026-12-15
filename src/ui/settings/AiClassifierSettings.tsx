@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import "./connectionMotion.css";
 import {
   hearthApi,
@@ -21,8 +21,10 @@ import {
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
 import {
   DEFAULT_JEV_BASE_URL,
+  cloudProviderDisplayName,
   getClassifierProfileEffectiveUrl,
   getClassifierProfilePrivacyBadge,
+  safeClassifyEndpointPrivacy,
 } from "../privacy/privacyBadge";
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { KeychainSecretControl } from "./KeychainSecretControl";
@@ -157,6 +159,12 @@ export function AiClassifierSettings({
   const [allowlistCategoryId, setAllowlistCategoryId] = useState("needs-reply");
   const [allowlistError, setAllowlistError] = useState<string | null>(null);
   const [savingAllowlist, setSavingAllowlist] = useState(false);
+  const [secretStatusByItem, setSecretStatusByItem] = useState<Record<string, boolean>>({});
+  const handleSecretStatusChange = useCallback((itemKey: string, hasSecret: boolean) => {
+    setSecretStatusByItem((prev) =>
+      prev[itemKey] === hasSecret ? prev : { ...prev, [itemKey]: hasSecret },
+    );
+  }, []);
 
   const effectiveOnClassify = onClassifyBacklog ?? backfillCtx?.onClassifyBacklog;
   const effectiveIsClassifying =
@@ -456,8 +464,10 @@ export function AiClassifierSettings({
         <div className="hearth-ai-subhead">
           <h2 className="hearth-section-title">Classifier</h2>
           <p className="hearth-toggle-desc">
-            Fast email triage &amp; category classification. Privacy badges are
-            computed strictly from each endpoint URL—never user-selected. Mirrors{" "}
+            Hearth hosts no classifier. Fast email triage defaults to a local
+            model on this Mac or your LAN. Optional cloud AI activates only once
+            you enter your own API key. Privacy badges are computed strictly
+            from each endpoint URL—never user-selected. Mirrors{" "}
             <code className="hearth-mono">[classifier]</code> in{" "}
             <code className="hearth-mono">config.toml</code>.
           </p>
@@ -466,9 +476,10 @@ export function AiClassifierSettings({
         <>
           <h1 className="hearth-page-h1">AI Classification</h1>
           <p className="hearth-page-sub">
-            Configure classifier providers, fallback order, and Keychain
-            credentials. Privacy badges are computed strictly from each
-            endpoint URL—never user-selected. Mirrors{" "}
+            Hearth hosts no classifier. Classification defaults to a local model
+            on this Mac or your LAN; optional cloud AI activates only after you
+            enter your own API key. Privacy badges are computed strictly from
+            each endpoint URL—never user-selected. Mirrors{" "}
             <code className="hearth-mono">[classifier]</code> in{" "}
             <code className="hearth-mono">config.toml</code>.
           </p>
@@ -497,26 +508,53 @@ export function AiClassifierSettings({
               id="classifier-active-select"
               className="hearth-select"
               value={config.classifier.active}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextId = e.target.value;
+                const nextProf = config.classifier.profiles[nextId];
+                if (nextProf) {
+                  const nextBadge = getClassifierProfilePrivacyBadge(nextProf);
+                  const nextKey =
+                    nextProf.keychain_item?.trim() ||
+                    defaultKeychainItemForProfile("classifier", nextId);
+                  if (
+                    nextBadge?.is_cloud &&
+                    !secretStatusByItem[nextKey] &&
+                    nextId !== config.classifier.active
+                  ) {
+                    return;
+                  }
+                }
                 onChange({
                   ...config,
                   classifier: {
                     ...config.classifier,
-                    active: e.target.value,
+                    active: nextId,
                   },
-                })
-              }
+                });
+              }}
             >
               {profileEntries.map(([id, prof]) => {
                 const blocked = isClassifierProfileBlockedByLocalOnly(
                   config,
                   prof,
                 );
+                const profBadge = getClassifierProfilePrivacyBadge(prof);
+                const profKey =
+                  prof.keychain_item?.trim() ||
+                  defaultKeychainItemForProfile("classifier", id);
+                const missingKey =
+                  Boolean(profBadge?.is_cloud) &&
+                  !secretStatusByItem[profKey] &&
+                  id !== config.classifier.active;
                 return (
-                  <option key={id} value={id} disabled={blocked}>
+                  <option key={id} value={id} disabled={blocked || missingKey}>
                     {id} ({prof.kind}
                     {prof.model ? ` · ${prof.model}` : ""})
-                    {blocked ? " [Blocked by Local-Only]" : ""}
+                    {blocked
+                      ? " [Blocked by Local-Only]"
+                      : missingKey
+                        ? " [API key required]"
+                        : ""}
                   </option>
                 );
               })}
@@ -648,9 +686,12 @@ export function AiClassifierSettings({
         {effectiveResult ? (
           <div className="hearth-alert-banner green hearth-section-gap-sm" role="status">
             [{effectiveResult.active_profile}] {effectiveResult.classified}{" "}
-            classified · {effectiveResult.categorized} categorized ·{" "}
-            {effectiveResult.left_in_other} in Other · {effectiveResult.failed}{" "}
-            failed (of {effectiveResult.total_candidates} candidates)
+            classified · {effectiveResult.categorized} categorized
+            {effectiveResult.left_in_other > 0
+              ? ` · ${effectiveResult.left_in_other} in Other`
+              : ""}{" "}
+            · {effectiveResult.failed} failed (of{" "}
+            {effectiveResult.total_candidates} candidates)
             {effectiveResult.last_error ? ` · ${effectiveResult.last_error}` : ""}
           </div>
         ) : (
@@ -958,6 +999,14 @@ export function AiClassifierSettings({
           const badge = getClassifierProfilePrivacyBadge(profile);
           const blocked = isClassifierProfileBlockedByLocalOnly(config, profile);
           const effectiveUrl = getClassifierProfileEffectiveUrl(profile);
+          const isCloud = Boolean(badge?.is_cloud);
+          const keychainKey =
+            profile.keychain_item?.trim() ||
+            defaultKeychainItemForProfile("classifier", id);
+          const missingCloudKey = isCloud && !secretStatusByItem[keychainKey];
+          const providerName = isCloud
+            ? cloudProviderDisplayName(badge?.host, profile.kind)
+            : null;
 
           return (
             <div
@@ -1009,15 +1058,20 @@ export function AiClassifierSettings({
                   <button
                     type="button"
                     className={`hearth-btn small ${isActive ? "" : "primary"}`}
-                    disabled={isActive || blocked}
-                    onClick={() =>
+                    disabled={isActive || blocked || missingCloudKey}
+                    onClick={() => {
+                      if (missingCloudKey) return;
                       onChange({
                         ...config,
                         classifier: { ...config.classifier, active: id },
-                      })
-                    }
+                      });
+                    }}
                   >
-                    {isActive ? "Selected" : "Use Active"}
+                    {isActive
+                      ? "Selected"
+                      : missingCloudKey
+                        ? "API key required"
+                        : "Use Active"}
                   </button>
                   <button
                     type="button"
@@ -1049,6 +1103,20 @@ export function AiClassifierSettings({
                 </div>
               </div>
 
+              {isCloud && providerName && badge && (
+                <div
+                  className="hearth-alert-banner hearth-section-gap-sm"
+                  data-testid={`cloud-classifier-disclosure-${id}`}
+                >
+                  <strong>Cloud AI opt-in ({providerName}):</strong> Hearth hosts
+                  no classifier. Cloud AI activates only once you enter your own
+                  API key below. Mail then goes straight from your Mac to{" "}
+                  {providerName} (<code className="hearth-mono">{badge.host}</code>).
+                  What {providerName} receives per classified message: subject
+                  plus up to 1,200 body characters, sender domain, and bulk flag.
+                </div>
+              )}
+
               {profile.kind !== "off" && (
                 <KeychainSecretControl
                   itemKey={profile.keychain_item}
@@ -1056,6 +1124,7 @@ export function AiClassifierSettings({
                     "classifier",
                     id,
                   )}
+                  onSecretStatusChange={handleSecretStatusChange}
                   onAssignItemKey={(newItemKey) =>
                     onChange(
                       upsertClassifierProfile(config, id, {
@@ -1260,6 +1329,36 @@ export function AiClassifierSettings({
                 </>
               )}
             </div>
+
+            {(() => {
+              const editorUrl =
+                editor.kind === "off"
+                  ? null
+                  : editor.kind === "jev"
+                    ? editor.base_url.trim() || DEFAULT_JEV_BASE_URL
+                    : editor.base_url;
+              const editorBadge = editorUrl
+                ? safeClassifyEndpointPrivacy(editorUrl)
+                : null;
+              if (!editorBadge?.is_cloud) return null;
+              const editorProvider = cloudProviderDisplayName(
+                editorBadge.host,
+                editor.kind,
+              );
+              return (
+                <div
+                  className="hearth-alert-banner hearth-section-gap-sm"
+                  data-testid="cloud-classifier-editor-disclosure"
+                >
+                  <strong>Cloud AI opt-in ({editorProvider}):</strong> Hearth
+                  hosts no classifier. This cloud profile activates only once you
+                  save your own API key in Keychain. Mail then goes straight from
+                  your Mac to {editorProvider} (
+                  <code className="hearth-mono">{editorBadge.host}</code>): subject
+                  plus up to 1,200 body characters, sender domain, and bulk flag.
+                </div>
+              );
+            })()}
 
             {editorError && (
               <div className="hearth-alert-banner red" role="alert">

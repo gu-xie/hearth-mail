@@ -13,7 +13,7 @@ import {
 export const DEFAULT_APP_CONFIG: AppConfig = {
   classifier: {
     active: "local",
-    fallback: ["off"],
+    fallback: [],
     timeout_ms: 1500,
     min_confidence: 0.6,
     ask_before_cloud_fallback: true,
@@ -54,7 +54,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     fallback: [],
     timeout_ms: 8000,
     ask_before_cloud_fallback: true,
-    auto_draft_on_reply: true,
+    auto_draft_on_reply: false,
     profiles: {
       local: {
         kind: "openai_compatible",
@@ -214,7 +214,7 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       fallback: [...config.drafting.fallback],
       timeout_ms: config.drafting.timeout_ms,
       ask_before_cloud_fallback: config.drafting.ask_before_cloud_fallback,
-      auto_draft_on_reply: config.drafting.auto_draft_on_reply ?? true,
+      auto_draft_on_reply: config.drafting.auto_draft_on_reply ?? false,
       profiles: draftProfiles,
     },
     notifications: {

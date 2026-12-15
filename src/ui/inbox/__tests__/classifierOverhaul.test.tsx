@@ -2,7 +2,13 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Category, SenderRule, Thread } from "../../../contracts";
+import type { Account, Category, Operation, SenderRule, Thread } from "../../../contracts";
+import {
+  BROWSER_DEMO_ACCOUNTS,
+  BROWSER_DEMO_SENDER_RULES,
+  BROWSER_DEMO_THREADS,
+  classifyDemoThread,
+} from "../../../demoFallback";
 import { SplitInboxView } from "../SplitInboxView";
 import {
   DEFAULT_SPLIT_CATEGORIES,
@@ -393,5 +399,286 @@ describe("Classifier overhaul: 9-category bar, sender correction learning, and u
     expect(alwaysBtn.getAttribute("aria-pressed")).toBe("false");
     expect(alwaysBtn.textContent).toContain("Only this thread");
     expect(deleteSenderRule).toHaveBeenCalledWith("rule-scoped-2");
+  });
+
+  it("skips account self-email on user-initiated threads and omits sender rule on note-to-self threads", async () => {
+    const enqueueOp = vi.fn(async (req) => ({
+      id: "op-self-1",
+      account_id: req.account_id,
+      thread_id: req.thread_id,
+      kind: req.kind,
+      payload_json: req.payload_json ?? null,
+      status: "pending" as const,
+      attempts: 0,
+      max_attempts: 3,
+      last_error: null,
+      available_at: "2026-12-15T14:00:00Z",
+      created_at: "2026-12-15T14:00:00Z",
+      updated_at: "2026-12-15T14:00:00Z",
+    }));
+
+    const userInitiated = makeThread({
+      id: "t-user-init",
+      subject: "Follow-up on contract",
+      category_id: "notifications",
+      participants: [
+        { name: "Alex", email: "alex@hearth-demo.example" },
+        { name: "Partner", email: "partner@vendor-demo.example" },
+      ],
+    });
+    const noteToSelf = makeThread({
+      id: "t-self-only",
+      subject: "Grocery list",
+      category_id: "notifications",
+      participants: [{ name: "Alex", email: "alex@hearth-demo.example" }],
+    });
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={[userInitiated, noteToSelf]}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+          api={{ enqueueOp, undoOp: vi.fn() }}
+        />,
+      );
+    });
+
+    // Move user-initiated thread -> creates rule for counterparty, NEVER self-email
+    await press("v");
+    let picker = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Move to Category"]',
+    )!;
+    await press("1", picker);
+
+    expect(enqueueOp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        thread_id: "t-user-init",
+        kind: "move_category",
+        payload_json: expect.objectContaining({
+          category_id: "needs-reply",
+          create_sender_rule: true,
+          sender_key: "partner@vendor-demo.example",
+        }),
+      }),
+    );
+
+    // Move note-to-self thread -> no sender_key / create_sender_rule
+    await press("j");
+    await press("v");
+    picker = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Move to Category"]',
+    )!;
+    await press("2", picker);
+
+    const selfCall = enqueueOp.mock.calls.find(
+      ([req]) => req.thread_id === "t-self-only" && req.kind === "move_category",
+    )?.[0];
+    expect(selfCall?.payload_json).toEqual({ category_id: "receipts" });
+  });
+
+  it("awaits in-flight enqueueOp and calls revertMoveCategorySenderRule when 'Only this thread' or 'This subject only' is clicked immediately", async () => {
+    let resolveFirstEnqueue!: (op: Operation) => void;
+    let resolveSecondEnqueue!: (op: Operation) => void;
+    const revertMoveCategorySenderRule = vi.fn(async () => {});
+    const upsertSenderRule = vi.fn(async (req) => ({
+      id: "rule-subject-scoped",
+      account_id: req.account_id ?? null,
+      sender_key: req.sender_key,
+      subject_pattern: req.subject_pattern ?? null,
+      category_id: req.category_id,
+      source: req.source,
+      hit_count: 0,
+      last_used_at: null,
+      created_at: 1700000000,
+    }));
+
+    const enqueueOp = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Operation>((resolve) => {
+            resolveFirstEnqueue = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Operation>((resolve) => {
+            resolveSecondEnqueue = resolve;
+          }),
+      );
+
+    const threads = [
+      makeThread({
+        id: "t-race-1",
+        subject: "Buyer comment on listing #101",
+        category_id: "notifications",
+        participants: [{ name: "Swappa", email: "no-reply@swappa.com" }],
+      }),
+      makeThread({
+        id: "t-race-sibling",
+        subject: "Promo digest",
+        category_id: "notifications",
+        participants: [{ name: "Swappa", email: "no-reply@swappa.com" }],
+      }),
+    ];
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="notifications"
+          api={{
+            enqueueOp,
+            undoOp: vi.fn(),
+            upsertSenderRule,
+            deleteSenderRule: vi.fn(),
+            revertMoveCategorySenderRule,
+          }}
+        />,
+      );
+    });
+
+    // 1. Click "Only this thread" BEFORE enqueueOp resolves
+    await press("v");
+    let picker = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Move to Category"]',
+    )!;
+    await press("1", picker);
+
+    // Sibling optimistically left Notifications
+    expect(container.querySelector('[data-thread-id="t-race-sibling"]')).toBeNull();
+
+    const alwaysBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="toast-always-sender-toggle"]',
+    )!;
+    await act(async () => {
+      alwaysBtn.click();
+    });
+    // Sibling restored immediately in UI while revert awaits opId
+    expect(container.querySelector('[data-thread-id="t-race-sibling"]')).not.toBeNull();
+    expect(revertMoveCategorySenderRule).not.toHaveBeenCalled();
+
+    // Now resolve the in-flight enqueueOp -> revertMoveCategorySenderRule fires with the resolved opId!
+    await act(async () => {
+      resolveFirstEnqueue({
+        id: "op-race-1",
+        account_id: "acc-1",
+        thread_id: "t-race-1",
+        kind: "move_category",
+        payload_json: {
+          category_id: "needs-reply",
+          created_sender_rule: { id: "rule-race-1", sender_key: "no-reply@swappa.com" },
+        },
+        status: "pending",
+        attempts: 0,
+        max_attempts: 3,
+        last_error: null,
+        available_at: "2026-12-15T14:00:00Z",
+        created_at: "2026-12-15T14:00:00Z",
+        updated_at: "2026-12-15T14:00:00Z",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(revertMoveCategorySenderRule).toHaveBeenCalledWith("op-race-1");
+
+    // 2. Now move t-race-sibling and click "This subject only" BEFORE enqueueOp resolves
+    await press("v");
+    picker = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Move to Category"]',
+    )!;
+    await press("6", picker); // Promotions
+
+    const subjectBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="toast-subject-scope-toggle"]',
+    )!;
+    await act(async () => {
+      subjectBtn.click();
+    });
+
+    await act(async () => {
+      resolveSecondEnqueue({
+        id: "op-race-2",
+        account_id: "acc-1",
+        thread_id: "t-race-sibling",
+        kind: "move_category",
+        payload_json: {
+          category_id: "promotions",
+          created_sender_rule: { id: "rule-race-2", sender_key: "no-reply@swappa.com" },
+        },
+        status: "pending",
+        attempts: 0,
+        max_attempts: 3,
+        last_error: null,
+        available_at: "2026-12-15T14:00:00Z",
+        created_at: "2026-12-15T14:00:00Z",
+        updated_at: "2026-12-15T14:00:00Z",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(revertMoveCategorySenderRule).toHaveBeenCalledWith("op-race-2");
+    expect(upsertSenderRule).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sender_key: "no-reply@swappa.com",
+        category_id: "promotions",
+        source: "correction",
+        subject_pattern: expect.any(String),
+      }),
+    );
+  });
+
+  it("demo reclassify preserves Swappa/DocuSign allowlist entries and honors subject_pattern/account_id", () => {
+    const selfEmails = BROWSER_DEMO_ACCOUNTS.map((a) => a.email);
+    const swappaThread = BROWSER_DEMO_THREADS.find((t) => t.id === "thr-demo-2")!;
+    const docusignThread = BROWSER_DEMO_THREADS.find((t) => t.id === "thr-demo-esig")!;
+    const completedDocusign: Thread = {
+      ...docusignThread,
+      id: "thr-docusign-done",
+      subject: "Completed: Please DocuSign: Consulting Agreement 2026",
+    };
+    const promoWithPaymentWord: Thread = {
+      ...makeThread({
+        id: "thr-promo-card",
+        subject: "Limited-time offer: 20% off statement accessories",
+        snippet: "Save 20% with code SAVE20.",
+        label_ids: ["INBOX", "CATEGORY_PROMOTIONS"],
+      }),
+    };
+
+    expect(classifyDemoThread(swappaThread, BROWSER_DEMO_SENDER_RULES, selfEmails)).toEqual({
+      category_id: "needs-reply",
+      classification_source: "allowlist",
+    });
+    expect(classifyDemoThread(docusignThread, BROWSER_DEMO_SENDER_RULES, selfEmails)).toEqual({
+      category_id: "needs-reply",
+      classification_source: "allowlist",
+    });
+    // `!completed` exclusion prevents allowlist match on already-completed DocuSign notices
+    expect(
+      classifyDemoThread(completedDocusign, BROWSER_DEMO_SENDER_RULES, selfEmails).category_id,
+    ).not.toBe("needs-reply");
+    // Promotions are evaluated before Receipts
+    expect(
+      classifyDemoThread(promoWithPaymentWord, BROWSER_DEMO_SENDER_RULES, selfEmails).category_id,
+    ).toBe("promotions");
+    // Account-scoped correction rule does NOT bleed across accounts
+    const wrongAccountThread = makeThread({
+      id: "thr-wrong-acc",
+      account_id: "acc-demo-work",
+      subject: "General update",
+      snippet: "Status notice.",
+      participants: [{ name: "Local-First Weekly", email: "digest@localfirst-demo.example" }],
+    });
+    expect(
+      classifyDemoThread(wrongAccountThread, BROWSER_DEMO_SENDER_RULES, selfEmails)
+        .classification_source,
+    ).not.toBe("sender_rule");
   });
 });
