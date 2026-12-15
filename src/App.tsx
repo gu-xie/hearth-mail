@@ -59,6 +59,7 @@ import {
   restoreQueuedSendToLocalDraft,
 } from "./ui/compose/localDraftStore";
 import { useSelfAliases } from "./ui/compose/selfAliases";
+import { useMailtoHandler } from "./ui/compose/useMailtoHandler";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
 import {
@@ -287,6 +288,7 @@ function MainApp() {
     subject: string;
     body: string;
     bodyHtml?: string;
+    notice?: string;
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
@@ -1469,6 +1471,26 @@ function MainApp() {
   );
 
   const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
+  const composeOpenRef = useRef(false);
+  composeOpenRef.current = composeOpen;
+  const { pendingMailtoCount } = useMailtoHandler({
+    enabled: tauri,
+    ready: configReady && startupOnboardingChecked,
+    view,
+    demoMode: showDemoData,
+    realAccounts: accounts,
+    shownAccounts,
+    getSelectedSidebarAccountId: () => activeFolderRef.current.accountId,
+    allAccountId: ALL_ACCOUNT_ID,
+    isComposeOpen: () => composeOpenRef.current,
+    onEnsureInboxVisible: () => setView("inbox"),
+    onOpenMainCompose: ({ accountId, draftId, prefill }) => {
+      setComposePrefill(prefill);
+      setComposeDraftId(draftId);
+      setComposeAccountId(accountId);
+      setComposeOpen(true);
+    },
+  });
   const shownAccountTabSources = showDemoData
     ? BROWSER_DEMO_ACCOUNT_TAB_SOURCES
     : accountTabSources;
@@ -1991,6 +2013,7 @@ function MainApp() {
       <FirstRunWizard
         config={config}
         accounts={accounts}
+        pendingMailtoCount={pendingMailtoCount}
         onSaveConfig={handleSaveConfig}
         onAccountConnected={() => {
           setDemoInbox(false);
@@ -2280,6 +2303,7 @@ function MainApp() {
         initialSubject={composePrefill?.subject}
         initialBody={composePrefill?.body}
         initialBodyHtml={composePrefill?.bodyHtml}
+        initialNotice={composePrefill?.notice}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}

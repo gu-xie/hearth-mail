@@ -1063,3 +1063,19 @@ export interface ContactSourcesStatus {
   google_people: GooglePeopleAccountStatus[];
   google_contacts_reconnect_prompt: GoogleContactsReconnectPrompt;
 }
+
+export interface MailtoPayload {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  body: string;
+  truncated: boolean;
+}
+
+export interface DefaultMailAppStatus {
+  supported: boolean;
+  is_default: boolean;
+  current_handler_name: string | null;
+  current_handler_id: string | null;
+}
