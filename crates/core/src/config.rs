@@ -182,9 +182,10 @@ pub enum LayoutDensity {
     Spacious,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
+    #[default]
     System,
     Light,
     Dark,
@@ -199,6 +200,24 @@ pub enum ColorPalette {
     Pine,
 }
 
+/// Backward-compatible deserializer for the legacy `[layout].palette` field.
+///
+/// Accepts existing `config.toml` values (`indigo`, `hearth`, `pine`), omitted
+/// fields, JSON `null`, or any unknown legacy palette string without error or
+/// warning, falling back to [`ColorPalette::Indigo`] for unrecognized/null inputs.
+fn deserialize_palette_compat<'de, D>(deserializer: D) -> std::result::Result<ColorPalette, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(match raw.as_deref().map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("hearth") => ColorPalette::Hearth,
+        Some(v) if v.eq_ignore_ascii_case("pine") => ColorPalette::Pine,
+        Some(v) if v.eq_ignore_ascii_case("indigo") => ColorPalette::Indigo,
+        _ => ColorPalette::default(),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutConfig {
@@ -210,7 +229,7 @@ pub struct LayoutConfig {
     pub density: LayoutDensity,
     #[serde(default = "default_theme")]
     pub theme: ThemeMode,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_palette_compat")]
     pub palette: ColorPalette,
 }
 
@@ -589,6 +608,16 @@ mod tests {
     use crate::types::PrivacyScope;
 
     #[test]
+    fn fresh_config_defaults_theme_to_system() {
+        assert_eq!(ThemeMode::default(), ThemeMode::System);
+        assert_eq!(LayoutConfig::default().theme, ThemeMode::System);
+        assert_eq!(AppConfig::default().layout.theme, ThemeMode::System);
+
+        let parsed = parse_config("").expect("empty config.toml parses");
+        assert_eq!(parsed.layout.theme, ThemeMode::System);
+    }
+
+    #[test]
     fn palette_is_independent_of_appearance_and_defaults_to_indigo() {
         let mut layout: LayoutConfig = toml::from_str("theme = 'light'").unwrap();
         assert_eq!(layout.palette, ColorPalette::Indigo);
@@ -597,6 +626,41 @@ mod tests {
             let saved = toml::to_string(&layout).unwrap();
             assert_eq!(toml::from_str::<LayoutConfig>(&saved).unwrap(), layout);
         }
+    }
+
+    #[test]
+    fn legacy_palette_field_deserializes_cleanly_in_toml_and_json_ipc() {
+        for (raw, expected) in [
+            ("indigo", ColorPalette::Indigo),
+            ("hearth", ColorPalette::Hearth),
+            ("pine", ColorPalette::Pine),
+            ("smoked-glass", ColorPalette::Indigo),
+        ] {
+            let toml_cfg = parse_config(&format!("[layout]\npalette = \"{raw}\"\n"))
+                .expect("legacy palette config.toml parses cleanly");
+            assert_eq!(toml_cfg.layout.theme, ThemeMode::System);
+            assert_eq!(toml_cfg.layout.palette, expected);
+        }
+
+        // JSON IPC payloads from frontends omitting `palette` or sending `null` must succeed.
+        let omitted: LayoutConfig = serde_json::from_str(
+            r#"{"split_inbox":true,"shortcut_map":"hearth","density":"comfortable","theme":"system"}"#,
+        )
+        .expect("layout JSON without palette parses");
+        assert_eq!(omitted.theme, ThemeMode::System);
+        assert_eq!(omitted.palette, ColorPalette::Indigo);
+
+        let explicit_null: LayoutConfig = serde_json::from_str(
+            r#"{"split_inbox":true,"shortcut_map":"hearth","density":"comfortable","theme":"dark","palette":null}"#,
+        )
+        .expect("layout JSON with null palette parses");
+        assert_eq!(explicit_null.theme, ThemeMode::Dark);
+        assert_eq!(explicit_null.palette, ColorPalette::Indigo);
+
+        // Unknown fields on [layout] remain strictly rejected.
+        let err = parse_config("[layout]\nunknown_key = true\n")
+            .expect_err("unknown layout fields must still be rejected");
+        assert!(err.to_string().contains("failed to parse config.toml"));
     }
 
     const SPEC_TOML: &str = r#"

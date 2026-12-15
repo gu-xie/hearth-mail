@@ -12,9 +12,9 @@ pub use config::{
     classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
     load_config, load_or_default_config, parse_config, save_config, serialize_config,
     validate_config, AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
-    ClassifierProfileKind, DraftProfile, DraftProfileKind, DraftingConfig, LayoutConfig,
-    LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig, QuietHoursConfig,
-    ThemeMode, UpdatesConfig, APP_SUPPORT_DIR_NAME,
+    ClassifierProfileKind, ColorPalette, DraftProfile, DraftProfileKind, DraftingConfig,
+    LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig,
+    QuietHoursConfig, ThemeMode, UpdatesConfig, APP_SUPPORT_DIR_NAME,
 };
 pub use db::Database;
 pub use error::{HearthError, Result};
