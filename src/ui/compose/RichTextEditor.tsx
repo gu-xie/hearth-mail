@@ -2,6 +2,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -72,12 +73,129 @@ export interface RichTextEditorProps {
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
 
-const QUOTED_FORWARD_NODE_NAME = "quotedForward";
-const QUOTED_FORWARD_SYNC_META = "hearthQuotedForwardSync";
 const GHOST_DECORATION_KEY = new PluginKey("hearthGhostDecoration");
 const HISTORY_BOUNDARY_KEY = new PluginKey("hearthHistoryBoundary");
-const QUOTED_FORWARD_GUARD_KEY = new PluginKey("hearthQuotedForwardGuard");
 const PLACEHOLDER_DECORATION_KEY = new PluginKey("hearthPlaceholderDecoration");
+const PLAIN_FORWARD_PLUGIN_KEY = new PluginKey("hearthPlainForwardCollapse");
+const PLAIN_FORWARD_BYPASS_META = "hearthPlainForwardBypass";
+const FORWARD_MARKER_LINE = "---------- Forwarded message ----------";
+
+export interface ForwardedSummary {
+  sender: string;
+  subject: string;
+  label: string;
+}
+
+/**
+ * Extracts a compact one-line summary (`Forwarded message · <sender> · <subject>`)
+ * from a forwarded header block (`---------- Forwarded message ----------\nFrom: ...\nSubject: ...`).
+ */
+export function parseForwardedSummary(headerText: string): ForwardedSummary {
+  const lines = headerText.replace(/\r\n/g, "\n").split("\n");
+  let rawFrom = "";
+  let rawSubject = "";
+
+  for (const line of lines) {
+    if (!rawFrom && /^From:\s*/i.test(line)) {
+      rawFrom = line.replace(/^From:\s*/i, "").trim();
+    } else if (!rawSubject && /^Subject:\s*/i.test(line)) {
+      rawSubject = line.replace(/^Subject:\s*/i, "").trim();
+    }
+  }
+
+  let sender = "";
+  if (rawFrom) {
+    const angleMatch = rawFrom.match(/^(.*?)<([^>]+)>/);
+    if (angleMatch) {
+      const displayName = angleMatch[1]
+        .trim()
+        .replace(/^["']+|["']+$/g, "")
+        .trim();
+      const email = angleMatch[2].trim();
+      sender = displayName || email;
+    } else {
+      sender = rawFrom.replace(/^["']+|["']+$/g, "").trim();
+    }
+  }
+
+  const subject = rawSubject || "(No subject)";
+  const parts = ["Forwarded message"];
+  if (sender) {
+    parts.push(sender);
+  }
+  parts.push(subject);
+
+  return {
+    sender,
+    subject,
+    label: parts.join(" · "),
+  };
+}
+
+function buildForwardToggleAccessibleName(
+  summary: ForwardedSummary,
+  isCollapsed: boolean,
+): string {
+  const action = isCollapsed ? "Show" : "Hide";
+  if (summary.sender) {
+    return `Forwarded message from ${summary.sender}, ${summary.subject}, ${action}`;
+  }
+  return `Forwarded message, ${summary.subject}, ${action}`;
+}
+
+interface PlainTextForwardRange {
+  startChildIndex: number;
+  tailStartPos: number;
+  noteEndDocPos: number;
+  notePlainLength: number;
+  summary: ForwardedSummary;
+}
+
+function findPlainTextForwardRange(doc: PMNode): PlainTextForwardRange | null {
+  let pos = 0;
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (i >= 1) {
+      const childText = doc.textBetween(
+        pos,
+        pos + child.nodeSize,
+        "\n\n",
+        leafTextSerializer,
+      );
+      if (
+        childText === FORWARD_MARKER_LINE ||
+        childText.startsWith(`${FORWARD_MARKER_LINE}\n`)
+      ) {
+        const tailStartPos = pos;
+        const nearSelection = TextSelection.near(doc.resolve(tailStartPos), -1);
+        const noteEndDocPos =
+          nearSelection.from <= tailStartPos
+            ? nearSelection.from
+            : Math.max(1, tailStartPos - 1);
+        const notePlainLength =
+          tailStartPos > 0
+            ? doc.textBetween(0, tailStartPos, "\n\n", leafTextSerializer).length
+            : 0;
+        const headerSampleEnd = Math.min(doc.content.size, pos + 600);
+        const headerSample = doc.textBetween(
+          pos,
+          headerSampleEnd,
+          "\n",
+          leafTextSerializer,
+        );
+        return {
+          startChildIndex: i,
+          tailStartPos,
+          noteEndDocPos,
+          notePlainLength,
+          summary: parseForwardedSummary(headerSample),
+        };
+      }
+    }
+    pos += child.nodeSize;
+  }
+  return null;
+}
 
 function canUseClientRects(): boolean {
   return (
@@ -89,6 +207,7 @@ function canUseClientRects(): boolean {
 function focusEditorSync(
   ed: Editor,
   caretPos?: number | "start" | "end",
+  maxDocPos?: number,
 ): void {
   if (caretPos !== undefined) {
     const doc = ed.state.doc;
@@ -97,8 +216,13 @@ function focusEditorSync(
       docPos = plainTextOffsetToDocPos(doc, caretPos);
     } else if (caretPos === "start") {
       docPos = plainTextOffsetToDocPos(doc, 0);
+    } else if (maxDocPos !== undefined) {
+      docPos = maxDocPos;
     } else {
       docPos = plainTextOffsetToDocPos(doc, extractEditablePlainText(doc).length);
+    }
+    if (maxDocPos !== undefined && docPos > maxDocPos) {
+      docPos = maxDocPos;
     }
     const tr = ed.state.tr
       .setSelection(TextSelection.create(doc, docPos, docPos))
@@ -130,19 +254,7 @@ function leafTextSerializer(node: PMNode): string {
   return "";
 }
 
-/**
- * Returns the ProseMirror document offset immediately before any trailing
- * `quotedForward` block, or `doc.content.size` when none is present.
- */
 function getEditableEndPos(doc: PMNode): number {
-  let pos = 0;
-  for (let i = 0; i < doc.childCount; i++) {
-    const child = doc.child(i);
-    if (child.type.name === QUOTED_FORWARD_NODE_NAME) {
-      return pos;
-    }
-    pos += child.nodeSize;
-  }
   return doc.content.size;
 }
 
@@ -172,7 +284,6 @@ function plainTextOffsetToDocPos(doc: PMNode, targetOffset: number): number {
   let foundFirstTextblock = false;
   doc.nodesBetween(0, endPos, (node, pos) => {
     if (foundFirstTextblock) return false;
-    if (node.type.name === QUOTED_FORWARD_NODE_NAME) return false;
     if (node.isTextblock) {
       bestPos = pos + 1;
       foundFirstTextblock = true;
@@ -189,7 +300,6 @@ function plainTextOffsetToDocPos(doc: PMNode, targetOffset: number): number {
   let found = false;
   doc.nodesBetween(0, endPos, (node, pos) => {
     if (found) return false;
-    if (node.type.name === QUOTED_FORWARD_NODE_NAME) return false;
     if (node.isTextblock) {
       const startInside = pos + 1;
       const endInside = pos + node.nodeSize - 1;
@@ -238,9 +348,7 @@ function serializeEditableHtml(editor: Editor): string {
   const { doc, schema } = editor.state;
   const editableChildren: PMNode[] = [];
   for (let i = 0; i < doc.childCount; i++) {
-    const child = doc.child(i);
-    if (child.type.name === QUOTED_FORWARD_NODE_NAME) break;
-    editableChildren.push(child);
+    editableChildren.push(doc.child(i));
   }
   if (editableChildren.length === 0) return "";
   // A single empty paragraph represents an empty editor body.
@@ -270,9 +378,7 @@ function parseHtmlToBlockFragment(editor: Editor, html: string): Fragment {
   const parsedDoc = PMDOMParser.fromSchema(editor.state.schema).parse(container);
   const children: PMNode[] = [];
   parsedDoc.forEach((child) => {
-    if (child.type.name !== QUOTED_FORWARD_NODE_NAME) {
-      children.push(child);
-    }
+    children.push(child);
   });
   if (children.length === 0) {
     const paragraph = editor.state.schema.nodes.paragraph?.create();
@@ -340,86 +446,60 @@ const HearthHardBreak = Node.create({
 });
 
 /**
- * Non-editable ProseMirror atom block node for forwarded HTML emails.
- * Renders the unchanged `"---------- Forwarded message ----------"` header
- * and the sanitized HTML original inside a `contenteditable="false"` container.
+ * Shared collapse/expand row for forwarded originals (HTML and plain text)
+ * and future quoted replies. Display-only: never alters document content.
  */
-const QuotedForwardNode = Node.create({
-  name: QUOTED_FORWARD_NODE_NAME,
-  group: "block",
-  atom: true,
-  selectable: false,
-  draggable: false,
-  isolating: true,
+interface ForwardedOriginalToggleProps {
+  summary: ForwardedSummary;
+  isCollapsed: boolean;
+  disabled?: boolean;
+  controlsId?: string;
+  onToggle: () => void;
+}
 
-  addAttributes() {
-    return {
-      headerText: {
-        default: "",
-      },
-      bodyHtml: {
-        default: "",
-      },
-    };
-  },
+function ForwardedOriginalToggle({
+  summary,
+  isCollapsed,
+  disabled = false,
+  controlsId,
+  onToggle,
+}: ForwardedOriginalToggleProps) {
+  const accessibleName = buildForwardToggleAccessibleName(summary, isCollapsed);
 
-  parseHTML() {
-    return [{ tag: 'div[data-quoted-forward="true"]' }];
-  },
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+      return;
+    }
+    if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && !disabled) {
+        onToggle();
+      }
+    }
+  };
 
-  renderHTML({ node }) {
-    return [
-      "div",
-      {
-        "data-quoted-forward": "true",
-        class: "quoted-forward-block",
-        contenteditable: "false",
-      },
-      String(node.attrs.headerText ?? ""),
-    ];
-  },
-
-  addNodeView() {
-    return ({ node }) => {
-      const dom = document.createElement("div");
-      dom.className = "quoted-forward-block";
-      dom.setAttribute("data-quoted-forward", "true");
-      dom.setAttribute("contenteditable", "false");
-      dom.setAttribute("aria-label", "Forwarded message");
-
-      const headerEl = document.createElement("div");
-      headerEl.className = "quoted-forward-header";
-      headerEl.textContent = String(node.attrs.headerText ?? "").trim();
-
-      const bodyEl = document.createElement("div");
-      bodyEl.className = "quoted-forward-body";
-      bodyEl.innerHTML = sanitizeForwardHtml(String(node.attrs.bodyHtml ?? ""));
-
-      dom.appendChild(headerEl);
-      dom.appendChild(bodyEl);
-
-      return {
-        dom,
-        update(updatedNode) {
-          if (updatedNode.type.name !== QUOTED_FORWARD_NODE_NAME) {
-            return false;
-          }
-          headerEl.textContent = String(updatedNode.attrs.headerText ?? "").trim();
-          bodyEl.innerHTML = sanitizeForwardHtml(
-            String(updatedNode.attrs.bodyHtml ?? ""),
-          );
-          return true;
-        },
-        stopEvent() {
-          return true;
-        },
-        ignoreMutation() {
-          return true;
-        },
-      };
-    };
-  },
-});
+  return (
+    <button
+      type="button"
+      className="forwarded-original-toggle"
+      aria-expanded={!isCollapsed}
+      aria-label={accessibleName}
+      aria-controls={controlsId}
+      disabled={disabled}
+      onClick={onToggle}
+      onKeyDown={handleKeyDown}
+    >
+      <span className="forwarded-original-chevron" aria-hidden="true">
+        <Icon name={isCollapsed ? "chevronRight" : "chevronDown"} size={14} />
+      </span>
+      <span className="forwarded-original-summary">{summary.label}</span>
+      <span className="forwarded-original-action" aria-hidden="true">
+        {isCollapsed ? "Show" : "Hide"}
+      </span>
+    </button>
+  );
+}
 
 function buildInitialEditorContent(
   initialHtml?: string | null,
@@ -490,6 +570,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     ref,
   ) {
     const [linkEditorOpen, setLinkEditorOpen] = useState(false);
+    const [forwardOriginalCollapsed, setForwardOriginalCollapsed] = useState(true);
+    const [, setPlainForwardRevision] = useState(0);
+    const quotedContentId = useId();
 
     // Keep latest callbacks/props in refs so TipTap plugins and handlers never close over stale values.
     const onChangeRef = useRef(onChange);
@@ -522,6 +605,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     disabledRef.current = disabled;
     const linkEditorOpenRef = useRef(linkEditorOpen);
     linkEditorOpenRef.current = linkEditorOpen;
+    const forwardOriginalCollapsedRef = useRef(forwardOriginalCollapsed);
+    forwardOriginalCollapsedRef.current = forwardOriginalCollapsed;
+    const lastPlainForwardSigRef = useRef<string | null>(null);
 
     // Tracks pending Cmd+Shift+V plain-text paste (handles both native paste event and clipboard.readText).
     const plainPastePendingRef = useRef(false);
@@ -542,12 +628,33 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
     const editorRefInternal = useRef<Editor | null>(null);
 
+    const syncPlainForwardState = useCallback((doc: PMNode, forceCollapse: boolean) => {
+      const range = !quotedForwardRef.current ? findPlainTextForwardRange(doc) : null;
+      const sig = range ? range.summary.label : null;
+      if ((forceCollapse || !range) && !forwardOriginalCollapsedRef.current) {
+        forwardOriginalCollapsedRef.current = true;
+        setForwardOriginalCollapsed(true);
+      }
+      if (sig !== lastPlainForwardSigRef.current) {
+        lastPlainForwardSigRef.current = sig;
+        setPlainForwardRevision((n) => n + 1);
+      }
+    }, []);
+
+    const syncPlainForwardStateRef = useRef(syncPlainForwardState);
+    syncPlainForwardStateRef.current = syncPlainForwardState;
+
     const insertPlainTextInternal = useCallback((ed: Editor, rawText: string) => {
       const normalized = rawText.replace(/\r\n/g, "\n");
       const { state } = ed;
       const editableEnd = getEditableEndPos(state.doc);
-      const from = Math.min(state.selection.from, editableEnd);
-      const to = Math.min(state.selection.to, editableEnd);
+      const plainRange =
+        !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+          ? findPlainTextForwardRange(state.doc)
+          : null;
+      const maxEnd = plainRange ? plainRange.noteEndDocPos : editableEnd;
+      const from = Math.min(state.selection.from, maxEnd);
+      const to = Math.min(state.selection.to, maxEnd);
 
       let tr = closeHistory(state.tr);
       if (from !== state.selection.from || to !== state.selection.to) {
@@ -646,8 +753,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                   ) {
                     return DecorationSet.empty;
                   }
-                  const editableText = extractEditablePlainText(state.doc);
-                  if (editableText.length > 0) {
+                  const plainRange =
+                    !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+                      ? findPlainTextForwardRange(state.doc)
+                      : null;
+                  const visibleNoteLength = plainRange
+                    ? plainRange.notePlainLength
+                    : extractEditablePlainText(state.doc).length;
+                  if (visibleNoteLength > 0) {
                     return DecorationSet.empty;
                   }
                   const firstChild = state.doc.firstChild;
@@ -685,51 +798,93 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               },
             }),
 
-            // 4. Protect non-editable quotedForward block from accidental deletion
+            // 4. Display-only collapse and edit/selection guard for plain-text forwarded tails
             new Plugin({
-              key: QUOTED_FORWARD_GUARD_KEY,
+              key: PLAIN_FORWARD_PLUGIN_KEY,
+              props: {
+                decorations(state) {
+                  if (quotedForwardRef.current) {
+                    return DecorationSet.empty;
+                  }
+                  const range = findPlainTextForwardRange(state.doc);
+                  if (!range) {
+                    return DecorationSet.empty;
+                  }
+                  if (forwardOriginalCollapsedRef.current) {
+                    const decos: Decoration[] = [];
+                    let pos = 0;
+                    for (let i = 0; i < state.doc.childCount; i++) {
+                      const child = state.doc.child(i);
+                      if (i >= range.startChildIndex) {
+                        decos.push(
+                          Decoration.node(pos, pos + child.nodeSize, {
+                            class: "plain-forward-hidden-block",
+                            "aria-hidden": "true",
+                          }),
+                        );
+                      }
+                      pos += child.nodeSize;
+                    }
+                    return DecorationSet.create(state.doc, decos);
+                  }
+                  const markerChild = state.doc.child(range.startChildIndex);
+                  const markerDeco = Decoration.node(
+                    range.tailStartPos,
+                    range.tailStartPos + markerChild.nodeSize,
+                    {
+                      class: "plain-forward-marker-expanded",
+                    },
+                  );
+                  return DecorationSet.create(state.doc, [markerDeco]);
+                },
+              },
+              filterTransaction(tr, oldState) {
+                if (!tr.docChanged) return true;
+                if (tr.getMeta(PLAIN_FORWARD_BYPASS_META)) return true;
+                if (quotedForwardRef.current || !forwardOriginalCollapsedRef.current) {
+                  return true;
+                }
+                const oldRange = findPlainTextForwardRange(oldState.doc);
+                if (!oldRange) return true;
+
+                let tailPos = oldRange.tailStartPos;
+                for (let i = 0; i < tr.steps.length; i++) {
+                  const map = tr.mapping.maps[i];
+                  let touchesTail = false;
+                  map.forEach((_oldStart, oldEnd) => {
+                    if (oldEnd > tailPos) {
+                      touchesTail = true;
+                    }
+                  });
+                  if (touchesTail) {
+                    return false;
+                  }
+                  tailPos = map.map(tailPos, 1);
+                }
+
+                if (tailPos <= 0 || !findPlainTextForwardRange(tr.doc)) {
+                  return false;
+                }
+                return true;
+              },
               appendTransaction(transactions, _oldState, newState) {
-                const targetForward = quotedForwardRef.current;
-                if (!targetForward) return null;
-                const isSync = transactions.some((tr) =>
-                  Boolean(tr.getMeta(QUOTED_FORWARD_SYNC_META)),
-                );
-                if (isSync) return null;
-                const docChanged = transactions.some((tr) => tr.docChanged);
-                if (!docChanged) return null;
-
-                let hasForward = false;
-                let hasEditableBlock = false;
-                newState.doc.forEach((child) => {
-                  if (child.type.name === QUOTED_FORWARD_NODE_NAME) {
-                    hasForward = true;
-                  } else {
-                    hasEditableBlock = true;
-                  }
-                });
-
-                if (hasForward && hasEditableBlock) return null;
-
-                const tr = newState.tr
-                  .setMeta(QUOTED_FORWARD_SYNC_META, true)
+                if (quotedForwardRef.current || !forwardOriginalCollapsedRef.current) {
+                  return null;
+                }
+                if (transactions.some((tr) => Boolean(tr.getMeta(PLAIN_FORWARD_BYPASS_META)))) {
+                  return null;
+                }
+                const range = findPlainTextForwardRange(newState.doc);
+                if (!range) return null;
+                const { anchor, head } = newState.selection;
+                if (anchor <= range.noteEndDocPos && head <= range.noteEndDocPos) {
+                  return null;
+                }
+                const nextAnchor = Math.min(anchor, range.noteEndDocPos);
+                const nextHead = Math.min(head, range.noteEndDocPos);
+                return newState.tr
+                  .setSelection(TextSelection.create(newState.doc, nextAnchor, nextHead))
                   .setMeta("addToHistory", false);
-                if (!hasEditableBlock) {
-                  const p = newState.schema.nodes.paragraph?.create();
-                  if (p) {
-                    tr.insert(0, p);
-                  }
-                }
-                if (!hasForward) {
-                  const nodeType = newState.schema.nodes[QUOTED_FORWARD_NODE_NAME];
-                  if (nodeType) {
-                    const node = nodeType.create({
-                      headerText: targetForward.headerText,
-                      bodyHtml: targetForward.bodyHtml,
-                    });
-                    tr.insert(tr.doc.content.size, node);
-                  }
-                }
-                return tr;
               },
             }),
           ];
@@ -755,7 +910,6 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           underline: {},
         }),
         HearthHardBreak,
-        QuotedForwardNode,
         hearthBehaviorExtension,
       ];
     }, []);
@@ -837,6 +991,29 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return false;
           }
 
+          // Prevent forward-delete at the end of the note from crossing into a collapsed plain-text tail.
+          if (!quotedForwardRef.current && forwardOriginalCollapsedRef.current) {
+            const plainRange = findPlainTextForwardRange(ed.state.doc);
+            if (plainRange) {
+              const { selection } = ed.state;
+              const isForwardDeleteKey =
+                event.key === "Delete" ||
+                (event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.altKey &&
+                  !event.shiftKey &&
+                  lower === "d");
+              if (
+                isForwardDeleteKey &&
+                selection.empty &&
+                selection.from >= plainRange.noteEndDocPos
+              ) {
+                event.preventDefault();
+                return true;
+              }
+            }
+          }
+
           if (!hasMod || event.altKey) {
             return false;
           }
@@ -846,16 +1023,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return false;
           }
 
-          // Select All: Cmd+A / Ctrl+A selects the editable body (excluding any non-editable
-          // quotedForward block) and works reliably across macOS, Linux, and jsdom.
+          // Select All: Cmd+A / Ctrl+A selects the editable note (excluding any collapsed
+          // plain-text forward tail) and works reliably across macOS, Linux, and jsdom.
           if (!event.shiftKey && lower === "a") {
             event.preventDefault();
             const { doc } = ed.state;
-            const editableEnd = getEditableEndPos(doc);
-            if (editableEnd < doc.content.size) {
+            const plainRange =
+              !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+                ? findPlainTextForwardRange(doc)
+                : null;
+            if (plainRange) {
               const selection = TextSelection.between(
                 doc.resolve(0),
-                doc.resolve(editableEnd),
+                doc.resolve(plainRange.noteEndDocPos),
               );
               ed.view.dispatch(
                 ed.state.tr.setSelection(selection).setMeta("addToHistory", false),
@@ -1040,8 +1220,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
       },
       onUpdate({ editor: ed }) {
-        if (suppressChangeRef.current) return;
         const doc = ed.state.doc;
+        syncPlainForwardStateRef.current(doc, false);
+        if (suppressChangeRef.current) return;
         const plainText = extractEditablePlainText(doc);
         const html = serializeEditableHtml(ed);
         const selectionStart = docPosToPlainTextOffset(doc, ed.state.selection.from);
@@ -1099,6 +1280,24 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       const handleBeforeInput = (event: Event) => {
         const inputEvent = event as InputEvent;
         if (inputEvent.defaultPrevented) return;
+        if (
+          !quotedForwardRef.current &&
+          forwardOriginalCollapsedRef.current &&
+          (inputEvent.inputType === "deleteContentForward" ||
+            inputEvent.inputType === "deleteWordForward" ||
+            inputEvent.inputType === "deleteSoftLineForward" ||
+            inputEvent.inputType === "deleteHardLineForward")
+        ) {
+          const plainRange = findPlainTextForwardRange(editor.state.doc);
+          if (
+            plainRange &&
+            editor.state.selection.empty &&
+            editor.state.selection.from >= plainRange.noteEndDocPos
+          ) {
+            inputEvent.preventDefault();
+            return;
+          }
+        }
         if (inputEvent.inputType === "historyUndo") {
           inputEvent.preventDefault();
           editor.commands.undo();
@@ -1129,71 +1328,48 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       };
     }, [editor]);
 
-    // Sync non-editable `quotedForward` block into the ProseMirror document.
+    const quotedForwardKey = quotedForward
+      ? `${quotedForward.headerText}\0${quotedForward.bodyHtml}`
+      : null;
+
+    // Reset collapse state to collapsed whenever an HTML forward appears, changes, or clears.
     useEffect(() => {
+      forwardOriginalCollapsedRef.current = true;
+      setForwardOriginalCollapsed(true);
       if (!editor) return;
-      const { doc, schema } = editor.state;
-      const nodeType = schema.nodes[QUOTED_FORWARD_NODE_NAME];
-      if (!nodeType) return;
+      const tr = editor.state.tr
+        .setMeta(PLAIN_FORWARD_PLUGIN_KEY, { collapsed: true, quotedForwardKey })
+        .setMeta("addToHistory", false);
+      editor.view.dispatch(tr);
+    }, [editor, quotedForwardKey]);
 
-      let existingPos: number | null = null;
-      let existingNode: PMNode | null = null;
-      let offset = 0;
-      for (let i = 0; i < doc.childCount; i++) {
-        const child = doc.child(i);
-        if (child.type.name === QUOTED_FORWARD_NODE_NAME) {
-          existingPos = offset;
-          existingNode = child;
-          break;
+    const toggleForwardOriginal = useCallback(() => {
+      const nextCollapsed = !forwardOriginalCollapsedRef.current;
+      forwardOriginalCollapsedRef.current = nextCollapsed;
+      setForwardOriginalCollapsed(nextCollapsed);
+      const ed = editorRefInternal.current;
+      if (!ed) return;
+      let tr = ed.state.tr
+        .setMeta(PLAIN_FORWARD_PLUGIN_KEY, { collapsed: nextCollapsed })
+        .setMeta("addToHistory", false);
+      if (nextCollapsed && !quotedForwardRef.current) {
+        const range = findPlainTextForwardRange(ed.state.doc);
+        if (
+          range &&
+          (ed.state.selection.from > range.noteEndDocPos ||
+            ed.state.selection.to > range.noteEndDocPos)
+        ) {
+          tr = tr.setSelection(
+            TextSelection.create(
+              ed.state.doc,
+              range.noteEndDocPos,
+              range.noteEndDocPos,
+            ),
+          );
         }
-        offset += child.nodeSize;
       }
-
-      if (!quotedForward) {
-        if (existingPos !== null && existingNode !== null) {
-          suppressChangeRef.current = true;
-          try {
-            const tr = editor.state.tr
-              .delete(existingPos, existingPos + existingNode.nodeSize)
-              .setMeta(QUOTED_FORWARD_SYNC_META, true)
-              .setMeta("addToHistory", false);
-            editor.view.dispatch(tr);
-          } finally {
-            suppressChangeRef.current = false;
-          }
-        }
-        return;
-      }
-
-      const nextHeader = quotedForward.headerText;
-      const nextBodyHtml = sanitizeForwardHtml(quotedForward.bodyHtml);
-      if (
-        existingNode &&
-        existingNode.attrs.headerText === nextHeader &&
-        existingNode.attrs.bodyHtml === nextBodyHtml
-      ) {
-        return;
-      }
-
-      suppressChangeRef.current = true;
-      try {
-        const newNode = nodeType.create({
-          headerText: nextHeader,
-          bodyHtml: nextBodyHtml,
-        });
-        const tr = editor.state.tr
-          .setMeta(QUOTED_FORWARD_SYNC_META, true)
-          .setMeta("addToHistory", false);
-        if (existingPos !== null && existingNode !== null) {
-          tr.replaceWith(existingPos, existingPos + existingNode.nodeSize, newNode);
-        } else {
-          tr.insert(doc.content.size, newNode);
-        }
-        editor.view.dispatch(tr);
-      } finally {
-        suppressChangeRef.current = false;
-      }
-    }, [editor, quotedForward]);
+      ed.view.dispatch(tr);
+    }, []);
 
     // Refresh ghost / placeholder decorations whenever those props change.
     useEffect(() => {
@@ -1216,7 +1392,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         focus(caretPos) {
           const ed = editorRefInternal.current;
           if (!ed) return;
-          focusEditorSync(ed, caretPos);
+          const plainRange =
+            !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+              ? findPlainTextForwardRange(ed.state.doc)
+              : null;
+          focusEditorSync(ed, caretPos, plainRange?.noteEndDocPos);
         },
         scrollIntoView(options) {
           editorRefInternal.current?.view.dom.scrollIntoView?.(options);
@@ -1275,7 +1455,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           const { doc } = ed.state;
           const editableEnd = getEditableEndPos(doc);
           const fragment = plainTextToBlockFragment(ed, text);
-          let tr = closeHistory(ed.state.tr).replaceWith(0, editableEnd, fragment);
+          let tr = closeHistory(ed.state.tr)
+            .replaceWith(0, editableEnd, fragment)
+            .setMeta(PLAIN_FORWARD_BYPASS_META, true);
           const newEditableEnd = getEditableEndPos(tr.doc);
           const caretPos = plainTextOffsetToDocPos(
             tr.doc,
@@ -1286,6 +1468,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           );
           ed.view.dispatch(tr);
           ed.view.dispatch(closeHistory(ed.state.tr));
+          syncPlainForwardState(ed.state.doc, false);
         },
         setContentFromHtml(html) {
           const ed = editorRefInternal.current;
@@ -1297,8 +1480,17 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             const fragment = parseHtmlToBlockFragment(ed, html || "<p></p>");
             const tr = ed.state.tr
               .replaceWith(0, editableEnd, fragment)
+              .setMeta(PLAIN_FORWARD_BYPASS_META, true)
               .setMeta("addToHistory", false);
             ed.view.dispatch(tr);
+            syncPlainForwardState(ed.state.doc, true);
+            ed.view.dispatch(
+              ed.state.tr
+                .setMeta(PLAIN_FORWARD_PLUGIN_KEY, {
+                  collapsed: forwardOriginalCollapsedRef.current,
+                })
+                .setMeta("addToHistory", false),
+            );
           } finally {
             suppressChangeRef.current = false;
           }
@@ -1313,8 +1505,17 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             const fragment = plainTextToBlockFragment(ed, text);
             const tr = ed.state.tr
               .replaceWith(0, editableEnd, fragment)
+              .setMeta(PLAIN_FORWARD_BYPASS_META, true)
               .setMeta("addToHistory", false);
             ed.view.dispatch(tr);
+            syncPlainForwardState(ed.state.doc, true);
+            ed.view.dispatch(
+              ed.state.tr
+                .setMeta(PLAIN_FORWARD_PLUGIN_KEY, {
+                  collapsed: forwardOriginalCollapsedRef.current,
+                })
+                .setMeta("addToHistory", false),
+            );
           } finally {
             suppressChangeRef.current = false;
           }
@@ -1333,14 +1534,37 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           openLinkEditor();
         },
       }),
-      [insertPlainTextInternal, openLinkEditor],
+      [insertPlainTextInternal, openLinkEditor, syncPlainForwardState],
     );
+
+    const sanitizedQuotedForwardHtml = useMemo(
+      () => (quotedForward ? sanitizeForwardHtml(quotedForward.bodyHtml) : ""),
+      [quotedForward],
+    );
+    const quotedForwardSummary = useMemo(
+      () => (quotedForward ? parseForwardedSummary(quotedForward.headerText) : null),
+      [quotedForward],
+    );
+    const plainForwardRange =
+      !quotedForward && editor ? findPlainTextForwardRange(editor.state.doc) : null;
+    if (plainForwardRange && lastPlainForwardSigRef.current === null) {
+      lastPlainForwardSigRef.current = plainForwardRange.summary.label;
+    }
+
+    const hasForwardedOriginal = Boolean(quotedForward || plainForwardRange);
+    const isCollapsedForwardActive =
+      hasForwardedOriginal && forwardOriginalCollapsed;
 
     const showGhostText = Boolean(ghostText);
     const showGhostLoading = Boolean(ghostLoading && ghostLoadingLabel && !showGhostText);
 
     return (
-      <div className="rich-text-editor-root" onKeyDown={onKeyDown}>
+      <div
+        className={`rich-text-editor-root${
+          isCollapsedForwardActive ? " has-collapsed-forward" : ""
+        }`}
+        onKeyDown={onKeyDown}
+      >
         {showToolbar && (
           <FormatToolbar
             editor={editor}
@@ -1417,6 +1641,57 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             </div>
           )}
         </div>
+
+        {quotedForward && quotedForwardSummary && (
+          <div
+            className={`quoted-forward-block${
+              forwardOriginalCollapsed ? " is-collapsed" : ""
+            }`}
+            data-quoted-forward="true"
+            data-forward-collapsed={forwardOriginalCollapsed ? "true" : "false"}
+            contentEditable={false}
+            aria-label="Forwarded message"
+          >
+            <ForwardedOriginalToggle
+              summary={quotedForwardSummary}
+              isCollapsed={forwardOriginalCollapsed}
+              disabled={disabled}
+              controlsId={quotedContentId}
+              onToggle={toggleForwardOriginal}
+            />
+            <div
+              id={quotedContentId}
+              className="quoted-forward-content"
+              hidden={forwardOriginalCollapsed}
+            >
+              <div className="quoted-forward-header">
+                {quotedForward.headerText.trim()}
+              </div>
+              <div
+                className="quoted-forward-body"
+                // eslint-disable-next-line react/no-danger -- sanitized via sanitizeForwardHtml (DOMPurify)
+                dangerouslySetInnerHTML={{ __html: sanitizedQuotedForwardHtml }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!quotedForward && plainForwardRange && (
+          <div
+            className={`plain-forward-block${
+              forwardOriginalCollapsed ? " is-collapsed" : ""
+            }`}
+            data-plain-forward="true"
+            data-forward-collapsed={forwardOriginalCollapsed ? "true" : "false"}
+          >
+            <ForwardedOriginalToggle
+              summary={plainForwardRange.summary}
+              isCollapsed={forwardOriginalCollapsed}
+              disabled={disabled}
+              onToggle={toggleForwardOriginal}
+            />
+          </div>
+        )}
       </div>
     );
   },
