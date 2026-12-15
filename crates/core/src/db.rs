@@ -320,6 +320,15 @@ pub const MIGRATIONS: &[Migration] = &[
             updated_at INTEGER NOT NULL
         );",
     },
+    Migration {
+        version: 7,
+        name: "0007_sync_quota_and_reconnect",
+        sql: "ALTER TABLE accounts ADD COLUMN reconnect_required INTEGER NOT NULL DEFAULT 0 CHECK (reconnect_required IN (0, 1));
+        ALTER TABLE accounts ADD COLUMN reconnect_reason TEXT;
+        ALTER TABLE network_log ADD COLUMN throttled INTEGER NOT NULL DEFAULT 0 CHECK (throttled IN (0, 1));
+        ALTER TABLE network_log ADD COLUMN retry_attempt INTEGER;
+        ALTER TABLE network_log ADD COLUMN repair_count INTEGER;",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -533,6 +542,85 @@ impl Database {
             )
             .optional()
             .map_err(HearthError::from)
+        })
+    }
+
+    /// Reads the persisted `(reconnect_required, reconnect_reason)` state on `accounts`.
+    pub fn get_account_reconnect_state(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<(bool, Option<String>)>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT reconnect_required, reconnect_reason FROM accounts WHERE id = ?1",
+                params![account_id],
+                |row| Ok((row.get::<_, i64>(0)? != 0, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .map_err(HearthError::from)
+        })
+    }
+
+    /// Lists `(reconnect_required, reconnect_reason)` keyed by `account_id` for all accounts.
+    pub fn list_account_reconnect_states(&self) -> Result<HashMap<String, (bool, Option<String>)>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, reconnect_required, reconnect_reason FROM accounts",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            let mut out = HashMap::new();
+            for row in rows {
+                let (id, required, reason) = row?;
+                out.insert(id, (required, reason));
+            }
+            Ok(out)
+        })
+    }
+
+    /// Marks an account (e.g. Gmail OAuth dead refresh token) as needing in-place Reconnect.
+    pub fn mark_account_reconnect_required(
+        &self,
+        account_id: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let trimmed = reason.trim();
+        let reason_opt = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE accounts
+                 SET reconnect_required = 1,
+                     reconnect_reason = ?2,
+                     updated_at = ?3
+                 WHERE id = ?1",
+                params![account_id, reason_opt, now.to_rfc3339()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Clears `reconnect_required` on `accounts` after a successful in-place Reconnect.
+    pub fn clear_account_reconnect_required(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE accounts
+                 SET reconnect_required = 0,
+                     reconnect_reason = NULL,
+                     updated_at = ?2
+                 WHERE id = ?1",
+                params![account_id, now.to_rfc3339()],
+            )?;
+            Ok(())
         })
     }
 
@@ -874,8 +962,9 @@ impl Database {
         conn.execute(
             "INSERT INTO network_log (
                 id, purpose, provider_id, method, host, path, status_code,
-                bytes_sent, bytes_received, duration_ms, user_approved, error, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                bytes_sent, bytes_received, duration_ms, user_approved, error,
+                throttled, retry_attempt, repair_count, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 entry.id,
                 purpose,
@@ -889,6 +978,9 @@ impl Database {
                 entry.duration_ms as i64,
                 if entry.user_approved { 1 } else { 0 },
                 entry.error,
+                if entry.throttled { 1 } else { 0 },
+                entry.retry_attempt.map(i64::from),
+                entry.repair_count.map(i64::from),
                 entry.created_at.to_rfc3339(),
             ],
         )?;
@@ -902,7 +994,8 @@ impl Database {
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(
             "SELECT id, purpose, provider_id, method, host, path, status_code,
-                    bytes_sent, bytes_received, duration_ms, user_approved, error, created_at
+                    bytes_sent, bytes_received, duration_ms, user_approved, error,
+                    throttled, retry_attempt, repair_count, created_at
              FROM network_log
              ORDER BY created_at DESC
              LIMIT ?1",
@@ -918,7 +1011,9 @@ impl Database {
                     )
                 })?;
             let status_code: Option<i64> = row.get(6)?;
-            let created_at: String = row.get(12)?;
+            let retry_attempt: Option<i64> = row.get(13)?;
+            let repair_count: Option<i64> = row.get(14)?;
+            let created_at: String = row.get(15)?;
             Ok(NetworkLogEntry {
                 id: row.get(0)?,
                 purpose,
@@ -932,6 +1027,9 @@ impl Database {
                 duration_ms: row.get::<_, i64>(9)? as u64,
                 user_approved: row.get::<_, i64>(10)? != 0,
                 error: row.get(11)?,
+                throttled: row.get::<_, i64>(12)? != 0,
+                retry_attempt: retry_attempt.and_then(|v| u32::try_from(v).ok()),
+                repair_count: repair_count.and_then(|v| u32::try_from(v).ok()),
                 created_at: parse_rfc3339(&created_at)?,
             })
         })?;
@@ -1944,7 +2042,7 @@ mod tests {
     #[test]
     fn runs_initial_migration_and_creates_all_required_tables() {
         let db = Database::open_in_memory().expect("open in-memory db");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
         assert!(!db.needs_v4_reclassify().unwrap());
 
         let tables = db.table_names().unwrap();
@@ -1979,7 +2077,7 @@ mod tests {
     fn migration_is_idempotent_and_seeds_default_categories() {
         let db = Database::open_in_memory().expect("open in-memory db");
         db.run_migrations().expect("re-run migrations idempotently");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
 
         let categories = db.list_categories().unwrap();
         let slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();
@@ -2099,6 +2197,9 @@ mod tests {
             duration_ms: 42,
             user_approved: true,
             error: None,
+            throttled: false,
+            retry_attempt: None,
+            repair_count: None,
             created_at: Utc::now(),
         };
         db.insert_network_log(&entry).unwrap();
@@ -2117,14 +2218,17 @@ mod tests {
             duration_ms: 85,
             user_approved: true,
             error: None,
+            throttled: true,
+            retry_attempt: Some(2),
+            repair_count: Some(7),
             created_at: Utc::now(),
         };
         db.insert_network_log(&oauth_entry).unwrap();
 
         let rows = db.list_network_log(10).unwrap();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "strix"));
-        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::OAuth && r.provider_id == "gmail"));
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "strix" && !r.throttled));
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::OAuth && r.provider_id == "gmail" && r.throttled && r.retry_attempt == Some(2) && r.repair_count == Some(7)));
     }
 
     #[test]
@@ -2407,7 +2511,7 @@ mod tests {
 
         // Upgrade v3 -> latest via Database::init
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
         assert!(db.needs_v4_reclassify().unwrap());
 
         let read_thread = |id: &str| -> (Option<String>, Option<String>, Option<String>, bool) {
@@ -2673,7 +2777,7 @@ mod tests {
 
         // Upgrade v4 -> latest.
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
 
         // Existing Gmail OAuth account and child rows survive intact.
         let oauth = db.get_account("acc-oauth-1").unwrap().expect("oauth account survives");

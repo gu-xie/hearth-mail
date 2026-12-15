@@ -145,6 +145,7 @@ export interface SettingsPanelProps {
   onClose?: () => void;
   /** An account was removed in Accounts & Connections. */
   onAccountsChanged?: () => void;
+  initialReconnectAccountId?: string | null;
   onRerunSetup?: () => Promise<"opened" | "accounts">;
   onTestClassifierConnection?: (
     profileId: string,
@@ -187,6 +188,7 @@ export function SettingsPanel({
   onSave,
   onClose,
   onAccountsChanged,
+  initialReconnectAccountId = null,
   onRerunSetup,
   onTestClassifierConnection,
   onTestDraftingConnection,
@@ -670,6 +672,7 @@ export function SettingsPanel({
                 onConfigChange={handleConfigChange}
                 onAccountsChanged={onAccountsChanged}
                 onRerunSetup={onRerunSetup}
+                initialReconnectAccountId={initialReconnectAccountId}
                 aliasesSection={<SelfAliasesSettings />}
               />
             )}

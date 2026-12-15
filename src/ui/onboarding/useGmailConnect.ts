@@ -19,6 +19,7 @@ export interface GmailConnectState {
   error: string | null;
   account: Account | null;
   clientKind: GmailOAuthClientKind | null;
+  reconnectingAccountId?: string | null;
 }
 
 export type GoogleSignInErrorKind =
@@ -120,6 +121,7 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
     error: null,
     account: null,
     clientKind: null,
+    reconnectingAccountId: null,
   });
 
   useEffect(() => {
@@ -158,16 +160,19 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
   }, []);
 
   const connect = useCallback(
-    async (clientKind?: GmailOAuthClientKind) => {
+    async (clientKind?: GmailOAuthClientKind, accountId?: string) => {
       const resolvedKind: GmailOAuthClientKind = clientKind ?? "bring_your_own";
       setState({
         phase: "starting",
         error: null,
         account: null,
         clientKind: resolvedKind,
+        reconnectingAccountId: accountId ?? null,
       });
       try {
-        const start = await api.startGmailLogin(clientKind);
+        const start = accountId
+          ? await api.startGmailLogin(clientKind, accountId)
+          : await api.startGmailLogin(clientKind);
         await api.openUrl(start.authorize_url);
         setState((prev) =>
           prev.phase === "starting" ? { ...prev, phase: "waiting" } : prev,
@@ -178,6 +183,7 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
           error: errorMessage(err),
           account: null,
           clientKind: resolvedKind,
+          reconnectingAccountId: null,
         });
       }
     },
@@ -191,6 +197,7 @@ export function useGmailConnect(api: GmailSetupApi = defaultGmailSetupApi()) {
         error: null,
         account: null,
         clientKind: null,
+        reconnectingAccountId: null,
       }),
     [],
   );

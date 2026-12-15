@@ -941,6 +941,12 @@ pub struct NetworkLogEntry {
     pub duration_ms: u64,
     pub user_approved: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub throttled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_count: Option<u32>,
     pub created_at: DateTime<Utc>,
 }
 

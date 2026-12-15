@@ -10,17 +10,26 @@ use hearth_core::{
     delete_sender_rule_conn, extract_primary_sender_for_thread_conn, normalize_sender_key,
     refile_inbox_threads_for_sender_rule_conn, restore_sender_rule_conn, upsert_sender_rule_conn,
     Account, Database, HearthError, MailProvider, MailProviderKind, OpKind, OpStatus, Operation,
-    Result, SenderRuleSource, UpsertSenderRule, CLASSIFICATION_SOURCE_MANUAL, SPAM_CATEGORY_ID,
+    ProviderErrorKind, Result, SenderRuleSource, UpsertSenderRule, CLASSIFICATION_SOURCE_MANUAL,
+    SPAM_CATEGORY_ID,
 };
 
 use crate::types::{
-    EnqueueOpRequest, MoveCategoryLearningSnapshot, OpEventSink, OpStatusEvent, QueueSummary,
-    RetryPolicy, ThreadStateSnapshot, ThreadUpdatedEvent,
+    AccountDrainSummary, EnqueueOpRequest, MoveCategoryLearningSnapshot, OpEventSink, OpQueueItem,
+    OpStatusEvent, QueueSummary, RetryPolicy, ThreadStateSnapshot, ThreadUpdatedEvent,
 };
 
 const PREVIOUS_SNAPSHOT_KEY: &str = "_previous";
 const INTERNAL_IS_UNDO_KEY: &str = "_is_undo";
 const INTERNAL_RESTORE_SOURCE_KEY: &str = "_restore_classification_source";
+const INTERNAL_ERROR_KIND_KEY: &str = "_error_kind";
+const INTERNAL_RETRY_AFTER_SECS_KEY: &str = "_retry_after_secs";
+const INTERNAL_RATE_LIMIT_ATTEMPTS_KEY: &str = "_rate_limit_attempts";
+
+/// Maximum rate-limit exponential backoff delay in seconds (1, 2, 4, 8, 16, 32, 64s).
+const MAX_RATE_LIMIT_BACKOFF_SECS: u64 = 64;
+/// Pause duration for ops blocked on a dead auth token until the user reconnects.
+const AUTH_PAUSE_SECS: i64 = 3_600;
 
 /// Operation queue engine providing optimistic local mutations, instant/compensating undo,
 /// and deterministic offline retry backoff backed by `hearth_core::Database`.
@@ -288,6 +297,11 @@ impl OpEngine {
             thread_id: op.thread_id.clone(),
             status: op.status,
             error: None,
+            kind: Some(op.kind.clone()),
+            error_kind: None,
+            retry_after_secs: None,
+            retry_at: None,
+            reverted: false,
         };
 
         self.emit_thread_updated(&thread_event);
@@ -444,6 +458,13 @@ impl OpEngine {
             thread_id: result_op.thread_id.clone(),
             status: result_op.status,
             error: result_op.last_error.clone(),
+            kind: Some(result_op.kind.clone()),
+            error_kind: None,
+            retry_after_secs: None,
+            retry_at: None,
+            // User-initiated undo is signaled by `status == OpStatus::Undone`.
+            // Reserve `reverted = true` strictly for automatic sync-failure rollbacks.
+            reverted: false,
         };
 
         self.emit_thread_updated(&thread_event);
@@ -518,6 +539,28 @@ impl OpEngine {
         Ok(events)
     }
 
+    /// Crash/restart recovery: resets any `op_queue` rows left in `status = 'in_flight'`
+    /// back to `pending` so interrupted write-backs are safely retried on relaunch.
+    pub fn recover_in_flight_ops(&self) -> Result<usize> {
+        self.recover_in_flight_ops_at(Utc::now())
+    }
+
+    /// Deterministic clock variant of [`OpEngine::recover_in_flight_ops`].
+    pub fn recover_in_flight_ops_at(&self, now: DateTime<Utc>) -> Result<usize> {
+        let now_str = format_ts(now);
+        self.db.with_connection(|conn| {
+            let recovered = conn.execute(
+                "UPDATE op_queue
+                 SET status = 'pending',
+                     available_at = ?1,
+                     updated_at = ?1
+                 WHERE status = 'in_flight'",
+                params![now_str],
+            )?;
+            Ok(recovered)
+        })
+    }
+
     /// Claims and processes the next due `pending` operation matching `provider.kind()`.
     pub async fn process_next(&self, provider: &dyn MailProvider) -> Result<Option<Operation>> {
         self.process_next_at(provider, Utc::now()).await
@@ -529,8 +572,41 @@ impl OpEngine {
         provider: &dyn MailProvider,
         now: DateTime<Utc>,
     ) -> Result<Option<Operation>> {
+        self.process_next_filtered_at(provider, None, now)
+            .await
+            .map(|opt| opt.map(|(op, _)| op))
+    }
+
+    /// Claims and processes the next due `pending` operation for a specific `account_id`.
+    pub async fn process_next_for_account(
+        &self,
+        provider: &dyn MailProvider,
+        account_id: &str,
+    ) -> Result<Option<Operation>> {
+        self.process_next_for_account_at(provider, account_id, Utc::now())
+            .await
+    }
+
+    /// Deterministic clock variant of [`OpEngine::process_next_for_account`].
+    pub async fn process_next_for_account_at(
+        &self,
+        provider: &dyn MailProvider,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Operation>> {
+        self.process_next_filtered_at(provider, Some(account_id), now)
+            .await
+            .map(|opt| opt.map(|(op, _)| op))
+    }
+
+    async fn process_next_filtered_at(
+        &self,
+        provider: &dyn MailProvider,
+        account_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(Operation, FinalizeMeta)>> {
         let provider_kind = provider.kind();
-        let claimed = self.claim_next_due_op(provider_kind, now)?;
+        let claimed = self.claim_next_due_op(provider_kind, account_id, now)?;
         let Some((in_flight_op, account)) = claimed else {
             return Ok(None);
         };
@@ -541,10 +617,15 @@ impl OpEngine {
             thread_id: in_flight_op.thread_id.clone(),
             status: OpStatus::InFlight,
             error: None,
+            kind: Some(in_flight_op.kind.clone()),
+            error_kind: None,
+            retry_after_secs: None,
+            retry_at: None,
+            reverted: false,
         });
 
         let apply_result = provider.apply_op(&account, &in_flight_op).await;
-        let updated_op = self.finalize_op_attempt(in_flight_op, apply_result, now)?;
+        let (updated_op, meta) = self.finalize_op_attempt(in_flight_op, apply_result, now)?;
 
         self.emit_op_status(&OpStatusEvent {
             op_id: updated_op.id.clone(),
@@ -552,9 +633,14 @@ impl OpEngine {
             thread_id: updated_op.thread_id.clone(),
             status: updated_op.status,
             error: updated_op.last_error.clone(),
+            kind: Some(updated_op.kind.clone()),
+            error_kind: meta.error_kind,
+            retry_after_secs: meta.retry_after_secs,
+            retry_at: meta.retry_at,
+            reverted: false,
         });
 
-        Ok(Some(updated_op))
+        Ok(Some((updated_op, meta)))
     }
 
     /// Processes all currently due `pending` operations for `provider.kind()` in FIFO order.
@@ -569,10 +655,312 @@ impl OpEngine {
         now: DateTime<Utc>,
     ) -> Result<Vec<Operation>> {
         let mut processed = Vec::new();
-        while let Some(op) = self.process_next_at(provider, now).await? {
+        while let Some((op, meta)) = self.process_next_filtered_at(provider, None, now).await? {
+            let stop_now = matches!(
+                meta.error_kind,
+                Some(ProviderErrorKind::RateLimited | ProviderErrorKind::AuthDeadToken)
+            );
             processed.push(op);
+            if stop_now {
+                break;
+            }
         }
         Ok(processed)
+    }
+
+    /// Processes all currently due `pending` operations for a single `account_id` in FIFO order,
+    /// stopping immediately on `RateLimited` or `AuthDeadToken` so remaining ops wait cleanly.
+    pub async fn drain_due_for_account(
+        &self,
+        provider: &dyn MailProvider,
+        account_id: &str,
+    ) -> Result<AccountDrainSummary> {
+        self.drain_due_for_account_at(provider, account_id, Utc::now())
+            .await
+    }
+
+    /// Deterministic clock variant of [`OpEngine::drain_due_for_account`].
+    pub async fn drain_due_for_account_at(
+        &self,
+        provider: &dyn MailProvider,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<AccountDrainSummary> {
+        let mut summary = AccountDrainSummary::default();
+        while let Some((op, meta)) = self
+            .process_next_filtered_at(provider, Some(account_id), now)
+            .await?
+        {
+            if op.status == OpStatus::Failed {
+                summary.failed_count += 1;
+            }
+            let error_kind = meta.error_kind;
+            if error_kind == Some(ProviderErrorKind::RateLimited) {
+                summary.rate_limited_until = meta.retry_at;
+                summary.processed.push(op);
+                break;
+            }
+            if error_kind == Some(ProviderErrorKind::AuthDeadToken) {
+                summary.auth_dead_token_reason = op.last_error.clone();
+                summary.processed.push(op);
+                break;
+            }
+            summary.processed.push(op);
+        }
+        Ok(summary)
+    }
+
+    /// Lists unresolved (`pending`, `in_flight`, `failed`) queued operations, optionally filtered
+    /// by `account_id`, ordered chronologically for UI status banners and retry controls.
+    pub fn list_unresolved_ops(&self, account_id: Option<&str>) -> Result<Vec<OpQueueItem>> {
+        let acct = account_id.map(str::trim).filter(|s| !s.is_empty());
+        self.db.with_connection(|conn| {
+            let mut ops = Vec::new();
+            if let Some(aid) = acct {
+                let mut stmt = conn.prepare(
+                    "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                            attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                            created_at, updated_at
+                     FROM op_queue
+                     WHERE account_id = ?1 AND status IN ('pending', 'in_flight', 'failed')",
+                )?;
+                let rows = stmt.query_map(params![aid], map_operation_row)?;
+                for row in rows {
+                    ops.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                            attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                            created_at, updated_at
+                     FROM op_queue
+                     WHERE status IN ('pending', 'in_flight', 'failed')",
+                )?;
+                let rows = stmt.query_map([], map_operation_row)?;
+                for row in rows {
+                    ops.push(row?);
+                }
+            }
+            ops.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+            Ok(ops.into_iter().map(operation_to_queue_item).collect())
+        })
+    }
+
+    /// Resets `failed` operations (or specific `op_ids` that are `failed`/`pending`) back to
+    /// immediately due `pending`, returning `(requeued_count, affected_account_ids)`.
+    pub fn retry_failed_ops(
+        &self,
+        account_id: Option<&str>,
+        op_ids: Option<&[String]>,
+    ) -> Result<(usize, Vec<String>)> {
+        self.retry_failed_ops_at(account_id, op_ids, Utc::now())
+    }
+
+    /// Deterministic clock variant of [`OpEngine::retry_failed_ops`].
+    pub fn retry_failed_ops_at(
+        &self,
+        account_id: Option<&str>,
+        op_ids: Option<&[String]>,
+        now: DateTime<Utc>,
+    ) -> Result<(usize, Vec<String>)> {
+        let now_str = format_ts(now);
+        let acct_filter = account_id.map(str::trim).filter(|s| !s.is_empty());
+        let id_filter: Option<std::collections::HashSet<&str>> = op_ids
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect());
+
+        let updated_ops = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut stmt = tx.prepare(
+                "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                        attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                        created_at, updated_at
+                 FROM op_queue
+                 WHERE status IN ('failed', 'pending')",
+            )?;
+            let rows = stmt.query_map([], map_operation_row)?;
+            let mut targets = Vec::new();
+            for row in rows {
+                let op = row?;
+                if let Some(aid) = acct_filter {
+                    if op.account_id != aid {
+                        continue;
+                    }
+                }
+                if let Some(ref ids) = id_filter {
+                    if !ids.contains(op.id.as_str()) {
+                        continue;
+                    }
+                } else if op.status != OpStatus::Failed {
+                    continue;
+                }
+                targets.push(op);
+            }
+            drop(stmt);
+
+            let mut requeued = Vec::with_capacity(targets.len());
+            for mut op in targets {
+                let cleaned_payload = clear_internal_error_metadata(op.payload_json.clone());
+                let payload_str = cleaned_payload
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                tx.execute(
+                    "UPDATE op_queue
+                     SET status = 'pending',
+                         attempts = 0,
+                         last_error = NULL,
+                         payload_json = ?2,
+                         available_at = ?3,
+                         updated_at = ?3
+                     WHERE id = ?1",
+                    params![op.id, payload_str, now_str],
+                )?;
+                op.status = OpStatus::Pending;
+                op.attempts = 0;
+                op.last_error = None;
+                op.payload_json = cleaned_payload;
+                op.available_at = now;
+                op.updated_at = now;
+                requeued.push(op);
+            }
+            tx.commit()?;
+            Ok(requeued)
+        })?;
+
+        let mut account_ids = Vec::new();
+        for op in &updated_ops {
+            if !account_ids.contains(&op.account_id) {
+                account_ids.push(op.account_id.clone());
+            }
+            self.emit_op_status(&OpStatusEvent {
+                op_id: op.id.clone(),
+                account_id: op.account_id.clone(),
+                thread_id: op.thread_id.clone(),
+                status: OpStatus::Pending,
+                error: None,
+                kind: Some(op.kind.clone()),
+                error_kind: None,
+                retry_after_secs: None,
+                retry_at: None,
+                reverted: false,
+            });
+        }
+        Ok((updated_ops.len(), account_ids))
+    }
+
+    /// Resumes any `pending` or `failed` ops paused by auth errors for `account_id` after Reconnect.
+    pub fn resume_paused_ops_for_account(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let now_str = format_ts(now);
+        let resumed = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut stmt = tx.prepare(
+                "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                        attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                        created_at, updated_at
+                 FROM op_queue
+                 WHERE account_id = ?1 AND status IN ('pending', 'failed')",
+            )?;
+            let rows = stmt.query_map(params![account_id], map_operation_row)?;
+            let mut targets = Vec::new();
+            for row in rows {
+                let op = row?;
+                let kind = extract_internal_error_kind(&op.payload_json);
+                if op.status == OpStatus::Failed
+                    || kind == Some(ProviderErrorKind::AuthDeadToken)
+                    || op.available_at > now
+                {
+                    targets.push(op);
+                }
+            }
+            drop(stmt);
+
+            let mut out = Vec::with_capacity(targets.len());
+            for mut op in targets {
+                let cleaned_payload = clear_internal_error_metadata(op.payload_json.clone());
+                let payload_str = cleaned_payload
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                tx.execute(
+                    "UPDATE op_queue
+                     SET status = 'pending',
+                         attempts = 0,
+                         last_error = NULL,
+                         payload_json = ?2,
+                         available_at = ?3,
+                         updated_at = ?3
+                     WHERE id = ?1",
+                    params![op.id, payload_str, now_str],
+                )?;
+                op.status = OpStatus::Pending;
+                op.attempts = 0;
+                op.last_error = None;
+                op.payload_json = cleaned_payload;
+                op.available_at = now;
+                op.updated_at = now;
+                out.push(op);
+            }
+            tx.commit()?;
+            Ok(out)
+        })?;
+
+        for op in &resumed {
+            self.emit_op_status(&OpStatusEvent {
+                op_id: op.id.clone(),
+                account_id: op.account_id.clone(),
+                thread_id: op.thread_id.clone(),
+                status: OpStatus::Pending,
+                error: None,
+                kind: Some(op.kind.clone()),
+                error_kind: None,
+                retry_after_secs: None,
+                retry_at: None,
+                reverted: false,
+            });
+        }
+        Ok(resumed.len())
+    }
+
+    /// Returns the earliest `available_at` among `pending` ops (excluding auth-paused accounts).
+    pub fn next_pending_available_at(&self, account_id: Option<&str>) -> Result<Option<DateTime<Utc>>> {
+        self.db.with_connection(|conn| {
+            let ops: Vec<Operation> = if let Some(aid) = account_id {
+                let mut stmt = conn.prepare(
+                    "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                            attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                            created_at, updated_at
+                     FROM op_queue
+                     WHERE status = 'pending' AND account_id = ?1",
+                )?;
+                let rows = stmt.query_map(params![aid], map_operation_row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, account_id, thread_id, message_id, op_kind, payload_json, status,
+                            attempts, max_attempts, last_error, undo_of_op_id, available_at,
+                            created_at, updated_at
+                     FROM op_queue
+                     WHERE status = 'pending'",
+                )?;
+                let rows = stmt.query_map([], map_operation_row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            Ok(ops
+                .into_iter()
+                .filter(|op| {
+                    extract_internal_error_kind(&op.payload_json)
+                        != Some(ProviderErrorKind::AuthDeadToken)
+                })
+                .map(|op| op.available_at)
+                .min())
+        })
     }
 
     /// Fetches a single operation by ID.
@@ -672,6 +1060,11 @@ impl OpEngine {
             thread_id: updated.thread_id.clone(),
             status: OpStatus::Pending,
             error: None,
+            kind: Some(updated.kind.clone()),
+            error_kind: None,
+            retry_after_secs: None,
+            retry_at: None,
+            reverted: false,
         });
 
         Ok(updated)
@@ -700,6 +1093,7 @@ impl OpEngine {
     fn claim_next_due_op(
         &self,
         provider_kind: MailProviderKind,
+        account_id: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Option<(Operation, Account)>> {
         let provider_str = mail_provider_kind_to_str(provider_kind);
@@ -708,23 +1102,40 @@ impl OpEngine {
         self.db.with_connection(|conn| {
             let tx = conn.unchecked_transaction()?;
 
-            let mut stmt = tx.prepare(
-                "SELECT q.id, q.account_id, q.thread_id, q.message_id, q.op_kind, q.payload_json,
-                        q.status, q.attempts, q.max_attempts, q.last_error, q.undo_of_op_id,
-                        q.available_at, q.created_at, q.updated_at
-                 FROM op_queue q
-                 INNER JOIN accounts a ON a.id = q.account_id
-                 WHERE q.status = 'pending' AND a.provider = ?1",
-            )?;
-            let rows = stmt.query_map(params![provider_str], map_operation_row)?;
             let mut due_ops = Vec::new();
-            for row in rows {
-                let op = row?;
-                if op.available_at <= now {
-                    due_ops.push(op);
+            if let Some(aid) = account_id {
+                let mut stmt = tx.prepare(
+                    "SELECT q.id, q.account_id, q.thread_id, q.message_id, q.op_kind, q.payload_json,
+                            q.status, q.attempts, q.max_attempts, q.last_error, q.undo_of_op_id,
+                            q.available_at, q.created_at, q.updated_at
+                     FROM op_queue q
+                     INNER JOIN accounts a ON a.id = q.account_id
+                     WHERE q.status = 'pending' AND a.provider = ?1 AND q.account_id = ?2",
+                )?;
+                let rows = stmt.query_map(params![provider_str, aid], map_operation_row)?;
+                for row in rows {
+                    let op = row?;
+                    if op.available_at <= now {
+                        due_ops.push(op);
+                    }
+                }
+            } else {
+                let mut stmt = tx.prepare(
+                    "SELECT q.id, q.account_id, q.thread_id, q.message_id, q.op_kind, q.payload_json,
+                            q.status, q.attempts, q.max_attempts, q.last_error, q.undo_of_op_id,
+                            q.available_at, q.created_at, q.updated_at
+                     FROM op_queue q
+                     INNER JOIN accounts a ON a.id = q.account_id
+                     WHERE q.status = 'pending' AND a.provider = ?1",
+                )?;
+                let rows = stmt.query_map(params![provider_str], map_operation_row)?;
+                for row in rows {
+                    let op = row?;
+                    if op.available_at <= now {
+                        due_ops.push(op);
+                    }
                 }
             }
-            drop(stmt);
 
             due_ops.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
             let Some(mut op) = due_ops.into_iter().next() else {
@@ -756,85 +1167,231 @@ impl OpEngine {
         mut op: Operation,
         apply_result: Result<()>,
         now: DateTime<Utc>,
-    ) -> Result<Operation> {
+    ) -> Result<(Operation, FinalizeMeta)> {
         let now_str = format_ts(now);
 
         self.db.with_connection(|conn| {
             let tx = conn.unchecked_transaction()?;
+            let mut meta = FinalizeMeta::default();
 
             match apply_result {
                 Ok(()) => {
+                    let cleaned_payload = clear_internal_error_metadata(op.payload_json.clone());
+                    let payload_str = cleaned_payload
+                        .as_ref()
+                        .map(serde_json::to_string)
+                        .transpose()
+                        .map_err(|e| HearthError::Serialization(e.to_string()))?;
                     tx.execute(
                         "UPDATE op_queue
-                         SET status = 'succeeded', last_error = NULL, updated_at = ?2
+                         SET status = 'succeeded', last_error = NULL, payload_json = ?2, updated_at = ?3
                          WHERE id = ?1",
-                        params![op.id, now_str],
+                        params![op.id, payload_str, now_str],
                     )?;
                     op.status = OpStatus::Succeeded;
                     op.last_error = None;
+                    op.payload_json = cleaned_payload;
                     op.updated_at = now;
                     debug!(op_id = %op.id, kind = op_kind_to_str(&op.kind), "op_queue succeeded");
                 }
                 Err(err) => {
+                    let err_kind = err.provider_error_kind();
                     let err_msg = err.to_string();
-                    let next_attempts = op.attempts.saturating_add(1);
-                    let max_attempts = op.max_attempts.max(1);
-                    op.attempts = next_attempts;
+                    meta.error_kind = Some(err_kind);
                     op.last_error = Some(err_msg.clone());
                     op.updated_at = now;
 
-                    if next_attempts < max_attempts {
-                        let delay = self.retry_policy.delay_for_attempt(next_attempts);
-                        let next_available = now + delay;
-                        let next_available_str = format_ts(next_available);
-                        tx.execute(
-                            "UPDATE op_queue
-                             SET status = 'pending',
-                                 attempts = ?2,
-                                 last_error = ?3,
-                                 available_at = ?4,
-                                 updated_at = ?5
-                             WHERE id = ?1",
-                            params![
-                                op.id,
-                                i64::from(next_attempts),
-                                err_msg,
-                                next_available_str,
-                                now_str
-                            ],
-                        )?;
-                        op.status = OpStatus::Pending;
-                        op.available_at = next_available;
-                        warn!(
-                            op_id = %op.id,
-                            attempts = next_attempts,
-                            max_attempts,
-                            next_available = %next_available_str,
-                            "op_queue attempt failed; scheduled retry"
-                        );
-                    } else {
-                        tx.execute(
-                            "UPDATE op_queue
-                             SET status = 'failed',
-                                 attempts = ?2,
-                                 last_error = ?3,
-                                 updated_at = ?4
-                             WHERE id = ?1",
-                            params![op.id, i64::from(next_attempts), err_msg, now_str],
-                        )?;
-                        op.status = OpStatus::Failed;
-                        warn!(
-                            op_id = %op.id,
-                            attempts = next_attempts,
-                            max_attempts,
-                            "op_queue exhausted retries; marked failed"
-                        );
+                    match err {
+                        HearthError::RateLimited {
+                            retry_after_secs, ..
+                        } => {
+                            // Never burn permanent failure budget on transient rate-limit errors.
+                            let rl_attempt = extract_rate_limit_attempts(&op.payload_json)
+                                .saturating_add(1);
+                            let jittered_secs =
+                                compute_rate_limit_backoff_secs(&op.id, rl_attempt);
+                            let delay_secs = retry_after_secs.max(jittered_secs).max(1);
+                            let next_available =
+                                now + chrono::Duration::seconds(delay_secs as i64);
+                            let next_available_str = format_ts(next_available);
+                            let next_payload = set_internal_error_metadata(
+                                op.payload_json.clone(),
+                                err_kind,
+                                Some(delay_secs),
+                                Some(rl_attempt),
+                            );
+                            let payload_str = serde_json::to_string(&next_payload)
+                                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                            tx.execute(
+                                "UPDATE op_queue
+                                 SET status = 'pending',
+                                     last_error = ?2,
+                                     payload_json = ?3,
+                                     available_at = ?4,
+                                     updated_at = ?5
+                                 WHERE id = ?1",
+                                params![
+                                    op.id,
+                                    err_msg,
+                                    payload_str,
+                                    next_available_str,
+                                    now_str
+                                ],
+                            )?;
+                            // Push back other currently-due ops for this same account so we don't
+                            // fire them into the same rate-limit window.
+                            tx.execute(
+                                "UPDATE op_queue
+                                 SET available_at = ?3,
+                                     updated_at = ?4
+                                 WHERE account_id = ?1
+                                   AND id != ?2
+                                   AND status = 'pending'
+                                   AND available_at < ?3",
+                                params![op.account_id, op.id, next_available_str, now_str],
+                            )?;
+                            op.status = OpStatus::Pending;
+                            op.available_at = next_available;
+                            op.payload_json = Some(next_payload);
+                            meta.retry_after_secs = Some(delay_secs);
+                            meta.retry_at = Some(next_available);
+                            warn!(
+                                op_id = %op.id,
+                                delay_secs,
+                                rl_attempt,
+                                next_available = %next_available_str,
+                                "op_queue rate limited; deferred without consuming permanent attempts"
+                            );
+                        }
+                        HearthError::AuthDeadToken { .. } | HearthError::AuthRequired { .. } => {
+                            // Pause op cleanly until the user completes in-place Reconnect.
+                            let next_available = now + chrono::Duration::seconds(AUTH_PAUSE_SECS);
+                            let next_available_str = format_ts(next_available);
+                            let next_payload = set_internal_error_metadata(
+                                op.payload_json.clone(),
+                                ProviderErrorKind::AuthDeadToken,
+                                None,
+                                None,
+                            );
+                            let payload_str = serde_json::to_string(&next_payload)
+                                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                            tx.execute(
+                                "UPDATE op_queue
+                                 SET status = 'pending',
+                                     last_error = ?2,
+                                     payload_json = ?3,
+                                     available_at = ?4,
+                                     updated_at = ?5
+                                 WHERE id = ?1",
+                                params![
+                                    op.id,
+                                    err_msg,
+                                    payload_str,
+                                    next_available_str,
+                                    now_str
+                                ],
+                            )?;
+                            op.status = OpStatus::Pending;
+                            op.available_at = next_available;
+                            op.payload_json = Some(next_payload);
+                            warn!(
+                                op_id = %op.id,
+                                "op_queue paused on dead auth token; waiting for Reconnect"
+                            );
+                        }
+                        other_err => {
+                            let next_attempts = op.attempts.saturating_add(1);
+                            let max_attempts = op.max_attempts.max(1);
+                            let non_retryable = matches!(
+                                other_err,
+                                HearthError::Unsupported(_) | HearthError::NotFound(_)
+                            );
+                            op.attempts = next_attempts;
+
+                            if !non_retryable && next_attempts < max_attempts {
+                                let delay = self.retry_policy.delay_for_attempt(next_attempts);
+                                let next_available = now + delay;
+                                let next_available_str = format_ts(next_available);
+                                let delay_secs = delay.num_seconds().max(1) as u64;
+                                let next_payload = set_internal_error_metadata(
+                                    op.payload_json.clone(),
+                                    err_kind,
+                                    Some(delay_secs),
+                                    None,
+                                );
+                                let payload_str = serde_json::to_string(&next_payload)
+                                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                                tx.execute(
+                                    "UPDATE op_queue
+                                     SET status = 'pending',
+                                         attempts = ?2,
+                                         last_error = ?3,
+                                         payload_json = ?4,
+                                         available_at = ?5,
+                                         updated_at = ?6
+                                     WHERE id = ?1",
+                                    params![
+                                        op.id,
+                                        i64::from(next_attempts),
+                                        err_msg,
+                                        payload_str,
+                                        next_available_str,
+                                        now_str
+                                    ],
+                                )?;
+                                op.status = OpStatus::Pending;
+                                op.available_at = next_available;
+                                op.payload_json = Some(next_payload);
+                                meta.retry_after_secs = Some(delay_secs);
+                                meta.retry_at = Some(next_available);
+                                warn!(
+                                    op_id = %op.id,
+                                    attempts = next_attempts,
+                                    max_attempts,
+                                    next_available = %next_available_str,
+                                    "op_queue attempt failed; scheduled retry"
+                                );
+                            } else {
+                                let next_payload = set_internal_error_metadata(
+                                    op.payload_json.clone(),
+                                    err_kind,
+                                    None,
+                                    None,
+                                );
+                                let payload_str = serde_json::to_string(&next_payload)
+                                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                                tx.execute(
+                                    "UPDATE op_queue
+                                     SET status = 'failed',
+                                         attempts = ?2,
+                                         last_error = ?3,
+                                         payload_json = ?4,
+                                         updated_at = ?5
+                                     WHERE id = ?1",
+                                    params![
+                                        op.id,
+                                        i64::from(next_attempts),
+                                        err_msg,
+                                        payload_str,
+                                        now_str
+                                    ],
+                                )?;
+                                op.status = OpStatus::Failed;
+                                op.payload_json = Some(next_payload);
+                                warn!(
+                                    op_id = %op.id,
+                                    attempts = next_attempts,
+                                    max_attempts,
+                                    "op_queue exhausted retries; marked failed"
+                                );
+                            }
+                        }
                     }
                 }
             }
 
             tx.commit()?;
-            Ok(op)
+            Ok((op, meta))
         })
     }
 
@@ -1074,11 +1631,24 @@ fn apply_optimistic_mutation(
                 "UPDATE threads SET is_archived = 1, updated_at = ?2 WHERE id = ?1",
                 params![thread_id, now_str],
             )?;
+            conn.execute(
+                "DELETE FROM thread_labels
+                 WHERE thread_id = ?1
+                   AND label_id IN (
+                       SELECT id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'
+                   )",
+                params![thread_id, account_id],
+            )?;
         }
         OpKind::Unarchive => {
             conn.execute(
                 "UPDATE threads SET is_archived = 0, updated_at = ?2 WHERE id = ?1",
                 params![thread_id, now_str],
+            )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO thread_labels (thread_id, label_id)
+                 SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'",
+                params![thread_id, account_id],
             )?;
         }
         OpKind::MarkRead => {
@@ -1275,6 +1845,32 @@ fn revert_thread_from_snapshot(
                 "UPDATE threads SET is_archived = ?1, updated_at = ?2 WHERE id = ?3",
                 params![if previous.is_archived { 1 } else { 0 }, now_str, op.thread_id],
             )?;
+            if previous.is_archived {
+                conn.execute(
+                    "DELETE FROM thread_labels
+                     WHERE thread_id = ?1
+                       AND label_id IN (
+                           SELECT id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'
+                       )",
+                    params![op.thread_id, op.account_id],
+                )?;
+            } else {
+                let inbox_label_id: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM labels WHERE account_id = ?1 AND provider_label_id = 'INBOX'",
+                        params![op.account_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(lid) = inbox_label_id {
+                    if previous.label_ids.iter().any(|id| id == &lid) {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                            params![op.thread_id, lid],
+                        )?;
+                    }
+                }
+            }
         }
         OpKind::MarkRead | OpKind::MarkUnread => {
             conn.execute(
@@ -1734,4 +2330,114 @@ fn parse_op_status(value: &str) -> rusqlite::Result<OpStatus> {
 
 fn mail_provider_kind_to_str(kind: MailProviderKind) -> &'static str {
     kind.as_str()
+}
+
+#[derive(Debug, Clone, Default)]
+struct FinalizeMeta {
+    error_kind: Option<ProviderErrorKind>,
+    retry_after_secs: Option<u64>,
+    retry_at: Option<DateTime<Utc>>,
+}
+
+/// Computes deterministic jittered exponential backoff in seconds (1, 2, 4, 8, 16, 32, 64s)
+/// using equal jitter `[0.5x .. 1.0x]` derived from `op_id` + attempt so concurrent ops spread out.
+fn compute_rate_limit_backoff_secs(op_id: &str, attempt: u32) -> u64 {
+    let exp = attempt.saturating_sub(1).min(6);
+    let cap = (1u64 << exp).min(MAX_RATE_LIMIT_BACKOFF_SECS);
+    if cap <= 1 {
+        return 1;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(attempt);
+    for b in op_id.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let half = cap / 2;
+    let span = cap - half + 1;
+    (half + (hash % span)).clamp(1, MAX_RATE_LIMIT_BACKOFF_SECS)
+}
+
+fn extract_internal_error_kind(payload: &Option<Value>) -> Option<ProviderErrorKind> {
+    let raw = payload
+        .as_ref()?
+        .get(INTERNAL_ERROR_KIND_KEY)?
+        .as_str()?;
+    serde_json::from_value(Value::String(raw.to_string())).ok()
+}
+
+fn extract_internal_retry_after_secs(payload: &Option<Value>) -> Option<u64> {
+    payload
+        .as_ref()?
+        .get(INTERNAL_RETRY_AFTER_SECS_KEY)?
+        .as_u64()
+}
+
+fn extract_rate_limit_attempts(payload: &Option<Value>) -> u32 {
+    payload
+        .as_ref()
+        .and_then(|v| v.get(INTERNAL_RATE_LIMIT_ATTEMPTS_KEY))
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+fn set_internal_error_metadata(
+    payload: Option<Value>,
+    error_kind: ProviderErrorKind,
+    retry_after_secs: Option<u64>,
+    rate_limit_attempts: Option<u32>,
+) -> Value {
+    let mut map = match payload {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    if let Ok(Value::String(s)) = serde_json::to_value(error_kind) {
+        map.insert(INTERNAL_ERROR_KIND_KEY.to_string(), Value::String(s));
+    }
+    match retry_after_secs {
+        Some(secs) => {
+            map.insert(
+                INTERNAL_RETRY_AFTER_SECS_KEY.to_string(),
+                Value::Number(serde_json::Number::from(secs)),
+            );
+        }
+        None => {
+            map.remove(INTERNAL_RETRY_AFTER_SECS_KEY);
+        }
+    }
+    if let Some(rl) = rate_limit_attempts {
+        map.insert(
+            INTERNAL_RATE_LIMIT_ATTEMPTS_KEY.to_string(),
+            Value::Number(serde_json::Number::from(rl)),
+        );
+    }
+    Value::Object(map)
+}
+
+fn clear_internal_error_metadata(payload: Option<Value>) -> Option<Value> {
+    let Some(Value::Object(mut map)) = payload else {
+        return payload;
+    };
+    map.remove(INTERNAL_ERROR_KIND_KEY);
+    map.remove(INTERNAL_RETRY_AFTER_SECS_KEY);
+    map.remove(INTERNAL_RATE_LIMIT_ATTEMPTS_KEY);
+    Some(Value::Object(map))
+}
+
+fn operation_to_queue_item(op: Operation) -> OpQueueItem {
+    let error_kind = extract_internal_error_kind(&op.payload_json);
+    let retry_after_secs = extract_internal_retry_after_secs(&op.payload_json);
+    OpQueueItem {
+        op_id: op.id,
+        account_id: op.account_id,
+        thread_id: op.thread_id,
+        kind: op.kind,
+        status: op.status,
+        attempts: op.attempts,
+        error: op.last_error,
+        error_kind,
+        retry_after_secs,
+        available_at: op.available_at,
+        updated_at: op.updated_at,
+    }
 }

@@ -114,7 +114,10 @@ export interface GmailSetupApi {
   ) => Promise<GmailOAuthClientStatus>;
   clear: () => Promise<GmailOAuthClientStatus>;
   openUrl: (url: string) => Promise<void>;
-  startGmailLogin: (clientKind?: GmailOAuthClientKind) => Promise<OAuthLoginStart>;
+  startGmailLogin: (
+    clientKind?: GmailOAuthClientKind,
+    accountId?: string,
+  ) => Promise<OAuthLoginStart>;
 }
 
 export const tauriGmailSetupApi: GmailSetupApi = {
@@ -123,7 +126,8 @@ export const tauriGmailSetupApi: GmailSetupApi = {
   setClientId: (id, secret) => hearthApi.setGmailOAuthClient(id, secret),
   clear: () => hearthApi.clearGmailOAuthClient(),
   openUrl: (url) => hearthApi.openExternalUrl(url),
-  startGmailLogin: (clientKind) => hearthApi.startOAuthLogin("gmail", clientKind),
+  startGmailLogin: (clientKind, accountId) =>
+    hearthApi.startOAuthLogin("gmail", clientKind, accountId),
 };
 
 const desktopOnly = () =>

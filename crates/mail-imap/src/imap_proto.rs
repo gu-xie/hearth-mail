@@ -20,11 +20,12 @@ use crate::tls::{connect_implicit_tls, connect_tcp, upgrade_to_tls, TlsClientCon
 
 const MAX_IMAP_LITERAL_BYTES: usize = 64 * 1024 * 1024;
 
-/// Structured IMAP protocol errors preserving auth vs transport failure classification.
+/// Structured IMAP protocol errors preserving auth, timeout, and network classification.
 #[derive(Debug, Clone)]
 pub enum ImapProtoError {
     Connect(String),
     AuthFailed(String),
+    Timeout(String),
     Protocol(String),
     NotFound(String),
     Disconnected(String),
@@ -35,6 +36,7 @@ impl std::fmt::Display for ImapProtoError {
         match self {
             Self::Connect(m)
             | Self::AuthFailed(m)
+            | Self::Timeout(m)
             | Self::Protocol(m)
             | Self::NotFound(m)
             | Self::Disconnected(m) => f.write_str(m),
@@ -53,13 +55,21 @@ impl ImapProtoError {
                 provider: "imap".to_string(),
                 message,
             },
-            Self::NotFound(message) => hearth_core::HearthError::NotFound(message),
-            Self::Connect(message) | Self::Protocol(message) | Self::Disconnected(message) => {
-                hearth_core::HearthError::Provider {
+            Self::Timeout(message) => hearth_core::HearthError::Timeout {
+                provider: "imap".to_string(),
+                message,
+            },
+            Self::Connect(message) | Self::Disconnected(message) => {
+                hearth_core::HearthError::Network {
                     provider: "imap".to_string(),
                     message,
                 }
             }
+            Self::NotFound(message) => hearth_core::HearthError::NotFound(message),
+            Self::Protocol(message) => hearth_core::HearthError::Provider {
+                provider: "imap".to_string(),
+                message,
+            },
         }
     }
 }
@@ -535,6 +545,45 @@ impl ImapSession {
         Ok(out)
     }
 
+    /// Fetches lightweight message identity metadata (`UID` + `X-GM-THRID` in Gmail mode,
+    /// or `UID` + `Message-ID`/`In-Reply-To`/`References` headers in generic mode) without
+    /// downloading full bodies. Used by one-time archive repair.
+    pub async fn uid_fetch_inbox_identities(
+        &mut self,
+        uids: &[u32],
+        gmail_ext: bool,
+        sink: &dyn NetworkLogSink,
+        purpose: NetworkLogPurpose,
+    ) -> ProtoResult<Vec<FetchedImapMessage>> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let uid_set = format_uid_set(uids);
+        let items = if gmail_ext {
+            "(UID X-GM-THRID X-GM-MSGID)"
+        } else {
+            "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)])"
+        };
+        let cmd = format!("UID FETCH {uid_set} {items}");
+        let resp = self
+            .run_command("UID FETCH", &cmd, sink, purpose, &[])
+            .await?;
+        if !resp.ok {
+            return Err(ImapProtoError::Protocol(format!(
+                "IMAP UID FETCH identities failed: {}",
+                resp.status_text
+            )));
+        }
+
+        let mut out = Vec::new();
+        for line in &resp.untagged {
+            if let Some(msg) = parse_fetch_response(&line.chunks) {
+                out.push(msg);
+            }
+        }
+        Ok(out)
+    }
+
     /// Runs `UID STORE <uids> <action> (<items>)` (used for `±FLAGS.SILENT` and `±X-GM-LABELS`).
     pub async fn uid_store(
         &mut self,
@@ -557,6 +606,73 @@ impl ImapSession {
             return Err(ImapProtoError::Protocol(format!(
                 "IMAP UID STORE failed: {}",
                 resp.status_text
+            )));
+        }
+        Ok(())
+    }
+
+    /// Copies `uids` from the currently selected mailbox to `dest_mailbox` without removing
+    /// the source copy (used e.g. for Gmail IMAP Unarchive from `[Gmail]/All Mail` to `INBOX`).
+    pub async fn uid_copy(
+        &mut self,
+        uids: &[u32],
+        dest_mailbox: &str,
+        sink: &dyn NetworkLogSink,
+        purpose: NetworkLogPurpose,
+    ) -> ProtoResult<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let uid_set = format_uid_set(uids);
+        let quoted_dest = quote_imap_string(dest_mailbox);
+        let copy_cmd = format!("UID COPY {uid_set} {quoted_dest}");
+        let copy_resp = self
+            .run_command("UID COPY", &copy_cmd, sink, purpose, &[])
+            .await?;
+        if !copy_resp.ok {
+            return Err(ImapProtoError::Protocol(format!(
+                "IMAP UID COPY to '{dest_mailbox}' failed: {}",
+                copy_resp.status_text
+            )));
+        }
+        Ok(())
+    }
+
+    /// Marks `uids` as `\Deleted` and expunges them from the currently selected mailbox.
+    ///
+    /// On Gmail IMAP when `[Gmail]/All Mail` is hidden from IMAP, deleting and expunging from
+    /// `INBOX` removes the `\Inbox` label (archiving the message in Gmail).
+    pub async fn uid_delete_and_expunge(
+        &mut self,
+        uids: &[u32],
+        sink: &dyn NetworkLogSink,
+        purpose: NetworkLogPurpose,
+    ) -> ProtoResult<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let uid_set = format_uid_set(uids);
+        self.uid_store(
+            uids,
+            "+FLAGS.SILENT",
+            &["\\Deleted".to_string()],
+            sink,
+            purpose,
+        )
+        .await?;
+
+        let expunge_cmd = if self.has_capability("UIDPLUS") {
+            format!("UID EXPUNGE {uid_set}")
+        } else {
+            "EXPUNGE".to_string()
+        };
+        let expunge_resp = self
+            .run_command("EXPUNGE", &expunge_cmd, sink, purpose, &[])
+            .await?;
+        if !expunge_resp.ok {
+            return Err(ImapProtoError::Protocol(format!(
+                "IMAP EXPUNGE failed: {}",
+                expunge_resp.status_text
             )));
         }
         Ok(())
@@ -589,41 +705,8 @@ impl ImapSession {
         }
 
         // Standard RFC 3501 fallback: UID COPY -> +FLAGS.SILENT (\Deleted) -> EXPUNGE.
-        let copy_cmd = format!("UID COPY {uid_set} {quoted_dest}");
-        let copy_resp = self
-            .run_command("UID COPY", &copy_cmd, sink, purpose, &[])
-            .await?;
-        if !copy_resp.ok {
-            return Err(ImapProtoError::Protocol(format!(
-                "IMAP UID COPY to '{dest_mailbox}' failed: {}",
-                copy_resp.status_text
-            )));
-        }
-
-        self.uid_store(
-            uids,
-            "+FLAGS.SILENT",
-            &["\\Deleted".to_string()],
-            sink,
-            purpose,
-        )
-        .await?;
-
-        let expunge_cmd = if self.has_capability("UIDPLUS") {
-            format!("UID EXPUNGE {uid_set}")
-        } else {
-            "EXPUNGE".to_string()
-        };
-        let expunge_resp = self
-            .run_command("EXPUNGE", &expunge_cmd, sink, purpose, &[])
-            .await?;
-        if !expunge_resp.ok {
-            return Err(ImapProtoError::Protocol(format!(
-                "IMAP EXPUNGE failed: {}",
-                expunge_resp.status_text
-            )));
-        }
-        Ok(())
+        self.uid_copy(uids, dest_mailbox, sink, purpose).await?;
+        self.uid_delete_and_expunge(uids, sink, purpose).await
     }
 
     /// Appends a raw RFC 822 message into `mailbox` (used for Sent-folder dedup when SMTP
@@ -903,6 +986,9 @@ impl ImapSession {
                     error: Some(msg.clone()),
                 },
             );
+            if msg.contains("timed out") {
+                return Err(ImapProtoError::Timeout(msg));
+            }
             return Err(ImapProtoError::Disconnected(msg));
         }
 
@@ -931,6 +1017,9 @@ impl ImapSession {
                             error: Some(msg.clone()),
                         },
                     );
+                    if msg.contains("timed out") {
+                        return Err(ImapProtoError::Timeout(msg));
+                    }
                     return Err(ImapProtoError::Disconnected(msg));
                 }
             };

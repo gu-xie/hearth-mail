@@ -184,6 +184,9 @@ fn log_entry(
         duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
         user_approved: true,
         error,
+        throttled: false,
+        retry_attempt: None,
+        repair_count: None,
         created_at: Utc::now(),
     }
 }

@@ -174,7 +174,10 @@ export function FirstRunWizard({
   );
 
   useEffect(() => {
-    if (initialClientStatus) return;
+    if (initialClientStatus) {
+      setClientStatus(initialClientStatus);
+      return;
+    }
     let active = true;
     gmailSetupApi
       .getStatus()
@@ -441,6 +444,8 @@ export function FirstRunWizard({
                   config={workingConfig}
                   accounts={mergedAccounts}
                   api={preflightApi}
+                  gmailApi={gmailSetupApi}
+                  hearthOAuthAvailable={hearthOAuthAvailable}
                   busy={busy}
                   onBack={() => moveTo("general")}
                   onFinish={finish}
@@ -1932,6 +1937,8 @@ function CheckStep({
   config,
   accounts,
   api,
+  gmailApi,
+  hearthOAuthAvailable,
   busy,
   onBack,
   onFinish,
@@ -1939,6 +1946,8 @@ function CheckStep({
   config: AppConfig;
   accounts: readonly Account[];
   api: PreflightApi;
+  gmailApi: GmailSetupApi;
+  hearthOAuthAvailable: boolean;
   busy: boolean;
   onBack: () => void;
   onFinish: () => void;
@@ -1946,6 +1955,7 @@ function CheckStep({
   const [checks, setChecks] = useState<PreflightCheck[]>(initialPreflightChecks);
   const [running, setRunning] = useState(true);
   const [runId, setRunId] = useState(0);
+  const gmail = useGmailConnect(gmailApi);
 
   useEffect(() => {
     let active = true;
@@ -1963,13 +1973,30 @@ function CheckStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, runId]);
 
+  useEffect(() => {
+    if (gmail.phase === "connected") {
+      setRunId((n) => n + 1);
+    }
+  }, [gmail.phase]);
+
   const passed = !running && preflightPassed(checks);
   const classifierSummary = useMemo(() => describeConfiguredClassifier(config), [config]);
   const draftingSummary = useMemo(() => describeConfiguredDrafting(config), [config]);
   const accountCheck = checks.find((c) => c.id === "account");
   const syncCheck = checks.find((c) => c.id === "sync");
   const accountReady = accountCheck?.status === "ok";
-  const syncRetryingInBg = !running && accountReady && syncCheck?.status === "fail";
+  const syncErrorKind = syncCheck?.errorKind ?? null;
+  const syncRateLimited = !running && accountReady && syncErrorKind === "rate_limited";
+  const syncAuthDeadToken = !running && accountReady && syncErrorKind === "auth_dead_token";
+  const syncTimedOut = !running && accountReady && syncErrorKind === "timeout";
+  const syncOtherFailure =
+    !running &&
+    accountReady &&
+    syncCheck?.status === "fail" &&
+    !syncAuthDeadToken &&
+    !syncTimedOut;
+  const primaryGmailAccount = accounts.find((a) => a.provider === "gmail") ?? null;
+  const gmailSigningIn = gmail.phase === "starting" || gmail.phase === "waiting";
   // Mail sync runs in the background, so the inbox can open as soon as an account is connected.
   const canOpenInbox = !busy && (passed || accountReady);
   const mailDetail =
@@ -2066,10 +2093,64 @@ function CheckStep({
             </li>
           ))}
         </ul>
-        {syncRetryingInBg && (
-          <div role="status" className="hearth-alert-banner hearth-gmail-banner">
+        {syncRateLimited && (
+          <div
+            role="status"
+            className="hearth-alert-banner amber hearth-gmail-banner"
+            data-testid="preflight-rate-limited-banner"
+          >
+            {syncCheck?.retryAfterSecs && syncCheck.retryAfterSecs > 0
+              ? `Rate limited, retrying in ${syncCheck.retryAfterSecs} s.`
+              : "Rate limited, retrying shortly."}{" "}
+            You can still open Hearth Mail — sync keeps retrying in the background.
+          </div>
+        )}
+        {syncAuthDeadToken && (
+          <div
+            role="alert"
+            className="hearth-alert-banner red hearth-gmail-banner"
+            data-testid="preflight-auth-dead-token-banner"
+          >
+            <span>
+              Sign-in expired for this account. Reconnect to resume syncing — your local mail is
+              kept.
+            </span>{" "}
+            {primaryGmailAccount && (
+              <button
+                type="button"
+                className="hearth-btn small primary"
+                data-testid="preflight-reconnect-btn"
+                disabled={gmailSigningIn}
+                onClick={() =>
+                  void gmail.connect(
+                    hearthOAuthAvailable ? "hearth" : undefined,
+                    primaryGmailAccount.id,
+                  )
+                }
+              >
+                {gmailSigningIn ? "Reconnecting…" : "Reconnect"}
+              </button>
+            )}
+          </div>
+        )}
+        {syncTimedOut && (
+          <div
+            role="status"
+            className="hearth-alert-banner hearth-gmail-banner"
+            data-testid="preflight-timeout-banner"
+          >
             Your mail server didn&apos;t answer just now. You can still open Hearth Mail — sync
             keeps retrying in the background.
+          </div>
+        )}
+        {syncOtherFailure && (
+          <div
+            role="status"
+            className="hearth-alert-banner hearth-gmail-banner"
+            data-testid="preflight-sync-error-banner"
+          >
+            Could not reach your mail server just now. You can still open Hearth Mail — sync keeps
+            retrying in the background.
           </div>
         )}
       </div>

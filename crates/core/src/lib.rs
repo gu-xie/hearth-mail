@@ -36,7 +36,7 @@ pub use db::{
     refile_inbox_threads_for_sender_rule_conn, resolve_visible_category_id_conn,
     restore_sender_rule_conn, upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY,
 };
-pub use error::{HearthError, Result};
+pub use error::{HearthError, ProviderErrorKind, Result};
 pub use outbox::{
     begin_send_intent, compute_body_hash, count_in_flight_send_intents, get_send_intent,
     list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,

@@ -7,8 +7,8 @@ pub mod types;
 
 pub use engine::OpEngine;
 pub use types::{
-    EnqueueOpRequest, MoveCategoryLearningSnapshot, OpEventSink, OpStatusEvent, QueueSummary,
-    RetryPolicy, ThreadStateSnapshot, ThreadUpdatedEvent,
+    AccountDrainSummary, EnqueueOpRequest, MoveCategoryLearningSnapshot, OpEventSink, OpQueueItem,
+    OpStatusEvent, QueueSummary, RetryPolicy, ThreadStateSnapshot, ThreadUpdatedEvent,
 };
 
 /// Backwards-compatible alias for [`OpEngine`].
@@ -1692,5 +1692,320 @@ mod tests {
             .unwrap();
         assert_eq!(rules_after.len(), 1);
         assert_eq!(rules_after[0].sender_key, "partner@vendor.test");
+    }
+
+    struct StructuredErrorProvider {
+        kind: MailProviderKind,
+        next_error: Mutex<Option<Box<dyn Fn() -> HearthError + Send + Sync>>>,
+        applied: Mutex<Vec<(String, OpKind)>>,
+    }
+
+    impl StructuredErrorProvider {
+        fn gmail() -> Self {
+            Self {
+                kind: MailProviderKind::Gmail,
+                next_error: Mutex::new(None),
+                applied: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn set_error<F>(&self, f: F)
+        where
+            F: Fn() -> HearthError + Send + Sync + 'static,
+        {
+            *self.next_error.lock().unwrap() = Some(Box::new(f));
+        }
+
+        fn clear_error(&self) {
+            *self.next_error.lock().unwrap() = None;
+        }
+    }
+
+    #[async_trait]
+    impl MailProvider for StructuredErrorProvider {
+        fn id(&self) -> &str {
+            self.kind.as_str()
+        }
+        fn kind(&self) -> MailProviderKind {
+            self.kind
+        }
+        async fn sync(&self, _account: &Account) -> Result<SyncResult> {
+            Err(HearthError::NotImplemented("stub".into()))
+        }
+        async fn fetch_thread(
+            &self,
+            _account: &Account,
+            _provider_thread_id: &str,
+        ) -> Result<FetchedThread> {
+            Err(HearthError::NotImplemented("stub".into()))
+        }
+        async fn apply_op(&self, _account: &Account, op: &Operation) -> Result<()> {
+            if let Some(ref f) = *self.next_error.lock().unwrap() {
+                return Err(f());
+            }
+            self.applied
+                .lock()
+                .unwrap()
+                .push((op.thread_id.clone(), op.kind.clone()));
+            Ok(())
+        }
+        async fn send_message(
+            &self,
+            _account: &Account,
+            _req: &UserInitiatedSend,
+        ) -> Result<SendResult> {
+            Err(HearthError::NotImplemented("stub".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_limited_ops_do_not_exhaust_permanent_retries_and_defer_sibling_ops() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let sink = Arc::new(RecordingSink::default());
+        let engine = OpEngine::new(db.clone())
+            .with_retry_policy(RetryPolicy::new(3, Duration::from_secs(1), Duration::from_secs(10)))
+            .with_event_sink(sink.clone());
+        let provider = StructuredErrorProvider::gmail();
+        provider.set_error(|| HearthError::RateLimited {
+            provider: "gmail".into(),
+            retry_after_secs: 15,
+            message: "403 Units per minute per user".into(),
+        });
+
+        let (op1, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+        let (op2, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::MarkRead,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+
+        // Simulate 6 consecutive rate-limit responses (> max_attempts=3): op must NEVER become Failed!
+        let mut clock = t(0);
+        for _ in 0..6 {
+            let summary = engine
+                .drain_due_for_account_at(&provider, "acc-1", clock)
+                .await
+                .unwrap();
+            assert_eq!(summary.processed.len(), 1, "must short-circuit after first 403");
+            assert_eq!(summary.failed_count, 0);
+            assert!(summary.rate_limited_until.is_some());
+            let refreshed1 = engine.get_op(&op1.id).unwrap();
+            let refreshed2 = engine.get_op(&op2.id).unwrap();
+            assert_eq!(refreshed1.status, OpStatus::Pending);
+            assert_eq!(refreshed1.attempts, 0);
+            assert!(refreshed2.available_at >= refreshed1.available_at);
+            clock = summary.rate_limited_until.unwrap();
+        }
+
+        // Unresolved ops surfaces error_kind = RateLimited & retry_after_secs.
+        let unresolved = engine.list_unresolved_ops(Some("acc-1")).unwrap();
+        assert_eq!(unresolved.len(), 2);
+        assert_eq!(
+            unresolved[0].error_kind,
+            Some(hearth_core::ProviderErrorKind::RateLimited)
+        );
+        assert!(unresolved[0].retry_after_secs.unwrap_or(0) >= 15);
+
+        // Once rate limit lifts, both ops drain and succeed cleanly.
+        provider.clear_error();
+        let recovered = engine
+            .drain_due_for_account_at(&provider, "acc-1", clock)
+            .await
+            .unwrap();
+        assert_eq!(recovered.processed.len(), 2);
+        assert!(recovered
+            .processed
+            .iter()
+            .all(|o| o.status == OpStatus::Succeeded));
+        assert!(engine.list_unresolved_ops(Some("acc-1")).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn crash_recovery_resets_stuck_in_flight_ops_and_auth_pause_resumes_on_reconnect() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db.clone());
+        let provider = StructuredErrorProvider::gmail();
+
+        let (op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+
+        // Simulate crash while op was in_flight.
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE op_queue SET status = 'in_flight' WHERE id = ?1",
+                params![op.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let recovered = engine.recover_in_flight_ops_at(t(5)).unwrap();
+        assert_eq!(recovered, 1);
+        assert_eq!(engine.get_op(&op.id).unwrap().status, OpStatus::Pending);
+
+        // Dead auth token pauses op without permanently failing it.
+        provider.set_error(|| HearthError::AuthDeadToken {
+            provider: "gmail".into(),
+            reason: "invalid_grant".into(),
+        });
+        let paused = engine
+            .drain_due_for_account_at(&provider, "acc-1", t(5))
+            .await
+            .unwrap();
+        assert!(paused.auth_dead_token_reason.is_some());
+        assert_eq!(engine.get_op(&op.id).unwrap().status, OpStatus::Pending);
+
+        // Reconnect resumes paused ops immediately and drains them to Succeeded.
+        provider.clear_error();
+        let resumed = engine.resume_paused_ops_for_account("acc-1", t(10)).unwrap();
+        assert_eq!(resumed, 1);
+        let drained = engine
+            .drain_due_for_account_at(&provider, "acc-1", t(10))
+            .await
+            .unwrap();
+        assert_eq!(drained.processed.len(), 1);
+        assert_eq!(drained.processed[0].status, OpStatus::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn archive_and_post_sync_undo_keep_inbox_label_and_server_in_sync() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let now = t(0).to_rfc3339();
+        // Seed INBOX system label on thr-1.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES ('acc-1:INBOX', 'acc-1', 'INBOX', 'INBOX', 'system', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-1', 'acc-1:INBOX')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let engine = OpEngine::new(db.clone());
+        let provider = StructuredErrorProvider::gmail();
+
+        // Archive removes INBOX label locally and pushes Archive to server.
+        let (arch_op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+        assert!(read_thread_state(&db, "thr-1").is_archived);
+        assert!(read_thread_state(&db, "thr-1").labels.is_empty());
+
+        let d1 = engine
+            .drain_due_for_account_at(&provider, "acc-1", t(2))
+            .await
+            .unwrap();
+        assert_eq!(d1.processed[0].status, OpStatus::Succeeded);
+
+        // Undo AFTER Archive already synced to server -> restores INBOX locally and pushes Unarchive!
+        let (undo_op, _, _) = engine.undo_op_at(&arch_op.id, t(3)).unwrap();
+        assert_eq!(undo_op.kind, OpKind::Unarchive);
+        assert!(!read_thread_state(&db, "thr-1").is_archived);
+        assert_eq!(read_thread_state(&db, "thr-1").labels, vec!["acc-1:INBOX"]);
+
+        let d2 = engine
+            .drain_due_for_account_at(&provider, "acc-1", t(4))
+            .await
+            .unwrap();
+        assert_eq!(d2.processed[0].status, OpStatus::Succeeded);
+
+        let applied = provider.applied.lock().unwrap().clone();
+        assert_eq!(
+            applied,
+            vec![
+                ("thr-1".to_string(), OpKind::Archive),
+                ("thr-1".to_string(), OpKind::Unarchive),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_failed_ops_resets_failed_rows_and_reports_affected_accounts() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        let engine = OpEngine::new(db.clone())
+            .with_retry_policy(RetryPolicy::new(1, Duration::from_secs(1), Duration::from_secs(5)));
+        let provider = StructuredErrorProvider::gmail();
+        provider.set_error(|| HearthError::Provider {
+            provider: "gmail".into(),
+            message: "HTTP 500".into(),
+        });
+
+        let (op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::Archive,
+                    payload_json: None,
+                },
+                t(0),
+            )
+            .unwrap();
+        let failed = engine
+            .drain_due_for_account_at(&provider, "acc-1", t(0))
+            .await
+            .unwrap();
+        assert_eq!(failed.failed_count, 1);
+        assert_eq!(engine.get_op(&op.id).unwrap().status, OpStatus::Failed);
+
+        let (count, accounts) = engine.retry_failed_ops_at(Some("acc-1"), None, t(5)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(accounts, vec!["acc-1".to_string()]);
+        assert_eq!(engine.get_op(&op.id).unwrap().status, OpStatus::Pending);
+
+        provider.clear_error();
+        let retried = engine
+            .drain_due_for_account_at(&provider, "acc-1", t(5))
+            .await
+            .unwrap();
+        assert_eq!(retried.processed.len(), 1);
+        assert_eq!(retried.processed[0].status, OpStatus::Succeeded);
     }
 }

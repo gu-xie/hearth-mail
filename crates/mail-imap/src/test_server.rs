@@ -524,7 +524,9 @@ async fn handle_imap_conn<S: AsyncRead + AsyncWrite + Unpin>(
             let tail = rest[10..].trim();
             let (uid_set_str, items_str) = tail.split_once(' ').unwrap_or((tail, ""));
             let want_uids = expand_uid_set(uid_set_str);
-            let want_gm = items_str.to_ascii_uppercase().contains("X-GM-");
+            let items_upper = items_str.to_ascii_uppercase();
+            let want_gm = items_upper.contains("X-GM-");
+            let want_body = items_upper.contains("BODY") || items_upper.contains("RFC822");
             let msgs: Vec<FakeMessage> = {
                 let folders = state.folders.lock().unwrap();
                 selected_folder
@@ -570,10 +572,15 @@ async fn handle_imap_conn<S: AsyncRead + AsyncWrite + Unpin>(
                     lbls.sort();
                     header.push_str(&format!(" X-GM-LABELS ({})", lbls.join(" ")));
                 }
-                header.push_str(&format!(" BODY[] {{{}}}\r\n", msg.raw_rfc822.len()));
-                reader.get_mut().write_all(header.as_bytes()).await?;
-                reader.get_mut().write_all(&msg.raw_rfc822).await?;
-                reader.get_mut().write_all(b")\r\n").await?;
+                if want_body {
+                    header.push_str(&format!(" BODY[] {{{}}}\r\n", msg.raw_rfc822.len()));
+                    reader.get_mut().write_all(header.as_bytes()).await?;
+                    reader.get_mut().write_all(&msg.raw_rfc822).await?;
+                    reader.get_mut().write_all(b")\r\n").await?;
+                } else {
+                    header.push_str(")\r\n");
+                    reader.get_mut().write_all(header.as_bytes()).await?;
+                }
             }
             reader
                 .get_mut()
@@ -782,6 +789,16 @@ fn run_fake_store(state: &FakeMailState, folder: Option<&str>, tail: &str) {
     let items = parse_imap_args(list_raw);
 
     let gmail_mode = state.opts.lock().unwrap().gmail_mode;
+    // Model real Gmail IMAP quirk: removing \Inbox via -X-GM-LABELS while INBOX is selected
+    // is a silent no-op (clients must use UID MOVE "[Gmail]/All Mail" or \Deleted + EXPUNGE).
+    if gmail_mode
+        && folder_name.eq_ignore_ascii_case("INBOX")
+        && action.starts_with("-X-GM-LABELS")
+        && items.iter().any(|it| it.eq_ignore_ascii_case("\\Inbox"))
+    {
+        return;
+    }
+
     let mut folders = state.folders.lock().unwrap();
 
     // Collect affected Gmail msgids so label/flag mutations propagate across virtual Gmail folders.
@@ -864,10 +881,56 @@ fn run_fake_move(
         return false;
     };
     let uids = expand_uid_set(uid_set_str);
+    let gmail_mode = state.opts.lock().unwrap().gmail_mode;
     let mut folders = state.folders.lock().unwrap();
     if !folders.contains_key(dest_folder) {
         return false;
     }
+
+    if gmail_mode {
+        let mut templates: Vec<FakeMessage> = Vec::new();
+        if let Some(src) = folders.get_mut(src_name) {
+            for uid in &uids {
+                let msg = if remove_source {
+                    src.messages.remove(uid)
+                } else {
+                    src.messages.get(uid).cloned()
+                };
+                if let Some(mut m) = msg {
+                    if remove_source {
+                        if src_name.eq_ignore_ascii_case("INBOX") {
+                            m.x_gm_labels.remove("\\Inbox");
+                        } else if src_name.eq_ignore_ascii_case("[Gmail]/Trash") {
+                            m.x_gm_labels.remove("\\Trash");
+                        } else if src_name.eq_ignore_ascii_case("[Gmail]/Spam") {
+                            m.x_gm_labels.remove("\\Spam");
+                        }
+                    }
+                    if dest_folder.eq_ignore_ascii_case("INBOX") {
+                        m.x_gm_labels.insert("\\Inbox".to_string());
+                        m.x_gm_labels.remove("\\Trash");
+                        m.x_gm_labels.remove("\\Spam");
+                    } else if dest_folder.eq_ignore_ascii_case("[Gmail]/All Mail") {
+                        m.x_gm_labels.remove("\\Inbox");
+                        m.x_gm_labels.remove("\\Trash");
+                        m.x_gm_labels.remove("\\Spam");
+                    } else if dest_folder.eq_ignore_ascii_case("[Gmail]/Trash") {
+                        m.x_gm_labels.insert("\\Trash".to_string());
+                        m.x_gm_labels.remove("\\Inbox");
+                        m.x_gm_labels.remove("\\Spam");
+                    } else if dest_folder.eq_ignore_ascii_case("[Gmail]/Spam") {
+                        m.x_gm_labels.insert("\\Spam".to_string());
+                        m.x_gm_labels.remove("\\Inbox");
+                        m.x_gm_labels.remove("\\Trash");
+                    }
+                    templates.push(m);
+                }
+            }
+        }
+        sync_gmail_virtual_views(&mut folders, &templates);
+        return true;
+    }
+
     let mut moved = Vec::new();
     if let Some(src) = folders.get_mut(src_name) {
         for uid in uids {
@@ -893,9 +956,58 @@ fn run_fake_expunge(state: &FakeMailState, folder: Option<&str>) {
     let Some(folder_name) = folder else {
         return;
     };
+    let gmail_mode = state.opts.lock().unwrap().gmail_mode;
     let mut folders = state.folders.lock().unwrap();
+    let mut expunged_gmail: Vec<FakeMessage> = Vec::new();
     if let Some(f) = folders.get_mut(folder_name) {
+        if gmail_mode && folder_name.eq_ignore_ascii_case("INBOX") {
+            for msg in f.messages.values() {
+                if msg.flags.contains("\\Deleted") {
+                    let mut m = msg.clone();
+                    m.flags.remove("\\Deleted");
+                    m.x_gm_labels.remove("\\Inbox");
+                    expunged_gmail.push(m);
+                }
+            }
+        }
         f.messages.retain(|_, m| !m.flags.contains("\\Deleted"));
+    }
+    if !expunged_gmail.is_empty() {
+        sync_gmail_virtual_views(&mut folders, &expunged_gmail);
+    }
+}
+
+fn sync_gmail_virtual_views(folders: &mut HashMap<String, FakeFolder>, templates: &[FakeMessage]) {
+    for tmpl in templates {
+        let Some(mid) = tmpl.x_gm_msgid else { continue };
+        let is_trash = tmpl.x_gm_labels.contains("\\Trash");
+        let is_spam = tmpl.x_gm_labels.contains("\\Spam");
+        for (fname, should_exist) in [
+            ("INBOX", tmpl.x_gm_labels.contains("\\Inbox") && !is_trash && !is_spam),
+            ("[Gmail]/All Mail", !is_trash && !is_spam),
+            ("[Gmail]/Trash", is_trash),
+            ("[Gmail]/Spam", is_spam),
+        ] {
+            if let Some(f) = folders.get_mut(fname) {
+                let existing_uid = f
+                    .messages
+                    .iter()
+                    .find(|(_, m)| m.x_gm_msgid == Some(mid))
+                    .map(|(&u, _)| u);
+                if should_exist {
+                    if let Some(u) = existing_uid {
+                        if let Some(existing) = f.messages.get_mut(&u) {
+                            existing.x_gm_labels = tmpl.x_gm_labels.clone();
+                            existing.flags = tmpl.flags.clone();
+                        }
+                    } else {
+                        f.push_message(tmpl.clone());
+                    }
+                } else if existing_uid.is_some() {
+                    f.messages.retain(|_, m| m.x_gm_msgid != Some(mid));
+                }
+            }
+        }
     }
 }
 

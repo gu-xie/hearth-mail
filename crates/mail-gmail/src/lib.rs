@@ -2,30 +2,37 @@
 //! MIME thread fetching, queued mutation ops, and explicit user-only send.
 
 pub mod attachments;
+pub mod batch;
 pub mod client_config;
 pub mod crypto;
 pub mod mime;
 pub mod network;
 pub mod oauth;
+pub mod quota;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures_util::stream::{self, StreamExt};
-use chrono::{Duration as ChronoDuration, Utc};
 use hearth_core::{
     Account, Database, FetchedThread, HearthError, KeychainSecretStore, MailProvider,
-    MailProviderKind, NetworkLogPurpose, OpKind, Operation, Result, SecretStore, SendResult,
-    SyncResult, UserInitiatedSend,
+    MailProviderKind, NetworkLogEntry, NetworkLogPurpose, OpKind, Operation, Result, SecretStore,
+    SendResult, SyncResult, UserInitiatedSend,
 };
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
+use uuid::Uuid;
 
+use crate::batch::{
+    build_multipart_batch_request, parse_multipart_batch_response, BatchSubRequest,
+    DEFAULT_BATCH_MAX_REQUESTS, GMAIL_BATCH_HARD_LIMIT, METADATA_SYNC_HEADERS,
+};
 use crate::mime::{build_raw_send_payload, gmail_thread_to_fetched, GmailThreadResource};
 use crate::network::{
     execute_logged_request, DatabaseNetworkLogSink, HttpResponse, LoggedRequest, NetworkLogSink,
@@ -35,7 +42,12 @@ use crate::oauth::{
     load_tokens, DEFAULT_GOOGLE_OAUTH_AUTH_URL, DEFAULT_GOOGLE_OAUTH_REVOKE_URL,
     DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
 };
+use crate::quota::{cost as quota_cost, SystemQuotaClock};
 
+pub use crate::batch::{
+    DEFAULT_BATCH_MAX_REQUESTS as GMAIL_DEFAULT_BATCH_MAX_REQUESTS,
+    METADATA_SYNC_HEADERS as GMAIL_METADATA_SYNC_HEADERS,
+};
 pub use crate::client_config::{
     client_from_parts, delete_oauth_client, embedded_hearth_oauth_client, env_oauth_client,
     load_oauth_client, mask_client_id, oauth_client_status, oauth_client_status_with_hearth,
@@ -50,12 +62,26 @@ pub use crate::crypto::{
 };
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
-    build_authorize_url, token_secret_key, OAuthCallback, OAuthFlowSession, OAuthTokens,
-    DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
-    HEARTH_GMAIL_SCOPES,
+    build_authorize_url, build_authorize_url_with_hint, token_secret_key, OAuthCallback,
+    OAuthFlowSession, OAuthTokens, DEFAULT_GMAIL_SCOPES,
+    DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL, HEARTH_GMAIL_SCOPES,
+};
+pub use crate::quota::{
+    GmailQuotaManager, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
 };
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
+
+/// Fetch detail level for Gmail thread retrieval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GmailFetchFormat {
+    /// Quota- and bandwidth-lean metadata (`format=metadata` with header allowlist) for list views.
+    /// Opening a thread loads its full MIME payload on demand via `MailProvider::fetch_thread`.
+    #[default]
+    Metadata,
+    /// Complete MIME body payload (`format=full`).
+    Full,
+}
 
 /// Configuration for `GmailProvider` endpoints and OAuth client settings.
 #[derive(Clone)]
@@ -71,19 +97,26 @@ pub struct GmailConfig {
     pub scopes: Vec<String>,
     pub initial_sync_max_threads: usize,
     pub request_timeout: Duration,
-    /// Maximum automatic retries on Gmail HTTP 429 or HTTP 403 quota/rate-limit errors.
+    /// Maximum automatic retries on Gmail HTTP 429 or HTTP 403 quota/rate-limit errors during sync.
     pub rate_limit_max_retries: usize,
-    /// Base backoff delay for rate-limit retries (doubles each retry, capped at 30s).
+    /// Maximum short inline retries on 429/403 quota errors for interactive mutations (`apply_op`)
+    /// before returning `HearthError::RateLimited` to the durable `OpEngine` queue.
+    pub rate_limit_mutation_max_retries: usize,
+    /// Base backoff delay for rate-limit retries (doubles with jitter up to 64s).
     pub rate_limit_base_backoff: Duration,
-    /// Gentle pacing delay between thread fetches during initial sync to stay below
-    /// Gmail's 250 quota-units/sec/user burst ceiling.
+    /// Legacy spacing hint retained for config compatibility; pacing is enforced by `quota`.
     pub initial_sync_request_delay: Duration,
-    /// Thread fetches kept in flight at once during initial sync (paced by
-    /// `initial_sync_request_delay`, so the quota ceiling still holds).
+    /// Maximum thread fetches kept in flight at once during initial sync (bounded by `quota`).
     pub initial_sync_concurrency: usize,
     /// Threads handed to the caller per batch during initial sync, so the inbox fills
     /// progressively instead of waiting for the whole first sync.
     pub initial_sync_batch_size: usize,
+    /// Detail level used when fetching threads during initial sync (`Metadata` by default).
+    pub initial_sync_fetch_format: GmailFetchFormat,
+    /// Maximum sub-requests bundled per `POST /batch/gmail/v1` call (`<= 1` disables batching).
+    pub batch_max_requests: usize,
+    /// Per-account quota budget (units/min, burst, interactive reserve, concurrency cap).
+    pub quota: QuotaConfig,
     /// Maximum recent Gmail `SPAM`-labeled threads fetched per sync to populate the
     /// dedicated Spam carve-out folder (capped & best-effort so inbox sync never slows).
     pub spam_sync_max_threads: usize,
@@ -111,6 +144,10 @@ impl fmt::Debug for GmailConfig {
             .field("initial_sync_max_threads", &self.initial_sync_max_threads)
             .field("request_timeout", &self.request_timeout)
             .field("rate_limit_max_retries", &self.rate_limit_max_retries)
+            .field(
+                "rate_limit_mutation_max_retries",
+                &self.rate_limit_mutation_max_retries,
+            )
             .field("rate_limit_base_backoff", &self.rate_limit_base_backoff)
             .field(
                 "initial_sync_request_delay",
@@ -118,6 +155,9 @@ impl fmt::Debug for GmailConfig {
             )
             .field("initial_sync_concurrency", &self.initial_sync_concurrency)
             .field("initial_sync_batch_size", &self.initial_sync_batch_size)
+            .field("initial_sync_fetch_format", &self.initial_sync_fetch_format)
+            .field("batch_max_requests", &self.batch_max_requests)
+            .field("quota", &self.quota)
             .field("spam_sync_max_threads", &self.spam_sync_max_threads)
             .finish()
     }
@@ -136,11 +176,15 @@ impl Default for GmailConfig {
             scopes: DEFAULT_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect(),
             initial_sync_max_threads: 100,
             request_timeout: Duration::from_secs(30),
-            rate_limit_max_retries: 4,
+            rate_limit_max_retries: 6,
+            rate_limit_mutation_max_retries: 3,
             rate_limit_base_backoff: Duration::from_secs(1),
-            initial_sync_request_delay: Duration::from_millis(45),
-            initial_sync_concurrency: 4,
+            initial_sync_request_delay: Duration::ZERO,
+            initial_sync_concurrency: 2,
             initial_sync_batch_size: 10,
+            initial_sync_fetch_format: GmailFetchFormat::Metadata,
+            batch_max_requests: DEFAULT_BATCH_MAX_REQUESTS,
+            quota: QuotaConfig::default(),
             spam_sync_max_threads: 25,
         }
     }
@@ -161,6 +205,7 @@ pub struct GmailProvider {
     http: std::result::Result<reqwest::Client, String>,
     secrets: Arc<dyn SecretStore>,
     network_log: Arc<dyn NetworkLogSink>,
+    quota: GmailQuotaManager,
 }
 
 impl Default for GmailProvider {
@@ -185,18 +230,38 @@ impl GmailProvider {
         secrets: Arc<dyn SecretStore>,
         network_log: Arc<dyn NetworkLogSink>,
     ) -> Self {
+        Self::with_dependencies_and_clock(
+            config,
+            secrets,
+            network_log,
+            Arc::new(SystemQuotaClock::new()),
+        )
+    }
+
+    /// Creates a `GmailProvider` with an injectable [`QuotaClock`] for deterministic tests.
+    pub fn with_dependencies_and_clock(
+        config: GmailConfig,
+        secrets: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+        clock: Arc<dyn QuotaClock>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| {
-                format!("Failed to configure Gmail HTTP client: {}", error.without_url())
+                format!(
+                    "Failed to configure Gmail HTTP client: {}",
+                    error.without_url()
+                )
             });
+        let quota = GmailQuotaManager::with_clock(config.quota, clock);
         Self {
             config,
             http,
             secrets,
             network_log,
+            quota,
         }
     }
 
@@ -220,6 +285,17 @@ impl GmailProvider {
         &self.config
     }
 
+    /// Exposes the shared per-account quota manager (for inspection/telemetry/tests).
+    pub fn quota_manager(&self) -> &GmailQuotaManager {
+        &self.quota
+    }
+
+    /// Returns the UTC timestamp until which `account_id` is in a shared Gmail rate-limit cooldown,
+    /// if currently rate-limited. Used by the background sync scheduler to avoid tight loops.
+    pub fn rate_limited_until(&self, account_id: &str) -> Option<DateTime<Utc>> {
+        self.quota.rate_limited_until(account_id)
+    }
+
     /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session
     /// for the bring-your-own Gmail OAuth client.
     pub async fn start_oauth_flow(&self) -> Result<OAuthFlowSession> {
@@ -237,6 +313,16 @@ impl GmailProvider {
         &self,
         kind: GmailOAuthClientKind,
     ) -> Result<OAuthFlowSession> {
+        self.start_oauth_flow_for_kind_with_hint(kind, None).await
+    }
+
+    /// Same as [`Self::start_oauth_flow_for_kind`], optionally passing a `login_hint` email so
+    /// in-place Reconnect pre-selects the account that needs fresh authorization.
+    pub async fn start_oauth_flow_for_kind_with_hint(
+        &self,
+        kind: GmailOAuthClientKind,
+        login_hint: Option<&str>,
+    ) -> Result<OAuthFlowSession> {
         let client = self.require_oauth_client_for_kind(kind)?;
         let hearth_scopes: Vec<String>;
         let scopes: &[String] = match kind {
@@ -246,7 +332,13 @@ impl GmailProvider {
             }
             GmailOAuthClientKind::BringYourOwn => &self.config.scopes,
         };
-        oauth::start_oauth_flow(&self.config.oauth_auth_url, &client.client_id, scopes).await
+        oauth::start_oauth_flow_with_hint(
+            &self.config.oauth_auth_url,
+            &client.client_id,
+            scopes,
+            login_hint,
+        )
+        .await
     }
 
     /// The effective bring-your-own OAuth client: Keychain-imported client first, then the client
@@ -318,10 +410,12 @@ impl GmailProvider {
                 url.as_str(),
                 None,
                 None,
+                quota_cost::PROFILE_GET,
+                QuotaPriority::Interactive,
             )
             .await?;
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
         let profile: GmailProfileResponse = serde_json::from_slice(&resp.body).map_err(|e| {
             HearthError::Serialization(format!("invalid Gmail profile response: {e}"))
@@ -462,7 +556,8 @@ impl GmailProvider {
             if remaining == 0 {
                 break;
             }
-            let page_size = remaining.min(100);
+            // Gmail `threads.list` supports up to 500 IDs per 10-unit call.
+            let page_size = remaining.min(500);
             let mut url = self.endpoint_url("/gmail/v1/users/me/threads")?;
             {
                 let mut pairs = url.query_pairs_mut();
@@ -481,11 +576,13 @@ impl GmailProvider {
                     url.as_str(),
                     None,
                     None,
+                    quota_cost::THREADS_LIST,
+                    QuotaPriority::Background,
                 )
                 .await?;
 
             if !(200..300).contains(&resp.status) {
-                return Err(self.api_error(resp.status, &resp.body));
+                return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
             }
 
             let list: GmailThreadListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
@@ -505,57 +602,42 @@ impl GmailProvider {
             }
         }
 
-        // Fetch a few threads at once, each start paced `initial_sync_request_delay` apart so the
-        // burst stays under Gmail's per-user quota, and hand them over in small batches (newest
-        // first) so the inbox fills within a second instead of after the whole first sync.
-        let concurrency = self.config.initial_sync_concurrency.max(1);
+        // Fetch threads progressively in newest-first batches via the shared per-account
+        // `GmailQuotaManager` (using `format=metadata` by default + `/batch/gmail/v1` when
+        // supported, falling back cleanly to quota-paced individual fetches).
         let batch_size = self.config.initial_sync_batch_size.max(1);
-        let delay = self.config.initial_sync_request_delay;
-        let started = tokio::time::Instant::now();
-        // Owned ids (not `&String`) keep the stream's future `Send` for `async_trait` callers.
-        let planned: Vec<(tokio::time::Instant, String)> = thread_ids
-            .into_iter()
-            .enumerate()
-            .map(|(idx, tid)| {
-                let offset = delay.saturating_mul(u32::try_from(idx).unwrap_or(u32::MAX));
-                (started + offset, tid)
-            })
-            .collect();
-        let mut fetches = stream::iter(planned)
-            .map(|(start_at, tid)| async move {
-                tokio::time::sleep_until(start_at).await;
-                self.fetch_thread_with_history(account, &tid).await
-            })
-            .buffered(concurrency);
-
-        let mut batch: Vec<FetchedThread> = Vec::with_capacity(batch_size);
+        let fetch_format = self.config.initial_sync_fetch_format;
         let mut threads_upserted = 0usize;
         let mut messages_upserted = 0usize;
+        let mut batch_endpoint_supported = self.config.batch_max_requests > 1;
 
-        while let Some(outcome) = fetches.next().await {
-            match outcome {
-                Ok((fetched, hist)) => {
-                    update_latest_history_id(&mut latest_history_id, hist.as_deref());
-                    messages_upserted += fetched.messages.len();
-                    threads_upserted += 1;
-                    batch.push(fetched);
-                    if batch.len() >= batch_size {
-                        on_batch(std::mem::replace(&mut batch, Vec::with_capacity(batch_size)))?;
-                    }
-                }
-                Err(HearthError::NotFound(_)) => continue,
-                Err(err) => return Err(err),
+        for chunk in thread_ids.chunks(batch_size) {
+            let fetched_pairs = self
+                .fetch_threads_chunk(
+                    account,
+                    chunk,
+                    fetch_format,
+                    QuotaPriority::Background,
+                    &mut batch_endpoint_supported,
+                )
+                .await?;
+
+            let mut batch: Vec<FetchedThread> = Vec::with_capacity(fetched_pairs.len());
+            for (fetched, hist) in fetched_pairs {
+                update_latest_history_id(&mut latest_history_id, hist.as_deref());
+                messages_upserted += fetched.messages.len();
+                threads_upserted += 1;
+                batch.push(fetched);
             }
-        }
-        drop(fetches);
-        if !batch.is_empty() {
-            on_batch(batch)?;
+            if !batch.is_empty() {
+                on_batch(batch)?;
+            }
         }
 
         // Lightweight capped Gmail SPAM fetch so pre-existing Gmail-filtered spam
         // populates the dedicated Spam carve-out without ever delaying or failing inbox sync.
         if self.config.spam_sync_max_threads > 0 {
-            if let Ok(spam_threads) = self
+            match self
                 .fetch_recent_spam_threads(
                     account,
                     self.config.spam_sync_max_threads,
@@ -563,13 +645,18 @@ impl GmailProvider {
                 )
                 .await
             {
-                if !spam_threads.is_empty() {
+                Ok(spam_threads) if !spam_threads.is_empty() => {
                     for ft in &spam_threads {
                         messages_upserted += ft.messages.len();
                         threads_upserted += 1;
                     }
                     on_batch(spam_threads)?;
                 }
+                Ok(_) => {}
+                // Propagate dead-token auth errors; tolerate transient spam fetch issues so
+                // initial inbox sync still succeeds cleanly.
+                Err(err) if err.is_auth_dead_token() => return Err(err),
+                Err(_) => {}
             }
         }
 
@@ -623,6 +710,8 @@ impl GmailProvider {
                     url.as_str(),
                     None,
                     None,
+                    quota_cost::HISTORY_LIST,
+                    QuotaPriority::Background,
                 )
                 .await?;
 
@@ -631,7 +720,7 @@ impl GmailProvider {
                 return Box::pin(self.sync_initial(account, on_batch)).await;
             }
             if !(200..300).contains(&resp.status) {
-                return Err(self.api_error(resp.status, &resp.body));
+                return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
             }
 
             let history: GmailHistoryListResponse =
@@ -687,38 +776,43 @@ impl GmailProvider {
             }
         }
 
-        let mut fetched_threads = Vec::new();
         let mut deleted_thread_ids = Vec::new();
+        let mut threads_upserted = 0usize;
         let mut messages_upserted = 0usize;
+        let batch_size = self.config.initial_sync_batch_size.max(1);
+        let mut batch_endpoint_supported = self.config.batch_max_requests > 1;
 
-        for tid in &changed_thread_ids {
-            match self.fetch_thread_with_history(account, tid).await {
-                Ok((fetched, hist)) => {
-                    update_latest_history_id(&mut latest_history_id, hist.as_deref());
-                    messages_upserted += fetched.messages.len();
-                    fetched_threads.push(fetched);
-                }
-                Err(HearthError::NotFound(_)) => {
-                    deleted_thread_ids.push(tid.clone());
-                }
-                Err(err) => return Err(err),
+        // Combine changed threads and deleted candidates (deduplicated) so incremental sync
+        // streams progressively via `on_batch` and stays within the per-account quota budget.
+        let mut all_ids = changed_thread_ids;
+        for tid in deleted_candidate_ids {
+            if !changed_seen.contains(&tid) {
+                all_ids.push(tid);
             }
         }
 
-        for tid in deleted_candidate_ids {
-            if changed_seen.contains(&tid) {
-                continue;
+        for chunk in all_ids.chunks(batch_size) {
+            let (fetched_pairs, not_found_ids) = self
+                .fetch_threads_chunk_with_not_found(
+                    account,
+                    chunk,
+                    GmailFetchFormat::Full,
+                    QuotaPriority::Background,
+                    &mut batch_endpoint_supported,
+                )
+                .await?;
+
+            deleted_thread_ids.extend(not_found_ids);
+
+            let mut batch = Vec::with_capacity(fetched_pairs.len());
+            for (fetched, hist) in fetched_pairs {
+                update_latest_history_id(&mut latest_history_id, hist.as_deref());
+                messages_upserted += fetched.messages.len();
+                threads_upserted += 1;
+                batch.push(fetched);
             }
-            match self.fetch_thread_with_history(account, &tid).await {
-                Ok((fetched, hist)) => {
-                    update_latest_history_id(&mut latest_history_id, hist.as_deref());
-                    messages_upserted += fetched.messages.len();
-                    fetched_threads.push(fetched);
-                }
-                Err(HearthError::NotFound(_)) => {
-                    deleted_thread_ids.push(tid);
-                }
-                Err(err) => return Err(err),
+            if !batch.is_empty() {
+                on_batch(batch)?;
             }
         }
 
@@ -727,16 +821,100 @@ impl GmailProvider {
             new_sync_cursor: Some(
                 latest_history_id.unwrap_or_else(|| start_history_id.to_string()),
             ),
-            threads_upserted: fetched_threads.len(),
+            threads_upserted,
             messages_upserted,
             synced_at: Utc::now(),
         };
 
         Ok(GmailSyncDetails {
             result,
-            fetched_threads,
+            fetched_threads: Vec::new(),
             deleted_thread_ids,
         })
+    }
+
+    /// Lists Gmail thread IDs currently carrying the `INBOX` label (up to 500 IDs per 10-unit page)
+    /// using `QuotaPriority::Background`. Designed for the idempotent one-time archive repair job (#121).
+    pub async fn list_inbox_thread_ids(
+        &self,
+        account: &Account,
+        max_pages: usize,
+    ) -> Result<HashSet<String>> {
+        let mut ids = HashSet::new();
+        if max_pages == 0 {
+            return Ok(ids);
+        }
+        let mut page_token: Option<String> = None;
+
+        for _ in 0..max_pages {
+            let mut url = self.endpoint_url("/gmail/v1/users/me/threads")?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("labelIds", "INBOX");
+                pairs.append_pair("includeSpamTrash", "false");
+                pairs.append_pair("maxResults", "500");
+                if let Some(token) = page_token.as_deref() {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+
+            let resp = self
+                .authed_request(
+                    account,
+                    NetworkLogPurpose::MailSync,
+                    Method::GET,
+                    url.as_str(),
+                    None,
+                    None,
+                    quota_cost::THREADS_LIST,
+                    QuotaPriority::Background,
+                )
+                .await?;
+
+            if !(200..300).contains(&resp.status) {
+                return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
+            }
+
+            let list: GmailThreadListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+                HearthError::Serialization(format!("invalid Gmail inbox threads.list response: {e}"))
+            })?;
+
+            for summary in list.threads.unwrap_or_default() {
+                ids.insert(summary.id);
+            }
+
+            page_token = list.next_page_token.filter(|t| !t.is_empty());
+            if page_token.is_none() {
+                break;
+            }
+        }
+
+        Ok(ids)
+    }
+
+    /// Pushes an idempotent Gmail `Archive` (`removeLabelIds: ["INBOX"]`) for `provider_thread_id`
+    /// at `QuotaPriority::Background` (for the #121 one-time archive repair job).
+    ///
+    /// Returns `Ok(())` when the thread is archived or already absent on the server (HTTP 404).
+    pub async fn archive_thread_background(
+        &self,
+        account: &Account,
+        provider_thread_id: &str,
+    ) -> Result<()> {
+        let tid = validate_gmail_id(strip_account_prefix(&account.id, provider_thread_id))?;
+        match self
+            .modify_thread_labels_with_priority(
+                account,
+                tid,
+                &[],
+                &["INBOX".to_string()],
+                QuotaPriority::Background,
+            )
+            .await
+        {
+            Ok(()) | Err(HearthError::NotFound(_)) => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     /// Lists up to `max_threads` recent Gmail thread IDs carrying the `"SPAM"` label.
@@ -765,11 +943,13 @@ impl GmailProvider {
                 url.as_str(),
                 None,
                 None,
+                quota_cost::THREADS_LIST,
+                QuotaPriority::Background,
             )
             .await?;
 
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
 
         let list: GmailThreadListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
@@ -808,36 +988,26 @@ impl GmailProvider {
             return Ok(Vec::new());
         }
 
-        let concurrency = self.config.initial_sync_concurrency.max(1);
-        let delay = self.config.initial_sync_request_delay;
-        let started = tokio::time::Instant::now();
-        let planned: Vec<(tokio::time::Instant, String)> = candidate_ids
-            .into_iter()
-            .enumerate()
-            .map(|(idx, tid)| {
-                let offset = delay.saturating_mul(u32::try_from(idx).unwrap_or(u32::MAX));
-                (started + offset, tid)
-            })
-            .collect();
-
-        let mut fetches = stream::iter(planned)
-            .map(|(start_at, tid)| async move {
-                tokio::time::sleep_until(start_at).await;
-                self.fetch_thread_with_history(account, &tid).await
-            })
-            .buffered(concurrency);
+        let mut batch_supported = self.config.batch_max_requests > 1;
+        let fetched_pairs = self
+            .fetch_threads_chunk(
+                account,
+                &candidate_ids,
+                self.config.initial_sync_fetch_format,
+                QuotaPriority::Background,
+                &mut batch_supported,
+            )
+            .await?;
 
         let mut out = Vec::new();
-        while let Some(outcome) = fetches.next().await {
-            if let Ok((fetched, _hist)) = outcome {
-                let has_spam = fetched
-                    .thread
-                    .label_ids
-                    .iter()
-                    .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL);
-                if has_spam && !fetched.thread.is_trashed {
-                    out.push(fetched);
-                }
+        for (fetched, _hist) in fetched_pairs {
+            let has_spam = fetched
+                .thread
+                .label_ids
+                .iter()
+                .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL);
+            if has_spam && !fetched.thread.is_trashed {
+                out.push(fetched);
             }
         }
         Ok(out)
@@ -853,10 +1023,12 @@ impl GmailProvider {
                 url.as_str(),
                 None,
                 None,
+                quota_cost::PROFILE_GET,
+                QuotaPriority::Background,
             )
             .await?;
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
         let profile: GmailProfileResponse = serde_json::from_slice(&resp.body).map_err(|e| {
             HearthError::Serialization(format!("invalid Gmail profile response: {e}"))
@@ -864,15 +1036,30 @@ impl GmailProvider {
         Ok(profile.history_id)
     }
 
-    async fn fetch_thread_with_history(
+    fn thread_get_path_and_query(tid: &str, format: GmailFetchFormat) -> String {
+        match format {
+            GmailFetchFormat::Full => format!("/gmail/v1/users/me/threads/{tid}?format=full"),
+            GmailFetchFormat::Metadata => {
+                let mut path = format!("/gmail/v1/users/me/threads/{tid}?format=metadata");
+                for hdr in METADATA_SYNC_HEADERS {
+                    path.push_str("&metadataHeaders=");
+                    path.push_str(hdr);
+                }
+                path
+            }
+        }
+    }
+
+    async fn fetch_thread_with_format(
         &self,
         account: &Account,
         provider_thread_id: &str,
+        format: GmailFetchFormat,
+        priority: QuotaPriority,
     ) -> Result<(FetchedThread, Option<String>)> {
-        let tid = strip_account_prefix(&account.id, provider_thread_id);
-        let path = format!("/gmail/v1/users/me/threads/{tid}");
-        let mut url = self.endpoint_url(&path)?;
-        url.query_pairs_mut().append_pair("format", "full");
+        let tid = validate_gmail_id(strip_account_prefix(&account.id, provider_thread_id))?;
+        let path_and_query = Self::thread_get_path_and_query(tid, format);
+        let url = self.endpoint_url(&path_and_query)?;
 
         let resp = self
             .authed_request(
@@ -882,6 +1069,8 @@ impl GmailProvider {
                 url.as_str(),
                 None,
                 None,
+                quota_cost::THREADS_GET,
+                priority,
             )
             .await?;
 
@@ -891,7 +1080,7 @@ impl GmailProvider {
             )));
         }
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
 
         let raw_thread: GmailThreadResource = serde_json::from_slice(&resp.body).map_err(|e| {
@@ -902,6 +1091,326 @@ impl GmailProvider {
         Ok((fetched, history_id))
     }
 
+    async fn fetch_threads_chunk(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        format: GmailFetchFormat,
+        priority: QuotaPriority,
+        batch_endpoint_supported: &mut bool,
+    ) -> Result<Vec<(FetchedThread, Option<String>)>> {
+        let (fetched, _not_found) = self
+            .fetch_threads_chunk_with_not_found(
+                account,
+                thread_ids,
+                format,
+                priority,
+                batch_endpoint_supported,
+            )
+            .await?;
+        Ok(fetched)
+    }
+
+    async fn fetch_threads_chunk_with_not_found(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        format: GmailFetchFormat,
+        priority: QuotaPriority,
+        batch_endpoint_supported: &mut bool,
+    ) -> Result<(Vec<(FetchedThread, Option<String>)>, Vec<String>)> {
+        if thread_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let max_batch = self
+            .config
+            .batch_max_requests
+            .min(GMAIL_BATCH_HARD_LIMIT);
+
+        if *batch_endpoint_supported && max_batch > 1 && thread_ids.len() > 1 {
+            let mut all_fetched = Vec::with_capacity(thread_ids.len());
+            let mut all_not_found = Vec::new();
+            let mut fallback_from: Option<usize> = None;
+
+            for (offset, sub_chunk) in thread_ids.chunks(max_batch).enumerate() {
+                match self
+                    .fetch_threads_via_batch(account, sub_chunk, format, priority)
+                    .await
+                {
+                    Ok(Some((fetched, not_found))) => {
+                        all_fetched.extend(fetched);
+                        all_not_found.extend(not_found);
+                    }
+                    Ok(None) => {
+                        *batch_endpoint_supported = false;
+                        fallback_from = Some(offset * max_batch);
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+
+            if let Some(start_idx) = fallback_from {
+                let (fetched, not_found) = self
+                    .fetch_threads_individually(account, &thread_ids[start_idx..], format, priority)
+                    .await?;
+                all_fetched.extend(fetched);
+                all_not_found.extend(not_found);
+            }
+
+            return Ok((all_fetched, all_not_found));
+        }
+
+        self.fetch_threads_individually(account, thread_ids, format, priority)
+            .await
+    }
+
+    /// Executes a `POST /batch/gmail/v1` multipart request for `thread_ids`, charging the
+    /// exact combined Gmail unit cost (`10 * len`) and retrying ONLY per-part 429/403-quota
+    /// failures with jittered backoff.
+    ///
+    /// Returns `Ok(None)` when the server returns HTTP 404/405 for `/batch/gmail/v1` so callers
+    /// can fall back transparently to individual `threads.get` calls.
+    async fn fetch_threads_via_batch(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        format: GmailFetchFormat,
+        priority: QuotaPriority,
+    ) -> Result<Option<(Vec<(FetchedThread, Option<String>)>, Vec<String>)>> {
+        let normalized_ids: Vec<String> = thread_ids
+            .iter()
+            .map(|id| validate_gmail_id(strip_account_prefix(&account.id, id)).map(ToString::to_string))
+            .collect::<Result<Vec<_>>>()?;
+
+        enum BatchItemOutcome {
+            Fetched(Box<FetchedThread>, Option<String>),
+            NotFound,
+        }
+
+        let mut results: Vec<Option<BatchItemOutcome>> =
+            (0..normalized_ids.len()).map(|_| None).collect();
+        let mut pending: Vec<usize> = (0..normalized_ids.len()).collect();
+        let mut batch_attempt = 0usize;
+        let mut refreshed_inner_401 = false;
+        let url = self.endpoint_url("/batch/gmail/v1")?;
+
+        while !pending.is_empty() {
+            let sub_requests: Vec<BatchSubRequest> = pending
+                .iter()
+                .map(|&idx| BatchSubRequest {
+                    content_id: format!("item-{idx}"),
+                    method: "GET".to_string(),
+                    path_and_query: Self::thread_get_path_and_query(&normalized_ids[idx], format),
+                })
+                .collect();
+
+            let (req_ct, req_body) = build_multipart_batch_request(&sub_requests);
+            let sub_count = pending.len();
+            let batch_cost = quota_cost::THREADS_GET.saturating_mul(sub_count as u32);
+            let resp = self
+                .authed_request_with_initial_attempt(
+                    account,
+                    NetworkLogPurpose::MailSync,
+                    Method::POST,
+                    url.as_str(),
+                    Some(&req_ct),
+                    Some(req_body),
+                    batch_cost,
+                    priority,
+                    batch_attempt,
+                )
+                .await?;
+
+            if resp.status == 404 || resp.status == 405 {
+                return Ok(None);
+            }
+            if !(200..300).contains(&resp.status) {
+                return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
+            }
+
+            let resp_ct = resp.content_type.as_deref().ok_or_else(|| {
+                HearthError::Serialization(
+                    "Gmail batch response missing Content-Type header".to_string(),
+                )
+            })?;
+            let sub_responses =
+                parse_multipart_batch_response(resp_ct, &resp.body, self.quota.clock().utc_now())
+                    .map_err(|e| {
+                        HearthError::Serialization(format!("invalid Gmail batch response: {e}"))
+                    })?;
+
+            let mut by_content_id: HashMap<String, usize> = HashMap::with_capacity(pending.len());
+            for &idx in &pending {
+                by_content_id.insert(format!("item-{idx}"), idx);
+            }
+
+            let mut rate_limited_indices: Vec<usize> = Vec::new();
+            let mut unauthorized_indices: Vec<usize> = Vec::new();
+            let mut max_retry_after: Option<u64> = None;
+            let mut sample_rate_limit_status = 429u16;
+            let mut sample_rate_limit_body: Vec<u8> = Vec::new();
+
+            for (pos, sub) in sub_responses.into_iter().enumerate() {
+                let idx = sub
+                    .content_id
+                    .as_deref()
+                    .and_then(|cid| by_content_id.get(cid).copied())
+                    .or_else(|| pending.get(pos).copied());
+                let Some(idx) = idx else {
+                    continue;
+                };
+
+                if (200..300).contains(&sub.status) {
+                    let raw_thread: GmailThreadResource =
+                        serde_json::from_slice(&sub.body).map_err(|e| {
+                            HearthError::Serialization(format!(
+                                "invalid Gmail batch thread response: {e}"
+                            ))
+                        })?;
+                    let hist = raw_thread.history_id.clone();
+                    let fetched = gmail_thread_to_fetched(account, raw_thread)?;
+                    results[idx] = Some(BatchItemOutcome::Fetched(Box::new(fetched), hist));
+                } else if sub.status == 404 {
+                    results[idx] = Some(BatchItemOutcome::NotFound);
+                } else if sub.status == 401 {
+                    unauthorized_indices.push(idx);
+                } else if is_gmail_rate_limit_response(sub.status, &sub.body) {
+                    rate_limited_indices.push(idx);
+                    if let Some(secs) = sub.retry_after_secs {
+                        max_retry_after = Some(max_retry_after.map_or(secs, |cur| cur.max(secs)));
+                    }
+                    sample_rate_limit_status = sub.status;
+                    sample_rate_limit_body = sub.body;
+                } else {
+                    return Err(self.api_error(sub.status, &sub.body, sub.retry_after_secs));
+                }
+            }
+
+            if !unauthorized_indices.is_empty() {
+                if !refreshed_inner_401 && self.has_refresh_token(&account.id)? {
+                    let _ = self.refresh_token_serialized(&account.id, None).await?;
+                    refreshed_inner_401 = true;
+                    let mut next_pending = unauthorized_indices;
+                    next_pending.extend(rate_limited_indices);
+                    pending = next_pending;
+                    continue;
+                }
+                return Err(HearthError::AuthDeadToken {
+                    provider: self.id().to_string(),
+                    reason: "Gmail batch request returned HTTP 401; reconnect required".to_string(),
+                });
+            }
+
+            if !rate_limited_indices.is_empty() {
+                let backoff = self.quota.compute_backoff(
+                    self.config.rate_limit_base_backoff,
+                    batch_attempt,
+                    max_retry_after,
+                );
+                self.quota.record_rate_limit(&account.id, backoff);
+
+                // Record partial-batch throttling explicitly in What Left My Mac since the
+                // outer HTTP batch wrapper returned 200 OK while inner sub-items hit 403/429.
+                let throttle_msg = match max_retry_after {
+                    Some(secs) => format!(
+                        "HTTP {sample_rate_limit_status} (rate limited; {} of {sub_count} batch items throttled, Retry-After {secs}s)",
+                        rate_limited_indices.len()
+                    ),
+                    None => format!(
+                        "HTTP {sample_rate_limit_status} (rate limited; {} of {sub_count} batch items throttled)",
+                        rate_limited_indices.len()
+                    ),
+                };
+                let _ = self.network_log.record(NetworkLogEntry {
+                    id: Uuid::new_v4().to_string(),
+                    purpose: NetworkLogPurpose::MailSync,
+                    provider_id: self.id().to_string(),
+                    method: "POST".to_string(),
+                    host: url.host_str().unwrap_or("gmail.googleapis.com").to_string(),
+                    path: url.path().to_string(),
+                    status_code: Some(sample_rate_limit_status),
+                    bytes_sent: 0,
+                    bytes_received: 0,
+                    duration_ms: 0,
+                    user_approved: true,
+                    error: Some(throttle_msg),
+                    throttled: true,
+                    retry_attempt: (batch_attempt > 0).then_some(batch_attempt as u32),
+                    repair_count: None,
+                    created_at: Utc::now(),
+                });
+
+                if batch_attempt < self.config.rate_limit_max_retries
+                    && backoff <= Duration::from_secs(64)
+                {
+                    batch_attempt += 1;
+                    if !backoff.is_zero() {
+                        self.quota.clock().sleep(backoff).await;
+                    }
+                    pending = rate_limited_indices;
+                    continue;
+                }
+                let retry_secs = ceil_duration_secs(backoff)
+                    .max(max_retry_after.unwrap_or(1))
+                    .max(1);
+                return Err(self.rate_limit_error(
+                    sample_rate_limit_status,
+                    &sample_rate_limit_body,
+                    retry_secs,
+                ));
+            }
+
+            break;
+        }
+
+        let mut fetched = Vec::with_capacity(normalized_ids.len());
+        let mut not_found = Vec::new();
+        for (idx, item) in results.into_iter().enumerate() {
+            match item {
+                Some(BatchItemOutcome::Fetched(thread, hist)) => fetched.push((*thread, hist)),
+                Some(BatchItemOutcome::NotFound) => not_found.push(normalized_ids[idx].clone()),
+                None => {}
+            }
+        }
+        Ok(Some((fetched, not_found)))
+    }
+
+    async fn fetch_threads_individually(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        format: GmailFetchFormat,
+        priority: QuotaPriority,
+    ) -> Result<(Vec<(FetchedThread, Option<String>)>, Vec<String>)> {
+        let concurrency = self
+            .config
+            .initial_sync_concurrency
+            .max(1)
+            .min(self.config.quota.max_in_flight_per_account.max(1));
+        let owned_ids: Vec<String> = thread_ids.to_vec();
+        let mut fetches = stream::iter(owned_ids)
+            .map(|tid| async move {
+                let res = self
+                    .fetch_thread_with_format(account, &tid, format, priority)
+                    .await;
+                (tid, res)
+            })
+            .buffered(concurrency);
+
+        let mut fetched = Vec::with_capacity(thread_ids.len());
+        let mut not_found = Vec::new();
+        while let Some((tid, outcome)) = fetches.next().await {
+            match outcome {
+                Ok(pair) => fetched.push(pair),
+                Err(HearthError::NotFound(_)) => not_found.push(tid),
+                Err(err) => return Err(err),
+            }
+        }
+        Ok((fetched, not_found))
+    }
+
     async fn modify_thread_labels(
         &self,
         account: &Account,
@@ -909,7 +1418,26 @@ impl GmailProvider {
         add_labels: &[String],
         remove_labels: &[String],
     ) -> Result<()> {
-        let path = format!("/gmail/v1/users/me/threads/{thread_id}/modify");
+        self.modify_thread_labels_with_priority(
+            account,
+            thread_id,
+            add_labels,
+            remove_labels,
+            QuotaPriority::Interactive,
+        )
+        .await
+    }
+
+    async fn modify_thread_labels_with_priority(
+        &self,
+        account: &Account,
+        thread_id: &str,
+        add_labels: &[String],
+        remove_labels: &[String],
+        priority: QuotaPriority,
+    ) -> Result<()> {
+        let tid = validate_gmail_id(thread_id)?;
+        let path = format!("/gmail/v1/users/me/threads/{tid}/modify");
         let url = self.endpoint_url(&path)?;
         let payload = json!({
             "addLabelIds": add_labels,
@@ -926,16 +1454,18 @@ impl GmailProvider {
                 url.as_str(),
                 Some("application/json"),
                 Some(body),
+                quota_cost::THREADS_MODIFY,
+                priority,
             )
             .await?;
 
         if resp.status == 404 {
             return Err(HearthError::NotFound(format!(
-                "Gmail thread '{thread_id}' not found"
+                "Gmail thread '{tid}' not found"
             )));
         }
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
         Ok(())
     }
@@ -946,7 +1476,8 @@ impl GmailProvider {
         thread_id: &str,
         action: &str,
     ) -> Result<()> {
-        let path = format!("/gmail/v1/users/me/threads/{thread_id}/{action}");
+        let tid = validate_gmail_id(thread_id)?;
+        let path = format!("/gmail/v1/users/me/threads/{tid}/{action}");
         let url = self.endpoint_url(&path)?;
         let resp = self
             .authed_request(
@@ -956,20 +1487,23 @@ impl GmailProvider {
                 url.as_str(),
                 Some("application/json"),
                 Some(b"{}".to_vec()),
+                quota_cost::THREADS_TRASH,
+                QuotaPriority::Interactive,
             )
             .await?;
 
         if resp.status == 404 {
             return Err(HearthError::NotFound(format!(
-                "Gmail thread '{thread_id}' not found"
+                "Gmail thread '{tid}' not found"
             )));
         }
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn authed_request(
         &self,
         account: &Account,
@@ -978,19 +1512,64 @@ impl GmailProvider {
         url_str: &str,
         content_type: Option<&str>,
         body: Option<Vec<u8>>,
+        quota_units: u32,
+        priority: QuotaPriority,
+    ) -> Result<HttpResponse> {
+        self.authed_request_with_initial_attempt(
+            account,
+            purpose,
+            method,
+            url_str,
+            content_type,
+            body,
+            quota_units,
+            priority,
+            0,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn authed_request_with_initial_attempt(
+        &self,
+        account: &Account,
+        purpose: NetworkLogPurpose,
+        method: Method,
+        url_str: &str,
+        content_type: Option<&str>,
+        body: Option<Vec<u8>>,
+        quota_units: u32,
+        priority: QuotaPriority,
+        initial_attempt: usize,
     ) -> Result<HttpResponse> {
         // Never auto-retry MailSend (Hard Rule #1 / send safety outbox handles send outcomes).
-        let max_rate_limit_retries = if purpose == NetworkLogPurpose::MailSend {
-            0
-        } else {
-            self.config.rate_limit_max_retries
+        let (max_rate_limit_retries, max_inline_wait) = match purpose {
+            NetworkLogPurpose::MailSend => (0, Duration::from_secs(10)),
+            NetworkLogPurpose::MailMutation => (
+                self.config.rate_limit_mutation_max_retries,
+                Duration::from_secs(16),
+            ),
+            _ => (self.config.rate_limit_max_retries, Duration::from_secs(64)),
         };
 
         let mut token = self.valid_access_token(&account.id).await?;
         let mut refreshed_token = false;
-        let mut attempt = 0usize;
+        let mut attempt = initial_attempt;
 
         loop {
+            let lease = self
+                .quota
+                .acquire(&account.id, quota_units, priority, max_inline_wait)
+                .await
+                .map_err(|cooldown| HearthError::RateLimited {
+                    provider: self.id().to_string(),
+                    retry_after_secs: cooldown.retry_after_secs,
+                    message: format!(
+                        "Gmail rate-limit cooldown active; retry after {}s",
+                        cooldown.retry_after_secs
+                    ),
+                })?;
+
             let resp = execute_logged_request(
                 self.http_client()?,
                 self.network_log.as_ref(),
@@ -1002,50 +1581,117 @@ impl GmailProvider {
                     bearer_token: Some(&token),
                     content_type,
                     body: body.clone(),
+                    retry_attempt: (attempt > 0).then_some(attempt as u32),
                 },
             )
-            .await?;
+            .await;
 
-            if resp.status == 401 && !refreshed_token && self.has_refresh_token(&account.id)? {
-                let refreshed = self.refresh_access_token(&account.id).await?;
-                token = refreshed.access_token;
-                refreshed_token = true;
-                continue;
+            // Release the concurrency slot immediately before any refresh or backoff sleep.
+            drop(lease);
+
+            let resp = resp?;
+
+            if resp.status == 401 {
+                if !refreshed_token && self.has_refresh_token(&account.id)? {
+                    token = self
+                        .refresh_token_serialized(&account.id, Some(&token))
+                        .await?;
+                    refreshed_token = true;
+                    continue;
+                }
+                return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
             }
 
-            if attempt < max_rate_limit_retries
-                && is_gmail_rate_limit_response(resp.status, &resp.body)
-            {
-                let backoff = compute_rate_limit_backoff(
+            if is_gmail_rate_limit_response(resp.status, &resp.body) {
+                let backoff = self.quota.compute_backoff(
                     self.config.rate_limit_base_backoff,
                     attempt,
                     resp.retry_after_secs,
                 );
-                attempt += 1;
-                if !backoff.is_zero() {
-                    tokio::time::sleep(backoff).await;
+                self.quota.record_rate_limit(&account.id, backoff);
+
+                if attempt < max_rate_limit_retries && backoff <= max_inline_wait {
+                    attempt += 1;
+                    if !backoff.is_zero() {
+                        self.quota.clock().sleep(backoff).await;
+                    }
+                    continue;
                 }
-                continue;
+
+                let retry_secs = ceil_duration_secs(backoff)
+                    .max(resp.retry_after_secs.unwrap_or(1))
+                    .max(1);
+                return Err(self.rate_limit_error(resp.status, &resp.body, retry_secs));
             }
 
             return Ok(resp);
         }
     }
 
+    async fn refresh_token_serialized(
+        &self,
+        account_id: &str,
+        failed_token: Option<&str>,
+    ) -> Result<String> {
+        let refresh_lock = self.quota.refresh_lock(account_id);
+        let _guard = refresh_lock.lock().await;
+
+        let latest = self.load_tokens_or_dead(account_id)?;
+        if let Some(old) = failed_token {
+            if latest.access_token != old {
+                return Ok(latest.access_token);
+            }
+        } else {
+            let still_valid = latest
+                .expires_at
+                .is_none_or(|exp| exp > Utc::now() + ChronoDuration::seconds(60));
+            if still_valid {
+                return Ok(latest.access_token);
+            }
+        }
+
+        let refreshed = self.refresh_access_token(account_id).await?;
+        Ok(refreshed.access_token)
+    }
+
+    fn load_tokens_or_dead(&self, account_id: &str) -> Result<OAuthTokens> {
+        match load_tokens(self.secrets.as_ref(), account_id) {
+            Ok(tokens) => Ok(tokens),
+            Err(HearthError::SecretStore(msg)) if msg.contains("missing Gmail OAuth tokens") => {
+                Err(HearthError::AuthDeadToken {
+                    provider: self.id().to_string(),
+                    reason: "Gmail sign-in credentials are missing; reconnect required".to_string(),
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     async fn valid_access_token(&self, account_id: &str) -> Result<String> {
-        let tokens = load_tokens(self.secrets.as_ref(), account_id)?;
+        let tokens = self.load_tokens_or_dead(account_id)?;
+        let now = Utc::now();
+        let is_expired = tokens.expires_at.is_some_and(|exp| exp <= now);
         let is_expiring = tokens
             .expires_at
-            .is_some_and(|exp| exp <= Utc::now() + ChronoDuration::seconds(60));
-        if is_expiring && tokens.refresh_token.is_some() {
-            let refreshed = self.refresh_access_token(account_id).await?;
-            return Ok(refreshed.access_token);
+            .is_some_and(|exp| exp <= now + ChronoDuration::seconds(60));
+        if is_expiring {
+            if tokens.refresh_token.is_some() {
+                return self.refresh_token_serialized(account_id, None).await;
+            }
+            if is_expired {
+                return Err(HearthError::AuthDeadToken {
+                    provider: self.id().to_string(),
+                    reason: "Gmail access token expired with no refresh token; reconnect required"
+                        .to_string(),
+                });
+            }
         }
         Ok(tokens.access_token)
     }
 
     fn has_refresh_token(&self, account_id: &str) -> Result<bool> {
-        Ok(load_tokens(self.secrets.as_ref(), account_id)?
+        Ok(self
+            .load_tokens_or_dead(account_id)?
             .refresh_token
             .is_some())
     }
@@ -1057,11 +1703,45 @@ impl GmailProvider {
             .map_err(|e| HearthError::InvalidUrl(format!("invalid Gmail API URL '{full}': {e}")))
     }
 
-    fn api_error(&self, status: u16, body: &[u8]) -> HearthError {
-        let msg = serde_json::from_slice::<GmailApiErrorEnvelope>(body)
-            .ok()
-            .and_then(|e| e.error.message)
-            .map(|detail| format!("Gmail API returned HTTP {status}: {detail}"))
+    fn rate_limit_error(&self, status: u16, body: &[u8], retry_after_secs: u64) -> HearthError {
+        let detail = extract_gmail_error_message(body)
+            .unwrap_or_else(|| format!("Gmail API returned HTTP {status} (rate limited)"));
+        HearthError::RateLimited {
+            provider: self.id().to_string(),
+            retry_after_secs: retry_after_secs.max(1),
+            message: format!("Gmail API returned HTTP {status}: {detail}"),
+        }
+    }
+
+    fn api_error(&self, status: u16, body: &[u8], retry_after_secs: Option<u64>) -> HearthError {
+        if is_gmail_rate_limit_response(status, body) {
+            return self.rate_limit_error(status, body, retry_after_secs.unwrap_or(10));
+        }
+        let detail = extract_gmail_error_message(body);
+        if status == 401 {
+            let reason = detail
+                .unwrap_or_else(|| "Gmail rejected the access token (HTTP 401)".to_string());
+            return HearthError::AuthDeadToken {
+                provider: self.id().to_string(),
+                reason,
+            };
+        }
+        if status == 403 && is_gmail_auth_permission_error(body) {
+            let reason = detail.unwrap_or_else(|| {
+                "Gmail permissions were revoked or insufficient (HTTP 403)".to_string()
+            });
+            return HearthError::AuthDeadToken {
+                provider: self.id().to_string(),
+                reason,
+            };
+        }
+        if status == 404 {
+            return HearthError::NotFound(
+                detail.unwrap_or_else(|| "Gmail resource not found".to_string()),
+            );
+        }
+        let msg = detail
+            .map(|d| format!("Gmail API returned HTTP {status}: {d}"))
             .unwrap_or_else(|| format!("Gmail API returned HTTP {status}"));
         HearthError::Provider {
             provider: self.id().to_string(),
@@ -1104,11 +1784,13 @@ impl GmailProvider {
                 url.as_str(),
                 Some("application/json"),
                 Some(body),
+                quota_cost::MESSAGES_SEND,
+                QuotaPriority::Interactive,
             )
             .await?;
 
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
 
         let sent: GmailSendResponse = serde_json::from_slice(&resp.body).map_err(|e| {
@@ -1151,11 +1833,13 @@ impl GmailProvider {
                 url.as_str(),
                 None,
                 None,
+                quota_cost::MESSAGES_LIST,
+                QuotaPriority::Interactive,
             )
             .await?;
 
         if !(200..300).contains(&resp.status) {
-            return Err(self.api_error(resp.status, &resp.body));
+            return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
         }
 
         let list: GmailMessageListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
@@ -1190,13 +1874,18 @@ impl MailProvider for GmailProvider {
         provider_thread_id: &str,
     ) -> Result<FetchedThread> {
         let (fetched, _) = self
-            .fetch_thread_with_history(account, provider_thread_id)
+            .fetch_thread_with_format(
+                account,
+                provider_thread_id,
+                GmailFetchFormat::Full,
+                QuotaPriority::Interactive,
+            )
             .await?;
         Ok(fetched)
     }
 
     async fn apply_op(&self, account: &Account, op: &Operation) -> Result<()> {
-        let thread_id = resolve_provider_thread_id(account, op);
+        let thread_id = resolve_provider_thread_id(account, op)?;
 
         match &op.kind {
             OpKind::Archive | OpKind::Snooze => {
@@ -1369,17 +2058,33 @@ fn strip_account_prefix<'a>(account_id: &str, id: &'a str) -> &'a str {
     id.strip_prefix(&prefix).unwrap_or(id)
 }
 
-fn resolve_provider_thread_id(account: &Account, op: &Operation) -> String {
-    if let Some(tid) = op
+fn validate_gmail_id(id: &str) -> Result<&str> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(HearthError::Config(format!(
+            "invalid Gmail identifier '{id}'"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn resolve_provider_thread_id(account: &Account, op: &Operation) -> Result<String> {
+    let raw = if let Some(tid) = op
         .payload_json
         .as_ref()
         .and_then(|v| v.get("provider_thread_id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
     {
-        return tid.to_string();
-    }
-    strip_account_prefix(&account.id, &op.thread_id).to_string()
+        tid
+    } else {
+        strip_account_prefix(&account.id, &op.thread_id)
+    };
+    Ok(validate_gmail_id(raw)?.to_string())
 }
 
 fn extract_label_id(op: &Operation) -> Result<String> {
@@ -1585,9 +2290,54 @@ struct GmailApiErrorReason {
     reason: Option<String>,
 }
 
+fn extract_gmail_error_message(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<GmailApiErrorEnvelope>(body)
+        .ok()
+        .and_then(|e| e.error.message)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_gmail_auth_permission_error(body: &[u8]) -> bool {
+    if let Ok(env) = serde_json::from_slice::<GmailApiErrorEnvelope>(body) {
+        if let Some(reasons) = env.error.errors {
+            for item in reasons {
+                if let Some(reason) = item.reason {
+                    let lower = reason.to_ascii_lowercase();
+                    if matches!(
+                        lower.as_str(),
+                        "insufficientpermissions" | "autherror" | "invalidcredentials"
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Some(msg) = env.error.message {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("insufficient authentication scopes")
+                || lower.contains("invalid credentials")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ceil_duration_secs(d: Duration) -> u64 {
+    let secs = d.as_secs();
+    if d.subsec_nanos() > 0 {
+        secs.saturating_add(1)
+    } else {
+        secs
+    }
+}
+
 /// Returns true when Gmail rejected the request due to a transient per-user or per-minute
 /// rate/quota limit (HTTP 429, or HTTP 403 with `rateLimitExceeded`, `userRateLimitExceeded`,
-/// or `"Quota exceeded"`). Non-quota 403 errors (insufficient scopes, forbidden) return false.
+/// `quotaExceeded`, `dailyLimitExceeded`, or `"Quota exceeded"`). Non-quota 403 errors
+/// (insufficient scopes, forbidden) return false.
 pub(crate) fn is_gmail_rate_limit_response(status: u16, body: &[u8]) -> bool {
     if status == 429 {
         return true;
@@ -1602,7 +2352,10 @@ pub(crate) fn is_gmail_rate_limit_response(status: u16, body: &[u8]) -> bool {
                     let lower = reason.to_ascii_lowercase();
                     if matches!(
                         lower.as_str(),
-                        "ratelimitexceeded" | "userratelimitexceeded" | "quotaexceeded"
+                        "ratelimitexceeded"
+                            | "userratelimitexceeded"
+                            | "quotaexceeded"
+                            | "dailylimitexceeded"
                     ) {
                         return true;
                     }
@@ -1614,6 +2367,7 @@ pub(crate) fn is_gmail_rate_limit_response(status: u16, body: &[u8]) -> bool {
             if lower.contains("quota exceeded")
                 || lower.contains("rate limit")
                 || lower.contains("units per minute per user")
+                || lower.contains("too many concurrent requests")
             {
                 return true;
             }
@@ -1623,21 +2377,7 @@ pub(crate) fn is_gmail_rate_limit_response(status: u16, body: &[u8]) -> bool {
     raw.contains("quota exceeded")
         || raw.contains("userratelimitexceeded")
         || raw.contains("ratelimitexceeded")
-}
-
-pub(crate) fn compute_rate_limit_backoff(
-    base: Duration,
-    attempt: usize,
-    retry_after_secs: Option<u64>,
-) -> Duration {
-    let shift = (attempt.min(5)) as u32;
-    let exp = base.saturating_mul(1u32 << shift);
-    let max_backoff = Duration::from_secs(30);
-    let bounded = exp.min(max_backoff);
-    match retry_after_secs {
-        Some(secs) => Duration::from_secs(secs.min(30)).max(bounded),
-        None => bounded,
-    }
+        || raw.contains("too many concurrent requests")
 }
 
 #[cfg(test)]

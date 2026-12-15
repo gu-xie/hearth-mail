@@ -118,6 +118,13 @@ export interface EmailAddress {
   email: string;
 }
 
+export type SyncErrorKind =
+  | "rate_limited"
+  | "auth_dead_token"
+  | "timeout"
+  | "network"
+  | "other";
+
 export interface Account {
   id: string;
   provider: MailProviderKind;
@@ -126,6 +133,8 @@ export interface Account {
   avatar_url?: string | null;
   sync_cursor?: string | null;
   last_sync_at?: string | null;
+  reconnect_required?: boolean;
+  reconnect_reason?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -285,6 +294,20 @@ export interface Operation {
   updated_at: string;
 }
 
+export interface OpQueueItem {
+  op_id: string;
+  account_id: string;
+  thread_id: string;
+  kind: OpKind;
+  status: OpStatus;
+  attempts: number;
+  error?: string | null;
+  error_kind?: SyncErrorKind | null;
+  retry_after_secs?: number | null;
+  available_at: string;
+  updated_at: string;
+}
+
 export interface SendMessageRequest {
   account_id: string;
   to: EmailAddress[];
@@ -310,6 +333,9 @@ export interface AccountConnectionCheck {
   account_id: string;
   email: string | null;
   latency_ms: number;
+  error_kind?: SyncErrorKind | null;
+  retry_after_secs?: number | null;
+  reconnect_required?: boolean;
 }
 
 /** Result of disconnecting an account (`remove_account`): token revocation + local cleanup. */
@@ -441,6 +467,9 @@ export interface NetworkLogEntry {
   duration_ms: number;
   user_approved: boolean;
   error?: string | null;
+  throttled?: boolean;
+  retry_attempt?: number | null;
+  repair_count?: number | null;
   created_at: string;
 }
 

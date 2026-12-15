@@ -1391,13 +1391,7 @@ impl ImapProvider {
             purpose,
         )
         .await
-        .map_err(|e| {
-            let clean = sanitize_secret_text(&e.to_string(), &raw_secret);
-            HearthError::Provider {
-                provider: "imap".to_string(),
-                message: clean,
-            }
-        })?;
+        .map_err(|e| sanitize_imap_error(e, &raw_secret))?;
 
         if let Err(err) = session
             .login(
@@ -1411,11 +1405,7 @@ impl ImapProvider {
             if err.is_auth_failure() {
                 return Err(self.record_auth_failure(account, &err.to_string(), &raw_secret));
             }
-            let clean = sanitize_secret_text(&err.to_string(), &raw_secret);
-            return Err(HearthError::Provider {
-                provider: "imap".to_string(),
-                message: clean,
-            });
+            return Err(sanitize_imap_error(err, &raw_secret));
         }
 
         Ok((permit, session, endpoints, cfg))
@@ -1881,21 +1871,20 @@ impl ImapProvider {
                     }
                 }
                 for folder in candidates {
-                    if session
+                    match session
                         .select(&folder, self.network_log.as_ref(), purpose)
                         .await
-                        .is_err()
                     {
-                        continue;
+                        Ok(_) => {}
+                        Err(ImapProtoError::NotFound(_)) => continue,
+                        Err(err) => return Err(err.into_hearth_error()),
                     }
                     let uids = session
                         .uid_search(&criteria, self.network_log.as_ref(), purpose)
                         .await
-                        .unwrap_or_default();
+                        .map_err(ImapProtoError::into_hearth_error)?;
                     if !uids.is_empty() {
                         results.push((folder, uids));
-                        // If we found the thread in All Mail or the preferred folder, stop unless
-                        // we need to also find copies in Inbox/Spam/Trash.
                         break;
                     }
                 }
@@ -1944,22 +1933,22 @@ impl ImapProvider {
             }
 
             for folder in candidates {
-                if session
+                match session
                     .select(&folder, self.network_log.as_ref(), purpose)
                     .await
-                    .is_err()
                 {
-                    continue;
+                    Ok(_) => {}
+                    Err(ImapProtoError::NotFound(_)) => continue,
+                    Err(err) => return Err(err.into_hearth_error()),
                 }
                 let mut found_uids = Vec::new();
                 for mid in &msg_ids {
                     let criteria = format!("HEADER Message-ID {}", quote_imap_string(mid));
-                    if let Ok(uids) = session
+                    let uids = session
                         .uid_search(&criteria, self.network_log.as_ref(), purpose)
                         .await
-                    {
-                        found_uids.extend(uids);
-                    }
+                        .map_err(ImapProtoError::into_hearth_error)?;
+                    found_uids.extend(uids);
                 }
                 found_uids.sort_unstable();
                 found_uids.dedup();
@@ -1982,6 +1971,192 @@ impl ImapProvider {
         }
 
         Ok(results)
+    }
+
+    /// One-time idempotent archive repair (#121): scans the server's `INBOX` for any messages
+    /// belonging to `archived_provider_thread_ids` and archives them on the server without ever
+    /// pulling threads back into `INBOX` or deleting/trashing anything.
+    ///
+    /// Returns the number of distinct threads archived on the server.
+    pub async fn repair_archived_threads(
+        &self,
+        account: &Account,
+        archived_provider_thread_ids: &HashSet<String>,
+    ) -> Result<usize> {
+        if archived_provider_thread_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let (_permit, mut session, endpoints, _cfg) = self
+            .open_authenticated_imap(account, NetworkLogPurpose::MailMutation)
+            .await?;
+
+        let mailboxes = session
+            .list_mailboxes(self.network_log.as_ref(), NetworkLogPurpose::MailMutation)
+            .await
+            .map_err(ImapProtoError::into_hearth_error)?;
+        let special = discover_special_folders(&mailboxes);
+        let gmail_mode = endpoints.is_google() || session.is_gmail_ext();
+
+        if !gmail_mode && special.archive.is_none() && special.all_mail.is_none() {
+            session
+                .logout(self.network_log.as_ref(), NetworkLogPurpose::MailMutation)
+                .await;
+            return Err(HearthError::Unsupported(
+                "IMAP server has no Archive or All Mail folder for archive repair".to_string(),
+            ));
+        }
+
+        let repair_res: Result<usize> = async {
+            session
+                .select(
+                    &special.inbox,
+                    self.network_log.as_ref(),
+                    NetworkLogPurpose::MailMutation,
+                )
+                .await
+                .map_err(ImapProtoError::into_hearth_error)?;
+
+            let inbox_uids = session
+                .uid_search(
+                    "ALL",
+                    self.network_log.as_ref(),
+                    NetworkLogPurpose::MailMutation,
+                )
+                .await
+                .map_err(ImapProtoError::into_hearth_error)?;
+
+            if inbox_uids.is_empty() {
+                return Ok(0);
+            }
+
+            // Build lookup from canonical Message-ID -> provider_thread_id for generic IMAP mode.
+            let mut msg_id_to_tid: HashMap<String, String> = HashMap::new();
+            if !gmail_mode {
+                for tid in archived_provider_thread_ids {
+                    let mut locs = self.get_cached_thread_locators(&account.id, tid);
+                    if locs.is_empty() {
+                        locs = self.load_thread_locators_from_db(&account.id, tid)?;
+                    }
+                    for loc in locs {
+                        if let Some(mid) = loc
+                            .message_id_header
+                            .as_deref()
+                            .and_then(canonicalize_message_id)
+                        {
+                            msg_id_to_tid.insert(mid, tid.clone());
+                        }
+                    }
+                }
+            }
+
+            let mut uids_to_archive: Vec<u32> = Vec::new();
+            let mut repaired_threads: HashSet<String> = HashSet::new();
+
+            for chunk in inbox_uids.chunks(100) {
+                let metas = session
+                    .uid_fetch_inbox_identities(
+                        chunk,
+                        gmail_mode,
+                        self.network_log.as_ref(),
+                        NetworkLogPurpose::MailMutation,
+                    )
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
+
+                if gmail_mode {
+                    for msg in metas {
+                        if let Some(thrid) = msg.x_gm_thrid {
+                            let hex_tid = gmail_thrid_to_api_hex(thrid);
+                            if archived_provider_thread_ids.contains(&hex_tid) {
+                                uids_to_archive.push(msg.uid);
+                                repaired_threads.insert(hex_tid);
+                            }
+                        }
+                    }
+                } else {
+                    let parsed_headers: Vec<(u32, ParsedMimeMessage)> = metas
+                        .into_iter()
+                        .map(|m| (m.uid, parse_raw_mime_message(&m.raw_rfc822)))
+                        .collect();
+                    let inputs: Vec<HeaderThreadInput> = parsed_headers
+                        .iter()
+                        .map(|(uid, p)| HeaderThreadInput {
+                            message_id: p.message_id.clone(),
+                            in_reply_to: p.in_reply_to.clone(),
+                            references: p.references.clone(),
+                            fallback_key: format!("{}:{uid}", special.inbox),
+                        })
+                        .collect();
+                    let computed_tids = assign_generic_thread_ids(&inputs);
+                    for ((uid, parsed), computed_tid) in
+                        parsed_headers.into_iter().zip(computed_tids)
+                    {
+                        let matched_tid = if archived_provider_thread_ids.contains(&computed_tid) {
+                            Some(computed_tid)
+                        } else {
+                            parsed
+                                .message_id
+                                .as_deref()
+                                .and_then(canonicalize_message_id)
+                                .and_then(|canon| msg_id_to_tid.get(&canon).cloned())
+                        };
+                        if let Some(tid) = matched_tid {
+                            uids_to_archive.push(uid);
+                            repaired_threads.insert(tid);
+                        }
+                    }
+                }
+            }
+
+            if !uids_to_archive.is_empty() {
+                for chunk in uids_to_archive.chunks(50) {
+                    if gmail_mode {
+                        if let Some(all_mail) = special.all_mail.as_deref() {
+                            session
+                                .uid_move_or_copy_expunge(
+                                    chunk,
+                                    all_mail,
+                                    self.network_log.as_ref(),
+                                    NetworkLogPurpose::MailMutation,
+                                )
+                                .await
+                                .map_err(ImapProtoError::into_hearth_error)?;
+                        } else {
+                            session
+                                .uid_delete_and_expunge(
+                                    chunk,
+                                    self.network_log.as_ref(),
+                                    NetworkLogPurpose::MailMutation,
+                                )
+                                .await
+                                .map_err(ImapProtoError::into_hearth_error)?;
+                        }
+                    } else if let Some(dest) =
+                        special.archive.as_deref().or(special.all_mail.as_deref())
+                    {
+                        session
+                            .uid_move_or_copy_expunge(
+                                chunk,
+                                dest,
+                                self.network_log.as_ref(),
+                                NetworkLogPurpose::MailMutation,
+                            )
+                            .await
+                            .map_err(ImapProtoError::into_hearth_error)?;
+                    }
+                }
+            }
+
+            Ok(repaired_threads.len())
+        }
+        .await;
+
+        session
+            .logout(self.network_log.as_ref(), NetworkLogPurpose::MailMutation)
+            .await;
+
+        repair_res
     }
 }
 
@@ -2078,14 +2253,80 @@ impl MailProvider for ImapProvider {
         let gmail_mode = endpoints.is_google() || session.is_gmail_ext();
 
         let preferred: Vec<String> = match op.kind {
-            OpKind::Untrash => special.trash.clone().into_iter().collect(),
-            OpKind::UnmarkSpam => special.junk.clone().into_iter().collect(),
-            OpKind::Unarchive | OpKind::Unsnooze => special
-                .archive
-                .clone()
-                .or_else(|| special.all_mail.clone())
-                .into_iter()
-                .collect(),
+            OpKind::Archive | OpKind::Snooze => {
+                // Always search INBOX first so we move out of INBOX; falling back to
+                // All Mail / Archive lets us detect an already-archived thread idempotently.
+                let mut f = vec![special.inbox.clone()];
+                if let Some(dest) = if gmail_mode {
+                    special.all_mail.clone().or_else(|| special.archive.clone())
+                } else {
+                    special.archive.clone().or_else(|| special.all_mail.clone())
+                } {
+                    f.push(dest);
+                }
+                f
+            }
+            OpKind::Trash => {
+                let mut f = vec![special.inbox.clone()];
+                if let Some(all) = special.all_mail.clone() {
+                    f.push(all);
+                }
+                if let Some(arch) = special.archive.clone() {
+                    f.push(arch);
+                }
+                if let Some(trash) = special.trash.clone() {
+                    f.push(trash);
+                }
+                f
+            }
+            OpKind::Untrash => {
+                let mut f: Vec<String> = special.trash.clone().into_iter().collect();
+                f.push(special.inbox.clone());
+                if let Some(all) = special.all_mail.clone() {
+                    f.push(all);
+                }
+                f
+            }
+            OpKind::MarkSpam => {
+                let mut f = vec![special.inbox.clone()];
+                if let Some(all) = special.all_mail.clone() {
+                    f.push(all);
+                }
+                if let Some(junk) = special.junk.clone() {
+                    f.push(junk);
+                }
+                f
+            }
+            OpKind::UnmarkSpam => {
+                let mut f: Vec<String> = special.junk.clone().into_iter().collect();
+                f.push(special.inbox.clone());
+                if let Some(all) = special.all_mail.clone() {
+                    f.push(all);
+                }
+                f
+            }
+            OpKind::Unarchive | OpKind::Unsnooze => {
+                let mut f = Vec::new();
+                if gmail_mode {
+                    // Check INBOX first for idempotency, then All Mail to copy back to INBOX.
+                    f.push(special.inbox.clone());
+                    if let Some(all) = special.all_mail.clone() {
+                        f.push(all);
+                    }
+                    if let Some(arch) = special.archive.clone() {
+                        f.push(arch);
+                    }
+                } else {
+                    if let Some(arch) = special.archive.clone() {
+                        f.push(arch);
+                    }
+                    if let Some(all) = special.all_mail.clone() {
+                        f.push(all);
+                    }
+                    f.push(special.inbox.clone());
+                }
+                f
+            }
             _ if gmail_mode => special
                 .all_mail
                 .clone()
@@ -2116,7 +2357,7 @@ impl MailProvider for ImapProvider {
             )));
         }
 
-        let op_result: std::result::Result<(), ImapProtoError> = async {
+        let op_result: Result<()> = async {
             for (folder, uids) in located {
                 session
                     .select(
@@ -2124,10 +2365,20 @@ impl MailProvider for ImapProvider {
                         self.network_log.as_ref(),
                         NetworkLogPurpose::MailMutation,
                     )
-                    .await?;
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
 
                 if gmail_mode {
-                    apply_gmail_imap_op(&mut session, &uids, op, self.network_log.as_ref()).await?;
+                    apply_gmail_imap_op(
+                        &mut session,
+                        &folder,
+                        &uids,
+                        &special,
+                        op,
+                        self.network_log.as_ref(),
+                    )
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
                 } else {
                     apply_generic_imap_op(
                         &mut session,
@@ -2148,7 +2399,7 @@ impl MailProvider for ImapProvider {
             .logout(self.network_log.as_ref(), NetworkLogPurpose::MailMutation)
             .await;
 
-        op_result.map_err(ImapProtoError::into_hearth_error)
+        op_result
     }
 
     async fn send_message(
@@ -2162,21 +2413,41 @@ impl MailProvider for ImapProvider {
 
 async fn apply_gmail_imap_op(
     session: &mut ImapSession,
+    current_folder: &str,
     uids: &[u32],
+    special: &SpecialFolders,
     op: &Operation,
     sink: &dyn NetworkLogSink,
 ) -> std::result::Result<(), ImapProtoError> {
     let p = NetworkLogPurpose::MailMutation;
+    let in_inbox = current_folder.eq_ignore_ascii_case(&special.inbox)
+        || current_folder.eq_ignore_ascii_case("INBOX");
+
     match &op.kind {
         OpKind::Archive | OpKind::Snooze => {
-            session
-                .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                .await
+            if !in_inbox {
+                // Thread was not found in INBOX (only in All Mail/Archive/etc.): already archived.
+                Ok(())
+            } else if let Some(all_mail) = special.all_mail.as_deref() {
+                // Standard Gmail IMAP archive: UID MOVE from INBOX to [Gmail]/All Mail
+                // atomically removes \Inbox while keeping the message in All Mail.
+                session
+                    .uid_move_or_copy_expunge(uids, all_mail, sink, p)
+                    .await
+            } else {
+                // When [Gmail]/All Mail is hidden from IMAP, deleting + expunging from INBOX
+                // removes the \Inbox label on Gmail IMAP.
+                session.uid_delete_and_expunge(uids, sink, p).await
+            }
         }
         OpKind::Unarchive | OpKind::Unsnooze => {
-            session
-                .uid_store(uids, "+X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                .await
+            if in_inbox {
+                // Already in INBOX — idempotent no-op.
+                Ok(())
+            } else {
+                // Copy from [Gmail]/All Mail (or Archive) back into INBOX, adding \Inbox cleanly.
+                session.uid_copy(uids, &special.inbox, sink, p).await
+            }
         }
         OpKind::MarkRead => {
             session
@@ -2199,39 +2470,76 @@ async fn apply_gmail_imap_op(
                 .await
         }
         OpKind::Trash => {
-            session
-                .uid_store(uids, "+X-GM-LABELS", &["\\Trash".to_string()], sink, p)
-                .await?;
-            session
-                .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                .await
+            if let Some(trash) = special.trash.as_deref() {
+                if current_folder.eq_ignore_ascii_case(trash) {
+                    Ok(())
+                } else {
+                    session
+                        .uid_move_or_copy_expunge(uids, trash, sink, p)
+                        .await
+                }
+            } else {
+                session
+                    .uid_store(uids, "+X-GM-LABELS", &["\\Trash".to_string()], sink, p)
+                    .await?;
+                if in_inbox {
+                    session.uid_delete_and_expunge(uids, sink, p).await
+                } else {
+                    session
+                        .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
+                        .await
+                }
+            }
         }
         OpKind::Untrash => {
-            // Add \Inbox BEFORE removing \Trash so the UID stays valid in the selected
-            // [Gmail]/Trash mailbox during both STORE commands.
-            session
-                .uid_store(uids, "+X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                .await?;
-            session
-                .uid_store(uids, "-X-GM-LABELS", &["\\Trash".to_string()], sink, p)
-                .await
+            if in_inbox {
+                Ok(())
+            } else if special
+                .trash
+                .as_deref()
+                .is_some_and(|t| current_folder.eq_ignore_ascii_case(t))
+            {
+                session
+                    .uid_move_or_copy_expunge(uids, &special.inbox, sink, p)
+                    .await
+            } else {
+                session.uid_copy(uids, &special.inbox, sink, p).await
+            }
         }
         OpKind::MarkSpam => {
-            session
-                .uid_store(uids, "+X-GM-LABELS", &["\\Spam".to_string()], sink, p)
-                .await?;
-            session
-                .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                .await
+            if let Some(junk) = special.junk.as_deref() {
+                if current_folder.eq_ignore_ascii_case(junk) {
+                    Ok(())
+                } else {
+                    session.uid_move_or_copy_expunge(uids, junk, sink, p).await
+                }
+            } else {
+                session
+                    .uid_store(uids, "+X-GM-LABELS", &["\\Spam".to_string()], sink, p)
+                    .await?;
+                if in_inbox {
+                    session.uid_delete_and_expunge(uids, sink, p).await
+                } else {
+                    session
+                        .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
+                        .await
+                }
+            }
         }
         OpKind::UnmarkSpam => {
-            // Add \Inbox BEFORE removing \Spam so the UID stays valid in [Gmail]/Spam.
-            session
-                .uid_store(uids, "+X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                .await?;
-            session
-                .uid_store(uids, "-X-GM-LABELS", &["\\Spam".to_string()], sink, p)
-                .await
+            if in_inbox {
+                Ok(())
+            } else if special
+                .junk
+                .as_deref()
+                .is_some_and(|j| current_folder.eq_ignore_ascii_case(j))
+            {
+                session
+                    .uid_move_or_copy_expunge(uids, &special.inbox, sink, p)
+                    .await
+            } else {
+                session.uid_copy(uids, &special.inbox, sink, p).await
+            }
         }
         OpKind::ApplyLabel => {
             if let Some(lbl) = extract_label_id(op) {
@@ -2253,12 +2561,24 @@ async fn apply_gmail_imap_op(
         }
         OpKind::MoveCategory => {
             if is_move_to_spam_category(op) {
-                session
-                    .uid_store(uids, "+X-GM-LABELS", &["\\Spam".to_string()], sink, p)
-                    .await?;
-                session
-                    .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
-                    .await?;
+                if let Some(junk) = special.junk.as_deref() {
+                    if !current_folder.eq_ignore_ascii_case(junk) {
+                        session
+                            .uid_move_or_copy_expunge(uids, junk, sink, p)
+                            .await?;
+                    }
+                } else {
+                    session
+                        .uid_store(uids, "+X-GM-LABELS", &["\\Spam".to_string()], sink, p)
+                        .await?;
+                    if in_inbox {
+                        session.uid_delete_and_expunge(uids, sink, p).await?;
+                    } else {
+                        session
+                            .uid_store(uids, "-X-GM-LABELS", &["\\Inbox".to_string()], sink, p)
+                            .await?;
+                    }
+                }
             }
             Ok(())
         }
@@ -2272,36 +2592,37 @@ async fn apply_generic_imap_op(
     special: &SpecialFolders,
     op: &Operation,
     sink: &dyn NetworkLogSink,
-) -> std::result::Result<(), ImapProtoError> {
+) -> Result<()> {
     let p = NetworkLogPurpose::MailMutation;
     match &op.kind {
-        OpKind::MarkRead => {
-            session
-                .uid_store(uids, "+FLAGS.SILENT", &["\\Seen".to_string()], sink, p)
-                .await
-        }
-        OpKind::MarkUnread => {
-            session
-                .uid_store(uids, "-FLAGS.SILENT", &["\\Seen".to_string()], sink, p)
-                .await
-        }
-        OpKind::Star => {
-            session
-                .uid_store(uids, "+FLAGS.SILENT", &["\\Flagged".to_string()], sink, p)
-                .await
-        }
-        OpKind::Unstar => {
-            session
-                .uid_store(uids, "-FLAGS.SILENT", &["\\Flagged".to_string()], sink, p)
-                .await
-        }
+        OpKind::MarkRead => session
+            .uid_store(uids, "+FLAGS.SILENT", &["\\Seen".to_string()], sink, p)
+            .await
+            .map_err(ImapProtoError::into_hearth_error),
+        OpKind::MarkUnread => session
+            .uid_store(uids, "-FLAGS.SILENT", &["\\Seen".to_string()], sink, p)
+            .await
+            .map_err(ImapProtoError::into_hearth_error),
+        OpKind::Star => session
+            .uid_store(uids, "+FLAGS.SILENT", &["\\Flagged".to_string()], sink, p)
+            .await
+            .map_err(ImapProtoError::into_hearth_error),
+        OpKind::Unstar => session
+            .uid_store(uids, "-FLAGS.SILENT", &["\\Flagged".to_string()], sink, p)
+            .await
+            .map_err(ImapProtoError::into_hearth_error),
         OpKind::Archive | OpKind::Snooze => {
-            if let Some(dest) = special.archive.as_deref().or(special.all_mail.as_deref()) {
-                if !current_folder.eq_ignore_ascii_case(dest) {
-                    session
-                        .uid_move_or_copy_expunge(uids, dest, sink, p)
-                        .await?;
-                }
+            let Some(dest) = special.archive.as_deref().or(special.all_mail.as_deref()) else {
+                return Err(HearthError::Unsupported(
+                    "IMAP server has no Archive or All Mail folder to archive mail into"
+                        .to_string(),
+                ));
+            };
+            if !current_folder.eq_ignore_ascii_case(dest) {
+                session
+                    .uid_move_or_copy_expunge(uids, dest, sink, p)
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
             }
             Ok(())
         }
@@ -2309,7 +2630,8 @@ async fn apply_generic_imap_op(
             if !current_folder.eq_ignore_ascii_case(&special.inbox) {
                 session
                     .uid_move_or_copy_expunge(uids, &special.inbox, sink, p)
-                    .await?;
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
             }
             Ok(())
         }
@@ -2318,12 +2640,14 @@ async fn apply_generic_imap_op(
                 if !current_folder.eq_ignore_ascii_case(trash) {
                     session
                         .uid_move_or_copy_expunge(uids, trash, sink, p)
-                        .await?;
+                        .await
+                        .map_err(ImapProtoError::into_hearth_error)?;
                 }
             } else {
                 session
                     .uid_store(uids, "+FLAGS.SILENT", &["\\Deleted".to_string()], sink, p)
-                    .await?;
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
             }
             Ok(())
         }
@@ -2332,7 +2656,8 @@ async fn apply_generic_imap_op(
                 if !current_folder.eq_ignore_ascii_case(junk) {
                     session
                         .uid_move_or_copy_expunge(uids, junk, sink, p)
-                        .await?;
+                        .await
+                        .map_err(ImapProtoError::into_hearth_error)?;
                 }
             }
             Ok(())
@@ -2343,13 +2668,37 @@ async fn apply_generic_imap_op(
                     if !current_folder.eq_ignore_ascii_case(junk) {
                         session
                             .uid_move_or_copy_expunge(uids, junk, sink, p)
-                            .await?;
+                            .await
+                            .map_err(ImapProtoError::into_hearth_error)?;
                     }
                 }
             }
             Ok(())
         }
         OpKind::ApplyLabel | OpKind::RemoveLabel => Ok(()),
+    }
+}
+
+fn sanitize_imap_error(err: ImapProtoError, raw_secret: &str) -> HearthError {
+    let clean = sanitize_secret_text(&err.to_string(), raw_secret);
+    match err {
+        ImapProtoError::AuthFailed(_) => HearthError::AuthRequired {
+            provider: "imap".to_string(),
+            message: clean,
+        },
+        ImapProtoError::Timeout(_) => HearthError::Timeout {
+            provider: "imap".to_string(),
+            message: clean,
+        },
+        ImapProtoError::Connect(_) | ImapProtoError::Disconnected(_) => HearthError::Network {
+            provider: "imap".to_string(),
+            message: clean,
+        },
+        ImapProtoError::NotFound(_) => HearthError::NotFound(clean),
+        ImapProtoError::Protocol(_) => HearthError::Provider {
+            provider: "imap".to_string(),
+            message: clean,
+        },
     }
 }
 

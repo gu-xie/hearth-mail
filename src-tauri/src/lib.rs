@@ -9,6 +9,7 @@ pub mod macos_install;
 pub mod notifications;
 pub mod onboarding;
 pub mod popout;
+pub mod repair;
 pub mod smoke;
 pub mod state;
 pub mod storage;
@@ -44,6 +45,8 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "cancel_attachment_download",
     "enqueue_op",
     "undo_op",
+    "list_unresolved_ops",
+    "retry_failed_ops",
     "revert_move_category_sender_rule",
     "send_message",
     "check_send_intent",
@@ -232,6 +235,9 @@ pub fn run() {
                 &scheduler_state.db,
                 chrono::Duration::seconds(0),
             );
+            // #121: any queued mutation left in `in_flight` after a prior crash or force-quit
+            // must return to `pending` so the scheduler drains it on startup.
+            let _ = hearth_ops::OpEngine::new(scheduler_state.db.clone()).recover_in_flight_ops();
 
             let sink: Arc<dyn commands::HearthEventSink> =
                 Arc::new(commands::TauriEventSink::new(app.handle().clone()));
@@ -328,6 +334,8 @@ pub fn run() {
             attachments::cancel_attachment_download,
             commands::enqueue_op,
             commands::undo_op,
+            commands::list_unresolved_ops,
+            commands::retry_failed_ops,
             commands::revert_move_category_sender_rule,
             commands::send_message,
             commands::check_send_intent,

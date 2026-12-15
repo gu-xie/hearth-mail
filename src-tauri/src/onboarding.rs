@@ -251,6 +251,7 @@ pub async fn finish_gmail_login_for_kind_with_retry(
         let _ = secrets.delete_secret(&token_secret_key(&new_id));
         existing.updated_at = now;
         storage::upsert_account(db, &existing)?;
+        db.clear_account_reconnect_required(&existing.id, now)?;
         return Ok(existing);
     }
 

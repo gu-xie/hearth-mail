@@ -5,8 +5,10 @@ import type {
   MailProviderKind,
   AppConfig,
   NetworkLogEntry,
+  OpKind,
   OpStatus,
   ProviderHealth,
+  SyncErrorKind,
   UpdateCheckResult,
 } from "./types";
 
@@ -32,6 +34,11 @@ export interface SyncProgressEvent {
   total?: number | null;
   done: boolean;
   updated_at: string;
+  error_kind?: SyncErrorKind | null;
+  retry_after_secs?: number | null;
+  retry_at?: string | null;
+  error?: string | null;
+  repair_count?: number | null;
 }
 
 export interface ThreadUpdatedEvent {
@@ -47,6 +54,11 @@ export interface OpStatusEvent {
   thread_id: string;
   status: OpStatus;
   error?: string | null;
+  kind?: OpKind | null;
+  error_kind?: SyncErrorKind | null;
+  retry_after_secs?: number | null;
+  retry_at?: string | null;
+  reverted?: boolean;
 }
 
 export interface NetworkLoggedEvent {
