@@ -1,9 +1,15 @@
 import { useState } from "react";
+import { hearthApi } from "../../contracts";
 import { parseRecipientList } from "../compose/helpers";
 import { readSelfAliases, saveSelfAliases } from "../compose/selfAliases";
 
+export interface SelfAliasesSettingsProps {
+  /** Optional override for syncing declared self-aliases to the backend contact index. */
+  onSyncAliases?: (aliases: string[]) => Promise<unknown> | void;
+}
+
 /** Aliases apply across connected accounts and are stored locally on this device. */
-export function SelfAliasesSettings() {
+export function SelfAliasesSettings({ onSyncAliases }: SelfAliasesSettingsProps = {}) {
   const [value, setValue] = useState(() => readSelfAliases().join(", "));
   const [savedCount, setSavedCount] = useState(() => readSelfAliases().length);
   const [status, setStatus] = useState<{ error: boolean; text: string } | null>(null);
@@ -22,6 +28,23 @@ export function SelfAliasesSettings() {
       setStatus({ error: false, text: "Aliases saved." });
     } catch {
       setStatus({ error: true, text: "Could not save aliases on this device." });
+      return;
+    }
+
+    if (onSyncAliases) {
+      void Promise.resolve(onSyncAliases(aliases)).catch(() => {
+        setStatus({
+          error: true,
+          text: "Aliases saved locally, but failed to sync to the contact index.",
+        });
+      });
+    } else if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      void hearthApi.setContactSelfAliases(aliases).catch(() => {
+        setStatus({
+          error: true,
+          text: "Aliases saved locally, but failed to sync to the contact index.",
+        });
+      });
     }
   }
 
@@ -41,8 +64,9 @@ export function SelfAliasesSettings() {
       </summary>
       <div className="hearth-disclosure-body">
         <p id="self-aliases-help" className="hearth-toggle-desc hearth-aliases-desc">
-          Add addresses you own, separated by commas or new lines. Replies exclude
-          these addresses across your connected accounts. Saved on this device.
+          Add addresses you own, separated by commas or new lines. Replies and recipient
+          autocomplete exclude these addresses across your connected accounts. Saved on this
+          device.
         </p>
         <div className="hearth-config-field hearth-aliases-field">
           <label htmlFor="self-aliases" className="hearth-config-field-label">

@@ -55,6 +55,10 @@ export function ComposeView({
 export { ComposeModal, type ComposeModalProps } from "./ComposeModal";
 export { ReplyDraftCard, type ReplyDraftCardProps } from "./ReplyDraftCard";
 export {
+  RecipientAutocompleteInput,
+  type RecipientAutocompleteInputProps,
+} from "./RecipientAutocompleteInput";
+export {
   PrivacyBadgePill,
   type PrivacyBadgePillProps,
 } from "./PrivacyBadgePill";

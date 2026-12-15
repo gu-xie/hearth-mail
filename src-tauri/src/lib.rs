@@ -2,6 +2,7 @@ pub mod ai_discovery;
 pub mod attachments;
 pub mod commands;
 pub mod connections_health;
+pub mod contact_sources;
 pub mod events;
 pub mod fake_provider;
 pub mod lifecycle;
@@ -87,6 +88,11 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_forgotten_contacts",
     "get_contact_index_status",
     "set_contact_self_aliases",
+    "get_contact_sources_status",
+    "set_macos_contacts_enabled",
+    "refresh_macos_contacts",
+    "set_google_people_contacts_enabled",
+    "refresh_google_people_contacts",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -371,6 +377,11 @@ pub fn run() {
             commands::list_forgotten_contacts,
             commands::get_contact_index_status,
             commands::set_contact_self_aliases,
+            contact_sources::get_contact_sources_status,
+            contact_sources::set_macos_contacts_enabled,
+            contact_sources::refresh_macos_contacts,
+            contact_sources::set_google_people_contacts_enabled,
+            contact_sources::refresh_google_people_contacts,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

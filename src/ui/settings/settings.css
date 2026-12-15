@@ -1437,6 +1437,162 @@ details[open] > .hearth-disclosure-body {
   text-align: right;
 }
 
+/* Settings → Contacts */
+
+.hearth-contacts-index-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2-5);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-contacts-source-block {
+  padding: var(--space-3) 0;
+  border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-contacts-source-block:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.hearth-contacts-source-block:last-of-type {
+  padding-bottom: 0;
+}
+
+.hearth-contacts-source-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-top: var(--space-2-5);
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.hearth-contacts-source-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.hearth-contacts-source-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
+}
+
+.hearth-contacts-account-list {
+  list-style: none;
+  margin: var(--space-2-5) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.hearth-contacts-people-empty {
+  margin-top: var(--space-2-5);
+}
+
+.hearth-contacts-people-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  box-shadow: var(--specular-top);
+}
+
+.hearth-contacts-people-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.hearth-contacts-source-banner {
+  margin-top: var(--space-2-5);
+  margin-bottom: 0;
+}
+
+.hearth-contacts-people-card .hearth-contacts-source-banner {
+  margin-top: 0;
+}
+
+.hearth-contacts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.hearth-contacts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  box-shadow: var(--specular-top);
+}
+
+.hearth-contacts-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.hearth-contacts-row-primary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.hearth-contacts-row-name {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hearth-contacts-row-email {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.hearth-contacts-row-meta {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.hearth-contacts-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 @media (max-width: 720px) {
   .hearth-cat-criteria-row {
     flex-direction: column;

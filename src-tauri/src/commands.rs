@@ -368,7 +368,7 @@ pub fn validate_send_request(req: SendMessageRequest) -> Result<UserInitiatedSen
     )
 }
 
-fn emit_new_network_logs(
+pub(crate) fn emit_new_network_logs(
     state: &AppState,
     sink: &dyn HearthEventSink,
     since: DateTime<Utc>,
@@ -1786,6 +1786,7 @@ pub async fn disconnect_account_with_sink(
     let _ = state
         .secrets
         .delete_secret(&imap_password_secret_key(&account_id));
+    crate::contact_sources::cleanup_account_contact_sources(state, &account_id);
     storage::delete_account(&state.db, &account_id).map_err(err_str)?;
     let _ = crate::attachments::clear_preview_cache_at(preview_cache_dir);
 

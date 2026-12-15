@@ -12,6 +12,8 @@ import {
 import { hearthApi } from "../../contracts/commands";
 import type {
   Account,
+  ContactSearchRequest,
+  ContactSuggestion,
   DraftRequest,
   DraftResponse,
   DraftTone,
@@ -40,6 +42,7 @@ import {
 } from "./helpers";
 import { useSelfAliases } from "./selfAliases";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
+import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
 import { useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
 import { splitForwardBody } from "./ghostAutocomplete";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
@@ -84,6 +87,8 @@ export interface ReplyDraftCardProps {
   threadCategory?: string | null;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
   onCancelDraftRequest?: (requestId: string) => Promise<void>;
+  onSearchContacts?: (req: ContactSearchRequest) => Promise<ContactSuggestion[]>;
+  onForgetContact?: (email: string) => Promise<boolean>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
   onCollapse?: (draft: ReplyDraftState) => void;
   onDiscard?: () => void;
@@ -118,6 +123,8 @@ export function ReplyDraftCard({
   threadCategory = null,
   onGenerateDraft = hearthApi.generateDraft,
   onCancelDraftRequest,
+  onSearchContacts,
+  onForgetContact,
   onSend = hearthApi.sendMessage,
   onCollapse,
   onDiscard,
@@ -788,17 +795,21 @@ export function ReplyDraftCard({
         </select>
       </div>
       {([ ["To", toRaw, setToRaw], ["Cc", ccRaw, setCcRaw], ["Bcc", bccRaw, setBccRaw] ] as const).map(([label, value, setValue]) => (
-        <div className="form-row" key={label}>
+        <div className="form-row form-row-recipients" key={label}>
           <label className="form-label" htmlFor={`reply-${label}`}>{label}</label>
-          <input
+          <RecipientAutocompleteInput
             id={`reply-${label}`}
-            className="form-input form-input-mono"
             disabled={isSending}
             value={value}
+            fromAccountId={selectedAccountId}
+            accounts={accounts}
+            selfAliases={declaredAliases}
             placeholder={label === "To" ? "Choose a recipient" : "Optional"}
-            onChange={(e) => {
+            onSearchContacts={onSearchContacts}
+            onForgetContact={onForgetContact}
+            onChange={(nextValue) => {
               recipientsEditedRef.current = true;
-              setValue(e.target.value);
+              setValue(nextValue);
               setAwaitingConfirm(false);
             }}
           />

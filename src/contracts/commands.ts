@@ -15,6 +15,7 @@ import type {
   ConnectionsHealth,
   ContactIndexState,
   ContactSearchRequest,
+  ContactSourcesStatus,
   ContactSuggestion,
   DecisionResponse,
   DisconnectAccountResult,
@@ -118,6 +119,11 @@ export const HEARTH_COMMANDS = {
   LIST_FORGOTTEN_CONTACTS: "list_forgotten_contacts",
   GET_CONTACT_INDEX_STATUS: "get_contact_index_status",
   SET_CONTACT_SELF_ALIASES: "set_contact_self_aliases",
+  GET_CONTACT_SOURCES_STATUS: "get_contact_sources_status",
+  SET_MACOS_CONTACTS_ENABLED: "set_macos_contacts_enabled",
+  REFRESH_MACOS_CONTACTS: "refresh_macos_contacts",
+  SET_GOOGLE_PEOPLE_CONTACTS_ENABLED: "set_google_people_contacts_enabled",
+  REFRESH_GOOGLE_PEOPLE_CONTACTS: "refresh_google_people_contacts",
 } as const;
 
 export const hearthApi = {
@@ -412,4 +418,32 @@ export const hearthApi = {
   /** Persists declared self aliases so local indexing and search exclude them. */
   setContactSelfAliases: (aliases: string[]): Promise<string[]> =>
     invoke(HEARTH_COMMANDS.SET_CONTACT_SELF_ALIASES, { aliases }),
+
+  /** Reads optional contact-source status (macOS Contacts & Google People) with zero network calls and no OS permission prompt. */
+  getContactSourcesStatus: (): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.GET_CONTACT_SOURCES_STATUS),
+
+  /** Turns macOS Contacts on (prompting for OS permission and syncing names/emails only) or off (deleting all `contacts` rows). */
+  setMacosContactsEnabled: (enabled: boolean): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.SET_MACOS_CONTACTS_ENABLED, { enabled }),
+
+  /** Re-syncs macOS Contacts into the local index when the toggle is already enabled. */
+  refreshMacosContacts: (): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.REFRESH_MACOS_CONTACTS),
+
+  /** Turns Google People on (requesting incremental BYO consent and syncing) or off (deleting all `people` rows for the account). */
+  setGooglePeopleContactsEnabled: (
+    accountId: string,
+    enabled: boolean,
+  ): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.SET_GOOGLE_PEOPLE_CONTACTS_ENABLED, {
+      accountId,
+      enabled,
+    }),
+
+  /** Re-syncs Google People saved and other contacts for an enabled BYO Google account. */
+  refreshGooglePeopleContacts: (
+    accountId: string,
+  ): Promise<ContactSourcesStatus> =>
+    invoke(HEARTH_COMMANDS.REFRESH_GOOGLE_PEOPLE_CONTACTS, { accountId }),
 };

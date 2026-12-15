@@ -841,3 +841,48 @@ export interface ContactIndexState {
   indexed_message_count: number;
   updated_at: number;
 }
+
+export type MacOsContactsPermission =
+  | "not_determined"
+  | "authorized"
+  | "denied"
+  | "restricted"
+  | "unsupported";
+
+export interface MacOsContactsSourceStatus {
+  /** True on macOS (false on other platforms). */
+  supported: boolean;
+  /** Off by default; persisted locally in SQLite app_metadata. */
+  enabled: boolean;
+  permission: MacOsContactsPermission;
+  /** Number of distinct contact addresses currently imported from macOS Contacts. */
+  synced_count: number;
+  /** RFC 3339 UTC timestamp of the last completed sync, if any. */
+  last_synced_at?: string | null;
+  /** Human-readable status/error detail from the most recent sync or permission check. */
+  last_error?: string | null;
+}
+
+export interface GooglePeopleAccountStatus {
+  account_id: string;
+  email: string;
+  /** True only for connected bring-your-own (BYO) Google OAuth accounts. */
+  eligible: boolean;
+  /** Explanation when the account cannot enable Google People (e.g. official Hearth sign-in). */
+  ineligible_reason?: string | null;
+  /** Off by default; persisted locally per account in SQLite app_metadata. */
+  enabled: boolean;
+  /** Whether incremental People API consent tokens are stored in Keychain. */
+  authorized: boolean;
+  /** Number of distinct contact addresses currently imported from Google People for this account. */
+  synced_count: number;
+  /** RFC 3339 UTC timestamp of the last completed sync, if any. */
+  last_synced_at?: string | null;
+  /** Human-readable status/error detail from the most recent sync or consent attempt. */
+  last_error?: string | null;
+}
+
+export interface ContactSourcesStatus {
+  macos_contacts: MacOsContactsSourceStatus;
+  google_people: GooglePeopleAccountStatus[];
+}

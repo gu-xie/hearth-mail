@@ -284,6 +284,8 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
 
     const toInput = host.querySelector<HTMLInputElement>("#reply-To")!;
     const ccInput = host.querySelector<HTMLInputElement>("#reply-Cc")!;
+    const recipientValue = (input: HTMLInputElement) =>
+      input.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue ?? input.value;
     const fromSelect = host.querySelector<HTMLSelectElement>("#reply-From")!;
     const modeSelect = host.querySelector<HTMLSelectElement>("#reply-mode")!;
     const editor = host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
@@ -292,16 +294,16 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     expect(toInput.disabled).toBe(false);
     expect(fromSelect.disabled).toBe(false);
     expect(fromSelect.value).toBe("acc-1");
-    expect(toInput.value).toBe("Bob <b@example.com>");
-    expect(ccInput.value).toBe("");
+    expect(recipientValue(toInput)).toBe("Bob <b@example.com>");
+    expect(recipientValue(ccInput)).toBe("");
 
     await changeSelect(modeSelect, "replyAll");
-    expect(toInput.value).toBe("Bob <b@example.com>");
-    expect(ccInput.value).toBe("a@example.com, c@example.com");
+    expect(recipientValue(toInput)).toBe("Bob <b@example.com>");
+    expect(recipientValue(ccInput)).toBe("a@example.com, c@example.com");
 
     await changeSelect(modeSelect, "forward");
-    expect(toInput.value).toBe("");
-    expect(ccInput.value).toBe("");
+    expect(recipientValue(toInput)).toBe("");
+    expect(recipientValue(ccInput)).toBe("");
     expect(editor.value).toContain("Forwarded message");
     expect(editor.value).toContain("Bob replies");
   });
@@ -349,13 +351,17 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
     });
     await settleUntil(() => !!host.querySelector("#reply-To"));
-    expect(host.querySelector<HTMLInputElement>("#reply-To")!.value).toBe("external@example.com");
+    const replyToValue = () => {
+      const input = host.querySelector<HTMLInputElement>("#reply-To")!;
+      return input.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue ?? input.value;
+    };
+    expect(replyToValue()).toBe("external@example.com");
 
     // Live alias update while card is open
     await act(async () => {
       saveSelfAliases(["alias@example.com", "external@example.com"]);
     });
-    expect(host.querySelector<HTMLInputElement>("#reply-To")!.value).toBe("");
+    expect(replyToValue()).toBe("");
     expect(host.querySelector(".reply-ambiguous-prompt")?.textContent).toContain("Only your own addresses");
 
     await act(async () => {
@@ -373,7 +379,7 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
     });
     await settleUntil(() => !!host.querySelector("#reply-To"));
-    expect(host.querySelector<HTMLInputElement>("#reply-To")!.value).toBe("");
+    expect(replyToValue()).toBe("");
     expect(host.querySelector(".reply-ambiguous-prompt")?.textContent).toContain("Only your own addresses");
     expect(host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.disabled).toBe(true);
   });
@@ -426,8 +432,12 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       .find((btn) => btn.textContent === "Reply")!;
     await act(async () => { firstReplyBtn.click(); });
     await settleUntil(() => !!host.querySelector("#reply-To"));
+    const currentReplyTo = () => {
+      const input = host.querySelector<HTMLInputElement>("#reply-To")!;
+      return input.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue ?? input.value;
+    };
 
-    expect(host.querySelector<HTMLInputElement>("#reply-To")!.value).toBe("Alice Reply <alice-reply@example.com>");
+    expect(currentReplyTo()).toBe("Alice Reply <alice-reply@example.com>");
     await editInput(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Replying to message 1");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
     await settleUntil(() => sentRequests.length === 1);
@@ -447,7 +457,7 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
     });
     await settleUntil(() => !!host.querySelector("#reply-To"));
-    expect(host.querySelector<HTMLInputElement>("#reply-To")!.value).toBe("Carol <carol@example.com>");
+    expect(currentReplyTo()).toBe("Carol <carol@example.com>");
     await editInput(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Replying to latest");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
     await settleUntil(() => sentRequests.length === 2);

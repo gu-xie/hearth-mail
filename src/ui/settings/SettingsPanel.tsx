@@ -31,6 +31,7 @@ import {
 } from "./AiClassifierSettings";
 import { type DraftConnectionTestResult } from "./AiDraftingSettings";
 import { AiSettings, type AiSubtabId } from "./AiSettings";
+import { ContactsSettings, type ContactsSettingsApi } from "./ContactsSettings";
 import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
@@ -45,6 +46,7 @@ import "./settings.css";
 
 export type SettingsTabId =
   | "accounts"
+  | "contacts"
   | "ai"
   | "classification"
   | "drafting"
@@ -125,6 +127,7 @@ function handleSettingsTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
 
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
   "accounts",
+  "contacts",
   "ai",
   "notifications",
   "layout",
@@ -175,6 +178,8 @@ export interface SettingsPanelProps {
   senderRules?: readonly SenderRule[];
   onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
   onDeleteSenderRule?: (ruleId: string) => Promise<void>;
+  /** Optional contacts API override for tests or custom environments. */
+  contactsApi?: ContactsSettingsApi;
 }
 
 export function SettingsPanel({
@@ -207,6 +212,7 @@ export function SettingsPanel({
   senderRules,
   onUpsertSenderRule,
   onDeleteSenderRule,
+  contactsApi,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -459,7 +465,7 @@ export function SettingsPanel({
   type TabItem = {
     id: NormalizedSettingsTabId;
     label: string;
-    icon: "mail" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
+    icon: "mail" | "layers" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
     meta: string;
   };
 
@@ -475,6 +481,12 @@ export function SettingsPanel({
           label: "Accounts & Connections",
           icon: "mail",
           meta: String(accounts.length),
+        },
+        {
+          id: "contacts",
+          label: "Contacts",
+          icon: "layers",
+          meta: "Local",
         },
         {
           id: "ai",
@@ -671,6 +683,13 @@ export function SettingsPanel({
                 onAccountsChanged={onAccountsChanged}
                 onRerunSetup={onRerunSetup}
                 aliasesSection={<SelfAliasesSettings />}
+              />
+            )}
+
+            {activeTab === "contacts" && (
+              <ContactsSettings
+                accounts={accounts}
+                contactsApi={contactsApi}
               />
             )}
 

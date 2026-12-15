@@ -333,6 +333,10 @@ function MainApp() {
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const replyActionSeq = useRef(0);
   const declaredAliases = useSelfAliases();
+  useEffect(() => {
+    if (!tauri) return;
+    void hearthApi.setContactSelfAliases(declaredAliases).catch(() => {});
+  }, [tauri, declaredAliases]);
   const handleMessageAction = useCallback((thread: Thread, message: Message, mode: ReplyMode) => {
     setReplyTarget({ thread, message, mode, actionSeq: ++replyActionSeq.current });
   }, []);
