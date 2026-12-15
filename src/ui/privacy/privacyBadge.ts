@@ -8,6 +8,16 @@ import type {
 
 export const DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai";
 const LEGACY_JEV_HOSTS = new Set(["api.jev.ai"]);
+const DEFAULT_JEV_HOSTS = new Set(["api.typesafe.ai", "api.jev.ai"]);
+
+/**
+ * Returns true for built-in default Jev Cloud sorting hosts (`api.typesafe.ai`, `api.jev.ai`).
+ */
+export function isDefaultJevHost(host?: string | null): boolean {
+  if (!host) return false;
+  const trimmed = host.trim().replace(/^\[/, "").replace(/\]$/, "").toLowerCase();
+  return DEFAULT_JEV_HOSTS.has(trimmed);
+}
 
 /**
  * Resolves the effective URL for a `kind = "jev"` profile, upgrading unset or legacy
@@ -221,6 +231,16 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
     };
   }
 
+  if (isDefaultJevHost(hostLower)) {
+    return {
+      scope: "external_host",
+      host: hostLower,
+      label: "Jev Cloud",
+      leaves_device: true,
+      is_cloud: true,
+    };
+  }
+
   return {
     scope: "external_host",
     host: hostLower,
@@ -237,7 +257,8 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
  * The badge is NEVER user-selectable:
  * - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> "Stays on this Mac"
  * - RFC1918 / link-local / ULA / `*.local` -> "Stays on your network"
- * - External hosts -> "Sends email text to <host>"
+ * - Default Jev Cloud (`api.typesafe.ai`, `api.jev.ai`) -> "Jev Cloud"
+ * - Other external hosts -> "Sends email text to <host>"
  */
 export function classifyEndpointPrivacy(baseUrl: string): PrivacyBadge {
   let parsed: URL;

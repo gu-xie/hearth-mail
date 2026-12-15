@@ -10,6 +10,7 @@ export {
   getClassifierProfileEffectiveUrl,
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
+  isDefaultJevHost,
   isLanHost,
   isLoopbackHost,
   offlinePrivacyBadge,
@@ -21,14 +22,20 @@ export {
   NETWORK_LOG_PURPOSES,
   filterNetworkLog,
   formatByteCount,
+  formatLatencyMs,
   formatNetworkTimestamp,
+  formatPurposeDisplayName,
   formatPurposeLabel,
+  groupNetworkLogByDestination,
   mergeNetworkLogEntry,
   summarizeNetworkLog,
+  summarizeTrafficDistribution,
+  type DestinationSummary,
   type NetworkLogFilterOptions,
   type NetworkLogSummary,
   type NetworkPurposeFilter,
   type NetworkScopeFilter,
+  type NetworkTrafficDistribution,
 } from "./networkLogUtils";
 
 export {

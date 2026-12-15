@@ -753,7 +753,7 @@ ask_before_cloud_fallback = true
         assert_eq!(jev.keychain_item.as_deref(), Some("hearth.jev"));
         let jev_badge = classifier_profile_privacy_badge(jev).unwrap();
         assert_eq!(jev_badge.scope, PrivacyScope::ExternalHost);
-        assert_eq!(jev_badge.label, "Sends email text to api.typesafe.ai");
+        assert_eq!(jev_badge.label, "Jev Cloud");
 
         // Legacy placeholder `https://api.jev.ai` upgrades cleanly to `https://api.typesafe.ai`.
         let legacy_jev = ClassifierProfile {
@@ -779,7 +779,7 @@ ask_before_cloud_fallback = true
         );
         assert_eq!(
             classifier_profile_privacy_badge(&legacy_jev).unwrap().label,
-            "Sends email text to api.typesafe.ai"
+            "Jev Cloud"
         );
     }
 

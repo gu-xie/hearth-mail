@@ -228,7 +228,9 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(html.slice(0, html.indexOf("</header>"))).not.toContain("config.toml");
     expect(html).toContain("Stays on this Mac");
     expect(html).toContain("Stays on your network");
-    expect(html).toContain("Sends email text to api.typesafe.ai");
+    expect(html).toContain("Jev Cloud");
+    expect(html).not.toContain("Sends email text to api.typesafe.ai");
+    expect(html).toContain("api.openai.com");
     expect(html).toContain("Save to Keychain");
     expect(html).toContain("Test connection");
   });
@@ -278,8 +280,9 @@ describe("SettingsPanel SSR smoke tests", () => {
     );
     expect(layoutHtml).not.toContain("data-palette=");
     expect(layoutHtml).not.toContain('name="color-palette"');
-    expect(layoutHtml).toContain("Smoked Glass &amp; Cast Iron");
-    expect(layoutHtml).toContain("Warm Stone &amp; Frosted Paper");
+    expect(layoutHtml).toContain("Smoked Glass &amp; Graphite");
+    expect(layoutHtml).toContain("Frosted Glass &amp; Mist Grey");
+    expect(layoutHtml).toContain("Previous / Next category");
     expect(layoutHtml).toContain("Ctrl+0");
     expect(layoutHtml).toContain("Ctrl+1–9");
     expect(layoutHtml).toContain("Split Inbox tabs");
@@ -287,6 +290,8 @@ describe("SettingsPanel SSR smoke tests", () => {
     for (const keycap of [
       "/",
       "⌘K",
+      "←",
+      "→",
       "X",
       "Shift+J",
       "Shift+K",
@@ -328,6 +333,10 @@ describe("SettingsPanel SSR smoke tests", () => {
       }),
     );
     expect(networkHtml).toContain("What Left My Mac");
+    expect(networkHtml).toContain("hearth-settings-content is-wide");
+    expect(networkHtml).toContain("hearth-settings-content-inner is-wide");
+    expect(networkHtml).toContain("Total Requests");
+    expect(networkHtml).toContain("Inspect recent requests");
     expect(networkHtml).toContain("No outbound network requests recorded yet.");
   });
 

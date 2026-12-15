@@ -3,8 +3,8 @@ import type {
   AiDiscoveryResult,
   AppConfig,
   DiscoveredAiServer,
-  PrivacyScope,
 } from "../../contracts";
+import { badgeClassForScope } from "../privacy/PrivacyBadge.tsx";
 import { Icon } from "../shared/Icon";
 import {
   applyDiscoveredServer,
@@ -16,12 +16,6 @@ import {
 } from "./aiDiscovery";
 import { errorMessage } from "./gmailSetup";
 import "./onboarding.css";
-
-const BADGE_CLASS: Record<PrivacyScope, string> = {
-  on_this_mac: "badge-mac",
-  on_your_network: "badge-lan",
-  external_host: "badge-cloud",
-};
 
 export interface AiServerDiscoveryProps {
   config: AppConfig;
@@ -181,7 +175,7 @@ function ServerRow({
           </span>
           <span className="hearth-ai-server-name">{server.label}</span>
         </span>
-        <span className={`hearth-badge ${BADGE_CLASS[server.badge.scope]}`}>
+        <span className={`hearth-badge ${badgeClassForScope(server.badge.scope, server.badge.host)}`}>
           {server.badge.label}
         </span>
         <span className="hearth-ai-server-url hearth-mono tabular">

@@ -12,6 +12,7 @@ import {
 import {
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
+  isDefaultJevHost,
 } from "../privacy/privacyBadge";
 import { EMPTY_GMAIL_CLIENT_STATUS, isTauriRuntime } from "./gmailSetup";
 
@@ -79,12 +80,29 @@ function endpointChip(
 ): HealthChip {
   if (!ep) return { id, label, value: "No active profile", tone: "error" };
   if (ep.off) return { id, label, value: "Off", tone: "neutral" };
+  if (ep.needs_attention) {
+    return {
+      id,
+      label,
+      value: `${ep.profile_id}: ${ep.detail}`,
+      tone: "error",
+    };
+  }
+  const isDefaultJev = ep.kind === "jev" || isDefaultJevHost(ep.badge?.host);
+  if (isDefaultJev) {
+    return {
+      id,
+      label,
+      value: "Jev Cloud connected",
+      tone: "ok",
+    };
+  }
   const where = ep.badge?.label ?? "invalid URL";
   return {
     id,
     label,
-    value: ep.needs_attention ? `${ep.profile_id}: ${ep.detail}` : `${ep.profile_id} · ${where}`,
-    tone: ep.needs_attention ? "error" : ep.badge?.is_cloud ? "warn" : "ok",
+    value: `${ep.profile_id} · ${where}`,
+    tone: ep.badge?.is_cloud ? "warn" : "ok",
   };
 }
 
@@ -166,7 +184,11 @@ function previewEndpoint(
     keychain_item: profile.keychain_item,
     has_secret: null,
     needs_attention: false,
-    detail: off ? `AI ${domain === "classification" ? "sorting" : "drafting"} is off.` : (badge?.label ?? ""),
+    detail: off
+      ? `AI ${domain === "classification" ? "sorting" : "drafting"} is off.`
+      : isDefaultJevHost(badge?.host)
+        ? "Jev Cloud connected"
+        : (badge?.label ?? ""),
   };
 }
 
