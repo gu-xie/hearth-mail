@@ -102,16 +102,6 @@ async function selectValue(select: HTMLSelectElement, value: string) {
   });
 }
 
-function findButton(label: string): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll("button")).find((btn) =>
-    btn.textContent?.includes(label),
-  );
-  if (!found) {
-    throw new Error(`Missing button containing "${label}"`);
-  }
-  return found;
-}
-
 beforeEach(() => {
   (
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -377,7 +367,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(getEditorText(container.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("");
   });
 
-  it("renders non-hijacking inline ghost decoration and accepts via pill button or Tab (including prepending before Forward quote)", async () => {
+  it("renders non-hijacking inline ghost decoration with inline hint and accepts via Tab (including prepending before Forward quote)", async () => {
     const generate = vi.fn(async (req: DraftRequest) =>
       makeResponse(
         req.reply_mode === "forward"
@@ -386,7 +376,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       ),
     );
 
-    // 1. Inline ghost decoration renders without click-hijacking role="button", and pill button accepts
+    // 1. Inline ghost decoration renders without click-hijacking role="button", and Tab accepts
     await act(async () =>
       root.render(
         <ReplyDraftCard
@@ -413,20 +403,23 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(container.querySelector(".ProseMirror .ghost-editor-text")).toBe(
       ghostOverlay,
     );
-
-    const acceptBtn = container.querySelector<HTMLButtonElement>(".ghost-accept-btn")!;
-    await act(async () => {
-      acceptBtn.click();
-    });
+    const inlineHint = container.querySelector<HTMLElement>(".ghost-hint-inline")!;
+    expect(inlineHint.textContent).toContain("Tab");
+    expect(inlineHint.textContent).toContain("accept");
+    expect(inlineHint.textContent).toContain("Esc");
+    expect(inlineHint.textContent).toContain("dismiss");
 
     const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await focusEditor(editor, 0);
+    await dispatchKey(editor, { key: "Tab" });
+
     expect(getEditorText(editor)).toBe("Sounds great, let's meet tomorrow morning.");
     expect(document.activeElement).toBe(editor);
     expect(getEditorSelection(editor).start).toBe(
       "Sounds great, let's meet tomorrow morning.".length,
     );
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
-    expect(container.querySelector(".ghost-hint-pill")).toBeNull();
+    expect(container.querySelector(".ghost-hint-inline")).toBeNull();
 
     // 2. Tab in Forward mode prepends note before forwarded quote with caret at end of note
     await act(async () => {
@@ -473,7 +466,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
   });
 
-  it("dismisses ghost on Esc without closing the card on first press, or via pill Dismiss button", async () => {
+  it("dismisses ghost on Esc without closing the card on first press, then collapses on second Esc", async () => {
     const generate = vi.fn(async () => makeResponse("Quick reply preview"));
     const onCollapse = vi.fn();
 
@@ -499,11 +492,8 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       "Quick reply preview",
     );
 
-    // Click dismiss button in pill
-    const dismissBtn = container.querySelector<HTMLButtonElement>(".ghost-dismiss-btn")!;
-    await act(async () => {
-      dismissBtn.click();
-    });
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await dispatchKey(editor, { key: "Escape" });
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(onCollapse).not.toHaveBeenCalled();
 
@@ -515,7 +505,6 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     });
     expect(container.querySelector(".ghost-editor-text")).not.toBeNull();
 
-    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await dispatchKey(editor, { key: "Escape" });
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(onCollapse).not.toHaveBeenCalled();
@@ -524,7 +513,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(onCollapse).toHaveBeenCalledTimes(1);
   });
 
-  it("prevents automatic AI calls when autoDraftOnReply={false} while keeping manual Generate AI Draft & DraftRequestPreview context working", async () => {
+  it("prevents automatic AI calls when autoDraftOnReply={false} while keeping Ask AI (Cmd+J) context working", async () => {
     const generate = vi.fn(async (_req: DraftRequest) => makeResponse("Manual AI draft"));
 
     await act(async () =>
@@ -553,27 +542,18 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
 
-    // Open DraftRequestPreview via manual button and verify Action / From / To / Cc / Subject
+    // Open Ask AI via hint button and submit a manual draft
     await act(async () => {
-      findButton("Draft with AI").click();
+      container.querySelector<HTMLButtonElement>('[data-testid="editor-ask-ai-btn"]')!.click();
     });
     expect(generate).not.toHaveBeenCalled();
-
-    const preview = container.querySelector(".ai-draft-preview-card");
-    expect(preview).not.toBeNull();
-    expect(preview?.textContent).toContain("Action:");
-    expect(preview?.textContent).toContain("Reply All");
-    expect(preview?.textContent).toContain("From:");
-    expect(preview?.textContent).toContain("Alex Example <alex@example.com>");
-    expect(preview?.textContent).toContain("To:");
-    expect(preview?.textContent).toContain("Sam Lee <sam@example.com>");
-    expect(preview?.textContent).toContain("Cc:");
-    expect(preview?.textContent).toContain("Priya Patel <priya@example.com>");
-    expect(preview?.textContent).toContain("Subject:");
-    expect(preview?.textContent).toContain("Re: Budget Approval");
+    expect(container.querySelector('[data-testid="ask-ai-bar"]')).not.toBeNull();
 
     await act(async () => {
-      findButton("Generate draft").click();
+      container.querySelector<HTMLButtonElement>('[data-testid="ask-ai-submit"]')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
     });
     expect(generate).toHaveBeenCalledTimes(1);
     expect(generate.mock.calls[0][0]).toMatchObject({
@@ -652,12 +632,15 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       expect(generate).not.toHaveBeenCalled();
     }
 
-    // Manual button STILL works on a Newsletter thread
+    // Manual Ask AI STILL works on a Newsletter thread
     await act(async () => {
-      findButton("Draft with AI").click();
+      container.querySelector<HTMLButtonElement>('[data-testid="editor-ask-ai-btn"]')!.click();
     });
     await act(async () => {
-      findButton("Generate draft").click();
+      container.querySelector<HTMLButtonElement>('[data-testid="ask-ai-submit"]')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
     });
     expect(generate).toHaveBeenCalledTimes(1);
 

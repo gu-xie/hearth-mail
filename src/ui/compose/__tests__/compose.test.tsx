@@ -9,11 +9,9 @@ import type {
   SendMessageRequest,
 } from "../../../contracts/types";
 import {
-  AI_DRAFT_REVIEW_BANNER,
   ComposeModal,
   ComposeView,
   DEFAULT_DRAFT_TONE,
-  DRAFT_TONES,
   PrivacyBadgePill,
   ReplyDraftCard,
   buildDraftRequest,
@@ -124,14 +122,8 @@ describe("Workstream F: Compose & AI Draft UI", () => {
   });
 
   describe("Tone, recipient, and privacy helpers", () => {
-    it("supports all 4 DraftTone options with concise default", () => {
+    it("uses concise as default DraftTone for buildDraftRequest", () => {
       expect(DEFAULT_DRAFT_TONE).toBe("concise");
-      expect(DRAFT_TONES.map((t) => t.value)).toEqual([
-        "concise",
-        "warm",
-        "formal",
-        "direct",
-      ]);
 
       const req = buildDraftRequest({
         requestId: "req-tone",
@@ -245,21 +237,13 @@ describe("Workstream F: Compose & AI Draft UI", () => {
   });
 
   describe("react-dom/server render smoke tests", () => {
-    it("renders ReplyDraftCard with review-only banner, tone pills, metadata, privacy badge, and explicit Send", () => {
+    it("renders ReplyDraftCard with v1 shell, collapsed Cc/Bcc, always-visible footer privacy pill, and explicit Send", () => {
       const lanBadge: PrivacyBadge = {
         scope: "on_your_network",
         host: "10.110.30.99",
         label: "Stays on your network",
         leaves_device: true,
         is_cloud: false,
-      };
-      const draftResp: DraftResponse = {
-        request_id: "req-42",
-        provider_id: "strix",
-        model: "qwen2.5-14b-instruct",
-        body_text: "Tuesday at 10am works for me.",
-        latency_ms: 42,
-        leaves_device: true,
       };
 
       const html = renderToStaticMarkup(
@@ -269,32 +253,29 @@ describe("Workstream F: Compose & AI Draft UI", () => {
           threadId="thr-99"
           subject="Project sync"
           to={[{ name: "Sam", email: "sam@example.com" }]}
-          initialDraftResponse={draftResp}
           privacyBadge={lanBadge}
         />,
       );
 
       expect(html).not.toContain("ai-draft-banner");
-      expect(html).not.toContain(AI_DRAFT_REVIEW_BANNER);
-      expect(html).not.toContain("Stays on your network");
-      expect(html).not.toContain("10.110.30.99");
+      expect(html).not.toContain("tone-pills");
+      expect(html).not.toContain("Draft with AI");
+      expect(html).not.toContain("Regenerate AI Draft");
       expect(html).not.toContain("Manual Send Only");
       expect(html).not.toContain("(Review Only)");
-      expect(html).toContain("strix · qwen2.5-14b-instruct · 42ms");
-      expect(html).toContain("Concise");
-      expect(html).toContain("Warm");
-      expect(html).toContain("Formal");
-      expect(html).toContain("Direct");
-      expect(html).toContain("Regenerate AI Draft");
-      expect(html).toContain("Write your message, or draft with AI…");
-      expect(html).toContain("Tuesday at 10am works for me.");
+      expect(html).toContain("Stays on your network");
+      expect(html).toContain("Write your reply, press ⌘J to ask AI, or type / for commands…");
+      expect(html).toContain('data-testid="toggle-cc"');
+      expect(html).toContain('data-testid="toggle-bcc"');
+      expect(html).not.toContain('id="reply-Cc"');
+      expect(html).not.toContain('id="reply-Bcc"');
       expect(html).toContain("Discard");
       expect(html).toContain("btn-send-explicit");
       expect(html).toContain("Send");
       expect(html).toContain("ghost-editor-wrap");
     });
 
-    it("renders ComposeModal when open without redundant safety/network banners and omits markup when closed", () => {
+    it("renders ComposeModal when open with v1 shell and omits markup when closed", () => {
       const closedHtml = renderToStaticMarkup(
         <ComposeModal isOpen={false} accounts={SYNTHETIC_ACCOUNTS} />,
       );
@@ -318,21 +299,22 @@ describe("Workstream F: Compose & AI Draft UI", () => {
         />,
       );
 
-      expect(openHtml).toContain("New Message");
+      expect(openHtml).toContain("Hello");
       expect(openHtml).not.toContain("Manual Send Only");
       expect(openHtml).not.toContain("ai-draft-banner");
-      expect(openHtml).not.toContain(AI_DRAFT_REVIEW_BANNER);
-      expect(openHtml).not.toContain("Stays on your network");
-      expect(openHtml).not.toContain("10.110.30.99");
+      expect(openHtml).not.toContain("tone-pills");
+      expect(openHtml).not.toContain("Draft with AI");
       expect(openHtml).not.toContain("(Review Only)");
       expect(openHtml).not.toContain("Review recipients &amp; text before pressing Send");
+      expect(openHtml).toContain("Stays on your network");
       expect(openHtml).toContain("Alex Example &lt;alex@example.com&gt;");
       expect(openHtml).toContain("compose-to");
-      expect(openHtml).toContain("compose-cc");
-      expect(openHtml).toContain("compose-bcc");
+      expect(openHtml).toContain('data-testid="toggle-cc"');
+      expect(openHtml).toContain('data-testid="toggle-bcc"');
+      expect(openHtml).not.toContain('id="compose-cc"');
+      expect(openHtml).not.toContain('id="compose-bcc"');
       expect(openHtml).toContain("compose-subject");
-      expect(openHtml).toContain("Draft with AI");
-      expect(openHtml).toContain("Write your message, or draft with AI…");
+      expect(openHtml).toContain("Write your message, press ⌘J to ask AI, or type / for commands…");
       expect(openHtml).toContain("Discard");
       expect(openHtml).toContain("btn-send-explicit");
     });
@@ -340,7 +322,7 @@ describe("Workstream F: Compose & AI Draft UI", () => {
     it("renders ComposeView cleanly with default props", () => {
       const html = renderToStaticMarkup(<ComposeView />);
       expect(html).toContain("Compose &amp; AI Drafting");
-      expect(html).not.toContain(AI_DRAFT_REVIEW_BANNER);
+      expect(html).not.toContain("tone-pills");
     });
 
     it("renders PrivacyBadgePill with harmonized scope classes and non-duplicated tabular mono host detail", () => {

@@ -187,7 +187,10 @@ describe("PopoutHost recipient autocomplete wiring", () => {
       "Devon Home <devon.home@example.com>",
     );
 
-    // Forget Dana from Cc field in the compose pop-out
+    // Forget Dana from Cc field in the compose pop-out (reveal collapsed Cc first)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="toggle-cc"]')!.click();
+    });
     const ccInput = container.querySelector<HTMLInputElement>("#compose-cc")!;
     await typeText(ccInput, "d");
     const forgetBtn = container.querySelector<HTMLButtonElement>(
@@ -261,6 +264,9 @@ describe("PopoutHost recipient autocomplete wiring", () => {
     });
     await settle();
 
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="toggle-cc"]')!.click();
+    });
     const ccInput = container.querySelector<HTMLInputElement>("#reply-Cc")!;
     await typeText(ccInput, "d");
 

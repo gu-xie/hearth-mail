@@ -178,7 +178,7 @@ export function PrivacyBadgePill({
             right: 0,
             zIndex: 50,
             width: "260px",
-            padding: "10px 12px",
+            padding: "var(--space-2-5) var(--space-3)",
             borderRadius: "var(--radius-md)",
             border: "var(--hairline) solid var(--border-strong)",
             background: "var(--bg-elevated)",
@@ -192,7 +192,7 @@ export function PrivacyBadgePill({
             style={{
               fontSize: "var(--text-sm)",
               fontWeight: 600,
-              marginBottom: "4px",
+              marginBottom: "var(--space-1)",
               color: "var(--text-primary)",
             }}
           >
@@ -201,7 +201,7 @@ export function PrivacyBadgePill({
           <p
             className="privacy-pill-popover-copy"
             style={{
-              margin: "0 0 8px",
+              margin: "0 0 var(--space-2)",
               fontSize: "var(--text-sm)",
               lineHeight: "var(--leading-normal)",
               color: "var(--text-secondary)",
@@ -216,7 +216,7 @@ export function PrivacyBadgePill({
                 fontFamily: "var(--font-mono)",
                 fontSize: "var(--text-xs)",
                 color: "var(--text-muted)",
-                marginBottom: "8px",
+                marginBottom: "var(--space-2)",
               }}
             >
               Endpoint: {badge.host}
@@ -227,7 +227,7 @@ export function PrivacyBadgePill({
             style={{
               display: "flex",
               justifyContent: "flex-end",
-              paddingTop: "6px",
+              paddingTop: "var(--space-1-5)",
               borderTop: "var(--hairline) solid var(--border-hairline)",
             }}
           >

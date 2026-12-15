@@ -8,21 +8,21 @@
 
 .rich-text-editor-content code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--text-md);
   background: var(--bg-surface);
   border: var(--hairline) solid var(--border-hairline);
-  padding: 1px 4px;
+  padding: var(--hairline) var(--space-1);
   border-radius: var(--radius-xs);
 }
 
 .rich-text-editor-content pre {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--text-md);
   background: var(--bg-surface);
   border: var(--hairline) solid var(--border-hairline);
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-2-5);
   border-radius: var(--radius-sm);
-  margin: 6px 0 10px;
+  margin: var(--space-1-5) 0 var(--space-2-5);
   white-space: pre-wrap;
   overflow-x: auto;
 }
@@ -47,8 +47,8 @@
 .ghost-hint-inline {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-left: 8px;
+  gap: var(--space-1);
+  margin-left: var(--space-2);
   vertical-align: baseline;
   font-size: var(--text-sm);
   color: var(--text-muted);
@@ -76,22 +76,22 @@
   text-decoration: line-through;
   text-decoration-color: color-mix(in srgb, var(--red) 70%, transparent);
   color: var(--text-secondary);
-  border-radius: 2px;
-  padding: 0 2px;
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-0-5);
 }
 
 del.diff-del {
-  margin-right: 4px;
+  margin-right: var(--space-1);
   user-select: none;
 }
 
 .diff-ins {
   background: var(--diff-ins-bg);
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--green) 55%, transparent);
   text-underline-offset: 3px;
-  padding: 0 1px;
+  padding: 0 var(--hairline);
 }
 
 .diff-block-del {
@@ -101,13 +101,13 @@ del.diff-del {
   text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent);
   color: var(--text-secondary);
   border-radius: var(--radius-xs);
-  padding: 6px 8px;
-  margin-bottom: 8px;
+  padding: var(--space-1-5) var(--space-2);
+  margin-bottom: var(--space-2);
   user-select: none;
 }
 
 .diff-block-del p {
-  margin: 0 0 6px;
+  margin: 0 0 var(--space-1-5);
 }
 
 .diff-block-del p:last-child {
@@ -117,7 +117,7 @@ del.diff-del {
 .diff-block-ins {
   background: var(--diff-ins-bg);
   border-radius: var(--radius-xs);
-  padding: 2px 6px;
+  padding: var(--space-0-5) var(--space-1-5);
 }
 
 .diff-streaming-caret {
@@ -126,7 +126,7 @@ del.diff-del {
   height: 1em;
   vertical-align: text-bottom;
   background: var(--accent-text);
-  margin-left: 2px;
+  margin-left: var(--space-0-5);
   animation: editorCaretBlink 1s steps(2) infinite;
 }
 
@@ -141,9 +141,9 @@ del.diff-del {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
   min-height: 28px;
-  padding: 2px 12px 6px;
+  padding: var(--space-0-5) var(--space-3) var(--space-1-5);
   font-size: var(--text-md);
   color: var(--text-muted);
 }
@@ -151,7 +151,7 @@ del.diff-del {
 .editor-hint-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .editor-hint-spacer {
@@ -161,9 +161,9 @@ del.diff-del {
 .editor-ask-ai-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   height: 24px;
-  padding: 0 8px;
+  padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
   border: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
@@ -196,7 +196,7 @@ del.diff-del {
 .selection-toolbar-dock {
   display: flex;
   justify-content: flex-end;
-  padding: 2px 12px 6px;
+  padding: var(--space-0-5) var(--space-3) var(--space-1-5);
   min-height: 36px;
 }
 
@@ -204,8 +204,8 @@ del.diff-del {
   display: inline-flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 2px;
-  padding: 3px;
+  gap: var(--space-0-5);
+  padding: var(--space-1);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: var(--hairline) solid var(--border-hairline);
@@ -220,10 +220,10 @@ del.diff-del {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 28px;
   height: 28px;
-  padding: 0 6px;
+  padding: 0 var(--space-1-5);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -247,7 +247,7 @@ del.diff-del {
 
 .selection-toolbar-btn.is-ai {
   color: var(--accent-text);
-  padding: 0 7px;
+  padding: 0 var(--space-2);
 }
 
 .selection-toolbar-btn:disabled {
@@ -264,7 +264,7 @@ del.diff-del {
   width: 1px;
   height: 16px;
   background: var(--border-hairline);
-  margin: 0 4px;
+  margin: 0 var(--space-1);
   flex: none;
 }
 
@@ -272,13 +272,13 @@ del.diff-del {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 3px;
+  padding: 0 var(--space-0-5);
   color: var(--accent-text);
 }
 
 .sel-glyph {
-  font-size: 13px;
-  line-height: 1;
+  font-size: var(--text-base);
+  line-height: var(--leading-none);
 }
 
 .sel-glyph-bold {
@@ -306,7 +306,7 @@ del.diff-del {
   width: 300px;
   max-height: min(460px, calc(100vh - 60px));
   overflow-y: auto;
-  padding: 4px;
+  padding: var(--space-1);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: var(--hairline) solid var(--border-hairline);
@@ -319,17 +319,17 @@ del.diff-del {
   text-transform: uppercase;
   letter-spacing: var(--tracking-caps);
   color: var(--text-muted);
-  padding: 6px 8px 3px;
+  padding: var(--space-1-5) var(--space-2) var(--space-0-5);
   font-weight: 600;
 }
 
 .slash-menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -381,14 +381,14 @@ del.diff-del {
 }
 
 .slash-menu-empty {
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-2-5);
   font-size: var(--text-md);
   color: var(--text-muted);
 }
 
 /* ---------- Ask AI bar (AC 9, 10, 23, 36) ---------- */
 .ask-ai-bar {
-  margin: 4px 12px 8px;
+  margin: var(--space-1) var(--space-3) var(--space-2);
   border: var(--hairline) solid var(--accent-outline);
   border-radius: var(--radius-md);
   background: var(--ai-tint);
@@ -399,8 +399,8 @@ del.diff-del {
 .ask-ai-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px 6px 10px;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-2-5);
 }
 
 .ask-ai-spark {
@@ -440,9 +440,9 @@ del.diff-del {
 .ask-ai-submit {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-2-5);
   border-radius: var(--radius-sm);
   border: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
@@ -472,13 +472,13 @@ del.diff-del {
 .ask-ai-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 8px 8px 32px;
+  gap: var(--space-1);
+  padding: 0 var(--space-2) var(--space-2) var(--space-8);
 }
 
 .ask-ai-chip {
   height: 22px;
-  padding: 0 8px;
+  padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
   border: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
@@ -509,9 +509,9 @@ del.diff-del {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  margin: 4px 12px 8px;
-  padding: 6px 8px 6px 10px;
+  gap: var(--space-1-5);
+  margin: var(--space-1) var(--space-3) var(--space-2);
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-2-5);
   border-radius: var(--radius-md);
   border: var(--hairline) solid var(--accent-outline);
   background: var(--ai-tint);
@@ -561,14 +561,14 @@ del.diff-del {
 .diff-bar-legend {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
 .diff-bar-legend .diff-del,
 .diff-bar-legend .diff-ins {
-  padding: 0 4px;
+  padding: 0 var(--space-1);
 }
 
 .diff-bar-spacer {
@@ -578,9 +578,9 @@ del.diff-del {
 .diff-bar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   height: 28px;
-  padding: 0 10px;
+  padding: 0 var(--space-2-5);
   border-radius: var(--radius-sm);
   border: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
@@ -622,7 +622,7 @@ del.diff-del {
 
 /* ---------- Collapsed quoted reply (AC 17) ---------- */
 .quoted-reply-section {
-  padding: 2px 12px 8px;
+  padding: var(--space-0-5) var(--space-3) var(--space-2);
 }
 
 .quoted-reply-toggle {
@@ -630,14 +630,14 @@ del.diff-del {
   align-items: center;
   justify-content: center;
   height: 20px;
-  padding: 0 8px;
+  padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
   border: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--text-sm);
   letter-spacing: 1.5px;
-  line-height: 1;
+  line-height: var(--leading-none);
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
@@ -654,8 +654,8 @@ del.diff-del {
 }
 
 .quoted-reply-body {
-  margin-top: 6px;
-  padding: 8px 12px;
+  margin-top: var(--space-1-5);
+  padding: var(--space-2) var(--space-3);
   border-left: 2px solid var(--border-strong);
   color: var(--text-muted);
   font-size: var(--text-md);
@@ -664,7 +664,7 @@ del.diff-del {
 }
 
 .quoted-reply-attribution {
-  margin-bottom: 6px;
+  margin-bottom: var(--space-1-5);
   color: var(--text-secondary);
 }
 

@@ -243,17 +243,13 @@
 .popout-body > .ai-draft-card .reply-draft-header {
   padding: var(--space-1-5) var(--space-4);
   border-radius: 0;
-  justify-content: flex-end;
+  justify-content: space-between;
   background: var(--bg-surface);
   border-bottom: var(--hairline) solid var(--border-hairline);
 }
 
 .popout-body > .ai-draft-card .ai-draft-footer {
   border-radius: 0;
-}
-
-.popout-body > .ai-draft-card .reply-draft-header .reply-draft-header-left {
-  display: none;
 }
 
 .popout-body > .ai-draft-card > fieldset {
@@ -320,11 +316,8 @@
 }
 
 .popout-body > .hearth-compose-root.overlay .compose-modal .form-row,
-.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-banner,
-.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-controls,
-.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-instruction-row,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-offline-banner,
 .popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-footer,
-.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-confirm,
 .popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-error,
 .popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-status-bar,
 .popout-body > .hearth-compose-root.overlay .compose-modal .send-safety-banner {

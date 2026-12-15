@@ -51,7 +51,7 @@ import {
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
 import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
-import { mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
+import { buildQuotedReplyPayload, mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
 import {
   listAllLocalDrafts,
@@ -2487,9 +2487,8 @@ function MainApp() {
             pendingAiReplyDraft.accountId === ctx.thread.account_id
               ? { body: pendingAiReplyDraft.body, aiLabel: pendingAiReplyDraft.aiLabel }
               : null;
-          // shell-dev-hook: pass onOpenAiSettings={handleOpenAiSettings}, onDraftDiscarded={handleDraftDiscarded}, initialPendingAiDraft={activePendingAiDraft}, and quotedReply to ReplyDraftCard once ReplyDraftCardProps adds them.
-          void handleDraftDiscarded;
-          void activePendingAiDraft;
+          const replyQuotedThread =
+            targetMode === "forward" ? null : buildQuotedReplyPayload(targetMsg);
 
           return (
             <ReplyDraftCard
@@ -2501,6 +2500,10 @@ function MainApp() {
                 setReplyTarget(null);
               }}
               initialDraft={initialDraft}
+              initialPendingAiDraft={activePendingAiDraft}
+              quotedReply={replyQuotedThread}
+              onOpenAiSettings={handleOpenAiSettings}
+              onDraftDiscarded={handleDraftDiscarded}
               onCollapse={(draft) => {
                 collapsedReplies.current.set(draftKey, draft);
                 setReplyTarget(null);
@@ -2563,7 +2566,6 @@ function MainApp() {
       {!showDemoData && <GoogleContactsReconnectBanner />}
       </div>
 
-      {/* shell-dev-hook: pass onOpenAiSettings={handleOpenAiSettings} and onDraftDiscarded={handleDraftDiscarded} to ComposeModal once ComposeModalProps adds them. */}
       {composeDraftId && <ComposeModal
         key={composeDraftId}
         draftId={composeDraftId}
@@ -2587,6 +2589,13 @@ function MainApp() {
         draftingEnabled={draftingEnabled}
         onGenerateDraft={handleGenerateDraft}
         onCancelDraftRequest={handleCancelDraftRequest}
+        onOpenAiSettings={handleOpenAiSettings}
+        onDraftDiscarded={handleDraftDiscarded}
+        onDiscard={() => {
+          setComposeOpen(false);
+          setComposePrefill(null);
+          setComposeDraftId("");
+        }}
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
         sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
