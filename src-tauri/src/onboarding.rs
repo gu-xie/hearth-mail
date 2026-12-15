@@ -40,7 +40,29 @@ pub const EXTERNAL_URL_ALLOWLIST: &[&str] = &[
     "hearthmail.app",
 ];
 
-/// `https` URLs on [`EXTERNAL_URL_ALLOWLIST`] only, with no embedded credentials or custom port.
+/// Path prefix on `github.com` allowed by [`open_external_url`]: only Hearth Mail's own
+/// releases pages (never bare `github.com`, other repos, or other paths).
+pub const GITHUB_RELEASES_URL_PREFIX: &str = "/gu-xie/hearth-mail/releases";
+
+fn is_allowed_github_releases_url(url: &Url) -> bool {
+    if url.host_str() != Some("github.com") {
+        return false;
+    }
+    let path = url.path();
+    let matches_prefix = path == GITHUB_RELEASES_URL_PREFIX
+        || path.starts_with("/gu-xie/hearth-mail/releases/");
+    if !matches_prefix {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    !lower.contains("%2e")
+        && !lower.contains("%2f")
+        && !lower.contains("%5c")
+        && !path.contains('\\')
+}
+
+/// `https` URLs on [`EXTERNAL_URL_ALLOWLIST`] or Hearth Mail's GitHub Releases pages only,
+/// with no embedded credentials or custom port.
 pub fn is_allowed_external_url(raw: &str) -> bool {
     let Ok(url) = Url::parse(raw.trim()) else {
         return false;
@@ -49,9 +71,10 @@ pub fn is_allowed_external_url(raw: &str) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
-        && url
+        && (url
             .host_str()
             .is_some_and(|h| EXTERNAL_URL_ALLOWLIST.contains(&h))
+            || is_allowed_github_releases_url(&url))
 }
 
 /// Links clicked inside a rendered email: only `http(s)` and `mailto`, never `file:`,
@@ -385,7 +408,7 @@ pub async fn clear_gmail_oauth_client(
 pub async fn open_external_url(url: String) -> Result<(), String> {
     if !is_allowed_external_url(&url) {
         return Err(HearthError::InvalidUrl(
-            "Only approved mail provider setup, sign-in, and hearthmail.app pages can be opened from Hearth Mail"
+            "Only approved mail provider setup, sign-in, hearthmail.app, and Hearth Mail release pages can be opened from Hearth Mail"
                 .to_string(),
         )
         .to_string());
@@ -481,6 +504,44 @@ mod tests {
         assert!(!is_allowed_external_url("file:///etc/passwd"));
         assert!(!is_allowed_external_url("https://example.com/"));
         assert!(!is_allowed_external_url("not a url"));
+    }
+
+    #[test]
+    fn external_url_allowlist_allows_only_hearth_mail_github_releases() {
+        for allowed in [
+            "https://github.com/gu-xie/hearth-mail/releases",
+            "https://github.com/gu-xie/hearth-mail/releases/",
+            "https://github.com/gu-xie/hearth-mail/releases/latest",
+            "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18",
+            "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18#notes",
+            "https://github.com/gu-xie/hearth-mail/releases?page=2",
+        ] {
+            assert!(is_allowed_external_url(allowed), "{allowed} should be allowed");
+        }
+
+        for rejected in [
+            "https://github.com/",
+            "https://github.com/gu-xie/hearth-mail",
+            "https://github.com/gu-xie/hearth-mail/issues/150",
+            "https://github.com/gu-xie/hearth-mail/pull/148",
+            "https://github.com/gu-xie/hearth-mail/releases/../issues/150",
+            "https://github.com/gu-xie/hearth-mail/releases/%2e%2e/issues/150",
+            "https://github.com/gu-xie/hearth-mail/releases/%2E%2E/issues/150",
+            "https://github.com/gu-xie/hearth-mail/releases-other",
+            "https://github.com/other/hearth-mail/releases/tag/v0.11.18",
+            "https://github.com/gu-xie/other-repo/releases/tag/v0.11.18",
+            "http://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18",
+            "https://github.com.evil.test/gu-xie/hearth-mail/releases/tag/v0.11.18",
+            "https://evil-github.com/gu-xie/hearth-mail/releases/tag/v0.11.18",
+            "https://api.github.com/repos/gu-xie/hearth-mail/releases",
+            "https://user@github.com/gu-xie/hearth-mail/releases/tag/v0.11.18",
+            "https://github.com:8443/gu-xie/hearth-mail/releases/tag/v0.11.18",
+        ] {
+            assert!(
+                !is_allowed_external_url(rejected),
+                "{rejected} should be rejected"
+            );
+        }
     }
 
     #[test]

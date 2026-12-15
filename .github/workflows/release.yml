@@ -323,6 +323,10 @@ jobs:
 
           # tauri-plugin-updater static manifest, using the generated release notes.
           gh release view "${NEXT_TAG}" --json body --jq .body > "${STAGE_DIR}/release-notes.md"
+          if ! grep -q '[^[:space:]]' "${STAGE_DIR}/release-notes.md"; then
+            echo "::error::Release notes body for ${NEXT_TAG} is empty after --generate-notes; refusing to publish a release with blank notes." >&2
+            exit 1
+          fi
           node scripts/make-updater-manifest.mjs \
             --version "${NEXT_VERSION}" \
             --notes-file "${STAGE_DIR}/release-notes.md" \
