@@ -124,7 +124,7 @@ pub struct DraftingConfig {
     pub timeout_ms: u64,
     #[serde(default = "default_true")]
     pub ask_before_cloud_fallback: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_draft_on_reply: bool,
     #[serde(default)]
     pub profiles: BTreeMap<String, DraftProfile>,
@@ -317,7 +317,7 @@ impl Default for ClassifierConfig {
 
         Self {
             active: "local".to_string(),
-            fallback: vec!["off".to_string()],
+            fallback: Vec::new(),
             timeout_ms: default_classifier_timeout_ms(),
             min_confidence: default_min_confidence(),
             ask_before_cloud_fallback: true,
@@ -354,7 +354,7 @@ impl Default for DraftingConfig {
             fallback: Vec::new(),
             timeout_ms: default_draft_timeout_ms(),
             ask_before_cloud_fallback: true,
-            auto_draft_on_reply: true,
+            auto_draft_on_reply: false,
             profiles,
         }
     }
@@ -835,25 +835,84 @@ api_key = "should-not-be-here"
     }
 
     #[test]
-    fn auto_draft_on_reply_and_remote_images_default_true_and_parse_explicit_false() {
+    fn fresh_install_defaults_local_classifier_no_cloud_fallback_and_auto_suggest_off() {
         let defaults = AppConfig::default();
-        assert!(defaults.drafting.auto_draft_on_reply);
+        assert_eq!(defaults.classifier.active, "local");
+        assert!(
+            defaults.classifier.fallback.is_empty(),
+            "fresh install must not configure any cloud fallback"
+        );
+        let active_badge =
+            classifier_profile_privacy_badge(&defaults.classifier.profiles["local"]).unwrap();
+        assert_eq!(active_badge.scope, PrivacyScope::OnThisMac);
+        assert!(!active_badge.is_cloud);
+
+        // Optional `jev` profile stays available for explicit opt-in with the user's own API key.
+        let jev = &defaults.classifier.profiles["jev"];
+        assert_eq!(jev.kind, ClassifierProfileKind::Jev);
+        assert_eq!(jev.keychain_item.as_deref(), Some("hearth.jev"));
+
+        // Drafting and cloud auto-suggest are OFF by default on fresh installs.
+        assert_eq!(defaults.drafting.active, "off");
+        assert!(defaults.drafting.fallback.is_empty());
+        assert!(!defaults.drafting.auto_draft_on_reply);
         assert!(defaults.privacy.load_remote_images_by_default);
 
-        // Existing config files omitting both fields must still parse cleanly and default to true.
-        let spec_cfg = parse_config(SPEC_TOML).expect("spec toml should parse");
-        assert!(spec_cfg.drafting.auto_draft_on_reply);
-        assert!(spec_cfg.privacy.load_remote_images_by_default);
-
+        // Empty config.toml produces the same local-by-default settings.
         let empty_cfg = parse_config("").expect("empty config.toml parses");
-        assert!(empty_cfg.drafting.auto_draft_on_reply);
+        assert_eq!(empty_cfg.classifier.active, "local");
+        assert!(empty_cfg.classifier.fallback.is_empty());
+        assert_eq!(empty_cfg.drafting.active, "off");
+        assert!(!empty_cfg.drafting.auto_draft_on_reply);
         assert!(empty_cfg.privacy.load_remote_images_by_default);
 
-        // Explicit false values parse and round-trip cleanly.
+        // Existing saved TOML configs preserve saved cloud classifier, fallback, and auto-suggest values.
+        let saved_existing_toml = r#"
+[classifier]
+active = "jev"
+fallback = ["local"]
+timeout_ms = 2000
+min_confidence = 0.65
+
+[classifier.profiles.jev]
+kind = "jev"
+model = "jev-latest"
+keychain_item = "hearth.jev"
+
+[classifier.profiles.local]
+kind = "jev_compatible"
+base_url = "http://127.0.0.1:11434"
+model = "clef-flash"
+
+[drafting]
+active = "cloud"
+fallback = []
+auto_draft_on_reply = true
+
+[drafting.profiles.cloud]
+kind = "openai_compatible"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+keychain_item = "hearth.openai"
+"#;
+        let preserved =
+            parse_config(saved_existing_toml).expect("existing saved config must parse");
+        assert_eq!(preserved.classifier.active, "jev");
+        assert_eq!(preserved.classifier.fallback, vec!["local"]);
+        assert_eq!(preserved.drafting.active, "cloud");
+        assert!(preserved.drafting.auto_draft_on_reply);
+
+        let spec_cfg = parse_config(SPEC_TOML).expect("spec toml should parse");
+        assert_eq!(spec_cfg.classifier.active, "strix");
+        assert_eq!(spec_cfg.classifier.fallback, vec!["jev"]);
+        assert!(!spec_cfg.drafting.auto_draft_on_reply);
+        assert!(spec_cfg.privacy.load_remote_images_by_default);
+
+        // Explicit true/false values parse and round-trip cleanly.
         let explicit_toml = r#"
 [drafting]
 active = "off"
-auto_draft_on_reply = false
+auto_draft_on_reply = true
 
 [drafting.profiles.off]
 kind = "off"
@@ -863,21 +922,21 @@ local_only_mode = false
 ask_before_cloud_fallback = true
 load_remote_images_by_default = false
 "#;
-        let parsed = parse_config(explicit_toml).expect("explicit false values parse");
-        assert!(!parsed.drafting.auto_draft_on_reply);
+        let parsed = parse_config(explicit_toml).expect("explicit values parse");
+        assert!(parsed.drafting.auto_draft_on_reply);
         assert!(!parsed.privacy.load_remote_images_by_default);
 
         let round_tripped = parse_config(&serialize_config(&parsed).expect("serialize"))
             .expect("round-tripped config parses");
-        assert!(!round_tripped.drafting.auto_draft_on_reply);
+        assert!(round_tripped.drafting.auto_draft_on_reply);
         assert!(!round_tripped.privacy.load_remote_images_by_default);
 
-        // JSON IPC payloads omitting the new fields default to true.
+        // JSON IPC payloads omitting fields use safe defaults (auto_draft_on_reply=false, load_remote_images_by_default=true).
         let legacy_draft_json: DraftingConfig = serde_json::from_str(
             r#"{"active":"off","fallback":[],"timeout_ms":8000,"ask_before_cloud_fallback":true,"profiles":{}}"#,
         )
         .expect("legacy DraftingConfig JSON parses");
-        assert!(legacy_draft_json.auto_draft_on_reply);
+        assert!(!legacy_draft_json.auto_draft_on_reply);
 
         let legacy_privacy_json: PrivacyConfig = serde_json::from_str(
             r#"{"local_only_mode":false,"ask_before_cloud_fallback":true}"#,
