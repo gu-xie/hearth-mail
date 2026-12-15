@@ -179,6 +179,8 @@ pub fn upsert_fetched_threads(
     db.with_connection(|conn| {
         let tx = conn.unchecked_transaction()?;
 
+        hearth_core::subtract_deleted_threads_conn(&tx, deleted_thread_ids)?;
+
         for deleted_id in deleted_thread_ids {
             tx.execute(
                 "DELETE FROM threads WHERE id = ?1 OR provider_thread_id = ?1",
@@ -451,6 +453,12 @@ pub fn upsert_fetched_threads(
                 )?;
             }
         }
+
+        let upserted_thread_ids: Vec<String> = fetched_threads
+            .iter()
+            .map(|ft| ft.thread.id.clone())
+            .collect();
+        hearth_core::index_threads_conn(&tx, &upserted_thread_ids)?;
 
         tx.commit()?;
         Ok(())
