@@ -131,6 +131,21 @@ export {
 } from "./notificationBundles";
 
 export {
+  classifySyncError,
+  computeRemainingRetrySecs,
+  computeRetryAtMs,
+  formatAccountSyncStatus,
+  formatFailedOpsSummary,
+  formatOpKindLabel,
+  formatRetryingOpsSummary,
+  isSyncErrorKind,
+  normalizeSyncIssue,
+  type AccountSyncIssue,
+  type ClassifiedSyncError,
+  type SyncFailureValue,
+} from "./syncErrorUtils";
+
+export {
   COMPACT_ROW_HEIGHT,
   DEFAULT_OVERSCAN,
   DEFAULT_ROW_HEIGHT,

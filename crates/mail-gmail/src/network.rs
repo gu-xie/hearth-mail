@@ -76,6 +76,7 @@ pub(crate) struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
     pub retry_after_secs: Option<u64>,
+    pub content_type: Option<String>,
 }
 
 pub(crate) struct LoggedRequest<'a> {
@@ -86,6 +87,7 @@ pub(crate) struct LoggedRequest<'a> {
     pub bearer_token: Option<&'a str>,
     pub content_type: Option<&'a str>,
     pub body: Option<Vec<u8>>,
+    pub retry_attempt: Option<u32>,
 }
 
 /// Executes an HTTP request and guarantees a `NetworkLogEntry` is recorded without leaking
@@ -103,6 +105,7 @@ pub(crate) async fn execute_logged_request(
         bearer_token,
         content_type,
         body,
+        retry_attempt,
     } = request;
     let parsed = Url::parse(url_str)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid Gmail URL '{url_str}': {e}")))?;
@@ -149,6 +152,9 @@ pub(crate) async fn execute_logged_request(
                     duration_ms,
                     user_approved: true,
                     error: Some(message.clone()),
+                    throttled: false,
+                    retry_attempt,
+                    repair_count: None,
                     created_at: Utc::now(),
                 });
                 return Err(HearthError::Provider {
@@ -158,16 +164,35 @@ pub(crate) async fn execute_logged_request(
             }
 
             let status = status.as_u16();
+            let now_utc = Utc::now();
             let retry_after_secs = resp
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(|secs| secs.min(60));
+                .and_then(|s| crate::quota::parse_retry_after_header(s, now_utc));
+            let resp_content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
             match resp.bytes().await {
                 Ok(bytes) => {
                     let bytes_received = bytes.len() as u64;
-                    let error = if status >= 400 {
+                    let throttled = crate::is_gmail_rate_limit_response(status, &bytes);
+                    let error = if throttled {
+                        match (retry_after_secs, retry_attempt) {
+                            (Some(secs), Some(attempt)) => Some(format!(
+                                "HTTP {status} (rate limited; Retry-After {secs}s, retry #{attempt})"
+                            )),
+                            (Some(secs), None) => {
+                                Some(format!("HTTP {status} (rate limited; Retry-After {secs}s)"))
+                            }
+                            (None, Some(attempt)) => {
+                                Some(format!("HTTP {status} (rate limited; retry #{attempt})"))
+                            }
+                            (None, None) => Some(format!("HTTP {status} (rate limited)")),
+                        }
+                    } else if status >= 400 {
                         Some(format!("HTTP {status}"))
                     } else {
                         None
@@ -185,16 +210,25 @@ pub(crate) async fn execute_logged_request(
                         duration_ms,
                         user_approved: true,
                         error,
-                        created_at: Utc::now(),
+                        throttled,
+                        retry_attempt,
+                        repair_count: None,
+                        created_at: now_utc,
                     });
                     Ok(HttpResponse {
                         status,
                         body: bytes.to_vec(),
                         retry_after_secs,
+                        content_type: resp_content_type,
                     })
                 }
                 Err(err) => {
-                    let err_msg = format!("response read error: {err}");
+                    let is_timeout = err.is_timeout();
+                    let err_msg = if is_timeout {
+                        "response timed out".to_string()
+                    } else {
+                        format!("response read error: {}", err.without_url())
+                    };
                     let _ = sink.record(NetworkLogEntry {
                         id: Uuid::new_v4().to_string(),
                         purpose,
@@ -208,17 +242,32 @@ pub(crate) async fn execute_logged_request(
                         duration_ms,
                         user_approved: true,
                         error: Some(err_msg.clone()),
+                        throttled: false,
+                        retry_attempt,
+                        repair_count: None,
                         created_at: Utc::now(),
                     });
-                    Err(HearthError::Provider {
-                        provider: provider_id.to_string(),
-                        message: err_msg,
-                    })
+                    if is_timeout {
+                        Err(HearthError::Timeout {
+                            provider: provider_id.to_string(),
+                            message: err_msg,
+                        })
+                    } else {
+                        Err(HearthError::Network {
+                            provider: provider_id.to_string(),
+                            message: err_msg,
+                        })
+                    }
                 }
             }
         }
         Err(err) => {
-            let err_msg = format!("request error: {err}");
+            let is_timeout = err.is_timeout();
+            let err_msg = if is_timeout {
+                "request timed out".to_string()
+            } else {
+                format!("network error: {}", err.without_url())
+            };
             let _ = sink.record(NetworkLogEntry {
                 id: Uuid::new_v4().to_string(),
                 purpose,
@@ -232,12 +281,22 @@ pub(crate) async fn execute_logged_request(
                 duration_ms,
                 user_approved: true,
                 error: Some(err_msg.clone()),
+                throttled: false,
+                retry_attempt,
+                repair_count: None,
                 created_at: Utc::now(),
             });
-            Err(HearthError::Provider {
-                provider: provider_id.to_string(),
-                message: err_msg,
-            })
+            if is_timeout {
+                Err(HearthError::Timeout {
+                    provider: provider_id.to_string(),
+                    message: err_msg,
+                })
+            } else {
+                Err(HearthError::Network {
+                    provider: provider_id.to_string(),
+                    message: err_msg,
+                })
+            }
         }
     }
 }

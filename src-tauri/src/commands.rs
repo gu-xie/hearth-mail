@@ -20,16 +20,17 @@ use hearth_core::{
     DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus, HearthError,
     ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode,
     MailProvider, MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation,
-    PrivacyBadge, ProviderHealth, SendIntent, SendIntentStatus, SendResult, SenderBundlePref,
-    SenderRule, SenderRuleSource, SyncResult, Thread, ThreadClassificationUpdate, UpsertSenderRule,
-    UserInitiatedSend, DEFAULT_CONTACT_BACKFILL_BATCH_SIZE,
+    PrivacyBadge, ProviderErrorKind, ProviderHealth, SendIntent, SendIntentStatus, SendResult,
+    SenderBundlePref, SenderRule, SenderRuleSource, SyncResult, Thread,
+    ThreadClassificationUpdate, UpsertSenderRule, UserInitiatedSend,
+    DEFAULT_CONTACT_BACKFILL_BATCH_SIZE,
 };
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailProvider};
 use hearth_mail_imap::ImapProvider;
 use hearth_mail_outlook::OutlookProvider;
 use hearth_ops::{
-    EnqueueOpRequest as OpsEnqueueRequest, OpEventSink, OpStatusEvent as OpsStatusEvent,
-    ThreadUpdatedEvent as OpsThreadUpdatedEvent,
+    AccountDrainSummary, EnqueueOpRequest as OpsEnqueueRequest, OpEventSink, OpQueueItem,
+    OpStatusEvent as OpsStatusEvent, ThreadUpdatedEvent as OpsThreadUpdatedEvent,
 };
 
 use crate::events::{
@@ -264,6 +265,11 @@ impl OpEventSink for TauriEventSink {
                 thread_id: event.thread_id,
                 status: event.status,
                 error: event.error,
+                kind: event.kind,
+                error_kind: event.error_kind,
+                retry_after_secs: event.retry_after_secs,
+                retry_at: event.retry_at,
+                reverted: event.reverted,
             },
         );
     }
@@ -338,6 +344,105 @@ pub fn handle_imap_auth_failure(
     });
 }
 
+/// Records a dead/revoked Gmail OAuth token in SQLite (`accounts.reconnect_required = 1`) and
+/// notifies the UI immediately so background sync pauses and the user can reconnect in-place.
+pub fn handle_gmail_auth_dead_token(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: &str,
+    reason: &str,
+) {
+    let now = Utc::now();
+    let sanitized = reason.trim();
+    let effective_reason = if sanitized.is_empty() {
+        "Google sign-in expired or was revoked. Reconnect Gmail to resume syncing."
+    } else {
+        sanitized
+    };
+    let _ = state
+        .db
+        .mark_account_reconnect_required(account_id, effective_reason, now);
+    sink.emit_account_auth_changed(AccountAuthChangedEvent {
+        account_id: account_id.to_string(),
+        provider: MailProviderKind::Gmail,
+        reconnect_required: true,
+        reason: Some(effective_reason.to_string()),
+        updated_at: now,
+    });
+}
+
+/// Drains all currently-due queued mutations for a single account, serialized via
+/// `account_op_drain_lock`. Respects account-level `reconnect_required` and active rate-limit
+/// cooldowns, emits network logs, and updates shared rate-limit / auth state from the drain
+/// summary.
+pub async fn drain_account_ops_with_sink(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    account_id: &str,
+) -> Result<AccountDrainSummary, String> {
+    let drain_lock = state.account_op_drain_lock(account_id);
+    let _drain_guard = drain_lock.lock().await;
+
+    let Ok(account) = storage::get_account(&state.db, account_id) else {
+        return Ok(AccountDrainSummary::default());
+    };
+
+    let now = Utc::now();
+    if !state.demo_mode {
+        match account.provider {
+            MailProviderKind::Gmail => {
+                if let Ok(Some((true, _))) = state.db.get_account_reconnect_state(&account.id) {
+                    return Ok(AccountDrainSummary::default());
+                }
+            }
+            MailProviderKind::Imap => {
+                if state
+                    .db
+                    .get_imap_account_config(&account.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.reconnect_required)
+                {
+                    return Ok(AccountDrainSummary::default());
+                }
+            }
+            MailProviderKind::Outlook => {}
+        }
+        if state
+            .effective_rate_limited_until(&account.id, now)
+            .is_some_and(|until| until > now)
+        {
+            return Ok(AccountDrainSummary::default());
+        }
+    }
+
+    let started_at = Utc::now();
+    let provider = state.mail_provider_for(account.provider);
+    let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
+    let summary = engine
+        .drain_due_for_account(provider.as_ref(), &account.id)
+        .await
+        .map_err(err_str)?;
+    emit_new_network_logs(state, sink.as_ref(), started_at);
+
+    if let Some(until) = summary.rate_limited_until {
+        state.record_account_rate_limit(&account.id, until);
+    }
+    if let Some(ref reason) = summary.auth_dead_token_reason {
+        match account.provider {
+            MailProviderKind::Gmail => {
+                handle_gmail_auth_dead_token(state, sink.as_ref(), &account.id, reason);
+            }
+            MailProviderKind::Imap => {
+                handle_imap_auth_failure(state, sink.as_ref(), &account.id, reason);
+            }
+            MailProviderKind::Outlook => {}
+        }
+    }
+
+    Ok(summary)
+}
+
 /// Enforces the AC 11 circuit breaker before any IMAP login attempt for an existing account:
 /// once `reconnect_required` is set or >= 3 failed logins occurred in the last 10 minutes,
 /// no further login attempts are made until the user provides a new app password.
@@ -406,6 +511,13 @@ pub(crate) fn emit_new_network_logs(
     }
 }
 
+struct SyncAccountOutcome {
+    result: SyncResult,
+    repair_count: Option<usize>,
+    was_initial_sync: bool,
+    new_notification_candidates: Vec<crate::notifications::NotificationCandidate>,
+}
+
 pub async fn trigger_sync_with_sink(
     state: &AppState,
     sink: Arc<dyn HearthEventSink>,
@@ -414,41 +526,131 @@ pub async fn trigger_sync_with_sink(
     // Serialize syncs per account and reload the account row *after* acquiring the lock so a
     // second caller (e.g., onboarding preflight after OAuth completion) sees the updated
     // `sync_cursor` and runs an incremental `history.list` instead of a duplicate full sync.
-    let sync_lock = state.account_sync_lock(&account_id);
-    let _sync_guard = sync_lock.lock().await;
+    let (account, started_at, outcome) = {
+        let sync_lock = state.account_sync_lock(&account_id);
+        let _sync_guard = sync_lock.lock().await;
 
-    let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
-    let started_at = Utc::now();
+        let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
+        let started_at = Utc::now();
 
-    sink.emit_sync_progress(SyncProgressEvent {
-        account_id: account.id.clone(),
-        phase: "syncing".to_string(),
-        processed: 0,
-        total: None,
-        done: false,
-        updated_at: started_at,
-    });
+        sink.emit_sync_progress(SyncProgressEvent {
+            account_id: account.id.clone(),
+            phase: "syncing".to_string(),
+            processed: 0,
+            total: None,
+            done: false,
+            updated_at: started_at,
+            error_kind: None,
+            retry_after_secs: None,
+            retry_at: None,
+            error: None,
+            repair_count: None,
+        });
 
-    // All provider and storage errors must pass through the same terminal event.
-    let outcome = sync_account(state, Arc::clone(&sink), &account).await;
+        // All provider and storage errors must pass through the same terminal event.
+        let outcome = sync_account(state, Arc::clone(&sink), &account).await;
+        (account, started_at, outcome)
+    };
+
     emit_new_network_logs(state, sink.as_ref(), started_at);
-    let count = outcome.as_ref().ok().map(|result| result.threads_upserted);
-    sink.emit_sync_progress(SyncProgressEvent {
-        account_id: account.id,
-        phase: if outcome.is_ok() { "complete" } else { "failed" }.to_string(),
-        processed: count.unwrap_or_default(),
-        total: count,
-        done: true,
-        updated_at: Utc::now(),
-    });
-    outcome
+
+    match outcome {
+        Ok(mut done) => {
+            sink.emit_sync_progress(SyncProgressEvent {
+                account_id: account.id.clone(),
+                phase: "complete".to_string(),
+                processed: done.result.threads_upserted,
+                total: Some(done.result.threads_upserted),
+                done: true,
+                updated_at: Utc::now(),
+                error_kind: None,
+                retry_after_secs: None,
+                retry_at: None,
+                error: None,
+                repair_count: done.repair_count,
+            });
+
+            // Run AI classification *after* releasing `account_sync_lock` and emitting the
+            // terminal sync progress event so slow local/cloud AI never blocks subsequent syncs.
+            if !state.demo_mode {
+                if state.db.needs_v6_reclassify().unwrap_or(false) {
+                    let _ = run_v6_reclassify_if_needed(state, sink.as_ref()).await;
+                }
+                if state.db.needs_v4_reclassify().unwrap_or(false) {
+                    let _ = run_v4_reclassify_if_needed(state, sink.as_ref()).await;
+                }
+                let _ = classify_backlog_with_sink(
+                    state,
+                    sink.as_ref(),
+                    ClassifyBacklogRequest {
+                        account_id: Some(account.id.clone()),
+                        limit: Some(25),
+                        reclassify_all: Some(false),
+                        profile_id: None,
+                        thread_ids: None,
+                    },
+                    true,
+                )
+                .await;
+            }
+
+            dispatch_sync_notifications(
+                state,
+                sink.as_ref(),
+                &account,
+                done.was_initial_sync,
+                &mut done.new_notification_candidates,
+                chrono::Local::now().time(),
+            );
+
+            Ok(done.result)
+        }
+        Err(err) => {
+            let now = Utc::now();
+            let error_kind = err.provider_error_kind();
+            let retry_after_secs = err.retry_after_secs();
+            let retry_at = if error_kind == ProviderErrorKind::RateLimited {
+                let until = state
+                    .effective_rate_limited_until(&account.id, now)
+                    .filter(|t| *t > now)
+                    .unwrap_or_else(|| {
+                        let secs = retry_after_secs.unwrap_or(5).max(1) as i64;
+                        now + chrono::Duration::seconds(secs)
+                    });
+                state.record_account_rate_limit(&account.id, until);
+                Some(until)
+            } else {
+                None
+            };
+            if error_kind == ProviderErrorKind::AuthDeadToken
+                && account.provider == MailProviderKind::Gmail
+            {
+                handle_gmail_auth_dead_token(state, sink.as_ref(), &account.id, &err.to_string());
+            }
+            let error_msg = err.to_string();
+            sink.emit_sync_progress(SyncProgressEvent {
+                account_id: account.id,
+                phase: "failed".to_string(),
+                processed: 0,
+                total: None,
+                done: true,
+                updated_at: now,
+                error_kind: Some(error_kind),
+                retry_after_secs,
+                retry_at,
+                error: Some(error_msg.clone()),
+                repair_count: None,
+            });
+            Err(error_msg)
+        }
+    }
 }
 
 async fn sync_account(
     state: &AppState,
     sink: Arc<dyn HearthEventSink>,
     account: &Account,
-) -> Result<SyncResult, String> {
+) -> hearth_core::Result<SyncAccountOutcome> {
     let was_initial_sync = account
         .sync_cursor
         .as_deref()
@@ -457,22 +659,22 @@ async fn sync_account(
     let mut new_notification_candidates: Vec<crate::notifications::NotificationCandidate> =
         Vec::new();
 
+    let mut repair_count: Option<usize> = None;
+
     let result = if state.demo_mode {
-        let details = state.fake_provider.sync_detailed(account).map_err(err_str)?;
+        let details = state.fake_provider.sync_detailed(account)?;
         let batch_new = storage::upsert_fetched_threads_with_new_messages(
             &state.db,
             &details.fetched_threads,
             &[],
-        )
-        .map_err(err_str)?;
+        )?;
         new_notification_candidates.extend(batch_new);
         storage::update_account_sync(
             &state.db,
             &account.id,
             details.result.new_sync_cursor.as_deref(),
             details.result.synced_at,
-        )
-        .map_err(err_str)?;
+        )?;
 
         for ft in &details.fetched_threads {
             sink.on_thread_updated(OpsThreadUpdatedEvent {
@@ -486,6 +688,34 @@ async fn sync_account(
     } else {
         match account.provider {
             MailProviderKind::Gmail => {
+                if let Ok(Some((true, reason))) =
+                    state.db.get_account_reconnect_state(&account.id)
+                {
+                    return Err(HearthError::AuthDeadToken {
+                        provider: "gmail".to_string(),
+                        reason: reason.unwrap_or_else(|| {
+                            "Google sign-in expired or was revoked. Reconnect Gmail to resume syncing."
+                                .to_string()
+                        }),
+                    });
+                }
+                // #121 AC5: Run one-time archive repair *before* `sync_progressive` so locally
+                // archived threads still sitting in server INBOX are archived on the server first
+                // and never pulled back into Inbox. Zero network calls if already done or no
+                // locally archived threads exist.
+                match crate::repair::run_one_time_archive_repair_if_needed(state, account).await {
+                    Ok(count) => {
+                        repair_count = count.filter(|n| *n > 0);
+                    }
+                    Err(repair_err) => {
+                        if repair_err.is_rate_limited() || repair_err.is_auth_dead_token() {
+                            return Err(repair_err);
+                        }
+                        // Transient network/timeout error on repair: proceed best-effort;
+                        // `storage::upsert_fetched_threads_with_new_messages` still protects
+                        // local `is_archived = 1` rows until repair completes cleanly.
+                    }
+                }
                 // Persist and announce each batch as it lands so the inbox fills within a
                 // second; the cursor is saved only after the whole sync succeeds, so an
                 // interrupted first sync simply resumes (upserts are idempotent).
@@ -510,28 +740,34 @@ async fn sync_account(
                         total: None,
                         done: false,
                         updated_at: Utc::now(),
+                        error_kind: None,
+                        retry_after_secs: None,
+                        retry_at: None,
+                        error: None,
+                        repair_count: None,
                     });
                     Ok(())
                 };
                 let mut details = state
                     .gmail_provider
                     .sync_progressive(account, &mut on_batch)
-                    .await
-                    .map_err(err_str)?;
+                    .await?;
                 if !details.deleted_thread_ids.is_empty() {
-                    storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)
-                        .map_err(err_str)?;
+                    storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)?;
                 }
                 // On incremental sync (existing cursor), perform a lightweight best-effort
-                // capped fetch for any Gmail `SPAM` threads not yet cached locally so upgraded
-                // accounts populate the Spam carve-out without slowing or failing inbox sync.
+                // capped fetch for any Gmail `SPAM` threads not yet cached locally at most once
+                // per app session so incremental polling does not burn spam quota every 10s.
                 let is_incremental = account
                     .sync_cursor
                     .as_deref()
                     .map(str::trim)
                     .is_some_and(|s| !s.is_empty());
                 let spam_cap = state.gmail_provider.config().spam_sync_max_threads;
-                if is_incremental && spam_cap > 0 {
+                if is_incremental
+                    && spam_cap > 0
+                    && state.should_run_session_spam_sync(&account.id)
+                {
                     if let Ok(existing_spam) =
                         storage::list_spam_provider_thread_ids(&state.db, &account.id)
                     {
@@ -540,6 +776,7 @@ async fn sync_account(
                             .fetch_recent_spam_threads(account, spam_cap, &existing_spam)
                             .await
                         {
+                            state.mark_session_spam_synced(&account.id);
                             if !new_spam.is_empty() {
                                 let spam_msg_count: usize =
                                     new_spam.iter().map(|ft| ft.messages.len()).sum();
@@ -583,12 +820,42 @@ async fn sync_account(
                     &account.id,
                     details.result.new_sync_cursor.as_deref(),
                     details.result.synced_at,
-                )
-                .map_err(err_str)?;
+                )?;
                 details.result
             }
             MailProviderKind::Imap => {
-                ensure_imap_auth_allowed(state, sink.as_ref(), &account.id)?;
+                if let Err(msg) = ensure_imap_auth_allowed(state, sink.as_ref(), &account.id) {
+                    return Err(HearthError::AuthDeadToken {
+                        provider: "imap".to_string(),
+                        reason: msg,
+                    });
+                }
+                // #121 AC5: Run one-time archive repair *before* `sync_progressive` so locally
+                // archived threads still in server INBOX are moved out before INBOX sync runs.
+                match crate::repair::run_one_time_archive_repair_if_needed(state, account).await {
+                    Ok(count) => {
+                        repair_count = count.filter(|n| *n > 0);
+                    }
+                    Err(HearthError::AuthRequired { message, .. }) => {
+                        handle_imap_auth_failure(state, sink.as_ref(), &account.id, &message);
+                        return Err(HearthError::AuthDeadToken {
+                            provider: "imap".to_string(),
+                            reason: format!("Reconnect required: {message}"),
+                        });
+                    }
+                    Err(HearthError::AuthDeadToken { reason, .. }) => {
+                        handle_imap_auth_failure(state, sink.as_ref(), &account.id, &reason);
+                        return Err(HearthError::AuthDeadToken {
+                            provider: "imap".to_string(),
+                            reason: format!("Reconnect required: {reason}"),
+                        });
+                    }
+                    Err(repair_err) => {
+                        if repair_err.is_rate_limited() {
+                            return Err(repair_err);
+                        }
+                    }
+                }
                 let mut processed = 0usize;
                 let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
                     let batch_new =
@@ -610,6 +877,11 @@ async fn sync_account(
                         total: None,
                         done: false,
                         updated_at: Utc::now(),
+                        error_kind: None,
+                        retry_after_secs: None,
+                        retry_at: None,
+                        error: None,
+                        repair_count: None,
                     });
                     Ok(())
                 };
@@ -621,32 +893,36 @@ async fn sync_account(
                     Ok(d) => d,
                     Err(HearthError::AuthRequired { message, .. }) => {
                         handle_imap_auth_failure(state, sink.as_ref(), &account.id, &message);
-                        return Err(format!("Reconnect required: {message}"));
+                        return Err(HearthError::AuthDeadToken {
+                            provider: "imap".to_string(),
+                            reason: format!("Reconnect required: {message}"),
+                        });
                     }
-                    Err(err) => return Err(err_str(err)),
+                    Err(HearthError::AuthDeadToken { reason, .. }) => {
+                        handle_imap_auth_failure(state, sink.as_ref(), &account.id, &reason);
+                        return Err(HearthError::AuthDeadToken {
+                            provider: "imap".to_string(),
+                            reason: format!("Reconnect required: {reason}"),
+                        });
+                    }
+                    Err(err) => return Err(err),
                 };
                 if !details.deleted_thread_ids.is_empty() {
-                    storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)
-                        .map_err(err_str)?;
+                    storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)?;
                 }
                 storage::update_account_sync(
                     &state.db,
                     &account.id,
                     details.result.new_sync_cursor.as_deref(),
                     details.result.synced_at,
-                )
-                .map_err(err_str)?;
+                )?;
                 details.result
             }
-            MailProviderKind::Outlook => {
-                state
-                    .outlook_provider
-                    .sync(account)
-                    .await
-                    .map_err(err_str)?
-            }
+            MailProviderKind::Outlook => state.outlook_provider.sync(account).await?,
         }
     };
+
+    state.clear_account_rate_limit(&account.id);
 
     // Detect per-account tab source (`gmail` -> "Tabs from Gmail" vs `hearth` -> "Tabs by Hearth")
     // and refresh non-manual inbox threads' top-level Gmail tabs on every sync.
@@ -663,43 +939,15 @@ async fn sync_account(
         }
     }
 
-    // Drain any pending operations for this provider after sync.
-    let provider = state.mail_provider_for(account.provider);
-    let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
-    let _ = engine.drain_due(provider.as_ref()).await;
+    // Drain any pending operations for this account after sync + repair.
+    let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
 
-    if !state.demo_mode {
-        if state.db.needs_v6_reclassify().unwrap_or(false) {
-            let _ = run_v6_reclassify_if_needed(state, sink.as_ref()).await;
-        }
-        if state.db.needs_v4_reclassify().unwrap_or(false) {
-            let _ = run_v4_reclassify_if_needed(state, sink.as_ref()).await;
-        }
-        let _ = classify_backlog_with_sink(
-            state,
-            sink.as_ref(),
-            ClassifyBacklogRequest {
-                account_id: Some(account.id.clone()),
-                limit: Some(25),
-                reclassify_all: Some(false),
-                profile_id: None,
-                thread_ids: None,
-            },
-            true,
-        )
-        .await;
-    }
-
-    dispatch_sync_notifications(
-        state,
-        sink.as_ref(),
-        account,
+    Ok(SyncAccountOutcome {
+        result,
+        repair_count,
         was_initial_sync,
-        &mut new_notification_candidates,
-        chrono::Local::now().time(),
-    );
-
-    Ok(result)
+        new_notification_candidates,
+    })
 }
 
 pub(crate) fn dispatch_sync_notifications(
@@ -770,7 +1018,12 @@ pub async fn get_thread_with_state(
     thread_id: String,
 ) -> Result<FetchedThread, String> {
     let local = storage::get_fetched_thread(&state.db, &thread_id).map_err(err_str)?;
-    if !local.messages.is_empty() || state.demo_mode {
+    let needs_hydration = local.messages.is_empty()
+        || local
+            .messages
+            .iter()
+            .all(|m| m.body_text.is_none() && m.body_html.is_none());
+    if !needs_hydration || state.demo_mode {
         return Ok(local);
     }
 
@@ -858,6 +1111,8 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
         | HearthError::InvalidUrl(_)
         | HearthError::SecretStore(_)
         | HearthError::AuthRequired { .. }
+        | HearthError::AuthDeadToken { .. }
+        | HearthError::RateLimited { .. }
         | HearthError::NotFound(_)
         | HearthError::ApprovalRequired(_)
         | HearthError::Unsupported(_)
@@ -875,7 +1130,10 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
             }
             message.contains("OAuth")
         }
-        HearthError::Database(_) | HearthError::Io(_) => false,
+        HearthError::Timeout { .. }
+        | HearthError::Network { .. }
+        | HearthError::Database(_)
+        | HearthError::Io(_) => false,
     }
 }
 
@@ -965,9 +1223,16 @@ pub async fn send_message_with_sink(
             Ok(result)
         }
         Err(err) => {
-            if let HearthError::AuthRequired { ref message, .. } = err {
-                if account.provider == MailProviderKind::Imap {
-                    handle_imap_auth_failure(state, sink, &account.id, message);
+            if err.is_auth_dead_token() {
+                let reason = err.to_string();
+                match account.provider {
+                    MailProviderKind::Imap => {
+                        handle_imap_auth_failure(state, sink, &account.id, &reason);
+                    }
+                    MailProviderKind::Gmail => {
+                        handle_gmail_auth_dead_token(state, sink, &account.id, &reason);
+                    }
+                    MailProviderKind::Outlook => {}
                 }
             }
             let msg = err.to_string();
@@ -1473,6 +1738,11 @@ pub async fn classify_backlog_with_sink(
         total: Some(total_candidates),
         done: false,
         updated_at: Utc::now(),
+        error_kind: None,
+        retry_after_secs: None,
+        retry_at: None,
+        error: None,
+        repair_count: None,
     });
 
     let mut classified = 0usize;
@@ -1587,6 +1857,11 @@ pub async fn classify_backlog_with_sink(
             total: Some(total_candidates),
             done: false,
             updated_at: Utc::now(),
+            error_kind: None,
+            retry_after_secs: None,
+            retry_at: None,
+            error: None,
+            repair_count: None,
         });
 
         if consecutive_model_failures >= 2 && model_classified == 0 {
@@ -1630,6 +1905,11 @@ pub async fn classify_backlog_with_sink(
         total: Some(total_candidates),
         done: true,
         updated_at: Utc::now(),
+        error_kind: None,
+        retry_after_secs: None,
+        retry_at: None,
+        error: None,
+        repair_count: None,
     });
 
     Ok(ClassifyBacklogResult {
@@ -1785,9 +2065,135 @@ pub fn cancel_draft_request_with_state(
     Ok(())
 }
 
+/// Serialized account payload returned by `list_accounts`, flattening `Account` with
+/// persisted reconnect state for both Gmail (`accounts.reconnect_required`) and IMAP
+/// (`imap_account_configs.reconnect_required`) so restart hydration matches `src/contracts/types.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountView {
+    #[serde(flatten)]
+    pub account: Account,
+    #[serde(default)]
+    pub reconnect_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_reason: Option<String>,
+}
+
+pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, String> {
+    let accounts = state.db.list_accounts().map_err(err_str)?;
+    if state.demo_mode {
+        return Ok(accounts
+            .into_iter()
+            .map(|account| AccountView {
+                account,
+                reconnect_required: false,
+                reconnect_reason: None,
+            })
+            .collect());
+    }
+    let account_reconnects: std::collections::HashMap<String, (bool, Option<String>)> = state
+        .db
+        .list_account_reconnect_states()
+        .map_err(err_str)?
+        .into_iter()
+        .collect();
+    let imap_configs: std::collections::HashMap<String, ImapAccountConfig> = state
+        .db
+        .list_imap_account_configs()
+        .map_err(err_str)?
+        .into_iter()
+        .map(|cfg| (cfg.account_id.clone(), cfg))
+        .collect();
+    Ok(accounts
+        .into_iter()
+        .map(|account| {
+            let (reconnect_required, reconnect_reason) = match account.provider {
+                MailProviderKind::Gmail => account_reconnects
+                    .get(&account.id)
+                    .cloned()
+                    .unwrap_or((false, None)),
+                MailProviderKind::Imap => imap_configs
+                    .get(&account.id)
+                    .map(|c| (c.reconnect_required, c.reconnect_reason.clone()))
+                    .unwrap_or((false, None)),
+                MailProviderKind::Outlook => (false, None),
+            };
+            AccountView {
+                account,
+                reconnect_required,
+                reconnect_reason: if reconnect_required {
+                    reconnect_reason
+                } else {
+                    None
+                },
+            }
+        })
+        .collect())
+}
+
 #[tauri::command]
-pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, String> {
-    state.db.list_accounts().map_err(err_str)
+pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<AccountView>, String> {
+    list_accounts_with_state(&state)
+}
+
+pub(crate) fn resolve_gmail_oauth_reconnect_context(
+    state: &AppState,
+    client_kind: Option<GmailOAuthClientKind>,
+    account_id: Option<&str>,
+) -> Result<(GmailOAuthClientKind, Option<String>), String> {
+    if let Some(acc_id) = account_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let account = storage::get_account(&state.db, acc_id).map_err(err_str)?;
+        if account.provider != MailProviderKind::Gmail {
+            return Err("In-place Google reconnect is only available for Gmail accounts.".to_string());
+        }
+        let login_hint = {
+            let trimmed = account.email.trim();
+            if trimmed.is_empty() || trimmed == crate::connections_health::LEGACY_PLACEHOLDER_EMAIL {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+        let resolved_kind = client_kind
+            .or_else(|| {
+                hearth_mail_gmail::oauth::load_tokens(state.secrets.as_ref(), &account.id)
+                    .ok()
+                    .map(|t| t.client_kind)
+            })
+            .unwrap_or_else(|| {
+                if state.gmail_provider.oauth_client_status().hearth_oauth_available {
+                    GmailOAuthClientKind::Hearth
+                } else {
+                    GmailOAuthClientKind::BringYourOwn
+                }
+            });
+        return Ok((resolved_kind, login_hint));
+    }
+
+    Ok((
+        client_kind.unwrap_or(GmailOAuthClientKind::BringYourOwn),
+        None,
+    ))
+}
+
+/// Post-reconnect cleanup for a Gmail account after OAuth sign-in succeeds: clears rate-limit
+/// cooldown, resumes any ops paused while the token was dead, and emits `account-auth-changed`.
+pub fn finalize_gmail_reconnect_with_sink(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    account: &Account,
+) {
+    let now = Utc::now();
+    let _ = state.db.clear_account_reconnect_required(&account.id, now);
+    state.clear_account_rate_limit(&account.id);
+    let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
+    let _ = engine.resume_paused_ops_for_account(&account.id, now);
+    sink.emit_account_auth_changed(AccountAuthChangedEvent {
+        account_id: account.id.clone(),
+        provider: MailProviderKind::Gmail,
+        reconnect_required: false,
+        reason: None,
+        updated_at: now,
+    });
 }
 
 pub fn list_account_tab_sources_with_state(
@@ -1820,6 +2226,7 @@ pub async fn start_oauth_login(
     state: State<'_, AppState>,
     provider: MailProviderKind,
     client_kind: Option<GmailOAuthClientKind>,
+    account_id: Option<String>,
 ) -> Result<OAuthLoginStart, String> {
     match provider {
         MailProviderKind::Outlook => Err(HearthError::Unsupported(
@@ -1838,10 +2245,14 @@ pub async fn start_oauth_login(
                 )
                 .to_string());
             }
-            let resolved_kind = client_kind.unwrap_or(GmailOAuthClientKind::BringYourOwn);
+            let (resolved_kind, login_hint) = resolve_gmail_oauth_reconnect_context(
+                &state,
+                client_kind,
+                account_id.as_deref(),
+            )?;
             let session = state
                 .gmail_provider
-                .start_oauth_flow_for_kind(resolved_kind)
+                .start_oauth_flow_for_kind_with_hint(resolved_kind, login_hint.as_deref())
                 .await
                 .map_err(err_str)?;
             let start = OAuthLoginStart {
@@ -1870,6 +2281,13 @@ pub async fn start_oauth_login(
                     Err(e) => Err(e),
                 };
                 let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app.clone()));
+                if let Ok(ref account) = outcome {
+                    finalize_gmail_reconnect_with_sink(&bg_state, Arc::clone(&sink), account);
+                    if let Some(scheduler) = app.try_state::<SyncScheduler>() {
+                        scheduler.try_send(SyncTrigger::DrainOps(account.id.clone()));
+                        scheduler.try_send(SyncTrigger::Account(account.id.clone()));
+                    }
+                }
                 let _ = complete_gmail_oauth_and_emit(
                     bg_state,
                     sink,
@@ -2294,6 +2712,10 @@ pub async fn reconnect_imap_account_with_sink(
         .upsert_imap_account_config(&updated_cfg)
         .map_err(err_str)?;
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
+    state.clear_account_rate_limit(&account.id);
+    let _ = state
+        .op_engine(None)
+        .resume_paused_ops_for_account(&account.id, now);
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
         account_id: account.id.clone(),
         provider: MailProviderKind::Imap,
@@ -2458,6 +2880,7 @@ pub async fn reconnect_imap_account(
     if res.ok {
         if let Some(scheduler) = app.try_state::<SyncScheduler>() {
             scheduler.try_send(SyncTrigger::RefreshImapWatchers);
+            scheduler.try_send(SyncTrigger::DrainOps(res.account.id.clone()));
             scheduler.try_send(SyncTrigger::Account(res.account.id.clone()));
         }
     }
@@ -2475,6 +2898,7 @@ pub async fn switch_account_to_app_password(
     if res.ok {
         if let Some(scheduler) = app.try_state::<SyncScheduler>() {
             scheduler.try_send(SyncTrigger::RefreshImapWatchers);
+            scheduler.try_send(SyncTrigger::DrainOps(res.account.id.clone()));
             scheduler.try_send(SyncTrigger::Account(res.account.id.clone()));
         }
     }
@@ -2506,51 +2930,167 @@ pub struct AccountConnectionCheck {
     pub account_id: String,
     pub email: Option<String>,
     pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+    #[serde(default)]
+    pub reconnect_required: bool,
+}
+
+pub async fn check_account_connection_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: String,
+) -> Result<AccountConnectionCheck, String> {
+    let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
+    let started = std::time::Instant::now();
+    let elapsed_ms = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    if state.demo_mode {
+        return Ok(AccountConnectionCheck {
+            account_id: account.id,
+            email: Some(account.email),
+            latency_ms: elapsed_ms(),
+            error_kind: None,
+            retry_after_secs: None,
+            reconnect_required: false,
+        });
+    }
+
+    let now = Utc::now();
+    if let Some(until) = state
+        .effective_rate_limited_until(&account.id, now)
+        .filter(|u| *u > now)
+    {
+        let secs = u64::try_from((until - now).num_seconds().max(1)).unwrap_or(1);
+        return Ok(AccountConnectionCheck {
+            account_id: account.id,
+            email: None,
+            latency_ms: elapsed_ms(),
+            error_kind: Some(ProviderErrorKind::RateLimited),
+            retry_after_secs: Some(secs),
+            reconnect_required: false,
+        });
+    }
+
+    match account.provider {
+        MailProviderKind::Gmail => {
+            if let Ok(Some((true, _))) = state.db.get_account_reconnect_state(&account.id) {
+                return Ok(AccountConnectionCheck {
+                    account_id: account.id,
+                    email: None,
+                    latency_ms: elapsed_ms(),
+                    error_kind: Some(ProviderErrorKind::AuthDeadToken),
+                    retry_after_secs: None,
+                    reconnect_required: true,
+                });
+            }
+            let req_started = Utc::now();
+            let res = state.gmail_provider.fetch_account_email(&account).await;
+            emit_new_network_logs(state, sink, req_started);
+            match res {
+                Ok(email) => Ok(AccountConnectionCheck {
+                    account_id: account.id,
+                    email,
+                    latency_ms: elapsed_ms(),
+                    error_kind: None,
+                    retry_after_secs: None,
+                    reconnect_required: false,
+                }),
+                Err(err) => {
+                    let kind = err.provider_error_kind();
+                    let retry_after_secs = err.retry_after_secs();
+                    if kind == ProviderErrorKind::RateLimited {
+                        let secs = retry_after_secs.unwrap_or(5).max(1) as i64;
+                        state.record_account_rate_limit(
+                            &account.id,
+                            Utc::now() + chrono::Duration::seconds(secs),
+                        );
+                    }
+                    let reconnect_required = kind == ProviderErrorKind::AuthDeadToken;
+                    if reconnect_required {
+                        handle_gmail_auth_dead_token(state, sink, &account.id, &err.to_string());
+                    }
+                    Ok(AccountConnectionCheck {
+                        account_id: account.id,
+                        email: None,
+                        latency_ms: elapsed_ms(),
+                        error_kind: Some(kind),
+                        retry_after_secs,
+                        reconnect_required,
+                    })
+                }
+            }
+        }
+        MailProviderKind::Imap => {
+            if let Err(_msg) = ensure_imap_auth_allowed(state, sink, &account.id) {
+                return Ok(AccountConnectionCheck {
+                    account_id: account.id,
+                    email: None,
+                    latency_ms: elapsed_ms(),
+                    error_kind: Some(ProviderErrorKind::AuthDeadToken),
+                    retry_after_secs: None,
+                    reconnect_required: true,
+                });
+            }
+            let req_started = Utc::now();
+            let res = state.imap_provider.check_connection(&account).await;
+            emit_new_network_logs(state, sink, req_started);
+            match res {
+                Ok(email) => Ok(AccountConnectionCheck {
+                    account_id: account.id,
+                    email,
+                    latency_ms: elapsed_ms(),
+                    error_kind: None,
+                    retry_after_secs: None,
+                    reconnect_required: false,
+                }),
+                Err(err) => {
+                    let kind = err.provider_error_kind();
+                    let retry_after_secs = err.retry_after_secs();
+                    let reconnect_required = kind == ProviderErrorKind::AuthDeadToken;
+                    if reconnect_required {
+                        handle_imap_auth_failure(state, sink, &account.id, &err.to_string());
+                    }
+                    Ok(AccountConnectionCheck {
+                        account_id: account.id,
+                        email: None,
+                        latency_ms: elapsed_ms(),
+                        error_kind: Some(kind),
+                        retry_after_secs,
+                        reconnect_required,
+                    })
+                }
+            }
+        }
+        MailProviderKind::Outlook => Ok(AccountConnectionCheck {
+            account_id: account.id,
+            email: Some(account.email),
+            latency_ms: elapsed_ms(),
+            error_kind: None,
+            retry_after_secs: None,
+            reconnect_required: false,
+        }),
+    }
 }
 
 pub async fn check_account_connection_with_state(
     state: &AppState,
     account_id: String,
 ) -> Result<AccountConnectionCheck, String> {
-    let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
-    let started = std::time::Instant::now();
-    let email = if state.demo_mode {
-        Some(account.email.clone())
-    } else {
-        match account.provider {
-            MailProviderKind::Gmail => state
-                .gmail_provider
-                .fetch_account_email(&account)
-                .await
-                .map_err(err_str)?,
-            MailProviderKind::Imap => {
-                let noop = NoopEventSink;
-                ensure_imap_auth_allowed(state, &noop, &account.id)?;
-                match state.imap_provider.check_connection(&account).await {
-                    Ok(email) => email,
-                    Err(HearthError::AuthRequired { message, .. }) => {
-                        handle_imap_auth_failure(state, &noop, &account.id, &message);
-                        return Err(format!("Reconnect required: {message}"));
-                    }
-                    Err(err) => return Err(err_str(err)),
-                }
-            }
-            MailProviderKind::Outlook => Some(account.email.clone()),
-        }
-    };
-    Ok(AccountConnectionCheck {
-        account_id: account.id,
-        email,
-        latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-    })
+    let noop = NoopEventSink;
+    check_account_connection_with_sink(state, &noop, account_id).await
 }
 
 #[tauri::command]
 pub async fn check_account_connection(
+    app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<AccountConnectionCheck, String> {
-    check_account_connection_with_state(&state, account_id).await
+    let sink = TauriEventSink::new(app);
+    check_account_connection_with_sink(&state, &sink, account_id).await
 }
 
 #[tauri::command]
@@ -2609,11 +3149,7 @@ pub async fn enqueue_op(
     let account_id = op.account_id.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        if let Ok(account) = storage::get_account(&bg_state.db, &account_id) {
-            let provider = bg_state.mail_provider_for(account.provider);
-            let engine = bg_state.op_engine(Some(sink as Arc<dyn OpEventSink>));
-            let _ = engine.drain_due(provider.as_ref()).await;
-        }
+        let _ = drain_account_ops_with_sink(&bg_state, sink, &account_id).await;
     });
 
     Ok(op)
@@ -2632,15 +3168,61 @@ pub async fn undo_op(
         let bg_state = state.inner().clone();
         let account_id = op.account_id.clone();
         tokio::spawn(async move {
-            if let Ok(account) = storage::get_account(&bg_state.db, &account_id) {
-                let provider = bg_state.mail_provider_for(account.provider);
-                let engine = bg_state.op_engine(Some(sink as Arc<dyn OpEventSink>));
-                let _ = engine.drain_due(provider.as_ref()).await;
-            }
+            let _ = drain_account_ops_with_sink(&bg_state, sink, &account_id).await;
         });
     }
 
     Ok(op)
+}
+
+pub fn list_unresolved_ops_with_state(
+    state: &AppState,
+    account_id: Option<String>,
+) -> Result<Vec<OpQueueItem>, String> {
+    let engine = state.op_engine(None);
+    engine
+        .list_unresolved_ops(account_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_unresolved_ops(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<Vec<OpQueueItem>, String> {
+    list_unresolved_ops_with_state(&state, account_id)
+}
+
+pub fn retry_failed_ops_with_sink(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    account_id: Option<String>,
+    op_ids: Option<Vec<String>>,
+) -> Result<(usize, Vec<String>), String> {
+    let engine = state.op_engine(Some(sink as Arc<dyn OpEventSink>));
+    engine
+        .retry_failed_ops(account_id.as_deref(), op_ids.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn retry_failed_ops(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    op_ids: Option<Vec<String>>,
+) -> Result<usize, String> {
+    let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
+    let (count, affected_accounts) =
+        retry_failed_ops_with_sink(&state, Arc::clone(&sink), account_id, op_ids)?;
+    for acc_id in affected_accounts {
+        let bg_state = state.inner().clone();
+        let bg_sink = Arc::clone(&sink);
+        tokio::spawn(async move {
+            let _ = drain_account_ops_with_sink(&bg_state, bg_sink, &acc_id).await;
+        });
+    }
+    Ok(count)
 }
 
 #[tauri::command]
@@ -3306,6 +3888,7 @@ mod tests {
     struct RecordingEventSink {
         sync_progress: std::sync::Mutex<Vec<SyncProgressEvent>>,
         thread_updated: std::sync::Mutex<Vec<OpsThreadUpdatedEvent>>,
+        op_status: std::sync::Mutex<Vec<OpsStatusEvent>>,
         network_logged: std::sync::Mutex<Vec<NetworkLoggedEvent>>,
         provider_health: std::sync::Mutex<Vec<ProviderHealthEvent>>,
         account_auth_changed: std::sync::Mutex<Vec<AccountAuthChangedEvent>>,
@@ -3315,7 +3898,9 @@ mod tests {
         fn on_thread_updated(&self, event: OpsThreadUpdatedEvent) {
             self.thread_updated.lock().unwrap().push(event);
         }
-        fn on_op_status(&self, _event: OpsStatusEvent) {}
+        fn on_op_status(&self, event: OpsStatusEvent) {
+            self.op_status.lock().unwrap().push(event);
+        }
     }
 
     impl HearthEventSink for RecordingEventSink {
@@ -7253,6 +7838,1054 @@ mod tests {
         assert_eq!(secrets.get_secret(&token_secret_key("acc-1")).unwrap(), None);
         assert!(state.db.list_accounts().unwrap().is_empty());
         assert!(!preview_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_upsert_preserves_local_archive_while_op_is_pending() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-pending-op-guard-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        seed_test_account_and_threads(&state);
+
+        // Seed an INBOX label and attach it to thr-1 so we can verify label protection too.
+        state
+            .db
+            .with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                     VALUES ('lbl-inbox', 'acc-1', 'INBOX', 'Inbox', 'system', '2026-12-15T00:00:00Z')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-uncat-1', 'lbl-inbox')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let sink: Arc<dyn HearthEventSink> = Arc::new(RecordingEventSink::default());
+        let op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink),
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-uncat-1".to_string(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: None,
+            },
+        )
+        .unwrap();
+
+        // Simulate an incoming sync batch from the server that STILL says thr-uncat-1 is in INBOX.
+        let mut stale = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
+        stale.thread.is_archived = false;
+        stale.thread.is_unread = true;
+        stale.thread.label_ids = vec!["INBOX".to_string()];
+
+        storage::upsert_fetched_threads_with_new_messages(&state.db, &[stale.clone()], &[])
+            .unwrap();
+
+        let after_sync = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
+        assert!(
+            after_sync.thread.is_archived,
+            "pending archive op must protect local is_archived from being overwritten by sync"
+        );
+        assert!(
+            !after_sync.thread.label_ids.iter().any(|l| l == "INBOX"),
+            "pending archive op must prevent sync from re-attaching INBOX label"
+        );
+
+        // Once the op succeeds, if repair has NOT completed yet, local is_archived=1 is STILL
+        // protected so an interrupted repair never pulls archived threads back into Inbox.
+        state
+            .db
+            .with_connection(|conn| {
+                conn.execute(
+                    "UPDATE op_queue SET status = 'succeeded' WHERE id = ?1",
+                    rusqlite::params![op.id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        storage::upsert_fetched_threads_with_new_messages(&state.db, &[stale.clone()], &[])
+            .unwrap();
+        let still_protected = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
+        assert!(
+            still_protected.thread.is_archived,
+            "while archive repair has not finished, server sync must never pull locally archived threads back to Inbox"
+        );
+        assert!(
+            !still_protected.thread.label_ids.iter().any(|l| l == "INBOX"),
+            "while archive repair has not finished, server sync must not re-attach INBOX"
+        );
+
+        // Once repair is marked complete and no op is pending, server state CAN update is_archived.
+        state
+            .db
+            .set_metadata(
+                &crate::repair::archive_repair_metadata_key("acc-1"),
+                "1",
+            )
+            .unwrap();
+        storage::upsert_fetched_threads_with_new_messages(&state.db, &[stale], &[]).unwrap();
+        let after_settled = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
+        assert!(
+            !after_settled.thread.is_archived,
+            "once op is settled and repair is done, server state can update is_archived"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gmail_rate_limit_and_dead_token_emit_structured_sync_and_preflight_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 1) Mock Gmail server returning 403 rateLimitExceeded ("Units per minute per user")
+        let rl_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rl_addr = rl_listener.local_addr().unwrap();
+        let rl_server = tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = rl_listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"error":{"code":403,"message":"User-rate limit exceeded. Units per minute per user.","errors":[{"reason":"rateLimitExceeded"}]}}"#;
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nRetry-After: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-sync-rl-status-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{rl_addr}/gmail/v1"),
+                oauth_token_url: format!("http://{rl_addr}/token"),
+                rate_limit_max_retries: 0,
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_test_account_and_threads(&state);
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-access".to_string(),
+                refresh_token: Some("synthetic-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: None,
+                expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+                client_kind: GmailOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+
+        let sink = Arc::new(RecordingEventSink::default());
+        let sync_res = trigger_sync_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            "acc-1".to_string(),
+        )
+        .await;
+        assert!(sync_res.is_err());
+
+        let progress_events = sink.sync_progress.lock().unwrap().clone();
+        let terminal = progress_events.last().expect("terminal sync progress event");
+        assert_eq!(terminal.phase, "failed");
+        assert!(terminal.done);
+        assert_eq!(terminal.error_kind, Some(ProviderErrorKind::RateLimited));
+        assert!(terminal.retry_at.is_some());
+
+        // Preflight check immediately surfaces structured RateLimited (not "server didn't answer").
+        let probe = check_account_connection_with_sink(&state, sink.as_ref(), "acc-1".to_string())
+            .await
+            .expect("preflight returns structured Ok result");
+        assert_eq!(probe.error_kind, Some(ProviderErrorKind::RateLimited));
+        assert!(!probe.reconnect_required);
+        assert!(probe.retry_after_secs.is_some_and(|s| s >= 1));
+
+        rl_server.abort();
+
+        // 2) Dead refresh token (OAuth 400 invalid_grant) marks reconnect_required & pauses sync.
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        let dead_server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = dead_listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#;
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        state.clear_account_rate_limit("acc-1");
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{dead_addr}/gmail/v1"),
+                oauth_token_url: format!("http://{dead_addr}/token"),
+                client_id: "synthetic-client-id".to_string(),
+                client_secret: Some("synthetic-client-secret".to_string()),
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        // Expire access token so GmailProvider attempts refresh and hits `invalid_grant`.
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-expired-access".to_string(),
+                refresh_token: Some("synthetic-revoked-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: None,
+                expires_at: Some(Utc::now() - chrono::Duration::minutes(10)),
+                client_kind: GmailOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+
+        let dead_sink = Arc::new(RecordingEventSink::default());
+        let dead_res = trigger_sync_with_sink(
+            &state,
+            Arc::clone(&dead_sink) as Arc<dyn HearthEventSink>,
+            "acc-1".to_string(),
+        )
+        .await;
+        assert!(dead_res.is_err());
+
+        let dead_terminal = dead_sink
+            .sync_progress
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("terminal event");
+        assert_eq!(
+            dead_terminal.error_kind,
+            Some(ProviderErrorKind::AuthDeadToken)
+        );
+        let auth_events = dead_sink.account_auth_changed.lock().unwrap().clone();
+        assert!(auth_events
+            .iter()
+            .any(|e| e.account_id == "acc-1" && e.reconnect_required));
+        assert_eq!(
+            state.db.get_account_reconnect_state("acc-1").unwrap().map(|(r, _)| r),
+            Some(true)
+        );
+        let acc = storage::get_account(&state.db, "acc-1").unwrap();
+        assert!(crate::sync_scheduler::should_skip_background_sync(
+            &state, &acc
+        ));
+
+        let dead_probe = check_account_connection_with_sink(
+            &state,
+            dead_sink.as_ref(),
+            "acc-1".to_string(),
+        )
+        .await
+        .expect("preflight returns structured Ok");
+        assert_eq!(dead_probe.error_kind, Some(ProviderErrorKind::AuthDeadToken));
+        assert!(dead_probe.reconnect_required);
+
+        // In-place reconnect context uses account email as login_hint and preserves local threads.
+        let (kind, hint) =
+            resolve_gmail_oauth_reconnect_context(&state, None, Some("acc-1")).unwrap();
+        assert_eq!(kind, GmailOAuthClientKind::BringYourOwn);
+        assert_eq!(hint.as_deref(), Some("user@example.com"));
+
+        // Enqueue a local archive op while paused, then finalize reconnect -> op resumes & clears flag.
+        let paused_op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&dead_sink) as Arc<dyn HearthEventSink>,
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-uncat-1".to_string(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: None,
+            },
+        )
+        .unwrap();
+        // Push its available_at far into the future as if paused for auth.
+        state
+            .db
+            .with_connection(|conn| {
+                conn.execute(
+                    "UPDATE op_queue SET available_at = ?1 WHERE id = ?2",
+                    rusqlite::params![
+                        (Utc::now() + chrono::Duration::days(30)).to_rfc3339(),
+                        paused_op.id
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        finalize_gmail_reconnect_with_sink(
+            &state,
+            Arc::clone(&dead_sink) as Arc<dyn HearthEventSink>,
+            &acc,
+        );
+        assert_eq!(
+            state.db.get_account_reconnect_state("acc-1").unwrap().map(|(r, _)| r),
+            Some(false)
+        );
+        let unresolved = list_unresolved_ops_with_state(&state, Some("acc-1".to_string())).unwrap();
+        assert_eq!(unresolved.len(), 1);
+        assert!(
+            unresolved[0].available_at <= Utc::now() + chrono::Duration::seconds(2),
+            "paused op must be made immediately runnable after reconnect"
+        );
+
+        dead_server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn one_time_archive_repair_is_one_way_resumable_after_rate_limit_and_idempotent() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let modified_threads = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let modified_clone = Arc::clone(&modified_threads);
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let list_calls_clone = Arc::clone(&list_calls);
+        let fail_second_thread = Arc::new(AtomicBool::new(true));
+        let fail_second_clone = Arc::clone(&fail_second_thread);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    continue;
+                };
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+
+                let (status, body) = if method == "GET" && path.contains("/users/me/threads") {
+                    list_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    // Server INBOX currently holds pt-archived-1, pt-archived-2, pt-inbox, pt-trashed, pt-unarchiving
+                    let already_done = modified_clone.lock().unwrap().clone();
+                    let all_inbox = [
+                        "pt-archived-1",
+                        "pt-archived-2",
+                        "pt-inbox",
+                        "pt-trashed",
+                        "pt-unarchiving",
+                    ];
+                    let remaining: Vec<serde_json::Value> = all_inbox
+                        .iter()
+                        .filter(|id| !already_done.iter().any(|d| d == **id))
+                        .map(|id| serde_json::json!({ "id": id }))
+                        .collect();
+                    (
+                        "200 OK",
+                        serde_json::json!({ "threads": remaining }).to_string(),
+                    )
+                } else if method == "POST" && path.ends_with("/modify") {
+                    let tid = path
+                        .trim_end_matches("/modify")
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    if tid == "pt-archived-2" && fail_second_clone.load(Ordering::SeqCst) {
+                        // Simulate a 403 rate limit on the 2nd archive repair thread during Run 1.
+                        (
+                            "403 Forbidden",
+                            r#"{"error":{"code":403,"message":"Units per minute per user","errors":[{"reason":"rateLimitExceeded"}]}}"#.to_string(),
+                        )
+                    } else {
+                        assert!(
+                            req.contains("\"removeLabelIds\":[\"INBOX\"]"),
+                            "repair must only remove INBOX label, got: {req}"
+                        );
+                        modified_clone.lock().unwrap().push(tid.clone());
+                        ("200 OK", serde_json::json!({ "id": tid }).to_string())
+                    }
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-archive-repair-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}/gmail/v1"),
+                rate_limit_max_retries: 0,
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_test_account_and_threads(&state);
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-access".to_string(),
+                refresh_token: None,
+                token_type: "Bearer".to_string(),
+                scope: None,
+                expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+                client_kind: GmailOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        let mk_thread = |id: &str, ptid: &str, archived: bool, trashed: bool| FetchedThread {
+            thread: Thread {
+                id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_thread_id: ptid.to_string(),
+                subject: format!("Subject {id}"),
+                snippet: "snippet".to_string(),
+                participants: vec![],
+                label_ids: vec![],
+                last_message_at: now,
+                message_count: 1,
+                is_unread: false,
+                is_starred: false,
+                is_archived: archived,
+                is_trashed: trashed,
+                category_id: Some("cat-primary".to_string()),
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                ai_confidence: None,
+                ai_provider_id: None,
+                classification_source: None,
+                snoozed_until: None,
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![],
+            labels: vec![],
+        };
+        storage::upsert_fetched_threads_with_new_messages(
+            &state.db,
+            &[
+                mk_thread("t-arch-1", "pt-archived-1", true, false),
+                mk_thread("t-arch-2", "pt-archived-2", true, false),
+                mk_thread("t-arch-already", "pt-archived-already-done", true, false),
+                mk_thread("t-inbox", "pt-inbox", false, false),
+                mk_thread("t-trashed", "pt-trashed", true, true),
+                mk_thread("t-unarch", "pt-unarchiving", true, false),
+            ],
+            &[],
+        )
+        .unwrap();
+        // Put a pending unarchive op on t-unarch so repair must skip it.
+        state
+            .db
+            .with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO op_queue (
+                        id, account_id, thread_id, op_kind, status, attempts, max_attempts,
+                        available_at, created_at, updated_at
+                     ) VALUES ('op-unarch', 'acc-1', 't-unarch', 'unarchive', 'pending', 0, 5, ?1, ?1, ?1)",
+                    rusqlite::params![now.to_rfc3339()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let account = storage::get_account(&state.db, "acc-1").unwrap();
+
+        // Run 1: repairs pt-archived-1, hits 403 rate limit on pt-archived-2 -> returns Err(RateLimited)
+        // and does NOT mark repair complete.
+        let first = crate::repair::run_one_time_archive_repair_if_needed(&state, &account).await;
+        assert!(
+            matches!(first, Err(HearthError::RateLimited { .. })),
+            "expected RateLimited on interrupted run 1, got: {first:?}"
+        );
+        assert_eq!(
+            state
+                .db
+                .get_metadata(&crate::repair::archive_repair_metadata_key("acc-1"))
+                .unwrap(),
+            None
+        );
+
+        // Run 2: clear simulated rate limit -> resumes cleanly, archives remaining pt-archived-2, marks complete!
+        fail_second_thread.store(false, Ordering::SeqCst);
+        let second = crate::repair::run_one_time_archive_repair_if_needed(&state, &account)
+            .await
+            .expect("second repair run completes");
+        assert_eq!(second, Some(1));
+        assert_eq!(
+            state
+                .db
+                .get_metadata(&crate::repair::archive_repair_metadata_key("acc-1"))
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let mut modified = modified_threads.lock().unwrap().clone();
+        modified.sort();
+        assert_eq!(
+            modified,
+            vec!["pt-archived-1".to_string(), "pt-archived-2".to_string()],
+            "repair must only archive locally archived non-trashed non-unarchiving threads still in server INBOX"
+        );
+
+        // Run 3: idempotent no-op, zero additional HTTP requests!
+        let list_before = list_calls.load(Ordering::SeqCst);
+        let third = crate::repair::run_one_time_archive_repair_if_needed(&state, &account)
+            .await
+            .expect("third run is a no-op");
+        assert_eq!(third, None);
+        assert_eq!(list_calls.load(Ordering::SeqCst), list_before);
+
+        // Verify What Left My Mac logged REPAIR summary entries with repair_count.
+        let logs = state.db.list_network_log(50).unwrap();
+        let repair_logs: Vec<_> = logs.iter().filter(|e| e.method == "REPAIR").collect();
+        assert!(
+            !repair_logs.is_empty(),
+            "expected REPAIR summary entry in network_log"
+        );
+        let total_logged: u32 = repair_logs
+            .iter()
+            .filter_map(|e| e.repair_count)
+            .sum();
+        assert_eq!(total_logged, 2);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn get_thread_hydrates_metadata_only_messages_on_demand() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_b64 = "SGVsbG8gZnJvbSBoeWRyYXRlZCBmdWxsIGJvZHk="; // "Hello from hydrated full body"
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = serde_json::json!({
+                "id": "pt-meta-1",
+                "messages": [{
+                    "id": "pm-meta-1",
+                    "threadId": "pt-meta-1",
+                    "labelIds": ["INBOX"],
+                    "snippet": "Hello from hydrated full body",
+                    "internalDate": "1734200000000",
+                    "payload": {
+                        "mimeType": "text/plain",
+                        "headers": [
+                            { "name": "From", "value": "Sender <sender@synthetic.example>" },
+                            { "name": "To", "value": "tester@synthetic.example" },
+                            { "name": "Subject", "value": "Metadata only initially" }
+                        ],
+                        "body": { "data": body_b64 }
+                    }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-hydrate-thread-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}/gmail/v1"),
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_test_account_and_threads(&state);
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-access".to_string(),
+                refresh_token: None,
+                token_type: "Bearer".to_string(),
+                scope: None,
+                expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+                client_kind: GmailOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        let meta_thread = FetchedThread {
+            thread: Thread {
+                id: "acc-1:pt-meta-1".to_string(),
+                account_id: "acc-1".to_string(),
+                provider_thread_id: "pt-meta-1".to_string(),
+                subject: "Metadata only initially".to_string(),
+                snippet: "Hello from hydrated full body".to_string(),
+                participants: vec![],
+                label_ids: vec!["INBOX".to_string()],
+                last_message_at: now,
+                message_count: 1,
+                is_unread: true,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                category_id: None,
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                ai_confidence: None,
+                ai_provider_id: None,
+                classification_source: None,
+                snoozed_until: None,
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![hearth_core::Message {
+                id: "acc-1:pm-meta-1".to_string(),
+                thread_id: "acc-1:pt-meta-1".to_string(),
+                account_id: "acc-1".to_string(),
+                provider_message_id: "pm-meta-1".to_string(),
+                from_addr: EmailAddress {
+                    name: Some("Sender".to_string()),
+                    email: "sender@synthetic.example".to_string(),
+                },
+                to_addrs: vec![EmailAddress {
+                    name: None,
+                    email: "tester@synthetic.example".to_string(),
+                }],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: "Metadata only initially".to_string(),
+                snippet: "Hello from hydrated full body".to_string(),
+                body_text: None,
+                body_html: None,
+                sent_at: now,
+                is_unread: true,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: vec!["INBOX".to_string()],
+                created_at: now,
+            }],
+            labels: vec![],
+        };
+        storage::upsert_fetched_threads_with_new_messages(&state.db, &[meta_thread], &[]).unwrap();
+
+        let hydrated = get_thread_with_state(&state, "acc-1:pt-meta-1".to_string())
+            .await
+            .expect("get_thread hydrates body on demand");
+        assert_eq!(hydrated.messages.len(), 1);
+        assert_eq!(
+            hydrated.messages[0].body_text.as_deref(),
+            Some("Hello from hydrated full body")
+        );
+
+        server.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn trigger_sync_runs_archive_repair_before_sync_and_never_pulls_archived_back_to_inbox() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let request_log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let request_log_clone = Arc::clone(&request_log);
+        let in_server_inbox = Arc::new(std::sync::Mutex::new(true));
+        let in_server_inbox_clone = Arc::clone(&in_server_inbox);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    continue;
+                };
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                request_log_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("{method} {path}"));
+
+                let (status, content_type, body) = if method == "POST"
+                    && path.ends_with("/users/me/threads/pt-legacy-arch/modify")
+                {
+                    *in_server_inbox_clone.lock().unwrap() = false;
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"id":"pt-legacy-arch"}"#.to_string(),
+                    )
+                } else if method == "GET" && path.contains("/users/me/threads") && !path.contains("/pt-") {
+                    let still_in_inbox = *in_server_inbox_clone.lock().unwrap();
+                    let threads = if still_in_inbox {
+                        serde_json::json!([{ "id": "pt-legacy-arch" }])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    (
+                        "200 OK",
+                        "application/json",
+                        serde_json::json!({ "threads": threads }).to_string(),
+                    )
+                } else if method == "GET" && path.contains("/users/me/profile") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"emailAddress":"user@example.com","historyId":"500"}"#.to_string(),
+                    )
+                } else if method == "GET" && path.contains("/users/me/labels") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"labels":[{"id":"INBOX","name":"INBOX","type":"system"}]}"#.to_string(),
+                    )
+                } else if method == "POST" && path.contains("/batch/gmail/v1") {
+                    ("404 Not Found", "application/json", "{}".to_string())
+                } else {
+                    ("200 OK", "application/json", "{}".to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-sync-repair-order-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}/gmail/v1"),
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: Some("User".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-access".to_string(),
+                refresh_token: None,
+                token_type: "Bearer".to_string(),
+                scope: None,
+                expires_at: Some(now + chrono::Duration::hours(1)),
+                client_kind: GmailOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+
+        // Seed a locally archived thread (no pending op) that is still in server INBOX.
+        storage::upsert_fetched_threads_with_new_messages(
+            &state.db,
+            &[FetchedThread {
+                thread: Thread {
+                    id: "acc-1:pt-legacy-arch".to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_thread_id: "pt-legacy-arch".to_string(),
+                    subject: "Locally archived before upgrade".to_string(),
+                    snippet: "snippet".to_string(),
+                    participants: vec![],
+                    label_ids: vec![],
+                    last_message_at: now,
+                    message_count: 1,
+                    is_unread: false,
+                    is_starred: false,
+                    is_archived: true,
+                    is_trashed: false,
+                    category_id: Some("cat-primary".to_string()),
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: false,
+                    needs_reply_source: None,
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    classification_source: None,
+                    snoozed_until: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                messages: vec![],
+                labels: vec![],
+            }],
+            &[],
+        )
+        .unwrap();
+
+        let sink = Arc::new(RecordingEventSink::default());
+        trigger_sync_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            "acc-1".to_string(),
+        )
+        .await
+        .expect("trigger_sync succeeds");
+
+        // Verify repair archived the thread on the server BEFORE sync_progressive fetched profile/labels!
+        assert!(!*in_server_inbox.lock().unwrap());
+        let log = request_log.lock().unwrap().clone();
+        let modify_idx = log
+            .iter()
+            .position(|entry| entry.starts_with("POST ") && entry.ends_with("/pt-legacy-arch/modify"))
+            .expect("repair modify request was issued");
+        let profile_idx = log
+            .iter()
+            .position(|entry| entry.contains("/users/me/profile"))
+            .expect("sync profile request was issued");
+        assert!(
+            modify_idx < profile_idx,
+            "one-time archive repair must run before sync_progressive; log was: {log:?}"
+        );
+
+        // Local thread remains archived and terminal SyncProgressEvent reports repair_count = Some(1).
+        let local = storage::get_fetched_thread(&state.db, "acc-1:pt-legacy-arch").unwrap();
+        assert!(local.thread.is_archived);
+        let terminal = sink
+            .sync_progress
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.done && e.phase == "complete")
+            .cloned()
+            .expect("complete sync progress event");
+        assert_eq!(terminal.repair_count, Some(1));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_accounts_populates_reconnect_required_for_gmail_and_imap_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-list-accounts-reconnect-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        let now = Utc::now();
+
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-gmail-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "gmail@synthetic.example".to_string(),
+                display_name: None,
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-imap-1".to_string(),
+                provider: MailProviderKind::Imap,
+                email: "imap@synthetic.example".to_string(),
+                display_name: None,
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        state
+            .db
+            .upsert_imap_account_config(&ImapAccountConfig {
+                account_id: "acc-imap-1".to_string(),
+                preset: ImapPreset::Gmail,
+                imap_host: "imap.gmail.com".to_string(),
+                imap_port: 993,
+                imap_tls_mode: ImapTlsMode::Tls,
+                smtp_host: "smtp.gmail.com".to_string(),
+                smtp_port: 465,
+                smtp_tls_mode: ImapTlsMode::Tls,
+                username: "imap@synthetic.example".to_string(),
+                reconnect_required: false,
+                reconnect_reason: None,
+                failed_auth_timestamps: vec![],
+                updated_at: now,
+            })
+            .unwrap();
+
+        state
+            .db
+            .mark_account_reconnect_required("acc-gmail-1", "invalid_grant", now)
+            .unwrap();
+        state
+            .db
+            .mark_imap_auth_failure("acc-imap-1", "App password revoked", now)
+            .unwrap();
+
+        let views = list_accounts_with_state(&state).unwrap();
+        let gmail = views.iter().find(|v| v.account.id == "acc-gmail-1").unwrap();
+        assert!(gmail.reconnect_required);
+        assert_eq!(gmail.reconnect_reason.as_deref(), Some("invalid_grant"));
+
+        // Verify JSON serialization flattens `Account` fields alongside `reconnect_required`.
+        let gmail_json = serde_json::to_value(gmail).unwrap();
+        assert_eq!(gmail_json["id"], "acc-gmail-1");
+        assert_eq!(gmail_json["reconnect_required"], true);
+        assert_eq!(gmail_json["reconnect_reason"], "invalid_grant");
+
+        let imap = views.iter().find(|v| v.account.id == "acc-imap-1").unwrap();
+        assert!(imap.reconnect_required);
+        assert_eq!(
+            imap.reconnect_reason.as_deref(),
+            Some("App password revoked")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normal_pending_undo_emits_undone_with_reverted_false() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-pending-undo-reverted-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        seed_test_account_and_threads(&state);
+
+        let sink = Arc::new(RecordingEventSink::default());
+        let op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-uncat-1".to_string(),
+                message_id: None,
+                kind: OpKind::Archive,
+                payload_json: None,
+            },
+        )
+        .unwrap();
+
+        undo_op_with_sink(&state, Arc::clone(&sink) as Arc<dyn HearthEventSink>, op.id)
+            .unwrap();
+        let events = sink.op_status.lock().unwrap().clone();
+        let undo_ev = events
+            .iter()
+            .find(|e| e.status == hearth_core::OpStatus::Undone)
+            .expect("undone op_status event");
+        assert!(
+            !undo_ev.reverted,
+            "user-initiated pending undo must emit reverted=false so UI does not show failure banner"
+        );
+        assert_eq!(undo_ev.error, None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -14,10 +14,14 @@ import {
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
   groupNetworkLogByDestination,
+  isEntryRepair,
+  isEntryRetried,
+  isEntryThrottled,
   mergeNetworkLogEntry,
   offlinePrivacyBadge,
   PRIVACY_POLICY_URL,
   summarizeNetworkLog,
+  summarizeQuotaAndRepair,
   summarizeTrafficDistribution,
 } from "../index";
 
@@ -335,5 +339,84 @@ describe("Privacy UI SSR smoke tests", () => {
     expect(html).toContain('<details class="hearth-net-raw-disclosure">');
     expect(html).toContain("Sends email text to api.jev.ai");
     expect(html).toContain("Sends email text to gmail.googleapis.com");
+  });
+
+  it("renders throttled/retried badges, archive repair counts, and filters quota/repair entries in What Left My Mac", () => {
+    const quotaEntries: NetworkLogEntry[] = [
+      ...SAMPLE_ENTRIES,
+      {
+        id: "log-throttled",
+        purpose: "mail_sync",
+        provider_id: "gmail",
+        method: "GET",
+        host: "gmail.googleapis.com",
+        path: "/gmail/v1/users/me/threads/t1",
+        status_code: 403,
+        bytes_sent: 120,
+        bytes_received: 240,
+        duration_ms: 95,
+        user_approved: false,
+        error: "Quota exceeded for quota metric 'Units per minute per user'",
+        throttled: true,
+        retry_attempt: 2,
+        created_at: "2026-12-14T10:30:00.000Z",
+      },
+      {
+        id: "log-repair",
+        purpose: "mail_mutation",
+        provider_id: "gmail",
+        method: "REPAIR",
+        host: "gmail.googleapis.com",
+        path: "/repair/archive-sync",
+        status_code: 200,
+        bytes_sent: 0,
+        bytes_received: 0,
+        duration_ms: 420,
+        user_approved: false,
+        error: null,
+        repair_count: 14,
+        created_at: "2026-12-14T10:31:00.000Z",
+      },
+    ];
+
+    expect(isEntryThrottled(quotaEntries[4])).toBe(true);
+    expect(isEntryRetried(quotaEntries[4])).toBe(true);
+    expect(isEntryRepair(quotaEntries[5])).toBe(true);
+
+    const qr = summarizeQuotaAndRepair(quotaEntries);
+    expect(qr).toEqual({
+      throttledCount: 1,
+      retriedCount: 1,
+      repairRunCount: 1,
+      repairedThreadsCount: 14,
+    });
+
+    expect(filterNetworkLog(quotaEntries, { event: "throttled" }).map((e) => e.id)).toEqual([
+      "log-throttled",
+    ]);
+    expect(filterNetworkLog(quotaEntries, { event: "repair" }).map((e) => e.id)).toEqual([
+      "log-repair",
+    ]);
+
+    const groups = groupNetworkLogByDestination(quotaEntries);
+    const gmailGroup = groups.find((g) => g.host === "gmail.googleapis.com")!;
+    expect(gmailGroup.throttledCount).toBe(1);
+    expect(gmailGroup.retriedCount).toBe(1);
+    expect(gmailGroup.repairCount).toBe(14);
+
+    const html = renderToStaticMarkup(
+      createElement(NetworkLogView, {
+        entries: quotaEntries,
+        autoSync: false,
+      }),
+    );
+    expect(html).toContain("1 throttled");
+    expect(html).toContain("1 retried");
+    expect(html).toContain("14 archives repaired");
+    expect(html).toContain("Throttled");
+    expect(html).toContain("Retry #2");
+    expect(html).toContain("Archive Repair");
+    expect(html).toContain("14 threads repaired");
+    expect(html).toContain("Throttled / Retried");
   });
 });

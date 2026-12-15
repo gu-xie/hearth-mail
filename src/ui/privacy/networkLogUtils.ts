@@ -8,6 +8,7 @@ import { classifyNetworkEntryPrivacy } from "./privacyBadge";
 
 export type NetworkScopeFilter = "all" | PrivacyScope;
 export type NetworkPurposeFilter = "all" | NetworkLogPurpose;
+export type NetworkEventFilter = "all" | "throttled" | "repair" | "errors";
 
 export const NETWORK_LOG_PURPOSES: readonly NetworkLogPurpose[] = [
   "mail_sync",
@@ -22,7 +23,15 @@ export const NETWORK_LOG_PURPOSES: readonly NetworkLogPurpose[] = [
 export interface NetworkLogFilterOptions {
   scope?: NetworkScopeFilter;
   purpose?: NetworkPurposeFilter;
+  event?: NetworkEventFilter;
   search?: string;
+}
+
+export interface NetworkQuotaRepairSummary {
+  throttledCount: number;
+  retriedCount: number;
+  repairRunCount: number;
+  repairedThreadsCount: number;
 }
 
 export interface NetworkLogSummary {
@@ -59,8 +68,58 @@ export interface DestinationSummary {
   bytesReceived: number;
   avgLatencyMs: number;
   errorCount: number;
+  throttledCount: number;
+  retriedCount: number;
+  repairCount: number;
   approvedCount: number;
   lastActivityAt: string;
+}
+
+export function isEntryThrottled(entry: NetworkLogEntry): boolean {
+  if (entry.throttled) return true;
+  if (entry.status_code === 429) return true;
+  if (
+    entry.status_code === 403 &&
+    Boolean(entry.error && /quota|rate[_ -]?limit|units per minute/i.test(entry.error))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isEntryRetried(entry: NetworkLogEntry): boolean {
+  return typeof entry.retry_attempt === "number" && entry.retry_attempt > 0;
+}
+
+export function isEntryRepair(entry: NetworkLogEntry): boolean {
+  return (
+    (typeof entry.repair_count === "number" && Number.isFinite(entry.repair_count)) ||
+    entry.method === "REPAIR" ||
+    entry.path === "/repair/archive-sync"
+  );
+}
+
+export function summarizeQuotaAndRepair(
+  entries: readonly NetworkLogEntry[],
+): NetworkQuotaRepairSummary {
+  let throttledCount = 0;
+  let retriedCount = 0;
+  let repairRunCount = 0;
+  let repairedThreadsCount = 0;
+  for (const entry of entries) {
+    if (isEntryThrottled(entry)) throttledCount += 1;
+    if (isEntryRetried(entry)) retriedCount += 1;
+    if (isEntryRepair(entry)) {
+      repairRunCount += 1;
+      repairedThreadsCount += Math.max(0, entry.repair_count ?? 0);
+    }
+  }
+  return {
+    throttledCount,
+    retriedCount,
+    repairRunCount,
+    repairedThreadsCount,
+  };
 }
 
 export function filterNetworkLog(
@@ -69,10 +128,20 @@ export function filterNetworkLog(
 ): NetworkLogEntry[] {
   const scope = options.scope ?? "all";
   const purpose = options.purpose ?? "all";
+  const event = options.event ?? "all";
   const query = (options.search ?? "").trim().toLowerCase();
 
   return entries.filter((entry) => {
     if (purpose !== "all" && entry.purpose !== purpose) {
+      return false;
+    }
+    if (event === "throttled" && !isEntryThrottled(entry) && !isEntryRetried(entry)) {
+      return false;
+    }
+    if (event === "repair" && !isEntryRepair(entry)) {
+      return false;
+    }
+    if (event === "errors" && !isEntryError(entry)) {
       return false;
     }
     if (scope !== "all") {
@@ -89,6 +158,9 @@ export function filterNetworkLog(
         entry.purpose,
         entry.method,
         entry.error ?? "",
+        isEntryThrottled(entry) ? "throttled rate limited" : "",
+        isEntryRetried(entry) ? `retry ${entry.retry_attempt}` : "",
+        isEntryRepair(entry) ? `repair ${entry.repair_count ?? 0}` : "",
       ]
         .join(" ")
         .toLowerCase();
@@ -157,6 +229,9 @@ export function groupNetworkLogByDestination(
       bytesReceived: number;
       totalDurationMs: number;
       errorCount: number;
+      throttledCount: number;
+      retriedCount: number;
+      repairCount: number;
       approvedCount: number;
       lastActivityAt: string;
       lastActivityMs: number;
@@ -183,6 +258,9 @@ export function groupNetworkLogByDestination(
         bytesReceived: 0,
         totalDurationMs: 0,
         errorCount: 0,
+        throttledCount: 0,
+        retriedCount: 0,
+        repairCount: 0,
         approvedCount: 0,
         lastActivityAt: entry.created_at,
         lastActivityMs: safeMs,
@@ -200,6 +278,15 @@ export function groupNetworkLogByDestination(
     group.totalDurationMs += Math.max(0, entry.duration_ms);
     if (isEntryError(entry)) {
       group.errorCount += 1;
+    }
+    if (isEntryThrottled(entry)) {
+      group.throttledCount += 1;
+    }
+    if (isEntryRetried(entry)) {
+      group.retriedCount += 1;
+    }
+    if (isEntryRepair(entry)) {
+      group.repairCount += Math.max(0, entry.repair_count ?? 0);
     }
     if (entry.user_approved) {
       group.approvedCount += 1;
@@ -223,6 +310,9 @@ export function groupNetworkLogByDestination(
       avgLatencyMs:
         g.requestCount > 0 ? Math.round(g.totalDurationMs / g.requestCount) : 0,
       errorCount: g.errorCount,
+      throttledCount: g.throttledCount,
+      retriedCount: g.retriedCount,
+      repairCount: g.repairCount,
       approvedCount: g.approvedCount,
       lastActivityAt: g.lastActivityAt,
     }))

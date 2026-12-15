@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use hearth_core::{Account, AppConfig, MailProviderKind, NetworkLogEntry, OpStatus, ProviderHealth};
+use hearth_core::{
+    Account, AppConfig, MailProviderKind, NetworkLogEntry, OpKind, OpStatus, ProviderErrorKind,
+    ProviderHealth,
+};
 
 pub const EVENT_SYNC_PROGRESS: &str = "hearth://sync-progress";
 pub const EVENT_THREAD_UPDATED: &str = "hearth://thread-updated";
@@ -28,6 +31,16 @@ pub struct SyncProgressEvent {
     pub total: Option<usize>,
     pub done: bool,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +58,20 @@ pub struct OpStatusEvent {
     pub thread_id: String,
     pub status: OpStatus,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverted: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

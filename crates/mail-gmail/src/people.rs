@@ -243,6 +243,7 @@ async fn fetch_gmail_profile_email_with_token(
             bearer_token: Some(access_token),
             content_type: None,
             body: None,
+            retry_attempt: None,
         },
     )
     .await?;
@@ -277,6 +278,7 @@ async fn fetch_people_me_emails_with_token(
             bearer_token: Some(access_token),
             content_type: None,
             body: None,
+            retry_attempt: None,
         },
     )
     .await?;
@@ -416,6 +418,7 @@ async fn authed_people_get(
             bearer_token: Some(&tokens.access_token),
             content_type: None,
             body: None,
+            retry_attempt: None,
         },
     )
     .await?;
@@ -443,6 +446,7 @@ async fn authed_people_get(
                 bearer_token: Some(&tokens.access_token),
                 content_type: None,
                 body: None,
+                retry_attempt: None,
             },
         )
         .await?;

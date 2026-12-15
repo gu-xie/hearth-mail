@@ -41,7 +41,7 @@ pub use db::{
     upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
     METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2,
 };
-pub use error::{HearthError, Result};
+pub use error::{HearthError, ProviderErrorKind, Result};
 pub use outbox::{
     begin_send_intent, compute_body_hash, count_in_flight_send_intents, get_send_intent,
     list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,

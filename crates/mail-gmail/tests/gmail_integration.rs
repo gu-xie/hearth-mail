@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use hearth_core::{
     Account, Database, EmailAddress, HearthError, InMemorySecretStore, LabelKind, MailProvider,
-    MailProviderKind, NetworkLogPurpose, OpKind, OpStatus, Operation, SecretStore,
-    UserInitiatedSend,
+    MailProviderKind, NetworkLogPurpose, OpKind, OpStatus, Operation, ProviderErrorKind,
+    SecretStore, UserInitiatedSend,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,9 +18,10 @@ use hearth_mail_gmail::{
     base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
     embedded_hearth_oauth_client, parse_client_secret_json, people_token_secret_key,
     save_oauth_client, token_has_any_people_scope, token_has_scope, token_secret_key, GmailConfig,
-    GmailOAuthClient, GmailOAuthClientKind, GmailOAuthClientSource, GmailProvider, OAuthTokens,
-    DEFAULT_GMAIL_SCOPES, DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE,
-    GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES,
+    GmailFetchFormat, GmailOAuthClient, GmailOAuthClientKind, GmailOAuthClientSource,
+    GmailProvider, OAuthTokens, QuotaClock, QuotaConfig, VirtualQuotaClock, DEFAULT_GMAIL_SCOPES,
+    DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE, GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES,
 };
 
 #[derive(Debug, Clone)]
@@ -45,12 +47,77 @@ impl Drop for MockHttpServer {
     }
 }
 
+type MockHeaderResponder =
+    Arc<dyn Fn(&RecordedHttpRequest) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static>;
+
 impl MockHttpServer {
     async fn start<F>(responder: F) -> Self
     where
         F: Fn(&RecordedHttpRequest) -> (u16, String) + Send + Sync + 'static,
     {
         Self::start_with_redirect(responder, None).await
+    }
+
+    async fn start_with_headers<F>(responder: F) -> Self
+    where
+        F: Fn(&RecordedHttpRequest) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let reqs_clone = Arc::clone(&requests);
+        let responder: MockHeaderResponder = Arc::new(responder);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let reqs_inner = Arc::clone(&reqs_clone);
+                let resp_fn = Arc::clone(&responder);
+                tokio::spawn(async move {
+                    if let Some(req) = read_http_request(&mut stream).await {
+                        let (status, extra_headers, body) = resp_fn(&req);
+                        reqs_inner.lock().unwrap().push(req);
+                        let reason = match status {
+                            200 => "OK",
+                            400 => "Bad Request",
+                            401 => "Unauthorized",
+                            403 => "Forbidden",
+                            404 => "Not Found",
+                            429 => "Too Many Requests",
+                            500 => "Internal Server Error",
+                            _ => "Status",
+                        };
+                        let has_ct = extra_headers
+                            .iter()
+                            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+                        let mut hdrs = format!("HTTP/1.1 {status} {reason}\r\n");
+                        if !has_ct {
+                            hdrs.push_str("Content-Type: application/json\r\n");
+                        }
+                        for (k, v) in extra_headers {
+                            hdrs.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        hdrs.push_str(&format!(
+                            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        ));
+                        let _ = stream.write_all(hdrs.as_bytes()).await;
+                        let _ = stream.write_all(body.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        Self {
+            base_url,
+            requests,
+            handle,
+        }
     }
 
     async fn start_with_redirect<F>(responder: F, location: Option<String>) -> Self
@@ -415,7 +482,8 @@ async fn initial_sync_and_history_incremental_sync_with_404_fallback() {
                 })
                 .to_string(),
             )
-        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-1?format=full"
+        } else if req.method == "GET"
+            && req.target.starts_with("/gmail/v1/users/me/threads/thr-1?")
         {
             (
                 200,
@@ -441,7 +509,8 @@ async fn initial_sync_and_history_incremental_sync_with_404_fallback() {
                 })
                 .to_string(),
             )
-        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/threads/thr-2?format=full"
+        } else if req.method == "GET"
+            && req.target.starts_with("/gmail/v1/users/me/threads/thr-2?")
         {
             (
                 200,
@@ -1225,7 +1294,13 @@ async fn initial_sync_streams_threads_newest_first_in_small_batches() {
                 .collect();
             (200, json!({ "threads": threads }).to_string())
         } else if let Some(rest) = req.target.strip_prefix("/gmail/v1/users/me/threads/thr-") {
-            let idx: usize = rest.trim_end_matches("?format=full").parse().unwrap();
+            let id_part = rest.split('?').next().unwrap_or(rest);
+            let idx: usize = id_part.parse().unwrap();
+            assert!(
+                req.target.contains("format=metadata"),
+                "initial sync should use format=metadata for list views: {}",
+                req.target
+            );
             (
                 200,
                 json!({
@@ -1334,7 +1409,7 @@ async fn sync_honors_gmail_spam_label_without_misclassifying_promotions_and_surv
                 .to_string(),
             )
         } else if req.method == "GET"
-            && req.target == "/gmail/v1/users/me/threads/thr-inbox?format=full"
+            && req.target.starts_with("/gmail/v1/users/me/threads/thr-inbox?")
         {
             (
                 200,
@@ -1360,7 +1435,7 @@ async fn sync_honors_gmail_spam_label_without_misclassifying_promotions_and_surv
                 .to_string(),
             )
         } else if req.method == "GET"
-            && req.target == "/gmail/v1/users/me/threads/thr-promo?format=full"
+            && req.target.starts_with("/gmail/v1/users/me/threads/thr-promo?")
         {
             (
                 200,
@@ -1386,7 +1461,7 @@ async fn sync_honors_gmail_spam_label_without_misclassifying_promotions_and_surv
                 .to_string(),
             )
         } else if req.method == "GET"
-            && req.target == "/gmail/v1/users/me/threads/thr-gmail-spam?format=full"
+            && req.target.starts_with("/gmail/v1/users/me/threads/thr-gmail-spam?")
         {
             (
                 200,
@@ -1699,7 +1774,9 @@ async fn sync_captures_all_five_gmail_categories_and_multi_message_labels_withou
                 .to_string(),
             )
         } else if req.method == "GET"
-            && req.target == "/gmail/v1/users/me/threads/thr-multi?format=full"
+            && req
+                .target
+                .starts_with("/gmail/v1/users/me/threads/thr-multi")
         {
             (
                 200,
@@ -1742,7 +1819,7 @@ async fn sync_captures_all_five_gmail_categories_and_multi_message_labels_withou
                 .to_string(),
             )
         } else if let Some(rest) = req.target.strip_prefix("/gmail/v1/users/me/threads/thr-") {
-            let slug = rest.trim_end_matches("?format=full");
+            let slug = rest.split('?').next().unwrap_or(rest);
             let cat_label = match slug {
                 "personal" => "CATEGORY_PERSONAL",
                 "social" => "CATEGORY_SOCIAL",
@@ -1838,9 +1915,14 @@ async fn sync_captures_all_five_gmail_categories_and_multi_message_labels_withou
         .label_ids
         .contains(&"CATEGORY_PERSONAL".to_string()));
 
-    // Verify ZERO per-message `/messages/` calls were made: only 1 threads.list + 6 threads.get.
+    // Verify ZERO per-message `/messages/` calls were made: only 1 threads.list + 6 threads.get
+    // (plus the single /batch/gmail/v1 probe that falls back on 404 in this mock server).
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 7);
+    let non_batch_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| !r.target.starts_with("/batch/"))
+        .collect();
+    assert_eq!(non_batch_reqs.len(), 7);
     assert!(
         reqs.iter().all(|r| !r.target.contains("/messages/")),
         "labels must come from thread sync responses, never per-message fetches: {reqs:?}"
@@ -2215,6 +2297,924 @@ async fn per_account_refresh_uses_each_accounts_own_oauth_client_including_legac
         GmailOAuthClientKind::BringYourOwn
     );
     assert_eq!(server.requests().len(), 2);
+}
+
+
+
+fn parse_batch_sub_requests(raw_body: &str) -> Vec<(String, String)> {
+    let mut items = Vec::new();
+    let mut current_cid: Option<String> = None;
+    for line in raw_body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("Content-ID:")
+            .or_else(|| trimmed.strip_prefix("content-id:"))
+        {
+            let cid = rest
+                .trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_string();
+            current_cid = Some(cid);
+        } else if let Some(rest) = trimmed.strip_prefix("GET ") {
+            if let Some(target) = rest.split_whitespace().next() {
+                let cid = current_cid
+                    .take()
+                    .unwrap_or_else(|| format!("item-{}", items.len()));
+                items.push((cid, target.to_string()));
+            }
+        }
+    }
+    items
+}
+
+fn format_batch_multipart_response(parts: &[(String, u16, Option<u64>, String)]) -> (String, String) {
+    let boundary = "mock_gmail_batch_resp";
+    let mut out = String::new();
+    for (cid, status, retry_after, body) in parts {
+        let reason = match status {
+            200 => "OK",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            429 => "Too Many Requests",
+            _ => "Status",
+        };
+        out.push_str(&format!(
+            "--{boundary}\r\nContent-Type: application/http\r\nContent-ID: <response-{cid}>\r\n\r\nHTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+        ));
+        if let Some(secs) = retry_after {
+            out.push_str(&format!("Retry-After: {secs}\r\n"));
+        }
+        out.push_str(&format!("\r\n{body}\r\n"));
+    }
+    out.push_str(&format!("--{boundary}--\r\n"));
+    (format!("multipart/mixed; boundary={boundary}"), out)
+}
+
+#[tokio::test]
+async fn quota_403_and_429_backoff_timing_shared_cooldown_and_network_log_throttled() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = Arc::clone(&attempts);
+
+    let server = MockHttpServer::start_with_headers(move |req| {
+        if req.method == "GET" && req.target == "/gmail/v1/users/me/profile" {
+            let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
+            match n {
+                // Attempt 0: Gmail 403 userRateLimitExceeded (no Retry-After -> ~1s backoff)
+                0 => (
+                    403,
+                    vec![],
+                    json!({
+                        "error": {
+                            "code": 403,
+                            "message": "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'",
+                            "errors": [{ "reason": "userRateLimitExceeded" }]
+                        }
+                    })
+                    .to_string(),
+                ),
+                // Attempt 1: HTTP 429 with explicit Retry-After: 5 (must be honored > 2s exp backoff)
+                1 => (
+                    429,
+                    vec![("Retry-After".to_string(), "5".to_string())],
+                    json!({
+                        "error": {
+                            "code": 429,
+                            "message": "Too many requests",
+                            "errors": [{ "reason": "rateLimitExceeded" }]
+                        }
+                    })
+                    .to_string(),
+                ),
+                // Attempt 2: HTTP 403 rateLimitExceeded (no Retry-After -> ~4s exp backoff)
+                2 => (
+                    403,
+                    vec![],
+                    json!({
+                        "error": {
+                            "code": 403,
+                            "message": "Rate limit exceeded",
+                            "errors": [{ "reason": "rateLimitExceeded" }]
+                        }
+                    })
+                    .to_string(),
+                ),
+                // Attempt 3: succeeds cleanly
+                _ => (
+                    200,
+                    vec![],
+                    json!({ "emailAddress": "alex@example.com", "historyId": "4444" }).to_string(),
+                ),
+            }
+        } else {
+            (404, vec![], json!({ "error": { "message": "not found" } }).to_string())
+        }
+    })
+    .await;
+
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0));
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-token");
+
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            rate_limit_max_retries: 6,
+            rate_limit_base_backoff: Duration::from_secs(1),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+            db.clone(),
+        )),
+        Arc::clone(&clock) as Arc<dyn QuotaClock>,
+    );
+
+    let email = provider
+        .fetch_account_email(&sample_account(None))
+        .await
+        .unwrap();
+    assert_eq!(email.as_deref(), Some("alex@example.com"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+
+    // Verify exact backoff ladder with Retry-After honored: 1s, 5s (Retry-After), 4s.
+    let sleeps = clock.recorded_sleeps();
+    assert!(
+        sleeps.contains(&Duration::from_secs(1)),
+        "expected 1s backoff sleep, got {sleeps:?}"
+    );
+    assert!(
+        sleeps.contains(&Duration::from_secs(5)),
+        "expected Retry-After 5s sleep, got {sleeps:?}"
+    );
+    assert!(
+        sleeps.contains(&Duration::from_secs(4)),
+        "expected 4s backoff sleep, got {sleeps:?}"
+    );
+    assert_eq!(clock.elapsed(), Duration::from_secs(10));
+
+    // Verify "What Left My Mac" network_log records throttled=true & retry_attempt cleanly.
+    let logs = db.list_network_log(20).unwrap();
+    assert_eq!(logs.len(), 4);
+    let throttled_count = logs.iter().filter(|e| e.throttled).count();
+    assert_eq!(throttled_count, 3);
+    assert!(logs.iter().any(|e| e.retry_attempt == Some(1) && e.throttled));
+    assert!(logs.iter().any(|e| e.retry_attempt == Some(2) && e.throttled));
+    assert!(logs
+        .iter()
+        .any(|e| e.retry_attempt == Some(3) && !e.throttled && e.status_code == Some(200)));
+}
+
+#[tokio::test]
+async fn batch_endpoint_retries_only_rate_limited_sub_items_without_refetching_succeeded() {
+    let fetched_counts: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let fetched_srv = Arc::clone(&fetched_counts);
+    let batch_calls = Arc::new(AtomicUsize::new(0));
+    let batch_calls_srv = Arc::clone(&batch_calls);
+
+    let server = MockHttpServer::start_with_headers(move |req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            let threads: Vec<Value> = (0..5)
+                .map(|i| json!({ "id": format!("thr-b-{i}"), "historyId": format!("{}", 5000 + i) }))
+                .collect();
+            (200, vec![], json!({ "threads": threads }).to_string())
+        } else if req.method == "POST" && req.target == "/batch/gmail/v1" {
+            let call_num = batch_calls_srv.fetch_add(1, Ordering::SeqCst);
+            let sub_reqs = parse_batch_sub_requests(&req.body);
+            let mut parts = Vec::new();
+            let mut counts = fetched_srv.lock().unwrap();
+
+            for (cid, path) in sub_reqs {
+                assert!(
+                    path.contains("format=metadata"),
+                    "batch initial sync must request format=metadata: {path}"
+                );
+                let tid = path
+                    .strip_prefix("/gmail/v1/users/me/threads/")
+                    .and_then(|s| s.split('?').next())
+                    .unwrap()
+                    .to_string();
+                *counts.entry(tid.clone()).or_insert(0) += 1;
+
+                // On first batch call, threads 3 and 4 hit 403 quota; 0, 1, 2 succeed.
+                if call_num == 0 && (tid == "thr-b-3" || tid == "thr-b-4") {
+                    parts.push((
+                        cid,
+                        403,
+                        Some(2),
+                        json!({
+                            "error": {
+                                "code": 403,
+                                "message": "Quota exceeded: Units per minute per user",
+                                "errors": [{ "reason": "userRateLimitExceeded" }]
+                            }
+                        })
+                        .to_string(),
+                    ));
+                } else {
+                    parts.push((
+                        cid,
+                        200,
+                        None,
+                        json!({
+                            "id": tid,
+                            "historyId": "5010",
+                            "messages": [{
+                                "id": format!("msg-{tid}"),
+                                "threadId": tid,
+                                "labelIds": ["INBOX"],
+                                "snippet": "Batch metadata snippet",
+                                "internalDate": "1734179400000",
+                                "payload": {
+                                    "headers": [
+                                        { "name": "From", "value": "Alex <alex@example.com>" },
+                                        { "name": "Subject", "value": format!("Subject {tid}") }
+                                    ]
+                                }
+                            }]
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            let (ct, body) = format_batch_multipart_response(&parts);
+            (200, vec![("Content-Type".to_string(), ct)], body)
+        } else {
+            (404, vec![], json!({ "error": { "message": "not found" } }).to_string())
+        }
+    })
+    .await;
+
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0));
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-batch-token");
+    let log_sink = Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new());
+
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            initial_sync_batch_size: 10,
+            batch_max_requests: 20,
+            spam_sync_max_threads: 0,
+            ..Default::default()
+        },
+        secrets,
+        Arc::clone(&log_sink) as Arc<dyn hearth_mail_gmail::GmailNetworkLogSink>,
+        Arc::clone(&clock) as Arc<dyn QuotaClock>,
+    );
+
+    let details = provider.sync_detailed(&sample_account(None)).await.unwrap();
+    assert_eq!(details.fetched_threads.len(), 5);
+    assert_eq!(batch_calls.load(Ordering::SeqCst), 2);
+    // Threads 0, 1, 2 were fetched ONCE; only 3 & 4 were retried in batch #2.
+    let counts = fetched_counts.lock().unwrap();
+    assert_eq!(counts.get("thr-b-0"), Some(&1));
+    assert_eq!(counts.get("thr-b-1"), Some(&1));
+    assert_eq!(counts.get("thr-b-2"), Some(&1));
+    assert_eq!(counts.get("thr-b-3"), Some(&2));
+    assert_eq!(counts.get("thr-b-4"), Some(&2));
+    // Order preserved newest-first.
+    let subjects: Vec<String> = details
+        .fetched_threads
+        .iter()
+        .map(|t| t.thread.subject.clone())
+        .collect();
+    assert_eq!(
+        subjects,
+        vec![
+            "Subject thr-b-0",
+            "Subject thr-b-1",
+            "Subject thr-b-2",
+            "Subject thr-b-3",
+            "Subject thr-b-4",
+        ]
+    );
+
+    // Partial-batch 403 throttling & retry attempt must be visible in What Left My Mac.
+    let logs = log_sink.entries();
+    assert!(
+        logs.iter()
+            .any(|e| e.throttled && e.path == "/batch/gmail/v1" && e.status_code == Some(403)),
+        "expected throttled=true batch log entry, got {logs:?}"
+    );
+    assert!(
+        logs.iter().any(|e| {
+            e.retry_attempt == Some(1) && e.path == "/batch/gmail/v1" && e.status_code == Some(200)
+        }),
+        "expected retry_attempt=Some(1) on retried batch request, got {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn rate_limit_exhaustion_returns_structured_rate_limited_and_blocks_tight_loop() {
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let req_count_srv = Arc::clone(&request_count);
+
+    let server = MockHttpServer::start_with_headers(move |_req| {
+        req_count_srv.fetch_add(1, Ordering::SeqCst);
+        (
+            429,
+            vec![("Retry-After".to_string(), "90".to_string())],
+            json!({
+                "error": {
+                    "code": 429,
+                    "message": "Quota exceeded for limit 'Units per minute per user'",
+                    "errors": [{ "reason": "rateLimitExceeded" }]
+                }
+            })
+            .to_string(),
+        )
+    })
+    .await;
+
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 1.0));
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-rl-token");
+
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+        Arc::clone(&clock) as Arc<dyn QuotaClock>,
+    );
+
+    let account = sample_account(None);
+    // Retry-After: 90s exceeds inline sync wait (64s) -> fails immediately with RateLimited { 90 }.
+    let err1 = provider.fetch_account_email(&account).await.unwrap_err();
+    assert_eq!(err1.provider_error_kind(), ProviderErrorKind::RateLimited);
+    assert_eq!(err1.retry_after_secs(), Some(90));
+    assert!(!err1.is_auth_dead_token());
+    assert!(provider.rate_limited_until(&account.id).is_some());
+    assert_eq!(request_count.load(Ordering::SeqCst), 1);
+
+    // An immediate second call (e.g. from another task or op) MUST NOT hit the server (no tight loop).
+    let op = make_op(&account.id, "thr-99", OpKind::Archive, None);
+    let err2 = provider.apply_op(&account, &op).await.unwrap_err();
+    assert_eq!(err2.provider_error_kind(), ProviderErrorKind::RateLimited);
+    assert_eq!(err2.retry_after_secs(), Some(90));
+    assert_eq!(
+        request_count.load(Ordering::SeqCst),
+        1,
+        "shared per-account cooldown must prevent a second HTTP request while rate-limited"
+    );
+}
+
+#[tokio::test]
+async fn initial_sync_10000_plus_messages_stays_under_gmail_quota_with_zero_403_and_hydrates_on_open()
+{
+    // 5,100 threads * 2 messages/thread = 10,200 synthetic messages.
+    const TOTAL_THREADS: usize = 5_100;
+    const MSGS_PER_THREAD: usize = 2;
+    const GMAIL_UNITS_PER_MIN_CEILING: u32 = 15_000;
+
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 0.5));
+    let clock_srv = Arc::clone(&clock);
+    let window_log: Arc<Mutex<VecDeque<(Duration, u32)>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let window_log_srv = Arc::clone(&window_log);
+    let peak_units_per_min = Arc::new(AtomicUsize::new(0));
+    let peak_srv = Arc::clone(&peak_units_per_min);
+    let quota_errors = Arc::new(AtomicUsize::new(0));
+    let quota_errors_srv = Arc::clone(&quota_errors);
+    let metadata_fetches = Arc::new(AtomicUsize::new(0));
+    let metadata_fetches_srv = Arc::clone(&metadata_fetches);
+    let full_fetches = Arc::new(AtomicUsize::new(0));
+    let full_fetches_srv = Arc::clone(&full_fetches);
+
+    // Dedicated HTTP/1.1 keep-alive mock Gmail server that enforces Gmail's real
+    // 15,000 quota units/minute/user rolling window against simulated VirtualQuotaClock time.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let clock_inner = Arc::clone(&clock_srv);
+            let win_inner = Arc::clone(&window_log_srv);
+            let peak_inner = Arc::clone(&peak_srv);
+            let err_inner = Arc::clone(&quota_errors_srv);
+            let meta_inner = Arc::clone(&metadata_fetches_srv);
+            let full_inner = Arc::clone(&full_fetches_srv);
+
+            tokio::spawn(async move {
+                while let Some(req) = read_http_request(&mut stream).await {
+                    let charge_quota = |units: u32| -> bool {
+                        let now = clock_inner.elapsed();
+                        let mut win = win_inner.lock().unwrap();
+                        while let Some(&(ts, _)) = win.front() {
+                            if now.saturating_sub(ts) >= Duration::from_secs(60) {
+                                win.pop_front();
+                            } else {
+                                break;
+                            }
+                        }
+                        let current_sum: u32 = win.iter().map(|&(_, u)| u).sum();
+                        let next_sum = current_sum.saturating_add(units);
+                        if next_sum > GMAIL_UNITS_PER_MIN_CEILING {
+                            err_inner.fetch_add(1, Ordering::SeqCst);
+                            return false;
+                        }
+                        win.push_back((now, units));
+                        peak_inner.fetch_max(next_sum as usize, Ordering::SeqCst);
+                        true
+                    };
+
+                    let (status, ct, body) = if req.method == "GET"
+                        && req.target.starts_with("/gmail/v1/users/me/threads?")
+                    {
+                        if !charge_quota(10) {
+                            (
+                                403,
+                                "application/json".to_string(),
+                                json!({ "error": { "code": 403, "message": "Units per minute per user", "errors": [{ "reason": "userRateLimitExceeded" }] } }).to_string(),
+                            )
+                        } else {
+                            let parsed =
+                                Url::parse(&format!("http://127.0.0.1{}", req.target)).unwrap();
+                            let params: HashMap<String, String> =
+                                parsed.query_pairs().into_owned().collect();
+                            let offset: usize = params
+                                .get("pageToken")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0);
+                            let max_results: usize = params
+                                .get("maxResults")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(100);
+                            let end = (offset + max_results).min(TOTAL_THREADS);
+                            let threads: Vec<Value> = (offset..end)
+                                .map(|i| {
+                                    json!({
+                                        "id": format!("thr-{i}"),
+                                        "historyId": format!("{}", 100_000 + i)
+                                    })
+                                })
+                                .collect();
+                            let mut obj = json!({ "threads": threads });
+                            if end < TOTAL_THREADS {
+                                obj["nextPageToken"] = json!(end.to_string());
+                            }
+                            (200, "application/json".to_string(), obj.to_string())
+                        }
+                    } else if req.method == "POST" && req.target == "/batch/gmail/v1" {
+                        let sub_reqs = parse_batch_sub_requests(&req.body);
+                        let cost = (sub_reqs.len() as u32) * 10;
+                        if !charge_quota(cost) {
+                            (
+                                403,
+                                "application/json".to_string(),
+                                json!({ "error": { "code": 403, "message": "Units per minute per user", "errors": [{ "reason": "userRateLimitExceeded" }] } }).to_string(),
+                            )
+                        } else {
+                            let mut parts = Vec::with_capacity(sub_reqs.len());
+                            for (cid, path) in sub_reqs {
+                                if path.contains("format=metadata") {
+                                    meta_inner.fetch_add(1, Ordering::SeqCst);
+                                }
+                                let tid = path
+                                    .strip_prefix("/gmail/v1/users/me/threads/")
+                                    .and_then(|s| s.split('?').next())
+                                    .unwrap();
+                                // Build synthetic 2-message metadata payload (no MIME body).
+                                let msgs = format!(
+                                    "[{{\"id\":\"{tid}-m0\",\"threadId\":\"{tid}\",\"labelIds\":[\"INBOX\"],\"snippet\":\"Synthetic snippet\",\"internalDate\":\"1734179400000\",\"payload\":{{\"headers\":[{{\"name\":\"From\",\"value\":\"Sender <sender@example.com>\"}},{{\"name\":\"Subject\",\"value\":\"Sync {tid}\"}}]}}}},{{\"id\":\"{tid}-m1\",\"threadId\":\"{tid}\",\"labelIds\":[\"INBOX\"],\"snippet\":\"Reply snippet\",\"internalDate\":\"1734179460000\",\"payload\":{{\"headers\":[{{\"name\":\"From\",\"value\":\"Alex <alex@example.com>\"}},{{\"name\":\"Subject\",\"value\":\"Re: Sync {tid}\"}}]}}}}"
+                                );
+                                let thread_json = format!(
+                                    "{{\"id\":\"{tid}\",\"historyId\":\"105100\",\"messages\":{msgs}]}}"
+                                );
+                                parts.push((cid, 200, None, thread_json));
+                            }
+                            let (ct, body) = format_batch_multipart_response(&parts);
+                            (200, ct, body)
+                        }
+                    } else if req.method == "GET"
+                        && req.target.starts_with("/gmail/v1/users/me/threads/thr-")
+                    {
+                        let _ = charge_quota(10);
+                        if req.target.contains("format=full") {
+                            full_inner.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let tid = req
+                            .target
+                            .strip_prefix("/gmail/v1/users/me/threads/")
+                            .and_then(|s| s.split('?').next())
+                            .unwrap();
+                        let full_json = json!({
+                            "id": tid,
+                            "historyId": "105100",
+                            "messages": [{
+                                "id": format!("{tid}-m0"),
+                                "threadId": tid,
+                                "labelIds": ["INBOX"],
+                                "snippet": "Synthetic snippet",
+                                "internalDate": "1734179400000",
+                                "payload": {
+                                    "mimeType": "text/plain",
+                                    "headers": [
+                                        { "name": "From", "value": "Sender <sender@example.com>" },
+                                        { "name": "Subject", "value": format!("Sync {tid}") }
+                                    ],
+                                    "body": { "data": base64url_encode_no_pad(b"Full hydrated body on open") }
+                                }
+                            }]
+                        })
+                        .to_string();
+                        (200, "application/json".to_string(), full_json)
+                    } else {
+                        (404, "application/json".to_string(), "{}".to_string())
+                    };
+
+                    let headers = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                        body.len()
+                    );
+                    if stream.write_all(headers.as_bytes()).await.is_err()
+                        || stream.write_all(body.as_bytes()).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-10k-token");
+
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: format!("http://{addr}"),
+            initial_sync_max_threads: TOTAL_THREADS,
+            initial_sync_batch_size: 20,
+            batch_max_requests: 20,
+            initial_sync_fetch_format: GmailFetchFormat::Metadata,
+            spam_sync_max_threads: 0,
+            quota: QuotaConfig::default(), // 6,000 units/min, 300 burst, 2 max in-flight
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::network::NoopNetworkLogSink),
+        Arc::clone(&clock) as Arc<dyn QuotaClock>,
+    );
+
+    let account = sample_account(None);
+    let mut batch_count = 0usize;
+    let mut sample_metadata_thread: Option<hearth_core::FetchedThread> = None;
+    let mut on_batch = |batch: Vec<hearth_core::FetchedThread>| -> hearth_core::Result<()> {
+        batch_count += 1;
+        if sample_metadata_thread.is_none() {
+            sample_metadata_thread = batch.first().cloned();
+        }
+        Ok(())
+    };
+
+    let details = provider
+        .sync_progressive(&account, &mut on_batch)
+        .await
+        .unwrap();
+
+    assert_eq!(details.result.threads_upserted, TOTAL_THREADS);
+    assert_eq!(
+        details.result.messages_upserted,
+        TOTAL_THREADS * MSGS_PER_THREAD
+    );
+    assert!(details.result.messages_upserted >= 10_000);
+    assert!(batch_count >= 255);
+    assert_eq!(
+        quota_errors.load(Ordering::SeqCst),
+        0,
+        "10,200-message initial sync must complete with ZERO Gmail quota errors"
+    );
+    let peak = peak_units_per_min.load(Ordering::SeqCst);
+    assert!(
+        peak <= 6_400 && peak < GMAIL_UNITS_PER_MIN_CEILING as usize,
+        "peak 60s quota usage ({peak}) must stay well below Gmail's 15,000/min limit"
+    );
+    assert_eq!(metadata_fetches.load(Ordering::SeqCst), TOTAL_THREADS);
+
+    // Initial sync stored lean metadata (no MIME body downloaded during list sync).
+    let meta_thread = sample_metadata_thread.expect("captured first metadata thread");
+    assert_eq!(meta_thread.thread.subject, "Sync thr-0");
+    assert_eq!(meta_thread.messages[0].body_text, None);
+    assert_eq!(meta_thread.messages[0].body_html, None);
+
+    // Opening the thread via `fetch_thread` loads the full MIME body cleanly via format=full.
+    let opened = provider.fetch_thread(&account, "thr-0").await.unwrap();
+    assert_eq!(full_fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        opened.messages[0].body_text.as_deref(),
+        Some("Full hydrated body on open")
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn dead_token_errors_all_map_to_auth_dead_token_and_login_hint_preserves_pkce() {
+    let token_error_mode = Arc::new(Mutex::new("invalid_grant".to_string()));
+    let mode_srv = Arc::clone(&token_error_mode);
+    let api_401_always = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let api_401_srv = Arc::clone(&api_401_always);
+
+    let server = MockHttpServer::start(move |req| {
+        if req.method == "POST" && req.target == "/token" {
+            let mode = mode_srv.lock().unwrap().clone();
+            match mode.as_str() {
+                "invalid_grant" => (
+                    400,
+                    json!({
+                        "error": "invalid_grant",
+                        "error_description": "Token has been expired or revoked."
+                    })
+                    .to_string(),
+                ),
+                "unauthorized_client" => (
+                    401,
+                    json!({
+                        "error": "unauthorized_client",
+                        "error_description": "Unauthorized client."
+                    })
+                    .to_string(),
+                ),
+                "invalid_client" => (
+                    401,
+                    json!({
+                        "error": "invalid_client",
+                        "error_description": "The OAuth client was not found."
+                    })
+                    .to_string(),
+                ),
+                "succeed" => (
+                    200,
+                    json!({
+                        "access_token": "synthetic-fresh-but-rejected",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    })
+                    .to_string(),
+                ),
+                _ => (400, json!({ "error": "invalid_grant" }).to_string()),
+            }
+        } else if req.method == "GET" && req.target == "/gmail/v1/users/me/profile" {
+            if api_401_srv.load(Ordering::SeqCst) {
+                (
+                    401,
+                    json!({ "error": { "code": 401, "message": "Invalid Credentials" } })
+                        .to_string(),
+                )
+            } else {
+                (
+                    403,
+                    json!({
+                        "error": {
+                            "code": 403,
+                            "message": "Request had insufficient authentication scopes.",
+                            "errors": [{ "reason": "insufficientPermissions" }]
+                        }
+                    })
+                    .to_string(),
+                )
+            }
+        } else {
+            (404, json!({}).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            oauth_token_url: format!("{}/token", server.base_url),
+            client_id: "111111111111-syntheticclient.apps.googleusercontent.com".to_string(),
+            hearth_oauth_client: Some(GmailOAuthClient {
+                client_id: "222222222222-synthetichearth.apps.googleusercontent.com".to_string(),
+                client_secret: None,
+                project_id: None,
+            }),
+            ..Default::default()
+        },
+        secrets.clone(),
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let account = sample_account(None);
+
+    // 1. Missing Keychain tokens -> AuthDeadToken
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(err.is_auth_dead_token(), "missing tokens: {err:?}");
+    assert_eq!(err.provider_error_kind(), ProviderErrorKind::AuthDeadToken);
+
+    // 2. Expired access token with NO refresh token -> AuthDeadToken
+    hearth_mail_gmail::oauth::save_tokens(
+        secrets.as_ref(),
+        &account.id,
+        &OAuthTokens {
+            access_token: "synthetic-expired".to_string(),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: Some(Utc::now() - ChronoDuration::minutes(10)),
+            client_kind: GmailOAuthClientKind::BringYourOwn,
+        },
+    )
+    .unwrap();
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(matches!(err, HearthError::AuthDeadToken { .. }));
+
+    // 3. `invalid_grant` (revoked/expired refresh token) -> AuthDeadToken
+    hearth_mail_gmail::oauth::save_tokens(
+        secrets.as_ref(),
+        &account.id,
+        &OAuthTokens {
+            access_token: "synthetic-expired".to_string(),
+            refresh_token: Some("synthetic-revoked-refresh".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: Some(Utc::now() - ChronoDuration::minutes(10)),
+            client_kind: GmailOAuthClientKind::BringYourOwn,
+        },
+    )
+    .unwrap();
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(matches!(err, HearthError::AuthDeadToken { ref reason, .. } if reason.contains("invalid_grant")));
+
+    // 4. `unauthorized_client` -> AuthDeadToken
+    *token_error_mode.lock().unwrap() = "unauthorized_client".to_string();
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(matches!(err, HearthError::AuthDeadToken { ref reason, .. } if reason.contains("unauthorized_client")));
+
+    // 5. `invalid_client` -> AuthDeadToken
+    *token_error_mode.lock().unwrap() = "invalid_client".to_string();
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(matches!(err, HearthError::AuthDeadToken { ref reason, .. } if reason.contains("invalid_client")));
+
+    // 6. Persistent HTTP 401 even after refresh succeeds -> AuthDeadToken
+    *token_error_mode.lock().unwrap() = "succeed".to_string();
+    api_401_always.store(true, Ordering::SeqCst);
+    store_valid_tokens(secrets.as_ref(), &account.id, "synthetic-valid-but-401");
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(matches!(err, HearthError::AuthDeadToken { .. }));
+
+    // 7. Non-quota HTTP 403 insufficientPermissions -> AuthDeadToken
+    api_401_always.store(false, Ordering::SeqCst);
+    store_valid_tokens(secrets.as_ref(), &account.id, "synthetic-insufficient-scope");
+    let err = provider.fetch_account_email(&account).await.unwrap_err();
+    assert!(matches!(err, HearthError::AuthDeadToken { .. }));
+
+    // 8. Reconnect OAuth helper passes `login_hint` while preserving PKCE S256 & minimal scope.
+    let session = provider
+        .start_oauth_flow_for_kind_with_hint(
+            GmailOAuthClientKind::Hearth,
+            Some("alex@example.com"),
+        )
+        .await
+        .unwrap();
+    let auth_url = Url::parse(&session.authorize_url).unwrap();
+    let query: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(query.get("login_hint").map(String::as_str), Some("alex@example.com"));
+    assert_eq!(query.get("code_challenge_method").map(String::as_str), Some("S256"));
+    assert_eq!(
+        query.get("scope").map(String::as_str),
+        Some(HEARTH_GMAIL_SCOPES.join(" ").as_str())
+    );
+}
+
+#[tokio::test]
+async fn timeout_and_network_errors_are_structured_and_never_classified_as_dead_token() {
+    // 1. Slow server triggers reqwest timeout -> HearthError::Timeout.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = listener.local_addr().unwrap();
+    let slow_handle = tokio::spawn(async move {
+        if let Ok((_stream, _)) = listener.accept().await {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-timeout-token");
+    let timeout_provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: format!("http://{slow_addr}"),
+            request_timeout: Duration::from_millis(80),
+            ..Default::default()
+        },
+        secrets.clone(),
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let err = timeout_provider
+        .fetch_account_email(&sample_account(None))
+        .await
+        .unwrap_err();
+    assert_eq!(err.provider_error_kind(), ProviderErrorKind::Timeout);
+    assert!(!err.is_auth_dead_token());
+    assert!(!err.is_rate_limited());
+    slow_handle.abort();
+
+    // 2. Closed loopback port triggers connection refused -> HearthError::Network.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    let net_provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: format!("http://{dead_addr}"),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let err = net_provider
+        .fetch_account_email(&sample_account(None))
+        .await
+        .unwrap_err();
+    assert_eq!(err.provider_error_kind(), ProviderErrorKind::Network);
+    assert!(!err.is_auth_dead_token());
+    assert!(!err.is_rate_limited());
+}
+
+#[tokio::test]
+async fn writeback_ops_bulk_archive_idempotent_repair_helpers_and_invalid_id_rejection() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            assert!(req.target.contains("labelIds=INBOX"));
+            assert!(req.target.contains("maxResults=500"));
+            if req.target.contains("pageToken=p2") {
+                (
+                    200,
+                    json!({ "threads": [{ "id": "thr-in-3" }] }).to_string(),
+                )
+            } else {
+                (
+                    200,
+                    json!({
+                        "threads": [{ "id": "thr-in-1" }, { "id": "thr-in-2" }],
+                        "nextPageToken": "p2"
+                    })
+                    .to_string(),
+                )
+            }
+        } else if req.method == "POST" && req.target == "/gmail/v1/users/me/threads/thr-missing/modify" {
+            (404, json!({ "error": { "message": "not found" } }).to_string())
+        } else if req.method == "POST" && req.target.contains("/gmail/v1/users/me/threads/") {
+            (200, json!({ "id": "ok" }).to_string())
+        } else {
+            (404, json!({}).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-wb-token");
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let account = sample_account(None);
+
+    // 1. Paginated `list_inbox_thread_ids` (10 units / 500 IDs) for one-time archive repair (#121).
+    let inbox_ids = provider.list_inbox_thread_ids(&account, 5).await.unwrap();
+    assert_eq!(inbox_ids.len(), 3);
+    assert!(inbox_ids.contains("thr-in-1"));
+    assert!(inbox_ids.contains("thr-in-2"));
+    assert!(inbox_ids.contains("thr-in-3"));
+
+    // 2. Idempotent `archive_thread_background` handles both 200 and 404 as Ok(()).
+    provider
+        .archive_thread_background(&account, "acc-gmail-1:thr-in-1")
+        .await
+        .unwrap();
+    provider
+        .archive_thread_background(&account, "thr-missing")
+        .await
+        .unwrap();
+
+    // 3. Bulk archive (10 concurrent ops) completes cleanly through shared per-account quota.
+    let mut handles = Vec::new();
+    for i in 0..10 {
+        let p = provider.clone();
+        let acc = account.clone();
+        handles.push(tokio::spawn(async move {
+            let op = make_op(&acc.id, &format!("acc-gmail-1:thr-bulk-{i}"), OpKind::Archive, None);
+            p.apply_op(&acc, &op).await
+        }));
+    }
+    for h in handles {
+        h.await.unwrap().unwrap();
+    }
+
+    // 4. Rejects malformed/path-traversal thread IDs before making any HTTP call.
+    let bad_op = make_op(&account.id, "../escape", OpKind::Archive, None);
+    let bad_err = provider.apply_op(&account, &bad_op).await.unwrap_err();
+    assert!(matches!(bad_err, HearthError::Config(_)));
 }
 
 #[tokio::test]
