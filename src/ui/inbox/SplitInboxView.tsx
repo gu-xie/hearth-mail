@@ -2021,6 +2021,7 @@ export function SplitInboxView({
     onMoveSelection: handleMoveSelection,
     onExtendSelection: handleExtendSelection,
     onToggleSelect: handleToggleMultiSelect,
+    onSelectAll: handleSelectAllVisible,
     onActivateFocused: handleActivateFocused,
     onOpenThread: handleOpenSelectedThread,
     onArchive: (thread) => {
@@ -2126,6 +2127,7 @@ export function SplitInboxView({
       onCompose: handleCompose,
       onToggleStar: handleToggleStar,
       onToggleUnread: handleToggleUnread,
+      onSelectAll: handleSelectAllVisible,
       onUndo: handleUndo,
       onOpenSearch: () => setSearchOpen(true),
       onSwitchCategory: handleSwitchCategory,
@@ -2206,6 +2208,7 @@ export function SplitInboxView({
     handleCompose,
     handleToggleStar,
     handleToggleUnread,
+    handleSelectAllVisible,
     handleUndo,
     handleSwitchCategory,
     handleSwitchUpdatesSubCategory,
@@ -3214,7 +3217,6 @@ export function SplitInboxView({
             onSelectThread={handleSelectThread}
             onToggleMultiSelect={handleToggleMultiSelect}
             onRangeSelect={handleRangeSelect}
-            onSelectAll={handleSelectAllVisible}
             onClearSelection={handleClearSelection}
             onPopoutThread={onOpenThreadWindow ?? (nativeWindow && enableTauriEvents ? handlePopout : undefined)}
             onArchiveThread={handleArchive}

@@ -1,3 +1,7 @@
+.thread-context-menu-root {
+  display: contents;
+}
+
 .thread-context-menu {
   position: fixed;
   z-index: 120;
@@ -59,10 +63,23 @@
     color var(--dur-fast) var(--ease-snappy);
 }
 
+.thread-context-submenu {
+  z-index: 121;
+  min-width: 220px;
+}
+
 .thread-context-item:hover,
-.thread-context-item:focus-visible {
+.thread-context-item:focus-visible,
+.thread-context-item.is-submenu-open {
   background: var(--bg-surface-active);
   color: var(--text-primary);
+}
+
+.thread-context-submenu-arrow {
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .thread-context-item-danger:hover,
@@ -108,10 +125,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
-}
-
-.thread-context-cat-item {
-  padding-left: var(--space-4);
 }
 
 .thread-context-cat-dot {
