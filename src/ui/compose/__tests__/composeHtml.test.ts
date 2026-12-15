@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ALLOWED_OUTGOING_TAGS,
+  extractQuotedForwardFromHtml,
   hasRichFormatting,
   htmlToPlainText,
   isSafeLinkUrl,
@@ -93,10 +94,11 @@ describe("validateLinkUrl / isSafeLinkUrl", () => {
 describe("sanitizeOutgoingHtml", () => {
   it("preserves only allowlisted tags and adds rel=noopener noreferrer to safe links", () => {
     const input =
-      '<p><strong>Bold</strong> <b>B</b> <em>Italic</em> <i>I</i> <u>Under</u> <s>Strike</s><br>' +
+      '<p><strong>Bold</strong> <b>B</b> <em>Italic</em> <i>I</i> <u>Under</u> <s>Strike</s> <code>inline_code()</code><br>' +
       '<a href="https://example.com/docs" target="_blank" title="Docs">Docs</a> ' +
       '<a href="http://example.com">HTTP</a> ' +
       '<a href="mailto:alex@example.com">Mail</a></p>' +
+      '<pre class="lang-ts"><code>const x = 1;\nreturn x;</code></pre>' +
       "<ul><li>Item</li></ul><ol><li>One</li></ol><blockquote><p>Quote</p></blockquote><div>Wrap</div>";
 
     const clean = sanitizeOutgoingHtml(input);
@@ -400,6 +402,8 @@ describe("hasRichFormatting & prepareOutgoingBody", () => {
       "<ul><li><p>Bullet</p></li></ul>",
       "<ol><li><p>Numbered</p></li></ol>",
       "<blockquote><p>Quoted</p></blockquote>",
+      "<p><code>wal_autocheckpoint</code></p>",
+      "<pre><code>line 1\n  line 2</code></pre>",
     ];
 
     for (const html of formattedCases) {
@@ -465,5 +469,97 @@ describe("hasRichFormatting & prepareOutgoingBody", () => {
     );
     expect(outgoing.bodyHtml).toBeDefined();
     expect(outgoing.bodyHtml).toContain("All green");
+  });
+});
+
+describe("extractQuotedForwardFromHtml", () => {
+  const headerText =
+    "---------- Forwarded message ----------\nFrom: Sam Lee <sam@example.com>\nSubject: Quarterly Plan";
+  const originalHtml =
+    '<div><p>Read <strong>details</strong> at <a href="https://example.com/plan" rel="noopener noreferrer">plan</a></p></div>';
+
+  it("round-trips empty note, plain note, and rich note forwards without flattening", () => {
+    // 1. Empty note
+    const emptyOut = prepareOutgoingBody({
+      editorHtml: "",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    expect(extractQuotedForwardFromHtml(emptyOut.bodyHtml)).toEqual({
+      noteText: "",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+
+    // 2. Plain note (omits noteHtml when unformatted)
+    const plainOut = prepareOutgoingBody({
+      editorHtml: "<p>FYI Dana — please check.</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    expect(extractQuotedForwardFromHtml(plainOut.bodyHtml)).toEqual({
+      noteText: "FYI Dana — please check.",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+
+    // 3. Rich formatted note (preserves noteHtml alongside quotedForward)
+    const richOut = prepareOutgoingBody({
+      editorHtml: "<p>FYI <strong>Dana</strong> — see below.</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    expect(extractQuotedForwardFromHtml(richOut.bodyHtml)).toEqual({
+      noteText: "FYI Dana — see below.",
+      noteHtml: "<p>FYI <strong>Dana</strong> — see below.</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+  });
+
+  it("extracts only the outermost forward wrapper when forwarding a nested forward", () => {
+    const innerOut = prepareOutgoingBody({
+      editorHtml: "<p>Inner note</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    const outerHeader =
+      "---------- Forwarded message ----------\nFrom: Dana Park <dana@example.com>\nSubject: Fwd: Quarterly Plan";
+    const outerOut = prepareOutgoingBody({
+      editorHtml: "<p>Outer note</p>",
+      quotedForward: {
+        headerText: outerHeader,
+        bodyHtml: innerOut.bodyHtml!,
+      },
+    });
+    const extracted = extractQuotedForwardFromHtml(outerOut.bodyHtml);
+    expect(extracted).not.toBeNull();
+    expect(extracted?.noteText).toBe("Outer note");
+    expect(extracted?.quotedForward.headerText).toBe(outerHeader);
+    expect(extracted?.quotedForward.bodyHtml).toContain("Inner note");
+    expect(extracted?.quotedForward.bodyHtml).toContain("<strong>details</strong>");
+  });
+
+  it("preserves inline code and code blocks across sanitize, paste, plain text, and send", () => {
+    const pasted =
+      '<p>Check <code class="hl" style="color:red">wal_autocheckpoint</code>:</p>' +
+      '<pre class="code" style="background:black"><code>const ms = 42;\n  return ms;</code></pre>';
+    const cleanPaste = sanitizePastedHtml(pasted);
+    expect(cleanPaste).toBe(
+      "<p>Check <code>wal_autocheckpoint</code>:</p><pre><code>const ms = 42;\n  return ms;</code></pre>",
+    );
+    expect(hasRichFormatting(cleanPaste)).toBe(true);
+    expect(htmlToPlainText(cleanPaste)).toBe(
+      "Check wal_autocheckpoint:\n\nconst ms = 42;\n  return ms;",
+    );
+
+    const outgoing = prepareOutgoingBody({ editorHtml: cleanPaste });
+    expect(outgoing.bodyHtml).toBe(cleanPaste);
+    expect(outgoing.bodyText).toBe(
+      "Check wal_autocheckpoint:\n\nconst ms = 42;\n  return ms;",
+    );
+  });
+
+  it("returns null for ordinary rich messages and plain-text forwards", () => {
+    expect(extractQuotedForwardFromHtml(null)).toBeNull();
+    expect(extractQuotedForwardFromHtml("<p><strong>Hello</strong> world</p>")).toBeNull();
+    expect(
+      extractQuotedForwardFromHtml(
+        "<p><strong>Note</strong></p><p>---------- Forwarded message ----------<br>From: sam@example.com<br>Subject: Hi</p><p>Plain body</p>",
+      ),
+    ).toBeNull();
   });
 });

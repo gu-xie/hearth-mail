@@ -737,7 +737,11 @@ export function SettingsPanel({
             )}
 
             {activeTab === "sending" && (
-              <SendingSettings config={config} onChange={handleConfigChange} />
+              <SendingSettings
+                config={config}
+                accounts={accounts}
+                onChange={handleConfigChange}
+              />
             )}
 
             {activeTab === "ai" && (

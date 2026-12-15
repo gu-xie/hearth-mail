@@ -95,7 +95,7 @@ afterEach(() => {
 });
 
 describe("RichTextEditor & FormatToolbar", () => {
-  it("renders all 9 toolbar controls with tooltips, toggles formatting, updates aria-pressed, and clears formatting", async () => {
+  it("renders SelectionToolbar formatting controls on selection, toggles formatting, and updates aria-pressed", async () => {
     const editorRef = createRef<RichTextEditorHandle>();
     await act(async () => {
       root.render(
@@ -108,6 +108,16 @@ describe("RichTextEditor & FormatToolbar", () => {
       );
     });
 
+    // No fixed top toolbar when selection is collapsed
+    expect(container.querySelector('[data-testid="selection-toolbar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="editor-hint-row"]')).toBeTruthy();
+
+    // Select "Hello world" -> SelectionToolbar appears
+    await act(async () => {
+      editorRef.current!.focus();
+      editorRef.current!.setSelectionRange(0, 11);
+    });
+
     const formats = [
       "bold",
       "italic",
@@ -117,7 +127,7 @@ describe("RichTextEditor & FormatToolbar", () => {
       "bulletList",
       "orderedList",
       "blockquote",
-      "clearFormatting",
+      "code",
     ] as const;
 
     for (const fmt of formats) {
@@ -125,12 +135,6 @@ describe("RichTextEditor & FormatToolbar", () => {
       expect(btn.getAttribute("title")).toBeTruthy();
       expect(btn.getAttribute("aria-pressed")).toBe("false");
     }
-
-    // Select "Hello world"
-    await act(async () => {
-      editorRef.current!.focus();
-      editorRef.current!.setSelectionRange(0, 11);
-    });
 
     // Bold
     await act(async () => getToolbarButton("bold").click());
@@ -152,6 +156,11 @@ describe("RichTextEditor & FormatToolbar", () => {
     expect(getToolbarButton("strike").getAttribute("aria-pressed")).toBe("true");
     expect(editorRef.current!.getHtml()).toContain("<s>");
 
+    // Inline code
+    await act(async () => getToolbarButton("code").click());
+    expect(getToolbarButton("code").getAttribute("aria-pressed")).toBe("true");
+    expect(editorRef.current!.getHtml()).toContain("<code>");
+
     // Bulleted list
     await act(async () => getToolbarButton("bulletList").click());
     expect(getToolbarButton("bulletList").getAttribute("aria-pressed")).toBe("true");
@@ -168,54 +177,27 @@ describe("RichTextEditor & FormatToolbar", () => {
     expect(getToolbarButton("blockquote").getAttribute("aria-pressed")).toBe("true");
     expect(editorRef.current!.getHtml()).toContain("<blockquote>");
 
-    // Clear formatting strips all marks and block wrappers
+    // Collapsing selection hides SelectionToolbar and restores hint row
     await act(async () => {
-      editorRef.current!.setSelectionRange(0, 11);
+      editorRef.current!.setSelectionRange(5, 5);
     });
-    await act(async () => getToolbarButton("clearFormatting").click());
-    expect(getToolbarButton("bold").getAttribute("aria-pressed")).toBe("false");
-    expect(getToolbarButton("italic").getAttribute("aria-pressed")).toBe("false");
-    expect(getToolbarButton("underline").getAttribute("aria-pressed")).toBe("false");
-    expect(getToolbarButton("strike").getAttribute("aria-pressed")).toBe("false");
-    expect(getToolbarButton("orderedList").getAttribute("aria-pressed")).toBe("false");
-    expect(getToolbarButton("blockquote").getAttribute("aria-pressed")).toBe("false");
-    expect(editorRef.current!.getHtml()).toBe("<p>Hello world</p>");
+    expect(container.querySelector('[data-testid="selection-toolbar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="editor-hint-row"]')).toBeTruthy();
   });
 
-  it("shows toolbar by default and persists hide/show toggle in localStorage", async () => {
+  it("retires the fixed top toolbar and Aa collapse toggle in favor of SelectionToolbar and editor hint row", async () => {
     await act(async () => {
-      root.render(<RichTextEditor ariaLabel="Message body" />);
+      root.render(<RichTextEditor ariaLabel="Message body" initialText="Hello" />);
     });
 
-    const hideBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Hide formatting toolbar"]',
-    )!;
-    expect(hideBtn).toBeTruthy();
-    expect(hideBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelectorAll(".format-toolbar-btn")).toHaveLength(9);
-
-    await act(async () => hideBtn.click());
-    expect(localStorage.getItem(FORMAT_TOOLBAR_VISIBLE_KEY)).toBe("false");
-    expect(container.querySelectorAll(".format-toolbar-btn")).toHaveLength(0);
-
-    // Remount to confirm persistence across close/reopen/pop-out/relaunch
-    await act(async () => {
-      root.unmount();
-      root = createRoot(container);
-    });
-    await act(async () => {
-      root.render(<RichTextEditor ariaLabel="Message body" />);
-    });
-    expect(container.querySelectorAll(".format-toolbar-btn")).toHaveLength(0);
-    const showBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Show formatting toolbar"]',
-    )!;
-    expect(showBtn).toBeTruthy();
-    expect(showBtn.getAttribute("aria-expanded")).toBe("false");
-
-    await act(async () => showBtn.click());
-    expect(localStorage.getItem(FORMAT_TOOLBAR_VISIBLE_KEY)).toBe("true");
-    expect(container.querySelectorAll(".format-toolbar-btn")).toHaveLength(9);
+    expect(
+      container.querySelector('button[aria-label="Hide formatting toolbar"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Show formatting toolbar"]'),
+    ).toBeNull();
+    expect(container.querySelector('[data-testid="editor-hint-row"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="selection-toolbar"]')).toBeNull();
   });
 
   it("supports keyboard shortcuts Cmd+B/I/U/K and Cmd+Shift+7/8/9 while focused in editor", async () => {
@@ -584,11 +566,11 @@ describe("RichTextEditor & FormatToolbar", () => {
     );
     expect(editorRef.current!.getHtml()).toContain('rel="noopener noreferrer"');
 
-    // Edit existing link: reopen while cursor inside link
+    // Edit existing link: reopen while cursor inside link via Cmd+K (works with collapsed caret)
     await act(async () => {
       editorRef.current!.setSelectionRange(6, 6);
     });
-    await act(async () => getToolbarButton("link").click());
+    await dispatchKey(el, { key: "k", metaKey: true });
     const editInput = container.querySelector<HTMLInputElement>(
       'input[aria-label="Link URL"]',
     )!;
@@ -605,11 +587,11 @@ describe("RichTextEditor & FormatToolbar", () => {
       'href="mailto:support@example.com"',
     );
 
-    // Remove link
+    // Remove link via Cmd+K
     await act(async () => {
       editorRef.current!.setSelectionRange(6, 6);
     });
-    await act(async () => getToolbarButton("link").click());
+    await dispatchKey(el, { key: "k", metaKey: true });
     const removeBtn = container.querySelector<HTMLButtonElement>(
       ".format-link-remove",
     )!;
@@ -618,11 +600,11 @@ describe("RichTextEditor & FormatToolbar", () => {
     expect(editorRef.current!.getHtml()).not.toContain("<a ");
     expect(editorRef.current!.getPlainText()).toBe("Read docs");
 
-    // Insert link at collapsed caret with http: and custom text
+    // Insert link at collapsed caret with http: and custom text via Cmd+K
     await act(async () => {
       editorRef.current!.setSelectionRange(9, 9);
     });
-    await act(async () => getToolbarButton("link").click());
+    await dispatchKey(el, { key: "k", metaKey: true });
     await setInputValue(
       container.querySelector<HTMLInputElement>('input[aria-label="Link URL"]')!,
       "http://status.example.com",

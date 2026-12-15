@@ -26,9 +26,8 @@ import type {
 } from "../../contracts/types";
 import {
   DEFAULT_DRAFT_TONE,
-  DRAFT_TONES,
-  buildDraftRequest,
   buildForwardedHtmlPayload,
+  buildQuotedReplyPayload,
   buildSendMessageRequest,
   deriveReplySubject,
   executeExplicitSend,
@@ -44,6 +43,14 @@ import {
   type ReplyMode,
 } from "./helpers";
 import {
+  buildAiActionDraftRequest,
+  isDraftCancelledError,
+  isDraftingOfflineError,
+  type AiAvailabilityStatus,
+  type AiPromptScope,
+  type AiRewriteAction,
+} from "./aiStatus";
+import {
   hasRichFormatting,
   htmlToPlainText,
   prepareOutgoingBody,
@@ -51,14 +58,23 @@ import {
   type QuotedForwardPayload,
 } from "./composeHtml";
 import { useSelfAliases } from "./selfAliases";
-import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
+import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
 import {
+  formatSignatureHtml,
+  formatSignaturePlainText,
+  getAccountSignature,
+  useAccountSignature,
+} from "./signatureStore";
+import {
+  readLocalDraft,
   resolveDraftBody,
   useLocalDraft,
   useDraftClose,
+  type DeletedDraftSnapshot,
   type DraftCloseRef,
+  type DraftOrigin,
   type ReplyLocalDraft,
 } from "./localDraftStore";
 import { splitForwardBody } from "./ghostAutocomplete";
@@ -90,6 +106,7 @@ export interface ReplyDraftState {
   mode: ReplyMode;
   accountId?: string;
   messageId?: string;
+  quotedReplyExpanded?: boolean;
 }
 
 export interface ReplyDraftCardProps {
@@ -109,10 +126,11 @@ export interface ReplyDraftCardProps {
   threadContext?: string | null;
   initialBody?: string;
   initialDraft?: ReplyDraftState;
+  initialPendingAiDraft?: { body: string; aiLabel?: string } | null;
+  quotedReply?: { attribution: string; bodyText: string } | null;
   message?: Message;
   selfEmails?: string[];
   initialTone?: DraftTone;
-  initialDraftResponse?: DraftResponse | null;
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
   autoDraftOnReply?: boolean;
@@ -121,6 +139,7 @@ export interface ReplyDraftCardProps {
   threadCategory?: string | null;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
   onCancelDraftRequest?: (requestId: string) => Promise<void>;
+  onOpenAiSettings?: () => void;
   onSearchContacts?: (req: ContactSearchRequest) => Promise<ContactSuggestion[]>;
   onForgetContact?: (email: string) => Promise<boolean>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
@@ -130,6 +149,7 @@ export interface ReplyDraftCardProps {
   onQueued?: (result: QueueSendResult) => void;
   onCollapse?: (draft: ReplyDraftState) => void;
   onDiscard?: () => void;
+  onDraftDiscarded?: (snapshot: DeletedDraftSnapshot) => void;
   onSent?: (result: SendResult | void) => void;
   onStorageError?: () => void;
 }
@@ -149,10 +169,11 @@ export function ReplyDraftCard({
   threadContext = null,
   initialBody = "",
   initialDraft,
+  initialPendingAiDraft = null,
+  quotedReply,
   message,
   selfEmails = [],
   initialTone = DEFAULT_DRAFT_TONE,
-  initialDraftResponse = null,
   privacyBadge = null,
   autoDraftOnOpen = true,
   autoDraftOnReply = true,
@@ -161,6 +182,7 @@ export function ReplyDraftCard({
   threadCategory = null,
   onGenerateDraft = hearthApi.generateDraft,
   onCancelDraftRequest,
+  onOpenAiSettings,
   onSearchContacts,
   onForgetContact,
   onSend = hearthApi.sendMessage,
@@ -169,6 +191,7 @@ export function ReplyDraftCard({
   onQueued,
   onCollapse,
   onDiscard,
+  onDraftDiscarded,
   onSent,
   onStorageError,
   onPopout,
@@ -186,8 +209,6 @@ export function ReplyDraftCard({
     () => (message ? buildForwardedHtmlPayload(message) : null),
     [message],
   );
-  const [tone, setTone] = useState<DraftTone>(initialTone);
-  const [instruction, setInstruction] = useState("");
   const [mode, setMode] = useState<ReplyMode>(initialDraft?.mode ?? initialMode);
   const [quotedForward, setQuotedForward] = useState<QuotedForwardPayload | null>(() => {
     if (initialDraft?.quotedForwardHtml && initialDraft?.quotedForwardHeader) {
@@ -196,47 +217,96 @@ export function ReplyDraftCard({
         bodyHtml: initialDraft.quotedForwardHtml,
       };
     }
-    if (!initialDraft && !initialBody && initialMode === "forward" && defaultForwardHtmlPayload) {
+    if (
+      !initialDraft &&
+      !initialBody &&
+      initialMode === "forward" &&
+      defaultForwardHtmlPayload
+    ) {
       return defaultForwardHtmlPayload;
     }
     return null;
   });
-  const [bodyText, setBodyText] = useState(() => {
+
+  const initialComputedBody = useMemo(() => {
     if (initialDraft) return initialDraft.body;
     if (initialBody) return initialBody;
     if (initialMode === "forward" && message) {
       return defaultForwardHtmlPayload ? "" : formatForwardedBody(message);
     }
     return "";
-  });
+  }, [initialDraft, initialBody, initialMode, message, defaultForwardHtmlPayload]);
+
+  const [bodyText, setBodyText] = useState(initialComputedBody);
   const [editorHtml, setEditorHtml] = useState(initialDraft?.bodyHtml ?? "");
+  const [cleanBodyText, setCleanBodyText] = useState(
+    initialPendingAiDraft?.body ?? initialComputedBody,
+  );
+  const [cleanEditorHtml, setCleanEditorHtml] = useState(initialDraft?.bodyHtml ?? "");
   const [toRaw, setToRaw] = useState(initialDraft?.to ?? formatEmailAddresses(to));
   const [ccRaw, setCcRaw] = useState(initialDraft?.cc ?? formatEmailAddresses(cc));
   const [bccRaw, setBccRaw] = useState(initialDraft?.bcc ?? "");
-  const [draftResponse, setDraftResponse] = useState<DraftResponse | null>(
-    initialDraftResponse,
+  const [ccOpen, setCcOpen] = useState(() =>
+    Boolean((initialDraft?.cc ?? formatEmailAddresses(cc)).trim()),
   );
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [bccOpen, setBccOpen] = useState(() =>
+    Boolean((initialDraft?.bcc ?? "").trim()),
+  );
+  const [quotedReplyExpanded, setQuotedReplyExpanded] = useState(
+    Boolean(initialDraft?.quotedReplyExpanded),
+  );
+  const [origin, setOrigin] = useState<DraftOrigin>(
+    initialPendingAiDraft ? "ai-drafted" : "hand-written",
+  );
+  const [aiLabel, setAiLabel] = useState<string | undefined>(
+    initialPendingAiDraft?.aiLabel,
+  );
+  const [pendingAiReply, setPendingAiReply] = useState(Boolean(initialPendingAiDraft));
+  const [restoredPendingAiDraft, setRestoredPendingAiDraft] = useState<{
+    body: string;
+    aiLabel?: string;
+  } | null>(null);
+  const [aiOffline, setAiOffline] = useState(false);
+  const [isDiffActive, setIsDiffActive] = useState(false);
+
   const [isSending, setIsSending] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
-  const [awaitingConfirm, setAwaitingConfirm] = useState(false);
   const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const [showPreview, setShowPreview] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [sent, setSent] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
     loadOrCreateIdempotencyKey(draftId),
   );
+
+  const accountSignature = useAccountSignature(selectedAccountId);
+  const aiStatus: AiAvailabilityStatus = !draftingEnabled
+    ? "disabled"
+    : aiOffline
+      ? "offline"
+      : "ready";
+
+  const showCcRow = ccOpen || ccRaw.trim().length > 0;
+  const showBccRow = bccOpen || bccRaw.trim().length > 0;
+
   const idempotencyKeyRef = useRef(idempotencyKey);
   idempotencyKeyRef.current = idempotencyKey;
-  const requestVersion = useRef(0);
   const sendLock = useRef(false);
+  const ccRef = useRef<HTMLInputElement>(null);
+  const bccRef = useRef<HTMLInputElement>(null);
+  const pendingFocusFieldRef = useRef<"cc" | "bcc" | null>(null);
   const editorRef = useRef<RichTextEditorHandle>(null);
   const suppressGhostBodyChangeRef = useRef(false);
+  const isDiffActiveRef = useRef(false);
+  const originRef = useRef<DraftOrigin>(origin);
+  originRef.current = origin;
+  const aiAcceptedBaselineLenRef = useRef<number | null>(null);
   const recipientsEditedRef = useRef(false);
   const restoredEnvelopeRef = useRef(Boolean(initialDraft));
+  const restoredDraftRef = useRef(false);
+  const signatureAutoInsertedRef = useRef(false);
+  const startedPendingAiKeyRef = useRef<string | null>(null);
+  const activeAiRequestIdRef = useRef<string | null>(null);
   const lastActionSeq = useRef(actionSeq);
   const bodyTextRef = useRef(bodyText);
   bodyTextRef.current = bodyText;
@@ -244,12 +314,46 @@ export function ReplyDraftCard({
   quotedForwardRef.current = quotedForward;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+
+  const revealAndFocusCc = useCallback(() => {
+    if (ccOpen || ccRaw.trim().length > 0) {
+      ccRef.current?.focus();
+      return;
+    }
+    pendingFocusFieldRef.current = "cc";
+    setCcOpen(true);
+  }, [ccOpen, ccRaw]);
+
+  const revealAndFocusBcc = useCallback(() => {
+    if (bccOpen || bccRaw.trim().length > 0) {
+      bccRef.current?.focus();
+      return;
+    }
+    pendingFocusFieldRef.current = "bcc";
+    setBccOpen(true);
+  }, [bccOpen, bccRaw]);
+
+  useEffect(() => {
+    if (pendingFocusFieldRef.current === "cc" && showCcRow) {
+      pendingFocusFieldRef.current = null;
+      ccRef.current?.focus();
+    } else if (pendingFocusFieldRef.current === "bcc" && showBccRow) {
+      pendingFocusFieldRef.current = null;
+      bccRef.current?.focus();
+    }
+  }, [showCcRow, showBccRow]);
+
+  useEffect(() => {
+    setAiOffline(false);
+  }, [draftingEnabled, privacyBadge]);
+
   const autoDraftEnabled = autoDraftOnOpen && autoDraftOnReply && draftingEnabled;
   const effectiveCancelDraftRequest =
     onCancelDraftRequest ??
     (onGenerateDraft === hearthApi.generateDraft
       ? hearthApi.cancelDraftRequest
       : undefined);
+
   const defaultForwardBody = useMemo(
     () => (message ? formatForwardedBody(message) : ""),
     [message],
@@ -274,19 +378,29 @@ export function ReplyDraftCard({
     [message, effectiveSelfEmails, mode],
   );
   const candidateRecipients = useMemo(
-    () => (computedEnvelope?.ambiguous ? replyCandidates(message, effectiveSelfEmails) : []),
+    () =>
+      computedEnvelope?.ambiguous
+        ? replyCandidates(message, effectiveSelfEmails)
+        : [],
     [computedEnvelope?.ambiguous, message, effectiveSelfEmails],
   );
+  const sendSubject =
+    mode === "forward"
+      ? /^fwd?:/i.test(subject)
+        ? subject
+        : `Fwd: ${subject || "(No subject)"}`
+      : deriveReplySubject(subject);
+
   const persistedBodyHtml = useMemo(
     () =>
-      hasRichFormatting(editorHtml)
-        ? sanitizeOutgoingHtml(editorHtml)
+      hasRichFormatting(cleanEditorHtml)
+        ? sanitizeOutgoingHtml(cleanEditorHtml)
         : undefined,
-    [editorHtml],
+    [cleanEditorHtml],
   );
   const savedDraft = useMemo<ReplyLocalDraft>(
     () => ({
-      body: bodyText,
+      body: cleanBodyText,
       ...(persistedBodyHtml !== undefined ? { bodyHtml: persistedBodyHtml } : {}),
       ...(quotedForward
         ? {
@@ -298,52 +412,97 @@ export function ReplyDraftCard({
       cc: ccRaw,
       bcc: bccRaw,
       mode,
-      tone,
-      instruction,
+      tone: initialTone,
+      instruction: "",
       accountId: selectedAccountId,
       messageId: message?.id,
+      subject: sendSubject,
+      origin,
+      ...(aiLabel ? { aiLabel } : {}),
+      pendingAiReply,
+      quotedReplyExpanded,
     }),
     [
-      bodyText,
+      cleanBodyText,
       persistedBodyHtml,
       quotedForward,
       toRaw,
       ccRaw,
       bccRaw,
       mode,
-      tone,
-      instruction,
+      initialTone,
       selectedAccountId,
       message?.id,
+      sendSubject,
+      origin,
+      aiLabel,
+      pendingAiReply,
+      quotedReplyExpanded,
     ],
   );
+
   const localDraft = useLocalDraft<ReplyLocalDraft>(
     draftId,
     savedDraft,
     (draft) => {
+      restoredDraftRef.current = true;
       const resolved = resolveDraftBody(draft);
-      setTone(draft.tone);
-      setInstruction(draft.instruction);
+      if (draft.origin) {
+        setOrigin(draft.origin);
+        if (draft.origin === "ai-drafted") {
+          aiAcceptedBaselineLenRef.current = resolved.plainText.length;
+        }
+      }
+      if (typeof draft.aiLabel === "string") {
+        setAiLabel(draft.aiLabel);
+      }
+      if (typeof draft.quotedReplyExpanded === "boolean") {
+        setQuotedReplyExpanded(draft.quotedReplyExpanded);
+      }
+      if (draft.pendingAiReply && !initialPendingAiDraft && resolved.plainText.trim()) {
+        setPendingAiReply(true);
+        setRestoredPendingAiDraft({
+          body: resolved.plainText,
+          aiLabel: draft.aiLabel,
+        });
+      }
       const sameTargetedAction =
-        actionSeq !== undefined && draft.messageId === message?.id && draft.mode === initialMode;
+        actionSeq !== undefined &&
+        draft.messageId === message?.id &&
+        draft.mode === initialMode;
       if (actionSeq === undefined || sameTargetedAction) {
         if (resolved.quotedForward) {
           setQuotedForward(resolved.quotedForward);
-        } else if (draft.mode !== "forward" || resolved.plainText || resolved.bodyHtml) {
+        } else if (
+          draft.mode !== "forward" ||
+          resolved.plainText ||
+          resolved.bodyHtml
+        ) {
           setQuotedForward(null);
         }
-        if (resolved.plainText || resolved.bodyHtml || resolved.quotedForward || initialMode !== "forward") {
+        if (
+          resolved.plainText ||
+          resolved.bodyHtml ||
+          resolved.quotedForward ||
+          initialMode !== "forward"
+        ) {
           setBodyText(resolved.plainText);
           setEditorHtml(resolved.bodyHtml ?? "");
-          if (resolved.bodyHtml) {
-            editorRef.current?.setContentFromHtml(resolved.bodyHtml);
-          } else {
-            editorRef.current?.setContentFromPlainText(resolved.plainText);
+          setCleanBodyText(resolved.plainText);
+          setCleanEditorHtml(resolved.bodyHtml ?? "");
+          if (!draft.pendingAiReply && !initialPendingAiDraft) {
+            if (resolved.bodyHtml) {
+              editorRef.current?.setContentFromHtml(resolved.bodyHtml);
+            } else {
+              editorRef.current?.setContentFromPlainText(resolved.plainText);
+            }
           }
         }
         setToRaw(draft.to);
         setCcRaw(draft.cc);
         setBccRaw(draft.bcc);
+        if (draft.cc.trim()) setCcOpen(true);
+        if (draft.bcc.trim()) setBccOpen(true);
         setMode(draft.mode);
         if (draft.accountId) setSelectedAccountId(draft.accountId);
         restoredEnvelopeRef.current = true;
@@ -353,16 +512,27 @@ export function ReplyDraftCard({
         }
         setBodyText(resolved.plainText);
         setEditorHtml(resolved.bodyHtml ?? "");
-        if (resolved.bodyHtml) {
-          editorRef.current?.setContentFromHtml(resolved.bodyHtml);
-        } else {
-          editorRef.current?.setContentFromPlainText(resolved.plainText);
+        setCleanBodyText(resolved.plainText);
+        setCleanEditorHtml(resolved.bodyHtml ?? "");
+        if (!draft.pendingAiReply && !initialPendingAiDraft) {
+          if (resolved.bodyHtml) {
+            editorRef.current?.setContentFromHtml(resolved.bodyHtml);
+          } else {
+            editorRef.current?.setContentFromPlainText(resolved.plainText);
+          }
         }
       }
     },
-    !!(initialBody || initialDraft || (initialMode === "forward" && message)),
+    !!(
+      initialBody ||
+      initialDraft ||
+      initialPendingAiDraft ||
+      (initialMode === "forward" && message)
+    ),
   );
+
   useDraftClose(closeRef, isSending || isDiscarding, localDraft);
+
   useEffect(() => {
     const handle = editorRef.current;
     const el = handle?.getEditorElement?.();
@@ -370,34 +540,132 @@ export function ReplyDraftCard({
       replyEditorHandleMap.set(el, handle);
     }
   });
+
   useEffect(() => {
+    restoredDraftRef.current = false;
+    signatureAutoInsertedRef.current = false;
+    startedPendingAiKeyRef.current = null;
     const key = loadOrCreateIdempotencyKey(draftId);
     idempotencyKeyRef.current = key;
     setIdempotencyKey(key);
   }, [draftId]);
 
+  // Spec §9.4: Open Pending AI reply in inline review mode (Keep ↵ / Discard Esc / Try again).
+  const activePendingAiPayload = initialPendingAiDraft ?? restoredPendingAiDraft;
   useEffect(() => {
-    setIsGenerating(false);
-    setShowPreview(false);
+    if (
+      !activePendingAiPayload ||
+      collapsed ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      localDraft.pendingSend
+    ) {
+      return;
+    }
+    const ed = editorRef.current;
+    if (!ed) return;
+    const pendingKey = `${draftId ?? threadId}:${activePendingAiPayload.body}`;
+    if (startedPendingAiKeyRef.current === pendingKey) return;
+    startedPendingAiKeyRef.current = pendingKey;
+    signatureAutoInsertedRef.current = true;
+    setPendingAiReply(true);
+    setOrigin("ai-drafted");
+    setAiLabel(activePendingAiPayload.aiLabel || "AI reply");
+    setCleanBodyText(activePendingAiPayload.body);
+    ed.startPendingAiDraftReview(
+      activePendingAiPayload.body,
+      activePendingAiPayload.aiLabel,
+    );
+  }, [
+    activePendingAiPayload,
+    collapsed,
+    localDraft.ready,
+    localDraft.owned,
+    localDraft.pendingSend,
+    draftId,
+    threadId,
+  ]);
+
+  // AC 18: Auto-insert configured signature once at bottom of a fresh reply.
+  useEffect(() => {
+    if (
+      collapsed ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      localDraft.pendingSend ||
+      restoredDraftRef.current ||
+      signatureAutoInsertedRef.current ||
+      Boolean(initialBody) ||
+      Boolean(initialDraft) ||
+      Boolean(activePendingAiPayload) ||
+      !accountSignature.trim()
+    ) {
+      return;
+    }
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (editableNote.trim().length > 0) {
+      signatureAutoInsertedRef.current = true;
+      return;
+    }
+    const sigHtml = formatSignatureHtml(accountSignature);
+    const sigPlain = formatSignaturePlainText(accountSignature);
+    if (!sigHtml && !sigPlain) return;
+    suppressGhostBodyChangeRef.current = true;
+    try {
+      const inserted = ed.insertSignature(sigHtml, sigPlain);
+      if (inserted) {
+        signatureAutoInsertedRef.current = true;
+      }
+    } finally {
+      suppressGhostBodyChangeRef.current = false;
+    }
+  }, [
+    collapsed,
+    localDraft.ready,
+    localDraft.owned,
+    localDraft.pendingSend,
+    initialBody,
+    initialDraft,
+    activePendingAiPayload,
+    accountSignature,
+    editableNote,
+  ]);
+
+  useEffect(() => {
     if (!collapsed) {
       const editor = editorRef.current;
       editor?.scrollIntoView?.({ block: "nearest" });
       if (editor) {
-        const currentText = editor.getPlainText();
-        const { note } = quotedForwardRef.current
-          ? { note: currentText }
-          : splitForwardBody(currentText, defaultForwardBody, modeRef.current);
-        const caretPos = modeRef.current === "forward" ? note.length : currentText.length;
-        editor.focus(caretPos);
+        if (signatureAutoInsertedRef.current && editableNote.trim().length === 0) {
+          editor.focus("start");
+        } else {
+          const currentText = editor.getPlainText();
+          const { note } = quotedForwardRef.current
+            ? { note: currentText }
+            : splitForwardBody(currentText, defaultForwardBody, modeRef.current);
+          const caretPos =
+            modeRef.current === "forward" ? note.length : currentText.length;
+          editor.focus(caretPos);
+        }
       }
     }
-    return () => { requestVersion.current++; };
   }, [collapsed, threadId, accountId, localDraft.ready, defaultForwardBody]);
 
   useEffect(() => {
-    if (!computedEnvelope || recipientsEditedRef.current || restoredEnvelopeRef.current || mode === "forward") return;
-    setToRaw(formatEmailAddresses(computedEnvelope.to));
-    setCcRaw(formatEmailAddresses(computedEnvelope.cc));
+    if (
+      !computedEnvelope ||
+      recipientsEditedRef.current ||
+      restoredEnvelopeRef.current ||
+      mode === "forward"
+    ) {
+      return;
+    }
+    const nextTo = formatEmailAddresses(computedEnvelope.to);
+    const nextCc = formatEmailAddresses(computedEnvelope.cc);
+    setToRaw(nextTo);
+    setCcRaw(nextCc);
+    if (nextCc.trim()) setCcOpen(true);
   }, [computedEnvelope, mode]);
 
   const selectedAccount = accounts?.find((a) => a.id === selectedAccountId);
@@ -425,7 +693,7 @@ export function ReplyDraftCard({
     selectedAccount,
     selectedAccountEmail,
   ]);
-  const sendSubject = mode === "forward" ? (/^fwd?:/i.test(subject) ? subject : `Fwd: ${subject || "(No subject)"}`) : deriveReplySubject(subject);
+
   const effectiveValidationBody = quotedForward
     ? `${bodyText}${quotedForwardPlainTail}`
     : bodyText;
@@ -438,7 +706,12 @@ export function ReplyDraftCard({
     bodyText: effectiveValidationBody,
   });
   const validationErrors = validation.errors;
-  const canSend = validation.valid && !isSending && !isGenerating && localDraft.ready && localDraft.owned && !localDraft.pendingSend;
+  const canSend =
+    validation.valid &&
+    !isSending &&
+    localDraft.ready &&
+    localDraft.owned &&
+    !localDraft.pendingSend;
 
   const parsedTo = useMemo(() => parseRecipientList(toRaw), [toRaw]);
   const parsedCc = useMemo(() => parseRecipientList(ccRaw), [ccRaw]);
@@ -460,48 +733,6 @@ export function ReplyDraftCard({
     parsedTo.invalid.length > 0 || parsedCc.invalid.length > 0;
   const recipientsSig = `${parsedToList.join(";")}||${parsedCcList.join(";")}`;
   const draftReplyMode = mapReplyModeToDraftMode(mode);
-  const defaultDraftPrompt = useMemo(() => {
-    const trimmed = instruction.trim();
-    if (trimmed) return trimmed;
-    if (mode === "forward") {
-      return `Draft a ${tone} forwarding note for "${subject}".`;
-    }
-    if (mode === "replyAll") {
-      return `Draft a ${tone} group reply to "${subject}".`;
-    }
-    return `Draft a ${tone} reply to "${subject}".`;
-  }, [instruction, mode, tone, subject]);
-
-  const draftRequest = useMemo(
-    () =>
-      buildDraftRequest({
-        accountId: selectedAccountId,
-        threadId,
-        prompt: defaultDraftPrompt,
-        threadContext,
-        tone,
-        replyMode: draftReplyMode,
-        to: parsedToList,
-        cc: parsedCcList,
-        subject: sendSubject,
-        selfAddress: resolvedSelfAddress,
-        category: threadCategory ?? null,
-        suggestionKind: "manual",
-      }),
-    [
-      selectedAccountId,
-      threadId,
-      defaultDraftPrompt,
-      threadContext,
-      tone,
-      draftReplyMode,
-      parsedToList,
-      parsedCcList,
-      sendSubject,
-      resolvedSelfAddress,
-      threadCategory,
-    ],
-  );
 
   const autoGhostSkippedByContext = useMemo(
     () =>
@@ -522,8 +753,12 @@ export function ReplyDraftCard({
         ccRaw !== formatEmailAddresses(computedEnvelope.cc)),
   );
 
+  const editableNoteRef = useRef(editableNote);
+  editableNoteRef.current = editableNote;
+
   const handleAcceptGhost = useCallback(
     (nextFullBody: string, nextCaretPos: number, acceptedText: string) => {
+      const wasEmpty = editableNoteRef.current.trim().length === 0;
       const ed = editorRef.current;
       if (ed) {
         suppressGhostBodyChangeRef.current = true;
@@ -537,24 +772,41 @@ export function ReplyDraftCard({
         }
       } else {
         setBodyText(nextFullBody);
+        setCleanBodyText(nextFullBody);
       }
-      setAwaitingConfirm(false);
+      if (wasEmpty) {
+        setOrigin("ai-drafted");
+        setAiLabel("AI reply");
+        aiAcceptedBaselineLenRef.current = nextFullBody.length;
+      } else {
+        setOrigin((prev) => (prev === "ai-drafted" ? "ai-drafted" : "ai-assisted"));
+      }
     },
     [],
   );
 
+  const handleGhostError = useCallback((err: unknown) => {
+    if (isDraftingOfflineError(err)) {
+      setAiOffline(true);
+    }
+  }, []);
+
+  const handleGhostSuccess = useCallback(() => {
+    setAiOffline(false);
+  }, []);
+
   const ghost = useGhostAutocomplete({
     enableInitialGhost: true,
     enabled: autoDraftEnabled,
+    aiOffline: aiStatus === "offline",
     privacyBadgeReady: privacyBadge !== null,
     leaseOwned: localDraft.ready && localDraft.owned && !localDraft.pendingSend,
     suspended:
       collapsed ||
       sent ||
       isDiscarding ||
-      showPreview ||
-      isGenerating ||
-      draftResponse !== null ||
+      isDiffActive ||
+      pendingAiReply ||
       envelopeSyncPending,
     skippedByContext: autoGhostSkippedByContext,
     hasInvalidRecipients: hasInvalidDraftRecipients,
@@ -569,7 +821,7 @@ export function ReplyDraftCard({
     recipientsSig,
     to: parsedToList,
     cc: parsedCcList,
-    tone,
+    tone: initialTone,
     threadContext,
     selfAddress: resolvedSelfAddress,
     category: threadCategory ?? null,
@@ -577,7 +829,143 @@ export function ReplyDraftCard({
     onGenerateDraft,
     onCancelDraftRequest: effectiveCancelDraftRequest,
     onAcceptGhost: handleAcceptGhost,
+    onError: handleGhostError,
+    onSuccess: handleGhostSuccess,
   });
+
+  const handleRunAiAction = useCallback(
+    async (req: {
+      action: AiRewriteAction | "draft" | "summarize";
+      scope: AiPromptScope;
+      instruction?: string;
+      selectedText?: string;
+      currentBodyText: string;
+    }): Promise<{ text: string; requestId: string } | null> => {
+      if (!draftingEnabled || aiOffline) {
+        return null;
+      }
+      ghost.cancelGhost();
+      const draftReq = buildAiActionDraftRequest({
+        action: req.action,
+        scope: req.scope,
+        instruction: req.instruction,
+        selectedText: req.selectedText,
+        currentBodyText: req.currentBodyText,
+        accountId: selectedAccountId,
+        threadId,
+        replyMode: draftReplyMode,
+        to: parsedToList,
+        cc: parsedCcList,
+        subject: sendSubject,
+        selfAddress: resolvedSelfAddress,
+        threadContext,
+        category: threadCategory ?? null,
+      });
+      activeAiRequestIdRef.current = draftReq.request_id;
+      try {
+        const resp = await onGenerateDraft(draftReq);
+        if (activeAiRequestIdRef.current !== draftReq.request_id) {
+          return null;
+        }
+        activeAiRequestIdRef.current = null;
+        setAiOffline(false);
+        setErrorMsg(null);
+        return { text: resp.body_text, requestId: draftReq.request_id };
+      } catch (err) {
+        if (activeAiRequestIdRef.current !== draftReq.request_id) {
+          return null;
+        }
+        activeAiRequestIdRef.current = null;
+        if (isDraftCancelledError(err)) {
+          return null;
+        }
+        if (isDraftingOfflineError(err)) {
+          setAiOffline(true);
+          return null;
+        }
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to generate AI draft.",
+        );
+        return null;
+      }
+    },
+    [
+      draftingEnabled,
+      aiOffline,
+      ghost,
+      selectedAccountId,
+      threadId,
+      draftReplyMode,
+      parsedToList,
+      parsedCcList,
+      sendSubject,
+      resolvedSelfAddress,
+      threadContext,
+      threadCategory,
+      onGenerateDraft,
+    ],
+  );
+
+  const handleCancelAiAction = useCallback(() => {
+    const reqId = activeAiRequestIdRef.current;
+    activeAiRequestIdRef.current = null;
+    if (reqId && effectiveCancelDraftRequest) {
+      void effectiveCancelDraftRequest(reqId).catch(() => {});
+    }
+  }, [effectiveCancelDraftRequest]);
+
+  const handleActiveDiffChange = useCallback((active: boolean) => {
+    isDiffActiveRef.current = active;
+    setIsDiffActive(active);
+    if (!active) {
+      setPendingAiReply(false);
+      setRestoredPendingAiDraft(null);
+      if (editorRef.current) {
+        setCleanBodyText(editorRef.current.getCleanPlainText());
+        setCleanEditorHtml(editorRef.current.getCleanHtml());
+      }
+    }
+  }, []);
+
+  const handleAiEditAccepted = useCallback(
+    (kind: "draft" | "edit", label: string) => {
+      const ed = editorRef.current;
+      const nextPlain = ed?.getCleanPlainText() ?? bodyTextRef.current;
+      const nextHtml = ed?.getCleanHtml() ?? "";
+      setPendingAiReply(false);
+      setRestoredPendingAiDraft(null);
+      setCleanBodyText(nextPlain);
+      setCleanEditorHtml(nextHtml);
+      if (kind === "draft") {
+        setOrigin("ai-drafted");
+        setAiLabel(label || "AI reply");
+        aiAcceptedBaselineLenRef.current = nextPlain.length;
+      } else {
+        setOrigin((prev) => (prev === "ai-drafted" ? "ai-drafted" : "ai-assisted"));
+        setAiLabel((prev) => prev || label);
+      }
+    },
+    [],
+  );
+
+  const handleInsertSignature = useCallback(() => {
+    const sig = getAccountSignature(selectedAccountId);
+    if (!sig.trim()) {
+      setErrorMsg("No signature configured for this account. Add one in Settings.");
+      return;
+    }
+    const sigHtml = formatSignatureHtml(sig);
+    const sigPlain = formatSignaturePlainText(sig);
+    setErrorMsg(null);
+    editorRef.current?.insertSignature(sigHtml, sigPlain);
+    editorRef.current?.focus();
+  }, [selectedAccountId]);
+
+  const handleRetryAi = useCallback(() => {
+    setAiOffline(false);
+    setErrorMsg(null);
+    ghost.resetInitialTracking();
+  }, [ghost]);
 
   useEffect(() => {
     if (actionSeq === undefined || actionSeq === lastActionSeq.current) return;
@@ -586,12 +974,15 @@ export function ReplyDraftCard({
     restoredEnvelopeRef.current = false;
     ghost.resetInitialTracking();
     setMode(initialMode);
-    setToRaw(formatEmailAddresses(to));
-    setCcRaw(formatEmailAddresses(cc));
+    const nextTo = formatEmailAddresses(to);
+    const nextCc = formatEmailAddresses(cc);
+    setToRaw(nextTo);
+    setCcRaw(nextCc);
     setBccRaw("");
+    setCcOpen(Boolean(nextCc.trim()));
+    setBccOpen(false);
     setSelectedAccountId(accountId);
     setCollapsed(false);
-    setAwaitingConfirm(false);
     setErrorMsg(null);
     setSent(false);
     const editor = editorRef.current;
@@ -608,6 +999,8 @@ export function ReplyDraftCard({
       const fwd = formatForwardedBody(message!);
       setBodyText(fwd);
       setEditorHtml("");
+      setCleanBodyText(fwd);
+      setCleanEditorHtml("");
       editor?.setContentFromPlainText(fwd);
       editor?.focus(0);
     } else if (initialMode !== "forward") {
@@ -615,6 +1008,8 @@ export function ReplyDraftCard({
       if (defaultForwardBody && bodyTextRef.current === defaultForwardBody) {
         setBodyText("");
         setEditorHtml("");
+        setCleanBodyText("");
+        setCleanEditorHtml("");
         editor?.setContentFromPlainText("");
       }
       editor?.focus("end");
@@ -647,9 +1042,13 @@ export function ReplyDraftCard({
     restoredEnvelopeRef.current = false;
     ghost.resetInitialTracking();
     setMode(next);
-    setToRaw(formatEmailAddresses(envelope.to));
-    setCcRaw(formatEmailAddresses(envelope.cc));
+    const nextTo = formatEmailAddresses(envelope.to);
+    const nextCc = formatEmailAddresses(envelope.cc);
+    setToRaw(nextTo);
+    setCcRaw(nextCc);
     setBccRaw("");
+    setCcOpen(Boolean(nextCc.trim()));
+    setBccOpen(false);
     if (next === "forward" && defaultForwardHtmlPayload) {
       setQuotedForward(defaultForwardHtmlPayload);
       editorRef.current?.focus(bodyText.length);
@@ -658,6 +1057,8 @@ export function ReplyDraftCard({
       const fwd = formatForwardedBody(message);
       setBodyText(fwd);
       setEditorHtml("");
+      setCleanBodyText(fwd);
+      setCleanEditorHtml("");
       editorRef.current?.setContentFromPlainText(fwd);
       editorRef.current?.focus(0);
     } else if (next !== "forward") {
@@ -665,6 +1066,8 @@ export function ReplyDraftCard({
       if (defaultForwardBody && bodyText === defaultForwardBody) {
         setBodyText("");
         setEditorHtml("");
+        setCleanBodyText("");
+        setCleanEditorHtml("");
         editorRef.current?.setContentFromPlainText("");
       }
     } else {
@@ -674,46 +1077,38 @@ export function ReplyDraftCard({
         editorRef.current.setSelectionRange(note.length, note.length);
       }
     }
-    setAwaitingConfirm(false);
-  }
-
-  async function handleGenerateDraft() {
-    ghost.cancelGhost();
-    const version = ++requestVersion.current;
-    setShowPreview(false);
-    setErrorMsg(null);
-    setAwaitingConfirm(false);
-    setIsGenerating(true);
-    try {
-      const resp = await onGenerateDraft(draftRequest);
-      if (requestVersion.current === version) setDraftResponse(resp);
-    } catch (err) {
-      if (requestVersion.current === version) setErrorMsg(err instanceof Error ? err.message : "Failed to generate AI draft.");
-    } finally {
-      if (requestVersion.current === version) setIsGenerating(false);
-    }
   }
 
   async function handleExplicitSendClick() {
-    if (sendLock.current || isGenerating || !localDraft.ready || !localDraft.owned || localDraft.pendingSend) return;
+    if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
+      editorRef.current?.pulseDiffBar();
+      return;
+    }
+    if (
+      sendLock.current ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      localDraft.pendingSend
+    ) {
+      return;
+    }
     const errors = validation.errors;
     if (errors.length > 0) {
       setErrorMsg(errors[0]);
-      setAwaitingConfirm(false);
       return;
     }
     const activeKey = idempotencyKeyRef.current || loadOrCreateIdempotencyKey(draftId);
     idempotencyKeyRef.current = activeKey;
     setErrorMsg(null);
-    setAwaitingConfirm(false);
     ghost.cancelGhost();
+    handleCancelAiAction();
     sendLock.current = true;
     setIsSending(true);
     setSent(false);
     try {
-      if (!await localDraft.beginSend()) return;
-      const liveHtml = editorRef.current?.getHtml() ?? editorHtml;
-      const livePlain = editorRef.current?.getPlainText() ?? bodyText;
+      if (!(await localDraft.beginSend())) return;
+      const liveHtml = editorRef.current?.getCleanHtml() ?? cleanEditorHtml;
+      const livePlain = editorRef.current?.getCleanPlainText() ?? cleanBodyText;
       const outgoing = prepareOutgoingBody({
         editorHtml: liveHtml,
         plainTextFallback: livePlain,
@@ -744,12 +1139,16 @@ export function ReplyDraftCard({
         const nextKey = generateIdempotencyKey();
         idempotencyKeyRef.current = nextKey;
         setIdempotencyKey(nextKey);
-        requestVersion.current++;
         setBodyText("");
         setEditorHtml("");
+        setCleanBodyText("");
+        setCleanEditorHtml("");
         setQuotedForward(null);
+        setOrigin("hand-written");
+        setAiLabel(undefined);
+        setPendingAiReply(false);
+        aiAcceptedBaselineLenRef.current = null;
         editorRef.current?.setContentFromPlainText("");
-        setInstruction(""); setDraftResponse(null); setShowPreview(false);
         setSent(true);
         const removed = await localDraft.clear();
         if (queueResult.status === "sent") {
@@ -783,12 +1182,16 @@ export function ReplyDraftCard({
       const nextKey = generateIdempotencyKey();
       idempotencyKeyRef.current = nextKey;
       setIdempotencyKey(nextKey);
-      requestVersion.current++;
       setBodyText("");
       setEditorHtml("");
+      setCleanBodyText("");
+      setCleanEditorHtml("");
       setQuotedForward(null);
+      setOrigin("hand-written");
+      setAiLabel(undefined);
+      setPendingAiReply(false);
+      aiAcceptedBaselineLenRef.current = null;
       editorRef.current?.setContentFromPlainText("");
-      setInstruction(""); setDraftResponse(null); setShowPreview(false);
       setSent(true);
       const removed = await localDraft.clear();
       onSent?.(result);
@@ -810,10 +1213,48 @@ export function ReplyDraftCard({
     }
   }
 
+  function handleCollapseClose() {
+    if (isSending) return;
+    handleCancelAiAction();
+    ghost.cancelGhost();
+    if (!closeRef) setCollapsed(true);
+    const liveHtml = editorRef.current?.getCleanHtml() ?? cleanEditorHtml;
+    const livePlain = editorRef.current?.getCleanPlainText() ?? cleanBodyText;
+    const collapseBodyHtml = hasRichFormatting(liveHtml)
+      ? sanitizeOutgoingHtml(liveHtml)
+      : undefined;
+    onCollapse?.({
+      body: pendingAiReply ? cleanBodyText : livePlain,
+      ...(collapseBodyHtml !== undefined ? { bodyHtml: collapseBodyHtml } : {}),
+      ...(quotedForward
+        ? {
+            quotedForwardHeader: quotedForward.headerText,
+            quotedForwardHtml: quotedForward.bodyHtml,
+          }
+        : {}),
+      to: toRaw,
+      cc: ccRaw,
+      bcc: bccRaw,
+      mode,
+      accountId: selectedAccountId,
+      messageId: message?.id,
+      quotedReplyExpanded,
+    });
+  }
+
   async function handleDiscard() {
     if (sendLock.current || !localDraft.ready || !localDraft.owned) return;
     sendLock.current = true;
     setIsDiscarding(true);
+    const existing = draftId
+      ? await readLocalDraft<ReplyLocalDraft>(draftId).catch(() => undefined)
+      : undefined;
+    const hasDraftContent = Boolean(
+      existing ||
+        cleanBodyText.trim() ||
+        quotedForward ||
+        pendingAiReply,
+    );
     const removed = await localDraft.clear();
     if (!removed) {
       sendLock.current = false;
@@ -821,80 +1262,98 @@ export function ReplyDraftCard({
       onStorageError?.();
       return;
     }
+    const discardedSnapshot: DeletedDraftSnapshot | null =
+      draftId && hasDraftContent
+        ? {
+            id: draftId,
+            value: existing ?? { ...savedDraft, updatedAt: Date.now() },
+          }
+        : null;
     clearIdempotencyKey(draftId);
     const nextKey = generateIdempotencyKey();
     idempotencyKeyRef.current = nextKey;
     setIdempotencyKey(nextKey);
-    requestVersion.current++;
+    handleCancelAiAction();
     ghost.cancelGhost();
-    setIsGenerating(false);
-    setShowPreview(false);
     setSent(false);
     setBodyText("");
     setEditorHtml("");
+    setCleanBodyText("");
+    setCleanEditorHtml("");
     setQuotedForward(null);
+    setOrigin("hand-written");
+    setAiLabel(undefined);
+    setPendingAiReply(false);
+    setRestoredPendingAiDraft(null);
+    aiAcceptedBaselineLenRef.current = null;
     editorRef.current?.setContentFromPlainText("");
-    setInstruction("");
-    setDraftResponse(null);
-    setAwaitingConfirm(false);
     setErrorMsg(null);
+    if (discardedSnapshot) {
+      onDraftDiscarded?.(discardedSnapshot);
+    }
     onDiscard?.();
     sendLock.current = false;
     setIsDiscarding(false);
   }
 
   function handleEditorKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape") {
-      if (event.nativeEvent.isComposing || ghost.isComposing()) return;
-      if (event.target instanceof HTMLSelectElement) return;
+    const mod = event.metaKey || event.ctrlKey;
+    const lower = event.key.toLowerCase();
+
+    if (mod && !event.shiftKey && !event.altKey && lower === "s") {
       event.preventDefault();
       event.stopPropagation();
-      if (awaitingConfirm) setAwaitingConfirm(false);
-      else if (showPreview) setShowPreview(false);
-      else if (draftResponse) setDraftResponse(null);
-      else if (ghost.isActive) ghost.dismissGhost();
-      else if (!isSending) {
-        requestVersion.current++;
-        ghost.cancelGhost();
-        setIsGenerating(false);
-        if (!closeRef) setCollapsed(true);
-        const liveHtml = editorRef.current?.getHtml() ?? editorHtml;
-        const livePlain = editorRef.current?.getPlainText() ?? bodyText;
-        const collapseBodyHtml = hasRichFormatting(liveHtml)
-          ? sanitizeOutgoingHtml(liveHtml)
-          : undefined;
-        onCollapse?.({
-          body: livePlain,
-          ...(collapseBodyHtml !== undefined ? { bodyHtml: collapseBodyHtml } : {}),
-          ...(quotedForward
-            ? {
-                quotedForwardHeader: quotedForward.headerText,
-                quotedForwardHtml: quotedForward.bodyHtml,
-              }
-            : {}),
-          to: toRaw,
-          cc: ccRaw,
-          bcc: bccRaw,
-          mode,
-          accountId: selectedAccountId,
-          messageId: message?.id,
-        });
-      }
+      void localDraft.saveNow();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+
+    if (mod && event.shiftKey && !event.altKey && lower === "c") {
       event.preventDefault();
+      event.stopPropagation();
+      revealAndFocusCc();
+      return;
+    }
+
+    if (mod && event.shiftKey && !event.altKey && lower === "b") {
+      event.preventDefault();
+      event.stopPropagation();
+      revealAndFocusBcc();
+      return;
+    }
+
+    if (event.key === "Escape") {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || ghost.isComposing()) {
+        return;
+      }
+      if (event.target instanceof HTMLSelectElement) return;
+      if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (ghost.isActive) ghost.dismissGhost();
+      else if (!isSending) handleCollapseClose();
+      return;
+    }
+
+    if (mod && event.key === "Enter") {
+      event.preventDefault();
+      if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
+        editorRef.current?.pulseDiffBar();
+        return;
+      }
       if (!canSend) {
         setErrorMsg(validationErrors[0] ?? "Cannot send right now.");
         return;
       }
-      if (!awaitingConfirm) {
-        setAwaitingConfirm(true);
-      } else {
-        void handleExplicitSendClick();
-      }
+      void handleExplicitSendClick();
     }
   }
+
+  const effectiveQuotedReply = useMemo(() => {
+    if (mode === "forward") return null;
+    if (quotedReply !== undefined && quotedReply !== null) return quotedReply;
+    if (quotedReply === null && initialMode !== "forward") return null;
+    return buildQuotedReplyPayload(message);
+  }, [mode, quotedReply, initialMode, message]);
 
   const showGhostText = Boolean(ghost.ghostText);
   const showForwardInlineBlock = Boolean(
@@ -923,7 +1382,16 @@ export function ReplyDraftCard({
         className="btn-triage reply-resume-btn"
         onClick={() => setCollapsed(false)}
       >
-        <Icon name={mode === "replyAll" ? "replyAll" : mode === "forward" ? "forwardMail" : "reply"} size={14} />
+        <Icon
+          name={
+            mode === "replyAll"
+              ? "replyAll"
+              : mode === "forward"
+                ? "forwardMail"
+                : "reply"
+          }
+          size={14}
+        />
         <span>Resume reply</span>
       </button>
     );
@@ -936,6 +1404,15 @@ export function ReplyDraftCard({
         ? "forwardMail"
         : "reply";
 
+  const saveStatusText =
+    localDraft.saveStatus === "saving"
+      ? "Saving…"
+      : localDraft.saveStatus === "saved"
+        ? "Saved"
+        : localDraft.saveStatus === "error"
+          ? "Save failed"
+          : null;
+
   return (
     <section
       className="hearth-compose-root ai-draft-card"
@@ -943,7 +1420,11 @@ export function ReplyDraftCard({
       aria-label="Reply Draft Review"
       onKeyDown={handleEditorKeyDown}
     >
-      {localDraft.error && <div className="ai-draft-error" role="status">{localDraft.error}</div>}
+      {localDraft.error && (
+        <div className="ai-draft-error" role="status">
+          {localDraft.error}
+        </div>
+      )}
       {localDraft.pendingSend && !isSending && !sent && localDraft.owned && (
         <div className="send-safety-banner" role="alert">
           <p className="send-safety-message hearth-icon-label">
@@ -979,342 +1460,454 @@ export function ReplyDraftCard({
           </div>
         </div>
       )}
-      {!localDraft.ready ? <div className="ai-draft-status-bar" role="status">Loading local draft…</div> : <fieldset className="compose-fieldset" disabled={sent || isDiscarding || !localDraft.owned || localDraft.pendingSend}>
-      <div className="reply-draft-header">
-        <div className="reply-draft-header-left">
-          <span className="reply-mode-badge" data-mode={mode}>
-            <Icon name={modeIcon} size={14} />
-          </span>
-          <span className="reply-draft-title">
-            {mode === "replyAll" ? "Reply All Draft" : mode === "forward" ? "Forward Draft" : "Reply Draft"}
-          </span>
+
+      {!localDraft.ready ? (
+        <div className="ai-draft-status-bar" role="status">
+          Loading local draft…
         </div>
-        <div className="reply-draft-header-actions">
-          <div className="reply-mode-switcher">
-            <select
-              id="reply-mode"
-              aria-label="Reply mode"
-              title="Switch reply mode"
-              className="reply-mode-select"
-              value={mode}
-              disabled={isSending}
-              onChange={(e) => changeMode(e.target.value as ReplyMode)}
-            >
-              <option value="reply">Reply</option>
-              <option value="replyAll">Reply All</option>
-              <option value="forward">Forward</option>
-            </select>
-            <span className="reply-mode-chevron" aria-hidden="true">
-              <Icon name="chevronDown" size={14} />
-            </span>
+      ) : (
+        <fieldset
+          className="compose-fieldset"
+          disabled={sent || isDiscarding || !localDraft.owned || localDraft.pendingSend}
+        >
+          <div className="reply-draft-header">
+            <div className="reply-draft-header-left">
+              <span className="reply-mode-badge" data-mode={mode}>
+                <Icon name={modeIcon} size={14} />
+              </span>
+              <div className="reply-mode-switcher">
+                <select
+                  id="reply-mode"
+                  aria-label="Reply mode"
+                  title="Switch reply mode"
+                  className="reply-mode-select"
+                  value={mode}
+                  disabled={isSending}
+                  onChange={(e) => changeMode(e.target.value as ReplyMode)}
+                >
+                  <option value="reply">Reply</option>
+                  <option value="replyAll">Reply all</option>
+                  <option value="forward">Forward</option>
+                </select>
+                <span className="reply-mode-chevron" aria-hidden="true">
+                  <Icon name="chevronDown" size={14} />
+                </span>
+              </div>
+            </div>
+            <div className="reply-draft-header-spacer" />
+            <div className="reply-draft-header-actions">
+              {saveStatusText && (
+                <span
+                  className={`draft-save-status${localDraft.saveStatus === "saving" ? " is-saving" : ""}${localDraft.saveStatus === "error" ? " is-error" : ""}`}
+                  data-testid="draft-save-status"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {saveStatusText}
+                </span>
+              )}
+              {onPopout && draftId && (
+                <button
+                  type="button"
+                  className="btn-triage btn-popout"
+                  title="Open in New Window"
+                  aria-label="Pop out reply draft into new window"
+                  disabled={!localDraft.ready || !localDraft.owned || isSending}
+                  onClick={() => {
+                    ghost.cancelGhost();
+                    void localDraft.handoff((key) => onPopout(key, selectedAccountId));
+                  }}
+                >
+                  <Icon name="popout" size={14} />
+                  <span>Pop out</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Close reply draft"
+                title="Close and keep draft"
+                disabled={isSending}
+                onClick={handleCollapseClose}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </div>
           </div>
-          {onPopout && draftId && (
-            <button
-              type="button"
-              className="btn-triage btn-popout"
-              title="Open in New Window"
-              aria-label="Pop out reply draft into new window"
-              disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
-              onClick={() => {
-                ghost.cancelGhost();
-                void localDraft.handoff((key) => onPopout(key, selectedAccountId));
+
+          <div className="form-row">
+            <label className="form-label" htmlFor="reply-From">
+              From
+            </label>
+            <select
+              id="reply-From"
+              className="form-input form-input-mono"
+              disabled={isSending}
+              value={selectedAccountId}
+              onChange={(e) => {
+                setSelectedAccountId(e.target.value);
               }}
             >
-              <Icon name="popout" size={14} />
-              <span>Pop out</span>
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="form-row">
-        <label className="form-label" htmlFor="reply-From">From</label>
-        <select
-          id="reply-From"
-          className="form-input form-input-mono"
-          disabled={isSending}
-          value={selectedAccountId}
-          onChange={(e) => {
-            setSelectedAccountId(e.target.value);
-            setAwaitingConfirm(false);
-          }}
-        >
-          {accounts && accounts.length > 0 ? (
-            <>
-              {!accounts.some((acct) => acct.id === selectedAccountId) && selectedAccountId && (
-                <option value={selectedAccountId}>{accountEmail || selectedAccountId}</option>
-              )}
-              {accounts.map((acct) => (
-                <option key={acct.id} value={acct.id}>
-                  {acct.display_name ? `${acct.display_name} <${acct.email}>` : acct.email}
+              {accounts && accounts.length > 0 ? (
+                <>
+                  {!accounts.some((acct) => acct.id === selectedAccountId) &&
+                    selectedAccountId && (
+                      <option value={selectedAccountId}>
+                        {accountEmail || selectedAccountId}
+                      </option>
+                    )}
+                  {accounts.map((acct) => (
+                    <option key={acct.id} value={acct.id}>
+                      {acct.display_name
+                        ? `${acct.display_name} <${acct.email}>`
+                        : acct.email}
+                    </option>
+                  ))}
+                </>
+              ) : (
+                <option value={selectedAccountId}>
+                  {accountEmail || selectedAccountId || "none"}
                 </option>
-              ))}
-            </>
-          ) : (
-            <option value={selectedAccountId}>
-              {accountEmail || selectedAccountId || "none"}
-            </option>
+              )}
+            </select>
+          </div>
+
+          <div className="form-row form-row-recipients">
+            <label className="form-label" htmlFor="reply-To">
+              To
+            </label>
+            <RecipientAutocompleteInput
+              id="reply-To"
+              disabled={isSending}
+              value={toRaw}
+              fromAccountId={selectedAccountId}
+              accounts={accounts}
+              selfAliases={declaredAliases}
+              placeholder="Choose a recipient"
+              onSearchContacts={onSearchContacts}
+              onForgetContact={onForgetContact}
+              onChange={(nextValue) => {
+                recipientsEditedRef.current = true;
+                setToRaw(nextValue);
+              }}
+            />
+            {(!showCcRow || !showBccRow) && (
+              <div className="recipient-row-toggles">
+                {!showCcRow && (
+                  <button
+                    type="button"
+                    className="recipient-row-toggle"
+                    data-testid="toggle-cc"
+                    title="Add Cc recipients (⌘⇧C)"
+                    disabled={isSending}
+                    onClick={revealAndFocusCc}
+                  >
+                    Cc
+                  </button>
+                )}
+                {!showBccRow && (
+                  <button
+                    type="button"
+                    className="recipient-row-toggle"
+                    data-testid="toggle-bcc"
+                    title="Add Bcc recipients (⌘⇧B)"
+                    disabled={isSending}
+                    onClick={revealAndFocusBcc}
+                  >
+                    Bcc
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {showCcRow && (
+            <div className="form-row form-row-recipients">
+              <label className="form-label" htmlFor="reply-Cc">
+                Cc
+              </label>
+              <RecipientAutocompleteInput
+                id="reply-Cc"
+                inputRef={ccRef}
+                disabled={isSending}
+                value={ccRaw}
+                fromAccountId={selectedAccountId}
+                accounts={accounts}
+                selfAliases={declaredAliases}
+                placeholder="Optional"
+                onSearchContacts={onSearchContacts}
+                onForgetContact={onForgetContact}
+                onChange={(nextValue) => {
+                  recipientsEditedRef.current = true;
+                  setCcRaw(nextValue);
+                }}
+              />
+            </div>
           )}
-        </select>
-      </div>
-      {([ ["To", toRaw, setToRaw], ["Cc", ccRaw, setCcRaw], ["Bcc", bccRaw, setBccRaw] ] as const).map(([label, value, setValue]) => (
-        <div className="form-row form-row-recipients" key={label}>
-          <label className="form-label" htmlFor={`reply-${label}`}>{label}</label>
-          <RecipientAutocompleteInput
-            id={`reply-${label}`}
-            disabled={isSending}
-            value={value}
-            fromAccountId={selectedAccountId}
-            accounts={accounts}
-            selfAliases={declaredAliases}
-            placeholder={label === "To" ? "Choose a recipient" : "Optional"}
-            onSearchContacts={onSearchContacts}
-            onForgetContact={onForgetContact}
-            onChange={(nextValue) => {
-              recipientsEditedRef.current = true;
-              setValue(nextValue);
-              setAwaitingConfirm(false);
+
+          {showBccRow && (
+            <div className="form-row form-row-recipients">
+              <label className="form-label" htmlFor="reply-Bcc">
+                Bcc
+              </label>
+              <RecipientAutocompleteInput
+                id="reply-Bcc"
+                inputRef={bccRef}
+                disabled={isSending}
+                value={bccRaw}
+                fromAccountId={selectedAccountId}
+                accounts={accounts}
+                selfAliases={declaredAliases}
+                placeholder="Optional"
+                onSearchContacts={onSearchContacts}
+                onForgetContact={onForgetContact}
+                onChange={(nextValue) => {
+                  recipientsEditedRef.current = true;
+                  setBccRaw(nextValue);
+                }}
+              />
+            </div>
+          )}
+
+          {mode !== "forward" && computedEnvelope?.ambiguous && !toRaw.trim() && (
+            <div className="reply-ambiguous-prompt" role="status">
+              {candidateRecipients.length > 0 ? (
+                <>
+                  <span>
+                    Multiple or ambiguous recipients — choose who to reply to:
+                  </span>
+                  <div className="ai-draft-actions">
+                    {candidateRecipients.map((addr) => {
+                      const formatted = formatEmailAddresses([addr]);
+                      return (
+                        <button
+                          key={addr.email}
+                          type="button"
+                          className="btn-triage"
+                          onClick={() => {
+                            recipientsEditedRef.current = true;
+                            setToRaw(formatted);
+                          }}
+                        >
+                          {formatted}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <span>
+                  Only your own addresses or an invalid Reply-To were found. Enter a recipient in To before sending.
+                </span>
+              )}
+            </div>
+          )}
+
+          {aiStatus === "offline" && (
+            <div
+              className="ai-offline-banner"
+              role="status"
+              data-testid="ai-offline-banner"
+            >
+              <span className="ai-offline-banner-icon" aria-hidden="true">
+                <Icon name="warning" size={14} />
+              </span>
+              <span className="ai-offline-banner-copy">
+                Local AI isn&apos;t responding. Your draft is safe, and you can keep writing and formatting.
+              </span>
+              <div className="ai-offline-banner-actions">
+                <button
+                  type="button"
+                  className="btn-triage"
+                  data-testid="ai-offline-retry"
+                  onClick={handleRetryAi}
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  className="btn-triage"
+                  data-testid="ai-offline-settings"
+                  onClick={() => onOpenAiSettings?.()}
+                >
+                  AI settings
+                </button>
+              </div>
+            </div>
+          )}
+
+          <RichTextEditor
+            ref={editorRef}
+            ariaLabel="Reply draft body"
+            disabled={
+              isSending ||
+              sent ||
+              isDiscarding ||
+              !localDraft.owned ||
+              localDraft.pendingSend
+            }
+            placeholder="Write your reply, press ⌘J to ask AI, or type / for commands…"
+            initialHtml={editorHtml || null}
+            initialText={bodyText}
+            quotedForward={mode === "forward" ? quotedForward : null}
+            quotedReply={effectiveQuotedReply}
+            quotedReplyExpanded={quotedReplyExpanded}
+            onQuotedReplyExpandedChange={setQuotedReplyExpanded}
+            privacyBadge={privacyBadge}
+            aiOffline={aiStatus === "offline"}
+            aiDisabled={aiStatus === "offline" || aiStatus === "disabled"}
+            showSummarizeCommand={Boolean(threadContext?.trim())}
+            onOpenAiSettings={onOpenAiSettings}
+            onRunAiAction={handleRunAiAction}
+            onCancelAiAction={handleCancelAiAction}
+            onInsertSignature={handleInsertSignature}
+            onAiEditAccepted={handleAiEditAccepted}
+            onActiveDiffChange={handleActiveDiffChange}
+            ghostText={ghost.ghostText}
+            ghostLoading={showGhostLoading}
+            ghostLoadingLabel={ghostLoadingLabel}
+            isForwardInlineGhost={isUntouchedForwardBody || showForwardInlineBlock}
+            onAcceptGhost={() => {
+              ghost.acceptGhost();
+            }}
+            onDismissGhost={() => {
+              ghost.dismissGhost();
+            }}
+            onKeyDown={ghost.handleEditorKeyDown}
+            onSelectionChange={ghost.handleSelectionChange}
+            onFocus={ghost.handleFocus}
+            onBlur={ghost.handleBlur}
+            onCompositionStart={ghost.handleCompositionStart}
+            onCompositionEnd={({ html, plainText, selectionStart, selectionEnd }) => {
+              setBodyText(plainText);
+              setEditorHtml(html);
+              if (!isDiffActiveRef.current) {
+                setCleanBodyText(plainText);
+                setCleanEditorHtml(html);
+              }
+              const nextNote = quotedForward
+                ? plainText
+                : splitForwardBody(plainText, defaultForwardBody, mode).note;
+              ghost.handleCompositionEnd(nextNote, selectionStart, selectionEnd);
+            }}
+            onChange={({ html, plainText, selectionStart, selectionEnd }) => {
+              setBodyText(plainText);
+              setEditorHtml(html);
+              if (!isDiffActiveRef.current) {
+                setCleanBodyText(plainText);
+                setCleanEditorHtml(html);
+                if (!suppressGhostBodyChangeRef.current) {
+                  if (plainText.trim().length === 0) {
+                    if (originRef.current !== "hand-written") {
+                      setOrigin("hand-written");
+                      setAiLabel(undefined);
+                      aiAcceptedBaselineLenRef.current = null;
+                    }
+                  } else if (
+                    originRef.current === "ai-drafted" &&
+                    aiAcceptedBaselineLenRef.current !== null &&
+                    Math.abs(plainText.length - aiAcceptedBaselineLenRef.current) >= 12
+                  ) {
+                    setOrigin("ai-assisted");
+                  }
+                }
+              }
+              if (!suppressGhostBodyChangeRef.current) {
+                const nextNote = quotedForward
+                  ? plainText
+                  : splitForwardBody(plainText, defaultForwardBody, mode).note;
+                ghost.handleBodyChange(nextNote, selectionStart, selectionEnd);
+              }
             }}
           />
-        </div>
-      ))}
-      {mode !== "forward" && computedEnvelope?.ambiguous && !toRaw.trim() && (
-        <div className="ai-draft-review reply-ambiguous-prompt" role="status">
-          {candidateRecipients.length > 0 ? (
-            <>
-              <span>Multiple or ambiguous recipients — choose who to reply to:</span>
-              <div className="ai-draft-actions">
-                {candidateRecipients.map((addr) => {
-                  const formatted = formatEmailAddresses([addr]);
-                  return (
-                    <button
-                      key={addr.email}
-                      type="button"
-                      className="btn-triage"
-                      onClick={() => {
-                        recipientsEditedRef.current = true;
-                        setToRaw(formatted);
-                        setAwaitingConfirm(false);
-                      }}
-                    >
-                      {formatted}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <span>Only your own addresses or an invalid Reply-To were found. Enter a recipient in To before sending.</span>
+
+          {sent && (
+            <div className="ai-draft-status-bar is-sent" role="status">
+              <Icon name="check" size={14} />
+              <span>Sent</span>
+            </div>
           )}
-        </div>
-      )}
-      <div className="ai-draft-controls">
-        <div className="tone-pills" role="group" aria-label="Draft tone">
-          <span className="tone-label">Tone:</span>
-          {DRAFT_TONES.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              className={`tone-pill ${tone === item.value ? "active" : ""}`}
-              aria-pressed={tone === item.value}
-              onClick={() => setTone(item.value)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
 
-        <button
-          type="button"
-          className="btn-triage primary"
-          disabled={isGenerating || isSending}
-          onClick={() => {
-            ghost.cancelGhost();
-            setShowPreview(true);
-          }}
-        >
-          {!isGenerating && <Icon name={draftResponse ? "sync" : "sparkle"} />}
-          {isGenerating
-            ? "Generating..."
-            : draftResponse
-              ? "Regenerate AI Draft"
-              : "Draft with AI"}
-        </button>
-      </div>
+          {errorMsg && (
+            <div className="ai-draft-error" role="status">
+              {errorMsg}
+            </div>
+          )}
 
-      <div className="ai-draft-instruction-row">
-        <input
-          type="text"
-          className="ai-draft-instruction-input"
-          aria-label="Custom draft instructions"
-          placeholder="Optional instructions (e.g. confirm Tuesday 10am and ask for agenda)..."
-          value={instruction}
-          onChange={(e) => setInstruction(e.target.value)}
-        />
-      </div>
-
-      {showPreview && <DraftRequestPreview request={draftRequest} badge={privacyBadge} onConfirm={() => void handleGenerateDraft()} onCancel={() => setShowPreview(false)} />}
-      {isGenerating && (
-        <div className="ai-draft-status-bar" role="status">
-          <Icon name="sparkle" size={14} />
-          <span>Generating draft…</span>
-        </div>
-      )}
-      <RichTextEditor
-        ref={editorRef}
-        ariaLabel="Reply draft body"
-        disabled={
-          isSending ||
-          sent ||
-          isDiscarding ||
-          !localDraft.owned ||
-          localDraft.pendingSend
-        }
-        placeholder="Write your message, or draft with AI…"
-        initialHtml={editorHtml || null}
-        initialText={bodyText}
-        quotedForward={mode === "forward" ? quotedForward : null}
-        ghostText={ghost.ghostText}
-        ghostLoading={showGhostLoading}
-        ghostLoadingLabel={ghostLoadingLabel}
-        isForwardInlineGhost={isUntouchedForwardBody || showForwardInlineBlock}
-        onAcceptGhost={() => {
-          ghost.acceptGhost();
-        }}
-        onDismissGhost={() => {
-          ghost.dismissGhost();
-        }}
-        onKeyDown={ghost.handleEditorKeyDown}
-        onSelectionChange={ghost.handleSelectionChange}
-        onFocus={ghost.handleFocus}
-        onBlur={ghost.handleBlur}
-        onCompositionStart={ghost.handleCompositionStart}
-        onCompositionEnd={({ html, plainText, selectionStart, selectionEnd }) => {
-          setBodyText(plainText);
-          setEditorHtml(html);
-          const nextNote = quotedForward
-            ? plainText
-            : splitForwardBody(plainText, defaultForwardBody, mode).note;
-          ghost.handleCompositionEnd(nextNote, selectionStart, selectionEnd);
-        }}
-        onChange={({ html, plainText, selectionStart, selectionEnd }) => {
-          setBodyText(plainText);
-          setEditorHtml(html);
-          if (!suppressGhostBodyChangeRef.current) {
-            const nextNote = quotedForward
-              ? plainText
-              : splitForwardBody(plainText, defaultForwardBody, mode).note;
-            ghost.handleBodyChange(nextNote, selectionStart, selectionEnd);
-          }
-          if (awaitingConfirm) {
-            setAwaitingConfirm(false);
-          }
-        }}
-      />
-
-      {draftResponse && !isSending && (
-        <DraftSuggestion
-          response={draftResponse}
-          onInsert={() => {
-            const ed = editorRef.current;
-            if (ed) {
-              ed.insertPlainText(draftResponse.body_text);
-              ed.focus();
-            } else {
-              setBodyText((prev) => prev + draftResponse.body_text);
-            }
-            setDraftResponse(null);
-            setAwaitingConfirm(false);
-          }}
-          onReplace={() => {
-            const ed = editorRef.current;
-            if (ed) {
-              ed.replaceWithPlainText(draftResponse.body_text);
-              ed.focus();
-            } else {
-              setBodyText(draftResponse.body_text);
-              setEditorHtml("");
-            }
-            setDraftResponse(null);
-            setAwaitingConfirm(false);
-          }}
-          onDismiss={() => setDraftResponse(null)}
-        />
-      )}
-      {sent && (
-        <div className="ai-draft-status-bar is-sent" role="status">
-          <Icon name="check" size={14} />
-          <span>Sent</span>
-        </div>
-      )}
-      {awaitingConfirm && (
-        <div className="ai-draft-confirm" role="alert">
-          <span className="ai-draft-confirm-copy">
-            <Icon name="send" size={14} />
-            <span>
-              Confirm sending reply to <span className="type-mono">{toRaw}</span>? Press{" "}
-              <KeyboardHint>⌘↵</KeyboardHint> again or click Send.
-            </span>
-          </span>
-          <div className="ai-draft-actions">
-            <button
-              type="button"
-              className="btn-triage"
-              onClick={() => setAwaitingConfirm(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn-send-explicit"
-              disabled={!canSend}
-              onClick={() => void handleExplicitSendClick()}
-            >
-              <Icon name="send" size={14} />
-              <span>Confirm Send</span>
-            </button>
+          <div className="ai-draft-footer">
+            <div className="composer-footer-tools">
+              <button
+                type="button"
+                className="btn-icon composer-footer-icon-btn"
+                data-testid="composer-attach-btn"
+                aria-label="Attach file"
+                title="Attachments — coming soon"
+                disabled
+              >
+                <Icon name="paperclip" size={14} />
+              </button>
+              <button
+                type="button"
+                className="btn-icon composer-footer-icon-btn"
+                data-testid="composer-signature-btn"
+                aria-label="Insert signature"
+                title={
+                  accountSignature.trim()
+                    ? "Insert signature"
+                    : "No signature configured — set one in Settings"
+                }
+                disabled={isSending}
+                onClick={handleInsertSignature}
+              >
+                <Icon name="signature" size={14} />
+              </button>
+            </div>
+            <div className="composer-footer-spacer" />
+            <div className="ai-draft-actions">
+              <PrivacyBadgePill
+                badge={privacyBadge}
+                compact
+                offline={aiStatus === "offline"}
+                onOpenAiSettings={onOpenAiSettings}
+              />
+              <button
+                type="button"
+                className="btn-icon composer-discard-btn"
+                data-testid="composer-discard-btn"
+                aria-label="Discard draft"
+                title="Discard draft"
+                disabled={isSending}
+                onClick={() => void handleDiscard()}
+              >
+                <Icon name="trash" size={14} />
+                <span className="sr-only">Discard</span>
+              </button>
+              <div className="send-split-group">
+                <button
+                  type="button"
+                  className="btn-send-explicit"
+                  disabled={!canSend}
+                  onClick={() => void handleExplicitSendClick()}
+                >
+                  <Icon name="send" size={14} />
+                  <span>{isSending ? "Sending..." : "Send"}</span>
+                  <KeyboardHint>⌘↵</KeyboardHint>
+                </button>
+                <button
+                  type="button"
+                  className="btn-send-more"
+                  data-testid="send-later-btn"
+                  aria-label="Send later — coming soon"
+                  title="Send later — coming soon"
+                  disabled
+                >
+                  <Icon name="chevronDown" size={14} />
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        </fieldset>
       )}
-
-      {errorMsg && (
-        <div className="ai-draft-error" role="status">
-          {errorMsg}
-        </div>
-      )}
-
-      <div className="ai-draft-footer">
-        <span className="ai-draft-footer-hint">
-          Replying as{" "}
-          <strong className="reply-footer-addr type-mono">
-            {selectedAccountEmail || selectedAccountId || "none"}
-          </strong>{" "}
-          to{" "}
-          <span className="reply-footer-addr type-mono">
-            {toRaw || "no recipients"}
-          </span>
-        </span>
-        <div className="ai-draft-actions">
-          <button
-            type="button"
-            className="btn-triage"
-            disabled={isSending}
-            onClick={() => void handleDiscard()}
-          >
-            Discard
-          </button>
-          <button
-            type="button"
-            className="btn-send-explicit"
-            disabled={!canSend}
-            onClick={() => void handleExplicitSendClick()}
-          >
-            <Icon name="send" size={14} />
-            <span>{isSending ? "Sending..." : "Send"}</span>
-            <KeyboardHint>⌘↵</KeyboardHint>
-          </button>
-        </div>
-      </div>
-      </fieldset>}
     </section>
   );
 }

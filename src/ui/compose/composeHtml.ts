@@ -16,6 +16,8 @@ export const ALLOWED_OUTGOING_TAGS = [
   "i",
   "u",
   "s",
+  "code",
+  "pre",
   "a",
   "ul",
   "ol",
@@ -66,7 +68,7 @@ const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
-const FORMATTING_SELECTOR = "strong, b, em, i, u, s, a[href], ul, ol, li, blockquote";
+const FORMATTING_SELECTOR = "strong, b, em, i, u, s, code, pre, a[href], ul, ol, li, blockquote";
 
 const BLOCK_TAGS = new Set([
   "p",
@@ -464,14 +466,14 @@ function normalizeRichSourceFragment(
       }
     } else if (tag === "pre") {
       const doc = el.ownerDocument;
-      const p = doc.createElement("p");
-      const rawText = (el.textContent ?? "").replace(/\r\n/g, "\n");
-      const lines = rawText.split("\n");
-      lines.forEach((line, idx) => {
-        if (idx > 0) p.appendChild(doc.createElement("br"));
-        if (line) p.appendChild(doc.createTextNode(line));
-      });
-      el.parentNode.replaceChild(p, el);
+      const pre = doc.createElement("pre");
+      const code = doc.createElement("code");
+      const rawText = extractPreText(el);
+      if (rawText) {
+        code.appendChild(doc.createTextNode(rawText));
+      }
+      pre.appendChild(code);
+      el.parentNode.replaceChild(pre, el);
     } else if (tag === "hr") {
       el.parentNode.removeChild(el);
     } else if (SEMANTIC_BLOCK_TAGS.has(tag)) {
@@ -601,6 +603,29 @@ function cleanBlockLines(raw: string): string {
     .join("\n");
 }
 
+function extractPreText(el: Element): string {
+  let out = "";
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const childEl = child as Element;
+      const childTag = childEl.tagName.toLowerCase();
+      if (childTag === "br") {
+        out += "\n";
+      } else {
+        out += extractPreText(childEl);
+      }
+    }
+  }
+  return out.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
+}
+
+function renderPreBlock(el: Element): string {
+  const raw = extractPreText(el);
+  return raw.replace(/\n+$/g, "");
+}
+
 function renderInlineNodes(nodes: Node[]): string {
   let out = "";
   for (const node of nodes) {
@@ -680,6 +705,12 @@ function renderList(listEl: Element, depth: number): string {
                 .join("\n"),
             );
           }
+          continue;
+        }
+        if (tag === "pre") {
+          flushInline();
+          const preText = renderPreBlock(el);
+          if (preText) inlineParts.push(preText);
           continue;
         }
         if (tag === "p" || tag === "div") {
@@ -780,6 +811,12 @@ function renderContainerBlocks(container: ParentNode): string {
       const quoted = renderBlockquote(el);
       if (quoted) {
         blocks.push({ text: quoted, emptyParagraph: false });
+      }
+    } else if (tag === "pre") {
+      flushInlineBuffer();
+      const preText = renderPreBlock(el);
+      if (preText) {
+        blocks.push({ text: preText, emptyParagraph: false });
       }
     } else {
       inlineBuffer.push(el);
@@ -940,5 +977,127 @@ export function prepareOutgoingBody(
   return {
     bodyText,
     bodyHtml: cleanEditorHtml || undefined,
+  };
+}
+
+const FORWARD_MARKER_LINE = "---------- Forwarded message ----------";
+
+function extractHeaderText(el: Element): string {
+  let out = "";
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const childEl = child as Element;
+      if (childEl.tagName.toLowerCase() === "br") {
+        out += "\n";
+      } else {
+        out += extractHeaderText(childEl);
+      }
+    }
+  }
+  return out.replace(/\r\n/g, "\n").trim();
+}
+
+export interface ExtractedQuotedForward {
+  /** Editable user note plain text (before the forwarded block). */
+  noteText: string;
+  /** Editable user note sanitized HTML, present only when the note itself has rich formatting. */
+  noteHtml?: string;
+  /** Extracted quoted forward payload for restoring the collapsible non-editable block. */
+  quotedForward: QuotedForwardPayload;
+}
+
+/**
+ * Extracts a quoted HTML forward block (`<div><p>---------- Forwarded message ----------...</p><div>...</div></div>`)
+ * emitted by `prepareOutgoingBody` back into the editable user note and a `QuotedForwardPayload`.
+ * Returns `null` if the HTML does not end with a valid outgoing quoted-forward wrapper
+ * (e.g. plain-text forwards or ordinary rich messages).
+ */
+export function extractQuotedForwardFromHtml(
+  rawBodyHtml?: string | null,
+): ExtractedQuotedForward | null {
+  if (!rawBodyHtml || !rawBodyHtml.trim()) return null;
+
+  const sanitized = sanitizeOutgoingHtml(rawBodyHtml);
+  if (!sanitized) return null;
+
+  const container = document.createElement("div");
+  container.innerHTML = sanitized;
+
+  const trailingWhitespace: Node[] = [];
+  let lastNode: Node | null = container.lastChild;
+  while (
+    lastNode &&
+    lastNode.nodeType === Node.TEXT_NODE &&
+    !(lastNode.textContent ?? "").trim()
+  ) {
+    trailingWhitespace.push(lastNode);
+    lastNode = lastNode.previousSibling;
+  }
+
+  if (
+    !lastNode ||
+    lastNode.nodeType !== Node.ELEMENT_NODE ||
+    (lastNode as Element).tagName.toLowerCase() !== "div"
+  ) {
+    return null;
+  }
+
+  const outerDiv = lastNode as Element;
+  const meaningfulChildren: Element[] = [];
+  for (const child of Array.from(outerDiv.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      if ((child.textContent ?? "").trim().length > 0) {
+        return null;
+      }
+      continue;
+    }
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      meaningfulChildren.push(child as Element);
+    }
+  }
+
+  if (meaningfulChildren.length !== 2) {
+    return null;
+  }
+
+  const [headerEl, bodyWrapperEl] = meaningfulChildren;
+  if (
+    headerEl.tagName.toLowerCase() !== "p" ||
+    bodyWrapperEl.tagName.toLowerCase() !== "div"
+  ) {
+    return null;
+  }
+
+  const headerText = extractHeaderText(headerEl);
+  if (
+    headerText !== FORWARD_MARKER_LINE &&
+    !headerText.startsWith(`${FORWARD_MARKER_LINE}\n`)
+  ) {
+    return null;
+  }
+
+  const forwardBodyHtml = sanitizeForwardHtml(bodyWrapperEl.innerHTML).trim();
+  if (!forwardBodyHtml) {
+    return null;
+  }
+
+  outerDiv.remove();
+  for (const ws of trailingWhitespace) {
+    ws.parentNode?.removeChild(ws);
+  }
+
+  const cleanNoteHtml = sanitizeOutgoingHtml(container.innerHTML);
+  const noteText = cleanNoteHtml ? htmlToPlainText(cleanNoteHtml) : "";
+  const noteHtml = hasRichFormatting(cleanNoteHtml) ? cleanNoteHtml : undefined;
+
+  return {
+    noteText,
+    ...(noteHtml !== undefined ? { noteHtml } : {}),
+    quotedForward: {
+      headerText,
+      bodyHtml: forwardBodyHtml,
+    },
   };
 }

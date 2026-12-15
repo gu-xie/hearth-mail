@@ -796,7 +796,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(generate).not.toHaveBeenCalled();
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
-    // 4. Provider error/timeout is strictly silent (no error UI, no modal) for initial & continuation
+    // 4. Provider timeout surfaces Local AI offline banner & suppresses further ghost calls until Retry
     await act(async () => {
       root.unmount();
       root = createRoot(container);
@@ -818,14 +818,17 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
     expect(container.querySelector(".ai-draft-error")).toBeNull();
+    expect(container.querySelector('[data-testid="ai-offline-banner"]')).not.toBeNull();
+    expect(container.querySelector('[data-ai-offline="true"]')).not.toBeNull();
 
+    // While offline, typing keeps working and does not fire additional ghost calls
     const editorErr = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await typeInto(editorErr, "Checking ");
     await act(async () => {
       vi.advanceTimersByTime(200);
     });
     await flushMicrotasks();
-    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generate).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(container.querySelector(".ai-draft-error")).toBeNull();
   });
@@ -1131,7 +1134,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
             resolveInitial = r;
           }),
       )
-      .mockRejectedValueOnce(new Error("Transient network blip"))
+      .mockRejectedValueOnce(new Error("Network error: local AI unreachable"))
       .mockResolvedValueOnce(makeResponse("Recovered initial ghost", "req-3"));
 
     await act(async () =>
@@ -1185,18 +1188,12 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(generate).toHaveBeenCalledTimes(2);
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
-    // Opening and closing DraftRequestPreview re-evaluates effect and retries cleanly
-    const genBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Draft with AI"),
+    // Clicking Retry on the offline banner clears offline status and retries initial ghost cleanly
+    const retryBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="ai-offline-retry"]',
     )!;
     await act(async () => {
-      genBtn.click();
-    });
-    const cancelPreviewBtn = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "Cancel",
-    )!;
-    await act(async () => {
-      cancelPreviewBtn.click();
+      retryBtn.click();
     });
     await flushMicrotasks();
     expect(generate).toHaveBeenCalledTimes(3);

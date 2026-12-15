@@ -17,22 +17,60 @@ import {
   type Editor,
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { DOMParser as PMDOMParser, DOMSerializer, Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
+import {
+  DOMParser as PMDOMParser,
+  DOMSerializer,
+  Fragment,
+  Slice,
+  type Node as PMNode,
+} from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
+import type { PrivacyBadge } from "../../contracts/types";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import type { AiPromptScope, AiRewriteAction } from "./aiStatus";
+import { AskAiBar } from "./AskAiBar";
 import {
   isSafeLinkUrl,
   sanitizeForwardHtml,
   sanitizePastedHtml,
   type QuotedForwardPayload,
 } from "./composeHtml";
-import { FormatToolbar } from "./FormatToolbar";
+import { LinkPopover } from "./FormatToolbar";
+import { InlineDiffBar } from "./InlineDiffBar";
+import {
+  DiffInsMark,
+  INLINE_DIFF_BYPASS_META,
+  InlineDiffExtension,
+  acceptInlineDiffInEditor,
+  applyInlineDiffToEditor,
+  formatDiffActionLabel,
+  getCurrentParagraphRange,
+  rejectInlineDiffInEditor,
+  type InlineDiffSession,
+} from "./inlineDiffExtension";
+import { SelectionToolbar } from "./SelectionToolbar";
+import {
+  SlashMenu,
+  findFirstEnabledSlashIndex,
+  findNextEnabledSlashIndex,
+  getSlashMenuItems,
+  type SlashCommandId,
+} from "./SlashMenu";
 import type { ComposeBodyAdapter, ComposeBodySelection } from "./useGhostAutocomplete";
+import "./editor.css";
 
-export type RichTextEditorHandle = ComposeBodyAdapter;
+export interface RichTextEditorHandle extends ComposeBodyAdapter {
+  openAskAi: () => void;
+  isDiffActive: () => boolean;
+  pulseDiffBar: () => void;
+  startPendingAiDraftReview: (text: string, label?: string) => void;
+  getCleanHtml: () => string;
+  getCleanPlainText: () => string;
+  insertSignature: (html: string, plainText: string) => boolean;
+}
 
 export interface RichTextEditorChange {
   html: string;
@@ -54,6 +92,30 @@ export interface RichTextEditorProps {
   initialText?: string;
   /** Optional non-editable HTML quoted forward block rendered below editable content. */
   quotedForward?: QuotedForwardPayload | null;
+  /** Optional collapsed quoted thread shown behind "•••" on replies. */
+  quotedReply?: { attribution: string; bodyText: string } | null;
+  quotedReplyExpanded?: boolean;
+  onQuotedReplyExpandedChange?: (expanded: boolean) => void;
+  /** Privacy destination badge displayed inside Ask AI and Inline Diff bars. */
+  privacyBadge?: PrivacyBadge | null;
+  /** When true, local AI is unreachable: suppresses ghost and disables AI actions. */
+  aiOffline?: boolean;
+  /** When true, AI actions are disabled (e.g. drafting off or unavailable). */
+  aiDisabled?: boolean;
+  /** Shows "Summarize thread" inside the slash menu AI group. */
+  showSummarizeCommand?: boolean;
+  onOpenAiSettings?: () => void;
+  onRunAiAction?: (req: {
+    action: AiRewriteAction | "draft" | "summarize";
+    scope: AiPromptScope;
+    instruction?: string;
+    selectedText?: string;
+    currentBodyText: string;
+  }) => Promise<{ text: string; requestId: string } | null>;
+  onCancelAiAction?: () => void;
+  onInsertSignature?: () => void;
+  onAiEditAccepted?: (kind: "draft" | "edit", label: string) => void;
+  onActiveDiffChange?: (active: boolean) => void;
   /** Ghost autocomplete suggestion text. */
   ghostText?: string | null;
   /** Whether initial auto-ghost loading indicator is active. */
@@ -73,12 +135,23 @@ export interface RichTextEditorProps {
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
 
+const DEFAULT_PLACEHOLDER =
+  "Write your message, press ⌘J to ask AI, or type / for commands…";
+
 const GHOST_DECORATION_KEY = new PluginKey("hearthGhostDecoration");
 const HISTORY_BOUNDARY_KEY = new PluginKey("hearthHistoryBoundary");
 const PLACEHOLDER_DECORATION_KEY = new PluginKey("hearthPlaceholderDecoration");
 const PLAIN_FORWARD_PLUGIN_KEY = new PluginKey("hearthPlainForwardCollapse");
 const PLAIN_FORWARD_BYPASS_META = "hearthPlainForwardBypass";
 const FORWARD_MARKER_LINE = "---------- Forwarded message ----------";
+const SLASH_TRIGGER_PATTERN = /(?:^|\s)\/([a-zA-Z0-9_-]*)$/;
+
+interface SlashMenuState {
+  from: number;
+  to: number;
+  query: string;
+  anchorRect: { left: number; top: number; bottom: number };
+}
 
 export interface ForwardedSummary {
   sender: string;
@@ -280,7 +353,6 @@ function plainTextOffsetToDocPos(doc: PMNode, targetOffset: number): number {
   const clampedTarget = Math.max(0, targetOffset);
   let bestPos = Math.min(1, endPos);
 
-  // Locate the first textblock position in case targetOffset === 0.
   let foundFirstTextblock = false;
   doc.nodesBetween(0, endPos, (node, pos) => {
     if (foundFirstTextblock) return false;
@@ -311,7 +383,6 @@ function plainTextOffsetToDocPos(doc: PMNode, targetOffset: number): number {
         return false;
       }
       if (clampedTarget <= endOff) {
-        // Walk inside the textblock to find the exact character position.
         let cursor = startInside;
         node.forEach((child, offset) => {
           const childStart = startInside + offset;
@@ -351,7 +422,6 @@ function serializeEditableHtml(editor: Editor): string {
     editableChildren.push(doc.child(i));
   }
   if (editableChildren.length === 0) return "";
-  // A single empty paragraph represents an empty editor body.
   if (
     editableChildren.length === 1 &&
     editableChildren[0].type.name === "paragraph" &&
@@ -422,10 +492,36 @@ function plainTextToBlockFragment(editor: Editor, text: string): Fragment {
   return Fragment.fromArray(blockNodes);
 }
 
+function getCaretAnchorRect(
+  editor: Editor,
+  pos: number,
+): { left: number; top: number; bottom: number } {
+  try {
+    const coords = editor.view.coordsAtPos(pos);
+    if (
+      coords &&
+      Number.isFinite(coords.left) &&
+      Number.isFinite(coords.top) &&
+      Number.isFinite(coords.bottom) &&
+      (coords.left !== 0 || coords.top !== 0 || coords.bottom !== 0)
+    ) {
+      return { left: coords.left, top: coords.top, bottom: coords.bottom };
+    }
+  } catch {
+    // jsdom does not implement layout geometry for coordsAtPos
+  }
+  const rect = editor.view.dom.getBoundingClientRect();
+  return {
+    left: rect.left || 16,
+    top: rect.top || 40,
+    bottom: rect.bottom || 60,
+  };
+}
+
 /**
  * Custom HardBreak node that preserves `Shift+Enter` for line breaks while
  * intentionally NOT binding `Mod+Enter`, so `Cmd+Enter` bubbles cleanly to the
- * compose send-confirm handler.
+ * compose send handler.
  */
 const HearthHardBreak = Node.create({
   name: "hardBreak",
@@ -446,8 +542,8 @@ const HearthHardBreak = Node.create({
 });
 
 /**
- * Shared collapse/expand row for forwarded originals (HTML and plain text)
- * and future quoted replies. Display-only: never alters document content.
+ * Shared collapse/expand row for forwarded originals (HTML and plain text).
+ * Display-only: never alters document content.
  */
 interface ForwardedOriginalToggleProps {
   summary: ForwardedSummary;
@@ -541,6 +637,33 @@ function isFormattingStep(tr: Transaction): boolean {
   return false;
 }
 
+function buildGhostHintElement(): HTMLSpanElement {
+  const hint = document.createElement("span");
+  hint.className = "ghost-hint-inline";
+  hint.setAttribute("aria-hidden", "true");
+  hint.setAttribute("contenteditable", "false");
+
+  const tabKbd = document.createElement("kbd");
+  tabKbd.className = "hearth-kbd";
+  tabKbd.textContent = "Tab";
+  hint.appendChild(tabKbd);
+  hint.appendChild(document.createTextNode(" accept "));
+
+  const sep = document.createElement("span");
+  sep.className = "ghost-hint-sep";
+  sep.textContent = "·";
+  hint.appendChild(sep);
+  hint.appendChild(document.createTextNode(" "));
+
+  const escKbd = document.createElement("kbd");
+  escKbd.className = "hearth-kbd";
+  escKbd.textContent = "Esc";
+  hint.appendChild(escKbd);
+  hint.appendChild(document.createTextNode(" dismiss"));
+
+  return hint;
+}
+
 export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(
   function RichTextEditor(
     {
@@ -553,6 +676,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       initialHtml,
       initialText,
       quotedForward = null,
+      quotedReply = null,
+      quotedReplyExpanded,
+      onQuotedReplyExpandedChange,
+      privacyBadge = null,
+      aiOffline = false,
+      aiDisabled = false,
+      showSummarizeCommand = false,
+      onOpenAiSettings,
+      onRunAiAction,
+      onCancelAiAction,
+      onInsertSignature,
+      onAiEditAccepted,
+      onActiveDiffChange,
       ghostText = null,
       ghostLoading = false,
       ghostLoadingLabel,
@@ -569,12 +705,44 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     },
     ref,
   ) {
+    const resolvedPlaceholder =
+      placeholder !== undefined ? placeholder : DEFAULT_PLACEHOLDER;
+    const effectiveAiDisabled = Boolean(aiOffline || aiDisabled);
+
     const [linkEditorOpen, setLinkEditorOpen] = useState(false);
     const [forwardOriginalCollapsed, setForwardOriginalCollapsed] = useState(true);
+    const [internalQuotedReplyExpanded, setInternalQuotedReplyExpanded] =
+      useState(false);
     const [, setPlainForwardRevision] = useState(0);
-    const quotedContentId = useId();
+    const [hasNonEmptySelection, setHasNonEmptySelection] = useState(false);
+    const [askAiOpen, setAskAiOpen] = useState(false);
+    const [askAiScope, setAskAiScope] = useState<"selection" | "whole" | "empty">(
+      "empty",
+    );
+    const [diffSession, setDiffSession] = useState<InlineDiffSession | null>(null);
+    const [diffPulseSeq, setDiffPulseSeq] = useState(0);
+    const [slashState, setSlashState] = useState<SlashMenuState | null>(null);
+    const [slashActiveIndex, setSlashActiveIndex] = useState(0);
 
-    // Keep latest callbacks/props in refs so TipTap plugins and handlers never close over stale values.
+    const quotedContentId = useId();
+    const quotedReplyBodyId = useId();
+    const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
+
+    const isQuotedReplyExpanded =
+      quotedReplyExpanded !== undefined
+        ? quotedReplyExpanded
+        : internalQuotedReplyExpanded;
+
+    const effectiveGhostText =
+      ghostText &&
+      !aiOffline &&
+      !askAiOpen &&
+      !diffSession &&
+      !hasNonEmptySelection
+        ? ghostText
+        : null;
+
+    // Keep latest callbacks/props/state in refs so TipTap plugins and handlers never close over stale values.
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
     const onSelectionChangeRef = useRef(onSelectionChange);
@@ -591,31 +759,59 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     onAcceptGhostRef.current = onAcceptGhost;
     const onDismissGhostRef = useRef(onDismissGhost);
     onDismissGhostRef.current = onDismissGhost;
-    const ghostTextRef = useRef(ghostText);
-    ghostTextRef.current = ghostText;
+    const onRunAiActionRef = useRef(onRunAiAction);
+    onRunAiActionRef.current = onRunAiAction;
+    const onCancelAiActionRef = useRef(onCancelAiAction);
+    onCancelAiActionRef.current = onCancelAiAction;
+    const onInsertSignatureRef = useRef(onInsertSignature);
+    onInsertSignatureRef.current = onInsertSignature;
+    const onAiEditAcceptedRef = useRef(onAiEditAccepted);
+    onAiEditAcceptedRef.current = onAiEditAccepted;
+    const onActiveDiffChangeRef = useRef(onActiveDiffChange);
+    onActiveDiffChangeRef.current = onActiveDiffChange;
+
+    const effectiveGhostTextRef = useRef<string | null>(effectiveGhostText);
+    effectiveGhostTextRef.current = effectiveGhostText;
     const ghostLoadingRef = useRef(ghostLoading);
     ghostLoadingRef.current = ghostLoading;
     const isForwardInlineGhostRef = useRef(isForwardInlineGhost);
     isForwardInlineGhostRef.current = isForwardInlineGhost;
-    const placeholderRef = useRef(placeholder ?? "");
-    placeholderRef.current = placeholder ?? "";
+    const placeholderRef = useRef(resolvedPlaceholder);
+    placeholderRef.current = resolvedPlaceholder;
     const quotedForwardRef = useRef<QuotedForwardPayload | null>(quotedForward);
     quotedForwardRef.current = quotedForward;
     const disabledRef = useRef(disabled);
     disabledRef.current = disabled;
+    const effectiveAiDisabledRef = useRef(effectiveAiDisabled);
+    effectiveAiDisabledRef.current = effectiveAiDisabled;
+    const showSummarizeRef = useRef(showSummarizeCommand);
+    showSummarizeRef.current = showSummarizeCommand;
     const linkEditorOpenRef = useRef(linkEditorOpen);
     linkEditorOpenRef.current = linkEditorOpen;
+    const askAiOpenRef = useRef(askAiOpen);
+    askAiOpenRef.current = askAiOpen;
+    const diffSessionRef = useRef<InlineDiffSession | null>(diffSession);
+    diffSessionRef.current = diffSession;
+    const slashStateRef = useRef<SlashMenuState | null>(slashState);
+    slashStateRef.current = slashState;
+    const slashActiveIndexRef = useRef(slashActiveIndex);
+    slashActiveIndexRef.current = slashActiveIndex;
+    const dismissedSlashPosRef = useRef<number | null>(null);
+    const savedSelectionRef = useRef<{ from: number; to: number } | null>(null);
     const forwardOriginalCollapsedRef = useRef(forwardOriginalCollapsed);
     forwardOriginalCollapsedRef.current = forwardOriginalCollapsed;
     const lastPlainForwardSigRef = useRef<string | null>(null);
 
-    // Tracks pending Cmd+Shift+V plain-text paste (handles both native paste event and clipboard.readText).
     const plainPastePendingRef = useRef(false);
     const plainPasteSeqRef = useRef(0);
     const suppressChangeRef = useRef(false);
+    const aiRunSeqRef = useRef(0);
+
+    const editorRefInternal = useRef<Editor | null>(null);
 
     const openLinkEditor = useCallback(() => {
       if (disabledRef.current) return;
+      setSlashState(null);
       setLinkEditorOpen(true);
     }, []);
 
@@ -626,7 +822,546 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const openLinkEditorRef = useRef(openLinkEditor);
     openLinkEditorRef.current = openLinkEditor;
 
-    const editorRefInternal = useRef<Editor | null>(null);
+    const pulseDiffBar = useCallback(() => {
+      setDiffPulseSeq((n) => n + 1);
+    }, []);
+
+    const pulseDiffBarRef = useRef(pulseDiffBar);
+    pulseDiffBarRef.current = pulseDiffBar;
+
+    const closeAskAi = useCallback((restoreFocus = true) => {
+      setAskAiOpen(false);
+      askAiOpenRef.current = false;
+      const ed = editorRefInternal.current;
+      if (restoreFocus && ed) {
+        const saved = savedSelectionRef.current;
+        if (saved && saved.to > saved.from) {
+          const maxPos = ed.state.doc.content.size;
+          const from = Math.max(1, Math.min(saved.from, maxPos));
+          const to = Math.max(from, Math.min(saved.to, maxPos));
+          ed.view.dispatch(
+            ed.state.tr
+              .setSelection(TextSelection.create(ed.state.doc, from, to))
+              .setMeta("addToHistory", false),
+          );
+        }
+        ed.view.dom.focus({ preventScroll: true });
+      }
+    }, []);
+
+    const openAskAi = useCallback((forceSelection = false) => {
+      const ed = editorRefInternal.current;
+      if (!ed || disabledRef.current) return;
+      setSlashState(null);
+      slashStateRef.current = null;
+      setLinkEditorOpen(false);
+      onDismissGhostRef.current?.();
+
+      const sel = ed.state.selection;
+      const hasSel = !sel.empty;
+      if (hasSel) {
+        savedSelectionRef.current = { from: sel.from, to: sel.to };
+      } else if (!forceSelection) {
+        savedSelectionRef.current = null;
+      }
+
+      const useSelection =
+        hasSel ||
+        (forceSelection &&
+          savedSelectionRef.current !== null &&
+          savedSelectionRef.current.to > savedSelectionRef.current.from);
+      const bodyText = extractEditablePlainText(ed.state.doc).trim();
+      const nextScope: "selection" | "whole" | "empty" = useSelection
+        ? "selection"
+        : bodyText.length > 0
+          ? "whole"
+          : "empty";
+
+      setAskAiScope(nextScope);
+      setAskAiOpen(true);
+      askAiOpenRef.current = true;
+    }, []);
+
+    const openAskAiRef = useRef(openAskAi);
+    openAskAiRef.current = openAskAi;
+
+    const updateDiffSession = useCallback((next: InlineDiffSession | null) => {
+      const wasActive = diffSessionRef.current !== null;
+      const isActive = next !== null;
+      diffSessionRef.current = next;
+      setDiffSession(next);
+      if (wasActive !== isActive) {
+        onActiveDiffChangeRef.current?.(isActive);
+      }
+    }, []);
+
+    const handleAcceptDiff = useCallback(() => {
+      const ed = editorRefInternal.current;
+      const session = diffSessionRef.current;
+      if (!ed || !session || session.phase !== "review") return;
+
+      suppressChangeRef.current = true;
+      try {
+        acceptInlineDiffInEditor(ed, session);
+      } finally {
+        suppressChangeRef.current = false;
+      }
+
+      updateDiffSession(null);
+      setHasNonEmptySelection(!ed.state.selection.empty);
+      ed.view.dom.focus({ preventScroll: true });
+
+      const doc = ed.state.doc;
+      const plainText = extractEditablePlainText(doc);
+      const html = serializeEditableHtml(ed);
+      const selectionStart = docPosToPlainTextOffset(doc, ed.state.selection.from);
+      const selectionEnd = docPosToPlainTextOffset(doc, ed.state.selection.to);
+      onChangeRef.current?.({
+        html,
+        plainText,
+        selectionStart,
+        selectionEnd,
+      });
+      onAiEditAcceptedRef.current?.(
+        session.kind === "draft" ? "draft" : "edit",
+        session.actionLabel,
+      );
+    }, [updateDiffSession]);
+
+    const handleRejectDiff = useCallback(() => {
+      const ed = editorRefInternal.current;
+      const session = diffSessionRef.current;
+      if (!ed || !session) return;
+
+      aiRunSeqRef.current += 1;
+      suppressChangeRef.current = true;
+      try {
+        rejectInlineDiffInEditor(ed, session);
+      } finally {
+        suppressChangeRef.current = false;
+      }
+
+      updateDiffSession(null);
+      setHasNonEmptySelection(!ed.state.selection.empty);
+      ed.view.dom.focus({ preventScroll: true });
+    }, [updateDiffSession]);
+
+    const handleStopDiff = useCallback(() => {
+      const ed = editorRefInternal.current;
+      const session = diffSessionRef.current;
+      if (!ed || !session || session.phase !== "streaming") return;
+
+      aiRunSeqRef.current += 1;
+      onCancelAiActionRef.current?.();
+
+      if (session.suggestedText.trim().length > 0) {
+        const reviewSession: InlineDiffSession = {
+          ...session,
+          phase: "review",
+        };
+        suppressChangeRef.current = true;
+        try {
+          applyInlineDiffToEditor(ed, reviewSession);
+        } finally {
+          suppressChangeRef.current = false;
+        }
+        updateDiffSession(reviewSession);
+      } else {
+        suppressChangeRef.current = true;
+        try {
+          rejectInlineDiffInEditor(ed, session);
+        } finally {
+          suppressChangeRef.current = false;
+        }
+        updateDiffSession(null);
+        setHasNonEmptySelection(!ed.state.selection.empty);
+        ed.view.dom.focus({ preventScroll: true });
+      }
+    }, [updateDiffSession]);
+
+    const executeAiAction = useCallback(
+      async (params: {
+        action: AiRewriteAction | "draft" | "summarize";
+        scope: AiPromptScope;
+        instruction?: string;
+        retryFromSession?: InlineDiffSession;
+      }) => {
+        const ed = editorRefInternal.current;
+        const runner = onRunAiActionRef.current;
+        if (!ed || !runner || disabledRef.current || effectiveAiDisabledRef.current) {
+          return;
+        }
+
+        setAskAiOpen(false);
+        askAiOpenRef.current = false;
+        setSlashState(null);
+        slashStateRef.current = null;
+        setLinkEditorOpen(false);
+        onDismissGhostRef.current?.();
+
+        const runSeq = ++aiRunSeqRef.current;
+
+        // Special case: /summarize inserts a blockquote summary without diff chrome
+        if (params.action === "summarize") {
+          const currentBodyText = extractEditablePlainText(ed.state.doc);
+          try {
+            const result = await runner({
+              action: "summarize",
+              scope: "whole",
+              instruction: params.instruction,
+              currentBodyText,
+            });
+            if (aiRunSeqRef.current !== runSeq || !result?.text?.trim()) {
+              return;
+            }
+            const cleanedSummary = result.text
+              .trim()
+              .replace(/^thread so far:\s*/i, "");
+            const { schema } = ed.state;
+            const blockquoteType = schema.nodes.blockquote;
+            const paragraphType = schema.nodes.paragraph;
+            const boldType = schema.marks.bold;
+            if (blockquoteType && paragraphType) {
+              const prefixNodes: PMNode[] = [
+                schema.text(
+                  "Thread so far: ",
+                  boldType ? [boldType.create()] : [],
+                ),
+                schema.text(cleanedSummary),
+              ];
+              const blockNode = blockquoteType.create(null, [
+                paragraphType.create(null, prefixNodes),
+              ]);
+              const insertPos = ed.state.doc.content.size;
+              let tr = closeHistory(ed.state.tr).insert(insertPos, blockNode);
+              const nextEnd = Math.max(1, tr.doc.content.size - 1);
+              tr = tr.setSelection(
+                TextSelection.near(tr.doc.resolve(nextEnd), -1),
+              );
+              ed.view.dispatch(tr);
+              ed.view.dispatch(closeHistory(ed.state.tr));
+              ed.view.dom.focus({ preventScroll: true });
+              onAiEditAcceptedRef.current?.("edit", "Summarize thread");
+            }
+          } catch {
+            // Caller handles error / offline state.
+          }
+          return;
+        }
+
+        const retryBase = params.retryFromSession;
+        const originalHtml = retryBase
+          ? retryBase.originalHtml
+          : serializeEditableHtml(ed);
+        const originalPlainText = retryBase
+          ? retryBase.originalPlainText
+          : extractEditablePlainText(ed.state.doc);
+
+        let effectiveScope: AiPromptScope = params.scope;
+        let kind: InlineDiffSession["kind"] = "whole";
+        let fromPos: number | undefined;
+        let toPos: number | undefined;
+        let originalSliceText: string | undefined;
+
+        if (retryBase) {
+          kind = retryBase.kind;
+          fromPos = retryBase.fromPos;
+          toPos = retryBase.toPos;
+          originalSliceText = retryBase.originalSliceText;
+        } else if (
+          params.action === "draft" &&
+          (effectiveScope === "empty" || originalPlainText.trim().length === 0)
+        ) {
+          effectiveScope = "empty";
+          kind = "draft";
+        } else if (effectiveScope === "empty" && originalPlainText.trim().length === 0) {
+          kind = "draft";
+        } else if (effectiveScope === "selection") {
+          const sel = ed.state.selection;
+          const range = !sel.empty
+            ? { from: sel.from, to: sel.to }
+            : savedSelectionRef.current;
+          if (range && range.to > range.from) {
+            fromPos = range.from;
+            toPos = range.to;
+            originalSliceText = ed.state.doc.textBetween(fromPos, toPos, "\n");
+            kind = "selection";
+          } else {
+            effectiveScope =
+              originalPlainText.trim().length > 0 ? "whole" : "empty";
+            kind = effectiveScope === "empty" ? "draft" : "whole";
+          }
+        } else if (effectiveScope === "paragraph") {
+          const paraRange = getCurrentParagraphRange(ed);
+          if (paraRange && paraRange.text.trim().length > 0) {
+            fromPos = paraRange.fromPos;
+            toPos = paraRange.toPos;
+            originalSliceText = paraRange.text;
+            kind = "paragraph";
+          } else if (originalPlainText.trim().length > 0) {
+            effectiveScope = "whole";
+            kind = "whole";
+          } else {
+            effectiveScope = "empty";
+            kind = "draft";
+          }
+        } else {
+          effectiveScope = originalPlainText.trim().length > 0 ? "whole" : "empty";
+          kind = effectiveScope === "empty" ? "draft" : "whole";
+        }
+
+        const actionLabel =
+          retryBase?.actionLabel ??
+          formatDiffActionLabel(params.action, params.instruction);
+
+        const streamingSession: InlineDiffSession = {
+          id: `diff-${Date.now()}-${runSeq}`,
+          kind,
+          actionLabel,
+          phase: "streaming",
+          originalHtml,
+          originalPlainText,
+          ...(fromPos !== undefined ? { fromPos } : {}),
+          ...(toPos !== undefined ? { toPos } : {}),
+          ...(originalSliceText !== undefined ? { originalSliceText } : {}),
+          suggestedText: "",
+          retryPayload: {
+            action: params.action,
+            scope: effectiveScope,
+            instruction: params.instruction,
+          },
+        };
+
+        suppressChangeRef.current = true;
+        try {
+          applyInlineDiffToEditor(ed, streamingSession);
+        } finally {
+          suppressChangeRef.current = false;
+        }
+        setHasNonEmptySelection(false);
+        updateDiffSession(streamingSession);
+
+        try {
+          const result = await runner({
+            action: params.action,
+            scope: effectiveScope,
+            instruction: params.instruction,
+            selectedText: originalSliceText,
+            currentBodyText: originalPlainText,
+          });
+          if (aiRunSeqRef.current !== runSeq) {
+            return;
+          }
+          if (!result || !result.text) {
+            suppressChangeRef.current = true;
+            try {
+              rejectInlineDiffInEditor(ed, streamingSession);
+            } finally {
+              suppressChangeRef.current = false;
+            }
+            updateDiffSession(null);
+            ed.view.dom.focus({ preventScroll: true });
+            return;
+          }
+
+          const reviewSession: InlineDiffSession = {
+            ...streamingSession,
+            phase: "review",
+            suggestedText: result.text,
+          };
+          suppressChangeRef.current = true;
+          try {
+            applyInlineDiffToEditor(ed, reviewSession);
+          } finally {
+            suppressChangeRef.current = false;
+          }
+          updateDiffSession(reviewSession);
+          ed.view.dom.focus({ preventScroll: true });
+        } catch {
+          if (aiRunSeqRef.current !== runSeq) return;
+          suppressChangeRef.current = true;
+          try {
+            rejectInlineDiffInEditor(ed, streamingSession);
+          } finally {
+            suppressChangeRef.current = false;
+          }
+          updateDiffSession(null);
+          ed.view.dom.focus({ preventScroll: true });
+        }
+      },
+      [updateDiffSession],
+    );
+
+    const handleRetryDiff = useCallback(() => {
+      const session = diffSessionRef.current;
+      if (!session) return;
+      void executeAiAction({
+        action: session.retryPayload.action,
+        scope: session.retryPayload.scope,
+        instruction: session.retryPayload.instruction,
+        retryFromSession: session,
+      });
+    }, [executeAiAction]);
+
+    const handleAcceptDiffRef = useRef(handleAcceptDiff);
+    handleAcceptDiffRef.current = handleAcceptDiff;
+    const handleRejectDiffRef = useRef(handleRejectDiff);
+    handleRejectDiffRef.current = handleRejectDiff;
+    const handleStopDiffRef = useRef(handleStopDiff);
+    handleStopDiffRef.current = handleStopDiff;
+
+    const handleSlashSelect = useCallback(
+      (id: SlashCommandId) => {
+        const ed = editorRefInternal.current;
+        const currentSlash = slashStateRef.current;
+        setSlashState(null);
+        slashStateRef.current = null;
+        dismissedSlashPosRef.current = null;
+        if (!ed || disabledRef.current) return;
+
+        // Remove the typed `/query` text first.
+        if (currentSlash) {
+          const maxPos = ed.state.doc.content.size;
+          const from = Math.max(0, Math.min(currentSlash.from, maxPos));
+          const to = Math.max(from, Math.min(currentSlash.to, maxPos));
+          if (to > from) {
+            ed.view.dispatch(ed.state.tr.delete(from, to));
+          }
+        }
+
+        switch (id) {
+          case "draft": {
+            const bodyEmpty =
+              extractEditablePlainText(ed.state.doc).trim().length === 0;
+            void executeAiAction({
+              action: "draft",
+              scope: bodyEmpty ? "empty" : "whole",
+            });
+            return;
+          }
+          case "ask":
+            openAskAi();
+            return;
+          case "shorten":
+          case "friendlier":
+          case "grammar":
+            void executeAiAction({ action: id, scope: "paragraph" });
+            return;
+          case "summarize":
+            void executeAiAction({ action: "summarize", scope: "whole" });
+            return;
+          case "bulletList":
+            runWithHistoryBoundary(ed, () => {
+              ed.chain().toggleBulletList().run();
+              focusEditorSync(ed);
+            });
+            return;
+          case "orderedList":
+            runWithHistoryBoundary(ed, () => {
+              ed.chain().toggleOrderedList().run();
+              focusEditorSync(ed);
+            });
+            return;
+          case "blockquote":
+            runWithHistoryBoundary(ed, () => toggleBlockquoteSafe(ed));
+            return;
+          case "codeBlock":
+            runWithHistoryBoundary(ed, () => {
+              ed.chain().toggleCodeBlock().run();
+              focusEditorSync(ed);
+            });
+            return;
+          case "link":
+            openLinkEditor();
+            return;
+          case "signature":
+            onInsertSignatureRef.current?.();
+            focusEditorSync(ed);
+            return;
+          case "attach":
+            return;
+        }
+      },
+      [executeAiAction, openAskAi, openLinkEditor],
+    );
+
+    const handleSlashSelectRef = useRef(handleSlashSelect);
+    handleSlashSelectRef.current = handleSlashSelect;
+
+    const syncSlashMenu = useCallback((ed: Editor) => {
+      if (
+        disabledRef.current ||
+        diffSessionRef.current !== null ||
+        askAiOpenRef.current ||
+        !ed.state.selection.empty ||
+        ed.isActive("codeBlock")
+      ) {
+        if (slashStateRef.current) {
+          setSlashState(null);
+          slashStateRef.current = null;
+        }
+        return;
+      }
+
+      const $from = ed.state.selection.$from;
+      if (!$from.parent.isTextblock) {
+        if (slashStateRef.current) {
+          setSlashState(null);
+          slashStateRef.current = null;
+        }
+        return;
+      }
+
+      const textBefore = $from.parent.textBetween(
+        0,
+        $from.parentOffset,
+        "\n",
+        "\0",
+      );
+      const match = SLASH_TRIGGER_PATTERN.exec(textBefore);
+      if (!match) {
+        dismissedSlashPosRef.current = null;
+        if (slashStateRef.current) {
+          setSlashState(null);
+          slashStateRef.current = null;
+        }
+        return;
+      }
+
+      const query = match[1] ?? "";
+      const slashOffsetInParent = $from.parentOffset - query.length - 1;
+      const slashFrom = $from.start($from.depth) + slashOffsetInParent;
+      const slashTo = $from.pos;
+
+      if (dismissedSlashPosRef.current === slashFrom) {
+        return;
+      }
+
+      const anchorRect = getCaretAnchorRect(ed, slashTo);
+      const nextState: SlashMenuState = {
+        from: slashFrom,
+        to: slashTo,
+        query,
+        anchorRect,
+      };
+      const prevQuery = slashStateRef.current?.query;
+      slashStateRef.current = nextState;
+      setSlashState(nextState);
+      if (prevQuery !== query) {
+        const items = getSlashMenuItems({
+          query,
+          aiDisabled: effectiveAiDisabledRef.current,
+          showSummarize: showSummarizeRef.current,
+          attachmentsDisabled: true,
+        });
+        const firstIdx = findFirstEnabledSlashIndex(items);
+        slashActiveIndexRef.current = firstIdx;
+        setSlashActiveIndex(firstIdx);
+      }
+    }, []);
+
+    const syncSlashMenuRef = useRef(syncSlashMenu);
+    syncSlashMenuRef.current = syncSlashMenu;
 
     const syncPlainForwardState = useCallback((doc: PMNode, forceCollapse: boolean) => {
       const range = !quotedForwardRef.current ? findPlainTextForwardRange(doc) : null;
@@ -670,6 +1405,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         return;
       }
 
+      const activeDiffInsMarks =
+        diffSessionRef.current !== null &&
+        diffSessionRef.current.kind !== "draft" &&
+        state.schema.marks.diffIns
+          ? [state.schema.marks.diffIns.create()]
+          : undefined;
+
       if (normalized.includes("\n\n")) {
         const frag = plainTextToBlockFragment(ed, normalized);
         const slice = new Slice(frag, 1, 1);
@@ -683,16 +1425,18 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             nodes.push(hardBreakType.create());
           }
           if (line.length > 0) {
-            nodes.push(state.schema.text(line));
+            nodes.push(state.schema.text(line, activeDiffInsMarks));
           }
         });
         tr = tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0));
       } else {
-        tr = tr.replaceSelectionWith(state.schema.text(normalized), false);
+        tr = tr.replaceSelectionWith(
+          state.schema.text(normalized, activeDiffInsMarks),
+          false,
+        );
       }
 
       ed.view.dispatch(tr);
-      // Close the history group AFTER the insertion so subsequent edits start a fresh undo step.
       ed.view.dispatch(closeHistory(ed.state.tr));
     }, []);
 
@@ -704,13 +1448,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         name: "hearthEditorBehavior",
         addProseMirrorPlugins() {
           return [
-            // 1. Inline ghost text decoration plugin
+            // 1. Inline ghost text + inline hint decoration plugin (AC 1, 4)
             new Plugin({
               key: GHOST_DECORATION_KEY,
               props: {
                 decorations(state) {
-                  const text = ghostTextRef.current;
-                  if (!text || isForwardInlineGhostRef.current) {
+                  const text = effectiveGhostTextRef.current;
+                  if (
+                    !text ||
+                    isForwardInlineGhostRef.current ||
+                    !state.selection.empty ||
+                    diffSessionRef.current !== null ||
+                    askAiOpenRef.current
+                  ) {
                     return DecorationSet.empty;
                   }
                   const editableEnd = getEditableEndPos(state.doc);
@@ -718,12 +1468,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                   if (pos > editableEnd) {
                     pos = Math.max(1, editableEnd - 1);
                   }
-                  // Ensure pos is inside a textblock (not at doc pos 0).
-                  const $pos = state.doc.resolve(Math.max(0, Math.min(pos, editableEnd)));
+                  const $pos = state.doc.resolve(
+                    Math.max(0, Math.min(pos, editableEnd)),
+                  );
                   if (!$pos.parent.isTextblock) {
                     pos = plainTextOffsetToDocPos(state.doc, 0);
                   }
-                  const widget = Decoration.widget(
+                  const ghostWidget = Decoration.widget(
                     pos,
                     () => {
                       const span = document.createElement("span");
@@ -735,7 +1486,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                     },
                     { side: 1, key: `ghost:${text}` },
                   );
-                  return DecorationSet.create(state.doc, [widget]);
+                  const hintWidget = Decoration.widget(
+                    pos,
+                    () => buildGhostHintElement(),
+                    { side: 2, key: `ghost-hint:${text}` },
+                  );
+                  return DecorationSet.create(state.doc, [ghostWidget, hintWidget]);
                 },
               },
             }),
@@ -748,8 +1504,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                   const text = placeholderRef.current;
                   if (
                     !text ||
-                    ghostTextRef.current ||
-                    ghostLoadingRef.current
+                    effectiveGhostTextRef.current ||
+                    ghostLoadingRef.current ||
+                    diffSessionRef.current !== null
                   ) {
                     return DecorationSet.empty;
                   }
@@ -840,7 +1597,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               },
               filterTransaction(tr, oldState) {
                 if (!tr.docChanged) return true;
-                if (tr.getMeta(PLAIN_FORWARD_BYPASS_META)) return true;
+                if (
+                  tr.getMeta(PLAIN_FORWARD_BYPASS_META) ||
+                  tr.getMeta(INLINE_DIFF_BYPASS_META)
+                ) {
+                  return true;
+                }
                 if (quotedForwardRef.current || !forwardOriginalCollapsedRef.current) {
                   return true;
                 }
@@ -871,7 +1633,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                 if (quotedForwardRef.current || !forwardOriginalCollapsedRef.current) {
                   return null;
                 }
-                if (transactions.some((tr) => Boolean(tr.getMeta(PLAIN_FORWARD_BYPASS_META)))) {
+                if (
+                  transactions.some(
+                    (tr) =>
+                      Boolean(tr.getMeta(PLAIN_FORWARD_BYPASS_META)) ||
+                      Boolean(tr.getMeta(INLINE_DIFF_BYPASS_META)),
+                  )
+                ) {
                   return null;
                 }
                 const range = findPlainTextForwardRange(newState.doc);
@@ -894,8 +1662,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       return [
         StarterKit.configure({
           heading: false,
-          code: false,
-          codeBlock: false,
+          code: {},
+          codeBlock: {},
           horizontalRule: false,
           trailingNode: false,
           hardBreak: false,
@@ -910,6 +1678,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           underline: {},
         }),
         HearthHardBreak,
+        DiffInsMark,
+        InlineDiffExtension,
         hearthBehaviorExtension,
       ];
     }, []);
@@ -944,7 +1714,6 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           ...(disabled ? { "aria-disabled": "true" } : {}),
         },
         handleScrollToSelection() {
-          // Avoid jsdom crashes where Range.prototype.getClientRects is unimplemented.
           return !canUseClientRects();
         },
         handleKeyDown(_view, event) {
@@ -955,13 +1724,102 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           const hasMod = event.metaKey || event.ctrlKey;
           const lower = event.key.toLowerCase();
 
-          // Tab accepts active ghost suggestion before TipTap list keymaps run.
+          // 1. Slash menu keyboard navigation (AC 8)
+          const activeSlash = slashStateRef.current;
+          if (activeSlash) {
+            const items = getSlashMenuItems({
+              query: activeSlash.query,
+              aiDisabled: effectiveAiDisabledRef.current,
+              showSummarize: showSummarizeRef.current,
+              attachmentsDisabled: true,
+            });
+            if (event.key === "ArrowDown" && !hasMod && !event.altKey) {
+              event.preventDefault();
+              event.stopPropagation();
+              const next = findNextEnabledSlashIndex(
+                items,
+                slashActiveIndexRef.current,
+                1,
+              );
+              slashActiveIndexRef.current = next;
+              setSlashActiveIndex(next);
+              return true;
+            }
+            if (event.key === "ArrowUp" && !hasMod && !event.altKey) {
+              event.preventDefault();
+              event.stopPropagation();
+              const next = findNextEnabledSlashIndex(
+                items,
+                slashActiveIndexRef.current,
+                -1,
+              );
+              slashActiveIndexRef.current = next;
+              setSlashActiveIndex(next);
+              return true;
+            }
+            if (
+              (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) &&
+              !hasMod &&
+              !event.altKey
+            ) {
+              const picked = items[slashActiveIndexRef.current];
+              event.preventDefault();
+              event.stopPropagation();
+              if (picked && !picked.disabled) {
+                handleSlashSelectRef.current(picked.id);
+              }
+              return true;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              dismissedSlashPosRef.current = activeSlash.from;
+              setSlashState(null);
+              slashStateRef.current = null;
+              return true;
+            }
+          }
+
+          // 2. Active inline diff keyboard handling (AC 10–13, 21)
+          const activeDiff = diffSessionRef.current;
+          if (activeDiff) {
+            if (hasMod && event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              pulseDiffBarRef.current();
+              return true;
+            }
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !hasMod &&
+              !event.altKey &&
+              activeDiff.phase === "review"
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              handleAcceptDiffRef.current();
+              return true;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (activeDiff.phase === "streaming") {
+                handleStopDiffRef.current();
+              } else {
+                handleRejectDiffRef.current();
+              }
+              return true;
+            }
+          }
+
+          // 3. Tab accepts active (unsuppressed) ghost suggestion before TipTap list keymaps run (AC 2, 4)
           if (
             event.key === "Tab" &&
             !event.shiftKey &&
             !hasMod &&
             !event.altKey &&
-            ghostTextRef.current &&
+            effectiveGhostTextRef.current &&
             onAcceptGhostRef.current
           ) {
             event.preventDefault();
@@ -970,8 +1828,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return true;
           }
 
-          // Esc closes link editor first, then dismisses active ghost suggestion.
+          // 4. Esc closes Ask AI / link editor first, then dismisses active ghost
           if (event.key === "Escape") {
+            if (askAiOpenRef.current) {
+              event.preventDefault();
+              event.stopPropagation();
+              closeAskAi(true);
+              return true;
+            }
             if (linkEditorOpenRef.current) {
               event.preventDefault();
               event.stopPropagation();
@@ -980,7 +1844,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               return true;
             }
             if (
-              (ghostTextRef.current !== null || ghostLoadingRef.current) &&
+              (effectiveGhostTextRef.current !== null || ghostLoadingRef.current) &&
               onDismissGhostRef.current
             ) {
               event.preventDefault();
@@ -991,7 +1855,36 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return false;
           }
 
-          // Prevent forward-delete at the end of the note from crossing into a collapsed plain-text tail.
+          // 5. Option+F10 focuses the selection toolbar (AC 5, 36)
+          if (event.altKey && !hasMod && event.key === "F10") {
+            const firstBtn = selectionToolbarRef.current?.querySelector<HTMLButtonElement>(
+              "button:not(:disabled)",
+            );
+            if (firstBtn) {
+              event.preventDefault();
+              event.stopPropagation();
+              firstBtn.focus();
+              return true;
+            }
+          }
+
+          // 6. Option+Cmd+C toggles code block (AC 7)
+          if (
+            hasMod &&
+            event.altKey &&
+            !event.shiftKey &&
+            (lower === "c" || lower === "ç" || event.code === "KeyC")
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            runWithHistoryBoundary(ed, () => {
+              ed.chain().toggleCodeBlock().run();
+              focusEditorSync(ed);
+            });
+            return true;
+          }
+
+          // 7. Prevent forward-delete at the end of the note from crossing into a collapsed plain-text tail
           if (!quotedForwardRef.current && forwardOriginalCollapsedRef.current) {
             const plainRange = findPlainTextForwardRange(ed.state.doc);
             if (plainRange) {
@@ -1018,13 +1911,30 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return false;
           }
 
-          // Cmd+Enter must bubble untouched to ComposeModal / ReplyDraftCard send handler.
+          // Cmd+Enter bubbles untouched to ComposeModal / ReplyDraftCard send handler (when no diff active)
           if (event.key === "Enter") {
             return false;
           }
 
-          // Select All: Cmd+A / Ctrl+A selects the editable note (excluding any collapsed
-          // plain-text forward tail) and works reliably across macOS, Linux, and jsdom.
+          // Cmd+J opens inline Ask AI bar (AC 9)
+          if (!event.shiftKey && lower === "j") {
+            event.preventDefault();
+            event.stopPropagation();
+            openAskAiRef.current(false);
+            return true;
+          }
+
+          // Cmd+E toggles inline code (AC 7)
+          if (!event.shiftKey && lower === "e") {
+            event.preventDefault();
+            runWithHistoryBoundary(ed, () => {
+              ed.chain().toggleCode().run();
+              focusEditorSync(ed);
+            });
+            return true;
+          }
+
+          // Select All: Cmd+A / Ctrl+A selects editable note (excluding collapsed plain-text forward tail)
           if (!event.shiftKey && lower === "a") {
             event.preventDefault();
             const { doc } = ed.state;
@@ -1046,7 +1956,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return true;
           }
 
-          // Cmd+K: open inline link editor and prevent global command palette.
+          // Cmd+K: open inline link editor and prevent global command palette
           if (!event.shiftKey && lower === "k") {
             event.preventDefault();
             event.stopPropagation();
@@ -1054,7 +1964,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return true;
           }
 
-          // Inline formatting shortcuts (explicitly match both metaKey and ctrlKey across macOS & jsdom).
+          // Inline formatting shortcuts
           if (!event.shiftKey && lower === "b") {
             event.preventDefault();
             runWithHistoryBoundary(ed, () => {
@@ -1088,7 +1998,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return true;
           }
 
-          // Block formatting shortcuts: Cmd+Shift+7 (numbered list), 8 (bulleted list), 9 (blockquote).
+          // Block formatting shortcuts: Cmd+Shift+7 (numbered list), 8 (bulleted list), 9 (blockquote)
           if (event.shiftKey) {
             if (event.key === "7" || event.key === "&" || event.code === "Digit7") {
               event.preventDefault();
@@ -1113,21 +2023,18 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             }
           }
 
-          // Cmd+Shift+V: paste as plain text (single undoable step).
+          // Cmd+Shift+V: paste as plain text (single undoable step)
           if (event.shiftKey && lower === "v") {
             event.preventDefault();
             plainPastePendingRef.current = true;
             const seq = ++plainPasteSeqRef.current;
 
-            // Reset the pending paste-event flag shortly after if no paste event arrives.
             setTimeout(() => {
               if (plainPasteSeqRef.current === seq) {
                 plainPastePendingRef.current = false;
               }
             }, 50);
 
-            // On macOS WKWebView (no native paste_and_match_style menu item), read clipboard text directly
-            // if a synchronous paste event does not immediately consume the flag.
             if (
               typeof navigator !== "undefined" &&
               navigator.clipboard &&
@@ -1160,7 +2067,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return true;
           }
 
-          // Undo / Redo: Cmd+Z, Cmd+Shift+Z, Ctrl+Y (works reliably across macOS, Linux, and jsdom).
+          // Undo / Redo
           if (lower === "z") {
             event.preventDefault();
             if (event.shiftKey) {
@@ -1222,7 +2129,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       onUpdate({ editor: ed }) {
         const doc = ed.state.doc;
         syncPlainForwardStateRef.current(doc, false);
-        if (suppressChangeRef.current) return;
+        setHasNonEmptySelection(!ed.state.selection.empty);
+        syncSlashMenuRef.current(ed);
+        if (suppressChangeRef.current || diffSessionRef.current !== null) return;
         const plainText = extractEditablePlainText(doc);
         const html = serializeEditableHtml(ed);
         const selectionStart = docPosToPlainTextOffset(doc, ed.state.selection.from);
@@ -1235,6 +2144,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         });
       },
       onSelectionUpdate({ editor: ed, transaction }) {
+        const nonEmpty = !ed.state.selection.empty;
+        setHasNonEmptySelection(nonEmpty);
+        syncSlashMenuRef.current(ed);
         if (suppressChangeRef.current || transaction.docChanged) return;
         const doc = ed.state.doc;
         const start = docPosToPlainTextOffset(doc, ed.state.selection.from);
@@ -1371,19 +2283,113 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       ed.view.dispatch(tr);
     }, []);
 
-    // Refresh ghost / placeholder decorations whenever those props change.
+    // Refresh ghost / placeholder decorations whenever suppression or props change.
     useEffect(() => {
       if (!editor) return;
       const tr = editor.state.tr
         .setMeta(GHOST_DECORATION_KEY, {
-          ghostText,
+          effectiveGhostText,
           ghostLoading,
           isForwardInlineGhost,
-          placeholder,
+          resolvedPlaceholder,
+          diffActive: diffSession !== null,
         })
         .setMeta("addToHistory", false);
       editor.view.dispatch(tr);
-    }, [editor, ghostText, ghostLoading, isForwardInlineGhost, placeholder]);
+    }, [
+      editor,
+      effectiveGhostText,
+      ghostLoading,
+      isForwardInlineGhost,
+      resolvedPlaceholder,
+      diffSession,
+    ]);
+
+    const startPendingAiDraftReview = useCallback(
+      (text: string, label?: string) => {
+        const ed = editorRefInternal.current;
+        if (!ed) return;
+        const session: InlineDiffSession = {
+          id: `pending-ai-${Date.now()}`,
+          kind: "draft",
+          actionLabel: label?.trim() || "AI reply",
+          phase: "review",
+          originalHtml: "<p></p>",
+          originalPlainText: "",
+          suggestedText: text,
+          retryPayload: {
+            action: "draft",
+            scope: "empty",
+          },
+        };
+        suppressChangeRef.current = true;
+        try {
+          applyInlineDiffToEditor(ed, session);
+        } finally {
+          suppressChangeRef.current = false;
+        }
+        setHasNonEmptySelection(false);
+        updateDiffSession(session);
+      },
+      [updateDiffSession],
+    );
+
+    const insertSignature = useCallback(
+      (html: string, plainText: string): boolean => {
+        const ed = editorRefInternal.current;
+        if (!ed || disabledRef.current) return false;
+        const trimmedPlain = plainText.trim();
+        const trimmedHtml = html.trim();
+        if (!trimmedPlain && !trimmedHtml) return false;
+
+        const currentPlain = extractEditablePlainText(ed.state.doc);
+        if (trimmedPlain && currentPlain.trimEnd().endsWith(trimmedPlain)) {
+          return false;
+        }
+
+        const sigFrag = trimmedHtml
+          ? parseHtmlToBlockFragment(ed, sanitizePastedHtml(trimmedHtml))
+          : plainTextToBlockFragment(ed, trimmedPlain);
+        if (sigFrag.childCount === 0) return false;
+
+        const wasEmpty = currentPlain.trim().length === 0;
+        const paragraphType = ed.state.schema.nodes.paragraph;
+
+        if (wasEmpty && paragraphType) {
+          const blocks: PMNode[] = [paragraphType.create()];
+          sigFrag.forEach((child) => blocks.push(child));
+          const combined = Fragment.fromArray(blocks);
+          let tr = closeHistory(ed.state.tr)
+            .replaceWith(0, ed.state.doc.content.size, combined)
+            .setMeta(PLAIN_FORWARD_BYPASS_META, true);
+          tr = tr.setSelection(TextSelection.create(tr.doc, 1, 1));
+          ed.view.dispatch(tr);
+          ed.view.dispatch(closeHistory(ed.state.tr));
+          return true;
+        }
+
+        const plainRange =
+          !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+            ? findPlainTextForwardRange(ed.state.doc)
+            : null;
+        const insertPos = plainRange
+          ? plainRange.tailStartPos
+          : ed.state.doc.content.size;
+
+        let tr = closeHistory(ed.state.tr)
+          .insert(insertPos, sigFrag)
+          .setMeta(PLAIN_FORWARD_BYPASS_META, true);
+        const endPos = Math.max(
+          1,
+          Math.min(insertPos + sigFrag.size - 1, tr.doc.content.size),
+        );
+        tr = tr.setSelection(TextSelection.near(tr.doc.resolve(endPos), -1));
+        ed.view.dispatch(tr);
+        ed.view.dispatch(closeHistory(ed.state.tr));
+        return true;
+      },
+      [],
+    );
 
     // Expose imperative adapter handle for ComposeModal, ReplyDraftCard, and useGhostAutocomplete.
     useImperativeHandle(
@@ -1440,6 +2446,20 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           const ed = editorRefInternal.current;
           if (!ed) return "";
           return serializeEditableHtml(ed);
+        },
+        getCleanHtml() {
+          const active = diffSessionRef.current;
+          if (active) return active.originalHtml;
+          const ed = editorRefInternal.current;
+          if (!ed) return "";
+          return serializeEditableHtml(ed);
+        },
+        getCleanPlainText() {
+          const active = diffSessionRef.current;
+          if (active) return active.originalPlainText;
+          const ed = editorRefInternal.current;
+          if (!ed) return "";
+          return extractEditablePlainText(ed.state.doc);
         },
         getEditorElement() {
           return editorRefInternal.current?.view.dom ?? null;
@@ -1533,8 +2553,31 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         openLinkEditor() {
           openLinkEditor();
         },
+        openAskAi() {
+          openAskAi(false);
+        },
+        isDiffActive() {
+          return diffSessionRef.current !== null;
+        },
+        pulseDiffBar() {
+          pulseDiffBar();
+        },
+        startPendingAiDraftReview(text, label) {
+          startPendingAiDraftReview(text, label);
+        },
+        insertSignature(html, plainText) {
+          return insertSignature(html, plainText);
+        },
       }),
-      [insertPlainTextInternal, openLinkEditor, syncPlainForwardState],
+      [
+        insertPlainTextInternal,
+        insertSignature,
+        openAskAi,
+        openLinkEditor,
+        pulseDiffBar,
+        startPendingAiDraftReview,
+        syncPlainForwardState,
+      ],
     );
 
     const sanitizedQuotedForwardHtml = useMemo(
@@ -1555,26 +2598,65 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const isCollapsedForwardActive =
       hasForwardedOriginal && forwardOriginalCollapsed;
 
-    const showGhostText = Boolean(ghostText);
-    const showGhostLoading = Boolean(ghostLoading && ghostLoadingLabel && !showGhostText);
+    const showGhostText = Boolean(effectiveGhostText);
+    const showGhostLoading = Boolean(
+      ghostLoading &&
+        ghostLoadingLabel &&
+        !showGhostText &&
+        !aiOffline &&
+        !diffSession &&
+        !askAiOpen,
+    );
+
+    const showSelectionToolbar = Boolean(
+      showToolbar &&
+        hasNonEmptySelection &&
+        !diffSession &&
+        !askAiOpen &&
+        !showGhostText &&
+        !disabled,
+    );
+
+    const showEditorHintRow = Boolean(
+      showToolbar &&
+        !disabled &&
+        !diffSession &&
+        !askAiOpen &&
+        !showSelectionToolbar,
+    );
+
+    const handleToggleQuotedReply = useCallback(() => {
+      const next = !isQuotedReplyExpanded;
+      if (quotedReplyExpanded === undefined) {
+        setInternalQuotedReplyExpanded(next);
+      }
+      onQuotedReplyExpandedChange?.(next);
+    }, [isQuotedReplyExpanded, onQuotedReplyExpandedChange, quotedReplyExpanded]);
+
+    const handleRootKeyDown = useCallback(
+      (event: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (
+          diffSessionRef.current !== null &&
+          (event.metaKey || event.ctrlKey) &&
+          event.key === "Enter"
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          pulseDiffBar();
+          return;
+        }
+        onKeyDown?.(event);
+      },
+      [onKeyDown, pulseDiffBar],
+    );
 
     return (
       <div
         className={`rich-text-editor-root${
           isCollapsedForwardActive ? " has-collapsed-forward" : ""
         }`}
-        onKeyDown={onKeyDown}
+        onKeyDown={handleRootKeyDown}
       >
-        {showToolbar && (
-          <FormatToolbar
-            editor={editor}
-            disabled={disabled}
-            linkEditorOpen={linkEditorOpen}
-            onOpenLinkEditor={openLinkEditor}
-            onCloseLinkEditor={closeLinkEditor}
-          />
-        )}
-
         <div
           className={`compose-editor-wrap ghost-editor-wrap ${
             showGhostText ? "has-ghost" : ""
@@ -1597,50 +2679,170 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           {showGhostText && isForwardInlineGhost && (
             <div
               aria-hidden="true"
-              className="ghost-editor-overlay ghost-editor-text is-inline-block"
+              className="ghost-editor-overlay is-inline-block"
             >
-              {ghostText}
+              <span className="ghost-editor-text is-inline-block">
+                {effectiveGhostText}
+              </span>
+              <span className="ghost-hint-inline">
+                <KeyboardHint>Tab</KeyboardHint> accept{" "}
+                <span className="ghost-hint-sep">·</span>{" "}
+                <KeyboardHint>Esc</KeyboardHint> dismiss
+              </span>
             </div>
           )}
 
           <EditorContent
             editor={editor}
             className="rich-text-editor-surface"
-            data-placeholder={placeholder || undefined}
+            data-placeholder={resolvedPlaceholder || undefined}
           />
-
-          {showGhostText && (
-            <div className="ghost-hint-pill">
-              <button
-                type="button"
-                className="btn-triage ghost-accept-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onAcceptGhost?.();
-                  if (editor) focusEditorSync(editor);
-                }}
-              >
-                <KeyboardHint>Tab</KeyboardHint>
-                <span>accept</span>
-              </button>
-              <span className="ghost-hint-sep" aria-hidden="true">
-                ·
-              </span>
-              <button
-                type="button"
-                className="ghost-dismiss-btn"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  onDismissGhost?.();
-                  if (editor) focusEditorSync(editor);
-                }}
-              >
-                <KeyboardHint>Esc</KeyboardHint>
-                <span>dismiss</span>
-              </button>
-            </div>
-          )}
         </div>
+
+        <LinkPopover
+          editor={editor}
+          disabled={disabled}
+          open={linkEditorOpen}
+          onClose={closeLinkEditor}
+        />
+
+        <SlashMenu
+          open={slashState !== null}
+          query={slashState?.query ?? ""}
+          anchorRect={slashState?.anchorRect ?? null}
+          aiDisabled={effectiveAiDisabled}
+          showSummarize={showSummarizeCommand}
+          attachmentsDisabled
+          activeIndex={slashActiveIndex}
+          onActiveIndexChange={(idx) => {
+            slashActiveIndexRef.current = idx;
+            setSlashActiveIndex(idx);
+          }}
+          onSelect={handleSlashSelect}
+          onClose={() => {
+            if (slashStateRef.current) {
+              dismissedSlashPosRef.current = slashStateRef.current.from;
+            }
+            setSlashState(null);
+            slashStateRef.current = null;
+          }}
+        />
+
+        {diffSession && (
+          <InlineDiffBar
+            session={diffSession}
+            pulseSeq={diffPulseSeq}
+            privacyBadge={privacyBadge}
+            aiOffline={aiOffline}
+            onOpenAiSettings={onOpenAiSettings}
+            onStop={handleStopDiff}
+            onRetry={handleRetryDiff}
+            onReject={handleRejectDiff}
+            onAccept={handleAcceptDiff}
+          />
+        )}
+
+        {!diffSession && (
+          <AskAiBar
+            open={askAiOpen}
+            scope={askAiScope}
+            privacyBadge={privacyBadge}
+            aiOffline={aiOffline}
+            onOpenAiSettings={onOpenAiSettings}
+            onSubmit={(instruction, quickAction) => {
+              const action: AiRewriteAction | "draft" =
+                quickAction ?? (askAiScope === "empty" ? "draft" : "custom");
+              void executeAiAction({
+                action,
+                scope: askAiScope,
+                instruction,
+              });
+            }}
+            onClose={() => closeAskAi(true)}
+          />
+        )}
+
+        <SelectionToolbar
+          ref={selectionToolbarRef}
+          editor={editor}
+          visible={showSelectionToolbar}
+          aiDisabled={effectiveAiDisabled}
+          onOpenLinkEditor={openLinkEditor}
+          onRunAiRewrite={(action) => {
+            void executeAiAction({ action, scope: "selection" });
+          }}
+          onOpenCustomAsk={() => openAskAi(true)}
+        />
+
+        {showEditorHintRow && (
+          <div className="editor-hint-row" data-testid="editor-hint-row">
+            <span className="editor-hint-item">
+              Select text to format or rewrite
+            </span>
+            <span className="editor-hint-item">
+              Type <KeyboardHint>/</KeyboardHint> for blocks and AI
+            </span>
+            <span className="editor-hint-spacer" />
+            <button
+              type="button"
+              className="editor-ask-ai-btn"
+              data-testid="editor-ask-ai-btn"
+              disabled={effectiveAiDisabled}
+              title={
+                effectiveAiDisabled
+                  ? "Local AI offline"
+                  : "Open Ask AI (⌘J)"
+              }
+              onClick={() => openAskAi(false)}
+            >
+              <KeyboardHint>⌘J</KeyboardHint>
+              <span>Ask AI</span>
+            </button>
+          </div>
+        )}
+
+        {quotedReply && (
+          <div
+            className="quoted-reply-section"
+            data-testid="quoted-reply-section"
+            contentEditable={false}
+          >
+            <button
+              type="button"
+              className="quoted-reply-toggle"
+              data-testid="quoted-reply-toggle"
+              aria-expanded={isQuotedReplyExpanded}
+              aria-controls={quotedReplyBodyId}
+              aria-label={
+                isQuotedReplyExpanded
+                  ? "Hide quoted thread"
+                  : "Show quoted thread"
+              }
+              title={
+                isQuotedReplyExpanded
+                  ? "Hide quoted thread"
+                  : "Show quoted thread"
+              }
+              disabled={disabled}
+              onClick={handleToggleQuotedReply}
+            >
+              •••
+            </button>
+            <div
+              id={quotedReplyBodyId}
+              className="quoted-reply-body"
+              data-testid="quoted-reply-body"
+              hidden={!isQuotedReplyExpanded}
+            >
+              {quotedReply.attribution && (
+                <div className="quoted-reply-attribution">
+                  {quotedReply.attribution}
+                </div>
+              )}
+              <div className="quoted-reply-text">{quotedReply.bodyText}</div>
+            </div>
+          </div>
+        )}
 
         {quotedForward && quotedForwardSummary && (
           <div

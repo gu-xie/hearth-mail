@@ -50,6 +50,7 @@ export type InboxShortcutAction =
   | { type: "toggle_shortcuts_hud" }
   | { type: "sync_now" }
   | { type: "go_inbox" }
+  | { type: "go_drafts" }
   | { type: "go_archived" }
   | { type: "go_starred" }
   | { type: "switch_category"; categoryId: string }
@@ -221,7 +222,7 @@ function isBlockedForInboxShortcuts(
 
 /**
  * Pure two-key chord + single-key shortcut resolver for Hearth Mail inbox triage.
- * Supports `G` chord jumps (`G I` Inbox, `G A` Archived, `G S` Starred, `G T` reserved no-op)
+ * Supports `G` chord jumps (`G I` Inbox, `G D` Drafts, `G A` Archived, `G S` Starred, `G T` reserved no-op)
  * while cancelling pending `G` and falling through to normal shortcut resolution on any other key.
  */
 export function resolveInboxShortcutWithChord(
@@ -266,6 +267,9 @@ export function resolveInboxShortcutWithChord(
       }
       if (lower === "i") {
         return { action: { type: "go_inbox" }, nextPendingChord: null, consumed: true };
+      }
+      if (lower === "d") {
+        return { action: { type: "go_drafts" }, nextPendingChord: null, consumed: true };
       }
       if (lower === "a") {
         return { action: { type: "go_archived" }, nextPendingChord: null, consumed: true };
@@ -497,6 +501,7 @@ export function resolveInboxShortcut(
 export interface UseInboxShortcutsOptions {
   enabled?: boolean;
   paletteOpen: boolean;
+  draftsViewActive?: boolean;
   categories: Category[];
   accounts: Account[];
   selectedThread: Thread | null;
@@ -520,6 +525,7 @@ export interface UseInboxShortcutsOptions {
   onScrollReader?: (direction: 1 | -1) => void;
   onSwitchCategory: (categoryId: string) => void;
   onGoInbox?: () => void;
+  onGoDrafts?: () => void;
   onGoArchived?: () => void;
   onGoStarred?: () => void;
   onSwitchUpdatesSubCategory?: (subCategoryId: string) => void;
@@ -542,6 +548,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
   const {
     enabled = true,
     paletteOpen,
+    draftsViewActive = false,
     categories,
     accounts,
     selectedThread,
@@ -565,6 +572,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onScrollReader,
     onSwitchCategory,
     onGoInbox,
+    onGoDrafts,
     onGoArchived,
     onGoStarred,
     onSwitchUpdatesSubCategory,
@@ -703,28 +711,33 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           onEscape?.();
           break;
         case "move_selection":
+          if (draftsViewActive) break;
           event.preventDefault();
           noteNavigation(action.delta, event.repeat);
           onMoveSelection(action.delta);
           break;
         case "extend_selection":
+          if (draftsViewActive) break;
           event.preventDefault();
           noteNavigation(action.delta, event.repeat);
           onExtendSelection?.(action.delta);
           break;
         case "toggle_select":
+          if (draftsViewActive) break;
           if (selectedThread) {
             event.preventDefault();
             onToggleSelect?.(selectedThread);
           }
           break;
         case "select_all":
+          if (draftsViewActive) break;
           if (onSelectAll) {
             event.preventDefault();
             onSelectAll();
           }
           break;
         case "open_thread":
+          if (draftsViewActive) break;
           if (onActivateFocused?.()) {
             event.preventDefault();
           } else if (selectedThread) {
@@ -733,24 +746,28 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           }
           break;
         case "archive":
+          if (draftsViewActive) break;
           if (selectedThread) {
             event.preventDefault();
             onArchive(selectedThread);
           }
           break;
         case "trash":
+          if (draftsViewActive) break;
           if (selectedThread) {
             event.preventDefault();
             onTrash?.(selectedThread);
           }
           break;
         case "open_move_picker":
+          if (draftsViewActive) break;
           if (selectedThread) {
             event.preventDefault();
             onOpenMovePicker?.();
           }
           break;
         case "undo":
+          if (draftsViewActive) break;
           event.preventDefault();
           onUndo();
           break;
@@ -808,6 +825,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onGoInbox?.();
           break;
+        case "go_drafts":
+          event.preventDefault();
+          onGoDrafts?.();
+          break;
         case "go_archived":
           event.preventDefault();
           onGoArchived?.();
@@ -852,6 +873,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
   }, [
     enabled,
     paletteOpen,
+    draftsViewActive,
     categories,
     accounts,
     selectedThread,
@@ -875,6 +897,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onScrollReader,
     onSwitchCategory,
     onGoInbox,
+    onGoDrafts,
     onGoArchived,
     onGoStarred,
     onSwitchUpdatesSubCategory,

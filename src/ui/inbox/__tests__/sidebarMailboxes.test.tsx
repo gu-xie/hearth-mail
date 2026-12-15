@@ -222,6 +222,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
         ...Array.from(sidebar.querySelectorAll(".nav-label")).slice(0, 1),
         sidebar.querySelector('[data-testid="sidebar-inbox-nav"]')!,
         sidebar.querySelector("#inbox-category-list")!,
+        sidebar.querySelector('[data-testid="sidebar-drafts-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-sent-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-archived-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-starred-nav"]')!,
@@ -749,7 +750,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     }
   });
 
-  it("renders Inbox, five categories, then Sent, Archived, Starred, Spam for All Accounts and each account with Sent at Archived level and matching keyboard navigation (#162)", async () => {
+  it("renders Inbox, five categories, then Drafts, Sent, Archived, Starred, Spam for All Accounts and each account with Sent below Inbox categories directly above Archived and matching keyboard navigation (#162, #160)", async () => {
     const threads = makeFixtureThreads();
 
     await act(async () => {
@@ -770,6 +771,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
       "sidebar-cat-promotions",
       "sidebar-cat-updates",
       "sidebar-cat-needs-reply",
+      "sidebar-drafts-nav",
       "sidebar-sent-nav",
       "sidebar-archived-nav",
       "sidebar-starred-nav",
@@ -782,6 +784,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
       "Promotions",
       "Updates",
       "Needs Reply",
+      "Drafts",
       "Sent",
       "Archived",
       "Starred",
@@ -801,6 +804,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
       const inboxBtn = nav.querySelector<HTMLButtonElement>('[data-testid="sidebar-inbox-nav"]')!;
       const catList = nav.querySelector<HTMLElement>("#inbox-category-list")!;
       const mailboxList = nav.querySelector<HTMLElement>(".nav-mailbox-list")!;
+      const draftsBtn = nav.querySelector<HTMLButtonElement>('[data-testid="sidebar-drafts-nav"]')!;
       const sentBtn = nav.querySelector<HTMLButtonElement>('[data-testid="sidebar-sent-nav"]')!;
       const archivedBtn = nav.querySelector<HTMLButtonElement>(
         '[data-testid="sidebar-archived-nav"]',
@@ -820,12 +824,15 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
         expect(catBtn.classList.contains("nav-category-item")).toBe(true);
       }
 
-      // Sent sits at the top of .nav-mailbox-list directly above Archived, at the same level
+      // Drafts then Sent sit in .nav-mailbox-list directly above Archived, at the same level
       expect(catList.nextElementSibling).toBe(mailboxList);
+      expect(draftsBtn.parentElement).toBe(mailboxList);
       expect(sentBtn.parentElement).toBe(mailboxList);
       expect(archivedBtn.parentElement).toBe(mailboxList);
-      expect(mailboxList.firstElementChild).toBe(sentBtn);
+      expect(mailboxList.firstElementChild).toBe(draftsBtn);
+      expect(draftsBtn.nextElementSibling).toBe(sentBtn);
       expect(sentBtn.nextElementSibling).toBe(archivedBtn);
+      expect(draftsBtn.classList.contains("nav-mailbox-item")).toBe(true);
       expect(sentBtn.classList.contains("nav-mailbox-item")).toBe(true);
       expect(sentBtn.classList.contains("nav-category-item")).toBe(false);
     };

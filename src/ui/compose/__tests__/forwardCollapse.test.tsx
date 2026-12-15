@@ -3,10 +3,10 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
-import type { Message, SendMessageRequest } from "../../../contracts/types";
+import type { Message, QueueSendResult, QueuedSendRequest, SendMessageRequest, UndoQueuedSendResult } from "../../../contracts/types";
 import { prepareOutgoingBody } from "../composeHtml";
 import { formatForwardedBody } from "../helpers";
-import { acquireDraft, localDraftId } from "../localDraftStore";
+import { acquireDraft, localDraftId, restoreQueuedSendToLocalDraft } from "../localDraftStore";
 import { ReplyDraftCard } from "../ReplyDraftCard";
 import {
   RichTextEditor,
@@ -820,6 +820,174 @@ describe("Collapsible forwarded original in compose", () => {
       expect(container.querySelector("button.forwarded-original-toggle")).toBeNull();
       expect(container.querySelector(".quoted-forward-block")).toBeNull();
       expect(container.querySelector(".plain-forward-block")).toBeNull();
+
+      await act(async () => {
+        root.unmount();
+        root = createRoot(container);
+      });
+    }
+  });
+
+  it("preserves collapsed quotedForward block and HTML content across Outbox send-delay queue -> Undo / Edit restore", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+
+    for (const note of ["", "FYI Dana — please review section 2."]) {
+      const draftId = localDraftId(false, "acc-demo", `thr-outbox-fwd-${note ? "note" : "empty"}`);
+      const queuedReqs: QueuedSendRequest[] = [];
+      const onQueued = vi.fn();
+      const onQueueSend = vi.fn(async (req: QueuedSendRequest): Promise<QueueSendResult> => {
+        queuedReqs.push(req);
+        return {
+          id: "q-fwd-html-1",
+          idempotency_key: req.idempotency_key ?? "k-fwd-1",
+          status: "queued",
+          delay_seconds: 10,
+          send_at: "2026-12-15T12:00:10Z",
+          send_result: null,
+        };
+      });
+
+      await act(async () => {
+        root.render(
+          <ReplyDraftCard
+            draftId={draftId}
+            accountId="acc-demo"
+            threadId={HTML_ORIGINAL_MSG.thread_id}
+            subject={HTML_ORIGINAL_MSG.subject}
+            to={[{ email: "dana@example.com" }]}
+            initialMode="forward"
+            message={HTML_ORIGINAL_MSG}
+            sendDelaySeconds={10}
+            onQueueSend={onQueueSend}
+            onQueued={onQueued}
+            autoDraftOnReply={false}
+          />,
+        );
+      });
+      await waitFor(() => container.querySelector(".ai-draft-editor") !== null);
+
+      if (note) {
+        await editField(container.querySelector<HTMLElement>(".ai-draft-editor")!, note);
+      }
+      await clickSendButton(container);
+      await waitFor(() => onQueued.mock.calls.length === 1);
+
+      expect(queuedReqs).toHaveLength(1);
+      const firstQueued = queuedReqs[0];
+      expect(firstQueued.kind).toBe("forward");
+      expect(firstQueued.body_html).toContain("<strong>Highlights</strong>");
+
+      await act(async () => {
+        root.unmount();
+        root = createRoot(container);
+      });
+
+      const undone: UndoQueuedSendResult = {
+        id: "q-fwd-html-1",
+        account_id: "acc-demo",
+        draft_id: draftId,
+        kind: "forward",
+        request: {
+          account_id: firstQueued.account_id,
+          to: firstQueued.to,
+          cc: firstQueued.cc,
+          bcc: firstQueued.bcc,
+          subject: firstQueued.subject,
+          body_text: firstQueued.body_text,
+          body_html: firstQueued.body_html ?? null,
+          in_reply_to_message_id: firstQueued.in_reply_to_message_id ?? null,
+          thread_id: firstQueued.thread_id ?? null,
+          user_confirmed_send: true,
+        },
+      };
+      const restored = await restoreQueuedSendToLocalDraft(undone, {
+        previousIdempotencyKey: firstQueued.idempotency_key,
+      });
+
+      // 1. Outbox Edit path: mounts ReplyDraftCard with initialDraft={restored.replyDraft}
+      await act(async () => {
+        root.render(
+          <ReplyDraftCard
+            draftId={restored.draftId}
+            accountId="acc-demo"
+            threadId={HTML_ORIGINAL_MSG.thread_id}
+            subject={HTML_ORIGINAL_MSG.subject}
+            to={[]}
+            initialMode={restored.mode}
+            initialDraft={restored.replyDraft}
+            message={HTML_ORIGINAL_MSG}
+            autoDraftOnReply={false}
+          />,
+        );
+      });
+      await waitFor(() => container.querySelector(".ai-draft-editor") !== null);
+
+      const editQuoted = container.querySelector<HTMLElement>('[data-quoted-forward="true"]');
+      const editToggle = container.querySelector<HTMLButtonElement>("button.forwarded-original-toggle");
+      const editContent = container.querySelector<HTMLElement>(".quoted-forward-content");
+      const editEditor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+      expect(editQuoted).not.toBeNull();
+      expect(editToggle).not.toBeNull();
+      expect(editToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(editToggle?.textContent).toContain("Forwarded message · Sam Lee · Weekly Engineering Digest");
+      expect(editContent?.hidden).toBe(true);
+      expect(editContent?.innerHTML).toContain("<strong>Highlights</strong>");
+      expect(getEditorText(editEditor)).toBe(note);
+      expect(getEditorHtml(editEditor)).not.toContain("---------- Forwarded message ----------");
+
+      await act(async () => {
+        root.unmount();
+        root = createRoot(container);
+      });
+
+      // 2. Outbox Undo -> Resume reply path: mounts ReplyDraftCard from localDraftStore without initialDraft
+      const resentReqs: QueuedSendRequest[] = [];
+      const onRequeued = vi.fn();
+      await act(async () => {
+        root.render(
+          <ReplyDraftCard
+            draftId={restored.draftId}
+            accountId="acc-demo"
+            threadId={HTML_ORIGINAL_MSG.thread_id}
+            subject={HTML_ORIGINAL_MSG.subject}
+            to={[{ name: "Sam Lee", email: "sam@example.com" }]}
+            initialMode="reply"
+            message={HTML_ORIGINAL_MSG}
+            sendDelaySeconds={10}
+            onQueueSend={async (req) => {
+              resentReqs.push(req);
+              return {
+                id: "q-fwd-html-2",
+                idempotency_key: req.idempotency_key ?? "k-fwd-2",
+                status: "queued",
+                delay_seconds: 10,
+                send_at: "2026-12-15T12:00:20Z",
+                send_result: null,
+              };
+            }}
+            onQueued={onRequeued}
+            autoDraftOnReply={false}
+          />,
+        );
+      });
+      await waitFor(() => container.querySelector(".ai-draft-editor") !== null);
+
+      const undoQuoted = container.querySelector<HTMLElement>('[data-quoted-forward="true"]');
+      const undoToggle = container.querySelector<HTMLButtonElement>("button.forwarded-original-toggle");
+      const undoContent = container.querySelector<HTMLElement>(".quoted-forward-content");
+      const undoEditor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+      expect(undoQuoted).not.toBeNull();
+      expect(undoToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(undoContent?.hidden).toBe(true);
+      expect(undoContent?.innerHTML).toContain("<strong>Highlights</strong>");
+      expect(getEditorText(undoEditor)).toBe(note);
+
+      // Re-sending after Undo/Edit produces identical body_text and body_html (no flattening or double-wrapping)
+      await clickSendButton(container);
+      await waitFor(() => onRequeued.mock.calls.length === 1);
+      expect(resentReqs).toHaveLength(1);
+      expect(resentReqs[0].body_text).toBe(firstQueued.body_text);
+      expect(resentReqs[0].body_html).toBe(firstQueued.body_html);
 
       await act(async () => {
         root.unmount();

@@ -616,6 +616,7 @@ export interface UndoToastState {
 export type InboxTheme = "dark" | "light";
 export type AccountFolder =
   | "inbox"
+  | "drafts"
   | "sent"
   | "archived"
   | "starred"
@@ -847,6 +848,9 @@ export function filterInboxThreads(
 ): Thread[] {
   const cats = options.categories ?? DEFAULT_SPLIT_CATEGORIES;
   const folder = options.folder ?? "inbox";
+  if (folder === "drafts") {
+    return [];
+  }
   const filtered = threads.filter((thread) => {
     if (thread.is_trashed) return false;
     if (

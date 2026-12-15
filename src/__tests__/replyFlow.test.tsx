@@ -283,7 +283,6 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     await settleUntil(() => !!host.querySelector("#reply-To"));
 
     const toInput = host.querySelector<HTMLInputElement>("#reply-To")!;
-    const ccInput = host.querySelector<HTMLInputElement>("#reply-Cc")!;
     const recipientValue = (input: HTMLInputElement) =>
       input.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue ?? input.value;
     const fromSelect = host.querySelector<HTMLSelectElement>("#reply-From")!;
@@ -295,15 +294,16 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     expect(fromSelect.disabled).toBe(false);
     expect(fromSelect.value).toBe("acc-1");
     expect(recipientValue(toInput)).toBe("Bob <b@example.com>");
-    expect(recipientValue(ccInput)).toBe("");
+    expect(host.querySelector<HTMLInputElement>("#reply-Cc")).toBeNull();
 
     await changeSelect(modeSelect, "replyAll");
     expect(recipientValue(toInput)).toBe("Bob <b@example.com>");
+    const ccInput = host.querySelector<HTMLInputElement>("#reply-Cc")!;
     expect(recipientValue(ccInput)).toBe("a@example.com, c@example.com");
 
     await changeSelect(modeSelect, "forward");
     expect(recipientValue(toInput)).toBe("");
-    expect(recipientValue(ccInput)).toBe("");
+    expect(host.querySelector<HTMLInputElement>("#reply-Cc")).toBeNull();
     expect(getEditorText(editor)).toContain("Forwarded message");
     expect(getEditorText(editor)).toContain("Bob replies");
   });

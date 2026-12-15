@@ -316,6 +316,9 @@ describe("Sent sidebar placement, Outbox badge, and Sent list rendering", () => 
     const inboxBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-inbox-nav"]',
     )!;
+    const draftsBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-drafts-nav"]',
+    )!;
     const sentBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-sent-nav"]',
     )!;
@@ -325,10 +328,12 @@ describe("Sent sidebar placement, Outbox badge, and Sent list rendering", () => 
     const catList = container.querySelector<HTMLElement>("#inbox-category-list")!;
     const mailboxList = container.querySelector<HTMLElement>(".nav-mailbox-list")!;
 
-    // Sent sits below Inbox categories at the top of .nav-mailbox-list, directly above Archived (#162)
+    // Sent sits below Inbox categories (after Drafts) in .nav-mailbox-list, directly above Archived (#162, #160)
     expect(inboxBtn.nextElementSibling).toBe(catList);
     expect(catList.nextElementSibling).toBe(mailboxList);
-    expect(mailboxList.firstElementChild).toBe(sentBtn);
+    expect(mailboxList.firstElementChild).toBe(draftsBtn);
+    expect(draftsBtn.nextElementSibling).toBe(sentBtn);
+    expect(sentBtn.parentElement).toBe(mailboxList);
     expect(sentBtn.nextElementSibling).toBe(archivedBtn);
     expect(sentBtn.classList.contains("nav-mailbox-item")).toBe(true);
     expect(sentBtn.classList.contains("nav-category-item")).toBe(false);

@@ -175,6 +175,93 @@ const shapes = {
       <path d="m3 16.5 9 4.5 9-4.5" />
     </>
   ),
+  code: <path d="m8 8-4 4 4 4m8-8 4 4-4 4m-5 2 2-12" />,
+  codeBlock: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="m9 10-2 2 2 2m6-4 2 2-2 2m-3.5 1 1-6" />
+    </>
+  ),
+  signature: (
+    <>
+      <path d="M4 19h16" />
+      <path d="M5 15c1.5-4.5 3.5-7 5-7 1.2 0 1 3 .2 5-.4 1 0 1.8.8 1.8 1.2 0 2.5-1.8 3.5-3.3.5-.7 1.3-.3 1.1.6-.2.9.2 1.7 1.2 1.7 1 0 1.8-.6 2.2-1.3" />
+    </>
+  ),
+  pen: <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" />,
+  fileText: (
+    <>
+      <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" />
+      <path d="M14 3v6h6M8 13h8M8 17h6" />
+    </>
+  ),
+  undo: (
+    <>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </>
+  ),
+  quote: (
+    <path d="M10 11H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3a1 1 0 0 1 1 1v5c0 3-1.5 5.5-4.5 7M20 11h-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3a1 1 0 0 1 1 1v5c0 3-1.5 5.5-4.5 7" />
+  ),
+  listOrdered: (
+    <>
+      <path d="M10 6h10M10 12h10M10 18h10" />
+      <path d="M4 6h1.5v4M4 10h3M4 15.5c0-.8.7-1.5 1.5-1.5s1.5.7 1.5 1.5c0 .9-.7 1.4-1.5 2L4 19h3" />
+    </>
+  ),
+  listUnordered: (
+    <>
+      <path d="M9 6h11M9 12h11M9 18h11" />
+      <circle cx="5" cy="6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="5" cy="18" r="1" fill="currentColor" stroke="none" />
+    </>
+  ),
+  link: (
+    <>
+      <path d="M10 13a5 5 0 0 0 7.1 0l2.1-2.1a5 5 0 0 0-7.1-7.1l-1.2 1.2" />
+      <path d="M14 11a5 5 0 0 0-7.1 0l-2.1 2.1a5 5 0 0 0 7.1 7.1l1.2-1.2" />
+    </>
+  ),
+  bold: <path d="M7 5h6a3.5 3.5 0 0 1 0 7H7V5Zm0 7h7a3.5 3.5 0 0 1 0 7H7v-7Z" />,
+  italic: <path d="M14 5h5M5 19h5m4-14-4 14" />,
+  underline: (
+    <>
+      <path d="M6 4v7a6 6 0 0 0 12 0V4" />
+      <path d="M5 20h14" />
+    </>
+  ),
+  strikethrough: (
+    <>
+      <path d="M4 12h16" />
+      <path d="M16 7.5C16 5.6 14.2 4 12 4S8 5.4 8 7.2c0 1.4.8 2.2 2.4 2.8" />
+      <path d="M14.2 14.3c1.1.5 1.8 1.3 1.8 2.4 0 1.9-1.8 3.3-4 3.3s-4-1.4-4-3.3" />
+    </>
+  ),
+  refresh: <path d="M20 11a8 8 0 1 0-1.5 5.7M20 5v6h-6" />,
+  alertCircle: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v5m0 3.5h.1" />
+    </>
+  ),
+  wifiOff: (
+    <>
+      <path d="M3 3l18 18" />
+      <path d="M8.5 16.5a5 5 0 0 1 5.9-.9" />
+      <path d="M5 12.6a10 10 0 0 1 5.2-2.4" />
+      <path d="M14.7 10.6a10 10 0 0 1 4.3 2" />
+      <path d="M12 19.5h.1" />
+    </>
+  ),
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
 };
 
 export type IconName = keyof typeof shapes;
@@ -185,7 +272,7 @@ export function Icon({
   label,
 }: {
   name: IconName;
-  size?: 14 | 16 | 20;
+  size?: 12 | 14 | 16 | 20;
   label?: string;
 }) {
   return (
