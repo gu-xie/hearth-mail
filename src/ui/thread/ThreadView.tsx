@@ -809,6 +809,8 @@ export function ThreadView({
                         {useHtmlBody && message.body_html ? (
                           <HtmlEmailBody
                             html={message.body_html}
+                            threadId={isPreview ? undefined : message.thread_id}
+                            messageId={isPreview ? undefined : message.id}
                             loadRemoteImagesByDefault={loadRemoteImagesByDefault}
                           />
                         ) : (

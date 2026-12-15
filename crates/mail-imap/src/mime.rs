@@ -33,6 +33,7 @@ pub struct ParsedMimeMessage {
     pub body_html: Option<String>,
     pub snippet: String,
     pub attachments: Vec<ParsedAttachment>,
+    pub inline_cid_parts: Vec<ParsedAttachment>,
     pub headers_json: Option<Value>,
 }
 
@@ -123,6 +124,7 @@ pub fn parse_raw_mime_message(raw: &[u8]) -> ParsedMimeMessage {
         body_html: extracted.body_html,
         snippet,
         attachments: extracted.attachments,
+        inline_cid_parts: extracted.inline_cid_parts,
         headers_json,
     }
 }
@@ -132,11 +134,30 @@ pub fn parse_raw_attachments(raw: &[u8]) -> Vec<ParsedAttachment> {
     parse_raw_mime_message(raw).attachments
 }
 
+/// Extracts inline MIME parts carrying a `Content-ID` header from a raw RFC 5322 message.
+pub fn parse_raw_inline_cid_parts(raw: &[u8]) -> Vec<ParsedAttachment> {
+    parse_raw_mime_message(raw).inline_cid_parts
+}
+
+/// Normalizes a MIME `Content-ID` header value (trims whitespace and strips `<...>`).
+pub fn normalize_content_id(raw: &str) -> Option<String> {
+    let mut trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        trimmed = rest.trim();
+    }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 #[derive(Default)]
 struct ExtractedMime {
     body_text: Option<String>,
     body_html: Option<String>,
     attachments: Vec<ParsedAttachment>,
+    inline_cid_parts: Vec<ParsedAttachment>,
 }
 
 fn extract_mime_entity(
@@ -182,11 +203,33 @@ fn extract_mime_entity(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let content_id = header_value(headers, "content-id").and_then(normalize_content_id);
+
     let is_attachment = cd_type == "attachment"
         || (filename.is_some() && mime_type != "text/plain" && mime_type != "text/html")
         || (cd_type == "inline" && filename.is_some());
 
     let decoded_bytes = decode_transfer_encoding(body, &cte);
+
+    if let Some(cid) = content_id.clone() {
+        if !decoded_bytes.is_empty() && mime_type != "text/plain" && mime_type != "text/html" {
+            let size = decoded_bytes.len() as u64;
+            out.inline_cid_parts.push(ParsedAttachment {
+                info: AttachmentInfo {
+                    part_id: part_id.to_string(),
+                    filename: filename.clone().unwrap_or_default(),
+                    size: Some(size),
+                    mime_type: if mime_type.is_empty() {
+                        None
+                    } else {
+                        Some(mime_type.clone())
+                    },
+                    content_id: Some(cid),
+                },
+                bytes: decoded_bytes.clone(),
+            });
+        }
+    }
 
     if is_attachment {
         let name = filename.unwrap_or_else(|| format!("attachment-{part_id}"));
@@ -201,6 +244,7 @@ fn extract_mime_entity(
                 } else {
                     Some(mime_type)
                 },
+                content_id,
             },
             bytes: decoded_bytes,
         });
@@ -226,6 +270,7 @@ fn extract_mime_entity(
                 filename: name,
                 size: Some(size),
                 mime_type: Some(mime_type),
+                content_id,
             },
             bytes: decoded_bytes,
         });
@@ -1003,5 +1048,55 @@ mod tests {
 
         let parsed = parse_raw_mime_message(raw.as_bytes());
         assert_eq!(parsed.snippet, "");
+    }
+
+    #[test]
+    fn extracts_inline_cid_parts_with_and_without_filename() {
+        let raw = concat!(
+            "From: \"Newsletter\" <news@example.com>\r\n",
+            "To: reader@example.com\r\n",
+            "Subject: Inline Images\r\n",
+            "Date: Tue, 15 Dec 2026 12:30:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=\"rel-bound\"\r\n",
+            "\r\n",
+            "--rel-bound\r\n",
+            "Content-Type: text/html; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "<p><img src=\"cid:logo@example.com\"><img src=\"cid:badge@example.com\"></p>\r\n",
+            "--rel-bound\r\n",
+            "Content-Type: image/png\r\n",
+            "Content-Disposition: inline\r\n",
+            "Content-ID: <logo@example.com>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "iVBORw0KGgo=\r\n",
+            "--rel-bound\r\n",
+            "Content-Type: image/gif; name=\"badge.gif\"\r\n",
+            "Content-Disposition: inline; filename=\"badge.gif\"\r\n",
+            "Content-Id: <badge@example.com>\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "\r\n",
+            "R0lGODlhAQABAAAAACw=\r\n",
+            "--rel-bound--\r\n",
+        );
+
+        let parts = parse_raw_inline_cid_parts(raw.as_bytes());
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].info.content_id.as_deref(), Some("logo@example.com"));
+        assert_eq!(parts[0].info.filename, "");
+        assert_eq!(parts[0].info.mime_type.as_deref(), Some("image/png"));
+        assert_eq!(parts[0].bytes, b"\x89PNG\r\n\x1a\n");
+
+        assert_eq!(parts[1].info.content_id.as_deref(), Some("badge@example.com"));
+        assert_eq!(parts[1].info.filename, "badge.gif");
+        assert_eq!(parts[1].info.mime_type.as_deref(), Some("image/gif"));
+        assert_eq!(parts[1].bytes, b"GIF89a\x01\x00\x01\x00\x00\x00\x00,");
+
+        // Regular attachment list still excludes the unnamed inline part and preserves Content-ID on named ones.
+        let atts = parse_raw_attachments(raw.as_bytes());
+        assert_eq!(atts.len(), 1);
+        assert_eq!(atts[0].info.filename, "badge.gif");
+        assert_eq!(atts[0].info.content_id.as_deref(), Some("badge@example.com"));
     }
 }

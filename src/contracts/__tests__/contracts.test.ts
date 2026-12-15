@@ -24,6 +24,7 @@ import {
   type ListThreadsRequest,
   type MacOsContactsPermission,
   type MacOsContactsSourceStatus,
+  type MenuAction,
   type NetworkLogEntry,
   type OpQueueItem,
   type OpStatusEvent,
@@ -80,11 +81,13 @@ describe("Hearth Mail Phase 0 contracts", () => {
 
   it("exposes attachment contracts and attachment-progress event", () => {
     expect(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS).toBe("list_message_attachments");
+    expect(HEARTH_COMMANDS.RESOLVE_MESSAGE_INLINE_IMAGES).toBe("resolve_message_inline_images");
     expect(HEARTH_COMMANDS.SAVE_MESSAGE_ATTACHMENT).toBe("save_message_attachment");
     expect(HEARTH_COMMANDS.PREVIEW_MESSAGE_ATTACHMENT).toBe("preview_message_attachment");
     expect(HEARTH_COMMANDS.CANCEL_ATTACHMENT_DOWNLOAD).toBe("cancel_attachment_download");
     expect(HEARTH_EVENTS.ATTACHMENT_PROGRESS).toBe("attachment-progress");
     expect(typeof hearthApi.listMessageAttachments).toBe("function");
+    expect(typeof hearthApi.resolveMessageInlineImages).toBe("function");
     expect(typeof hearthApi.saveMessageAttachment).toBe("function");
     expect(typeof hearthApi.previewMessageAttachment).toBe("function");
     expect(typeof hearthApi.cancelAttachmentDownload).toBe("function");
@@ -94,6 +97,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       filename: "report.pdf",
       size: 2048,
       mime_type: "application/pdf",
+      content_id: "logo@example.com",
     };
     const previewInline: AttachmentPreviewResult = {
       mode: "inline",
@@ -129,6 +133,9 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS).toBe("dismiss_move_to_applications");
     expect(HEARTH_COMMANDS.RELAUNCH_APP).toBe("relaunch_app");
     expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
+    expect(HEARTH_EVENTS.MENU).toBe("hearth://menu");
+    const menuActions: MenuAction[] = ["settings", "check_updates"];
+    expect(menuActions).toEqual(["settings", "check_updates"]);
   });
 
   it("models Jev-compatible DecisionRequest/DecisionResponse and AppConfig 1:1", () => {

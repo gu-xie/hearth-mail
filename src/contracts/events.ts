@@ -20,6 +20,7 @@ export const HEARTH_EVENTS = {
   PROVIDER_HEALTH: "hearth://provider-health",
   CONFIG_UPDATED: "hearth://config-updated",
   ZOOM: "hearth://zoom",
+  MENU: "hearth://menu",
   UPDATE_STATUS: "hearth://update-status",
   OAUTH_COMPLETE: "hearth://oauth-complete",
   ACCOUNT_AUTH_CHANGED: "hearth://account-auth-changed",
@@ -100,6 +101,8 @@ export interface AttachmentProgressEvent {
 
 export type ZoomAction = "in" | "out" | "reset";
 
+export type MenuAction = "settings" | "check_updates";
+
 export interface HearthEventPayloads {
   [HEARTH_EVENTS.SYNC_PROGRESS]: SyncProgressEvent;
   [HEARTH_EVENTS.THREAD_UPDATED]: ThreadUpdatedEvent;
@@ -108,6 +111,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.PROVIDER_HEALTH]: ProviderHealthEvent;
   [HEARTH_EVENTS.CONFIG_UPDATED]: ConfigUpdatedEvent;
   [HEARTH_EVENTS.ZOOM]: ZoomAction;
+  [HEARTH_EVENTS.MENU]: MenuAction;
   [HEARTH_EVENTS.UPDATE_STATUS]: UpdateCheckResult;
   [HEARTH_EVENTS.OAUTH_COMPLETE]: OAuthCompleteEvent;
   [HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED]: AccountAuthChangedEvent;

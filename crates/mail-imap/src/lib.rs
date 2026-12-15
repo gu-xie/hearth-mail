@@ -47,8 +47,9 @@ use crate::labels::{
     SpecialFolders, GMAIL_IMAP_CATEGORY_QUERIES,
 };
 use crate::mime::{
-    build_outbound_rfc822, deterministic_message_id, parse_date_header, parse_raw_attachments,
-    parse_raw_mime_message, ParsedMimeMessage,
+    build_outbound_rfc822, deterministic_message_id, normalize_content_id, parse_date_header,
+    parse_raw_attachments, parse_raw_inline_cid_parts, parse_raw_mime_message, ParsedAttachment,
+    ParsedMimeMessage,
 };
 use crate::network::{DatabaseNetworkLogSink, NetworkLogSink, NoopNetworkLogSink};
 use crate::presets::{sanitize_secret_text, ResolvedEndpoints};
@@ -1003,6 +1004,58 @@ impl ImapProvider {
             .find(|p| p.info.part_id == part_id)
             .map(|p| p.bytes)
             .ok_or_else(|| HearthError::NotFound(format!("Attachment part '{part_id}' not found")))
+    }
+
+    /// Fetches inline MIME parts carrying matching `Content-ID` headers from a single IMAP message.
+    pub async fn fetch_inline_cid_parts(
+        &self,
+        account: &Account,
+        provider_message_id: &str,
+        requested_cids: &[String],
+        max_part_bytes: usize,
+        max_total_bytes: usize,
+    ) -> Result<Vec<ParsedAttachment>> {
+        let wanted: Option<HashSet<String>> = if requested_cids.is_empty() {
+            None
+        } else {
+            let set: HashSet<String> = requested_cids
+                .iter()
+                .filter_map(|c| normalize_content_id(c))
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if set.is_empty() {
+                return Ok(Vec::new());
+            }
+            Some(set)
+        };
+
+        let raw = self
+            .fetch_raw_message_bytes(account, provider_message_id)
+            .await?;
+        let parts = parse_raw_inline_cid_parts(&raw);
+        let mut seen = HashSet::new();
+        let mut total_bytes = 0usize;
+        let mut out = Vec::new();
+        for part in parts {
+            let Some(cid) = part.info.content_id.as_deref() else {
+                continue;
+            };
+            let lower = cid.to_ascii_lowercase();
+            if wanted.as_ref().is_some_and(|set| !set.contains(&lower)) {
+                continue;
+            }
+            if part.bytes.is_empty() || part.bytes.len() > max_part_bytes {
+                continue;
+            }
+            if total_bytes.saturating_add(part.bytes.len()) > max_total_bytes {
+                continue;
+            }
+            if seen.insert(lower) {
+                total_bytes += part.bytes.len();
+                out.push(part);
+            }
+        }
+        Ok(out)
     }
 
     /// Maintains a single IDLE connection for `account` (enforcing max 1 IDLE connection per
