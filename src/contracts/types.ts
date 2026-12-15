@@ -560,6 +560,20 @@ export type AttachmentDownloadPhase =
 
 export type AttachmentSaveResult = "saved" | "cancelled";
 
+export type AttachmentPreviewMode = "inline" | "native_quick_look";
+
+export type AttachmentInlineKind = "image" | "pdf" | "text";
+
+export interface AttachmentPreviewResult {
+  mode: AttachmentPreviewMode;
+  inline_kind?: AttachmentInlineKind | null;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  data_base64?: string | null;
+  text_content?: string | null;
+}
+
 export type SendIntentStatus = "pending" | "sent" | "failed" | "unknown";
 
 export interface SendIntentRecord {

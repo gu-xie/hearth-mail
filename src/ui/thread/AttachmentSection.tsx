@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   HEARTH_EVENTS,
   hearthApi,
@@ -6,6 +7,7 @@ import {
   type Account,
   type AttachmentDownloadPhase,
   type AttachmentInfo,
+  type AttachmentPreviewResult,
   type Message,
 } from "../../contracts";
 import { Icon } from "../shared/Icon";
@@ -29,6 +31,18 @@ type DownloadState =
   | { status: "cancelled" }
   | { status: "error"; message: string };
 
+type PreviewItemState =
+  | { status: "loading"; requestId: string; phase: AttachmentDownloadPhase }
+  | { status: "quick_look_opened" }
+  | { status: "error"; message: string };
+
+export type AttachmentChipKind = "pdf" | "img" | "txt" | "doc" | "zip" | "file";
+
+export interface AttachmentChip {
+  label: "PDF" | "IMG" | "TXT" | "DOC" | "ZIP" | "FILE";
+  kind: AttachmentChipKind;
+}
+
 const PHASE_LABELS: Record<AttachmentDownloadPhase, string> = {
   preparing: "Preparing…",
   choose_location: "Choose save location…",
@@ -36,6 +50,8 @@ const PHASE_LABELS: Record<AttachmentDownloadPhase, string> = {
   saving: "Saving…",
   saved: "Saved",
 };
+
+const QUICK_LOOK_BADGE_MS = 3500;
 
 export function formatAttachmentSize(bytes?: number | null): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) {
@@ -53,6 +69,69 @@ export function formatAttachmentSize(bytes?: number | null): string {
   }
   const formatted = value < 10 ? value.toFixed(1).replace(/\.0$/, "") : String(Math.round(value));
   return `${formatted} ${units[unitIdx]}`;
+}
+
+export function classifyAttachmentChip(
+  filename: string,
+  mimeType?: string | null,
+): AttachmentChip {
+  const mime = (mimeType ?? "").split(";")[0].trim().toLowerCase();
+  const dotIdx = filename.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? filename.slice(dotIdx + 1).trim().toLowerCase() : "";
+
+  if (mime === "application/pdf" || ext === "pdf") {
+    return { label: "PDF", kind: "pdf" };
+  }
+  if (
+    mime.startsWith("image/") ||
+    ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "heif", "bmp", "tif", "tiff", "ico"].includes(
+      ext,
+    )
+  ) {
+    return { label: "IMG", kind: "img" };
+  }
+  if (
+    mime === "application/zip" ||
+    mime === "application/gzip" ||
+    mime === "application/x-tar" ||
+    mime === "application/x-7z-compressed" ||
+    mime === "application/x-rar-compressed" ||
+    ["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz", "dmg"].includes(ext)
+  ) {
+    return { label: "ZIP", kind: "zip" };
+  }
+  if (
+    mime.includes("wordprocessingml") ||
+    mime.includes("spreadsheetml") ||
+    mime.includes("presentationml") ||
+    mime.includes("msword") ||
+    mime.includes("ms-excel") ||
+    mime.includes("ms-powerpoint") ||
+    mime.includes("opendocument") ||
+    ["doc", "docx", "pages", "rtf", "odt", "xls", "xlsx", "numbers", "ods", "ppt", "pptx", "key", "odp"].includes(
+      ext,
+    )
+  ) {
+    return { label: "DOC", kind: "doc" };
+  }
+  if (
+    mime === "application/json" ||
+    mime.startsWith("text/") ||
+    ["txt", "md", "markdown", "csv", "json", "log", "yaml", "yml", "toml", "xml"].includes(ext)
+  ) {
+    return { label: "TXT", kind: "txt" };
+  }
+  return { label: "FILE", kind: "file" };
+}
+
+function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 function getErrorMessage(err: unknown): string {
@@ -88,6 +167,249 @@ function unavailableReason(
   return null;
 }
 
+function EyeIcon() {
+  return (
+    <svg
+      className="hearth-icon"
+      width={14}
+      height={14}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      focusable="false"
+      aria-hidden="true"
+    >
+      <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg
+      className="hearth-icon"
+      width={14}
+      height={14}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      focusable="false"
+      aria-hidden="true"
+    >
+      <path d="M12 4v11" />
+      <path d="m7.5 11.5 4.5 4.5 4.5-4.5" />
+      <path d="M5 19.5h14" />
+    </svg>
+  );
+}
+
+interface ActiveLightbox {
+  item: AttachmentInfo;
+  result: AttachmentPreviewResult;
+}
+
+function AttachmentPreviewLightbox({
+  lightbox,
+  downloadState,
+  quickLookPending,
+  quickLookFeedback,
+  onOpenNative,
+  onSave,
+  onClose,
+}: {
+  lightbox: ActiveLightbox;
+  downloadState?: DownloadState;
+  quickLookPending: boolean;
+  quickLookFeedback: boolean;
+  onOpenNative: () => void;
+  onSave: () => void;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [pdfDecodeError, setPdfDecodeError] = useState(false);
+  const [imageZoomActual, setImageZoomActual] = useState(false);
+
+  const { result } = lightbox;
+  const chip = classifyAttachmentChip(result.filename, result.mime_type);
+
+  useEffect(() => {
+    setImageZoomActual(false);
+  }, [result.filename, result.data_base64]);
+
+  useEffect(() => {
+    if (result.inline_kind !== "pdf" || !result.data_base64) {
+      setPdfBlobUrl(null);
+      setPdfDecodeError(false);
+      return;
+    }
+
+    let createdUrl: string | null = null;
+    try {
+      const bytes = base64ToUint8Array(result.data_base64);
+      const blob = new Blob([bytes], { type: "application/pdf" });
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        createdUrl = URL.createObjectURL(blob);
+        setPdfBlobUrl(createdUrl);
+        setPdfDecodeError(false);
+      } else {
+        setPdfBlobUrl(null);
+        setPdfDecodeError(true);
+      }
+    } catch {
+      setPdfBlobUrl(null);
+      setPdfDecodeError(true);
+    }
+
+    return () => {
+      if (createdUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [result.inline_kind, result.data_base64]);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      previousFocus?.focus?.();
+    };
+  }, [onClose]);
+
+  const isSaving = downloadState?.status === "active";
+  const saveLabel = isSaving
+    ? PHASE_LABELS[downloadState.phase]
+    : downloadState?.status === "saved"
+      ? "Saved"
+      : "Save As…";
+
+  const dialog = (
+    <div
+      className="attachment-lightbox-backdrop"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        className="attachment-lightbox surface-glass"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <header className="attachment-lightbox-header">
+          <div className="attachment-lightbox-meta">
+            <span className="attachment-type-chip" data-kind={chip.kind}>
+              {chip.label}
+            </span>
+            <h2 id={titleId} className="attachment-lightbox-title" title={result.filename}>
+              {result.filename}
+            </h2>
+            <span className="attachment-lightbox-size tabular">
+              {formatAttachmentSize(result.size_bytes)}
+            </span>
+          </div>
+
+          <div className="attachment-lightbox-actions">
+            {quickLookFeedback && (
+              <span className="attachment-badge quick-look" role="status">
+                Opened in Quick Look
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn-triage"
+              disabled={quickLookPending}
+              onClick={onOpenNative}
+            >
+              <Icon name="popout" size={14} />
+              <span>{quickLookPending ? "Opening…" : "Quick Look"}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-triage"
+              disabled={isSaving}
+              onClick={onSave}
+            >
+              <DownloadIcon />
+              <span>{saveLabel}</span>
+            </button>
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="attachment-lightbox-close"
+              aria-label="Close preview"
+              title="Close (Esc)"
+              onClick={onClose}
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        </header>
+
+        <div className="attachment-lightbox-body" data-inline-kind={result.inline_kind ?? ""}>
+          {result.inline_kind === "image" && result.data_base64 && (
+            <div className="attachment-lightbox-image-stage">
+              <img
+                className={`attachment-lightbox-image${imageZoomActual ? " actual-size" : ""}`}
+                src={`data:${result.mime_type};base64,${result.data_base64}`}
+                alt={result.filename}
+                onClick={() => setImageZoomActual((prev) => !prev)}
+                title={imageZoomActual ? "Click to fit window" : "Click for actual size"}
+              />
+            </div>
+          )}
+
+          {result.inline_kind === "pdf" &&
+            (pdfBlobUrl ? (
+              <iframe
+                className="attachment-lightbox-pdf"
+                title={result.filename}
+                src={pdfBlobUrl}
+              />
+            ) : (
+              <div className="attachment-lightbox-fallback">
+                <p>
+                  {pdfDecodeError
+                    ? "Could not display this PDF inline."
+                    : "Preparing PDF preview…"}
+                </p>
+                <button type="button" className="btn-triage" onClick={onOpenNative}>
+                  Open in Quick Look
+                </button>
+              </div>
+            ))}
+
+          {result.inline_kind === "text" && (
+            <pre className="attachment-lightbox-text">{result.text_content ?? ""}</pre>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined" ? createPortal(dialog, document.body) : dialog;
+}
+
 export function AttachmentSection({
   message,
   account,
@@ -106,28 +428,51 @@ export function AttachmentSection({
     blockReason ? { status: "unavailable", reason: blockReason } : { status: "loading" },
   );
   const [downloads, setDownloads] = useState<Record<string, DownloadState>>({});
+  const [previews, setPreviews] = useState<Record<string, PreviewItemState>>({});
+  const [lightbox, setLightbox] = useState<ActiveLightbox | null>(null);
+  const [lightboxQuickLookPending, setLightboxQuickLookPending] = useState(false);
+  const [lightboxQuickLookOpened, setLightboxQuickLookOpened] = useState(false);
   const [liveStatus, setLiveStatus] = useState("");
   const [handoffPending, setHandoffPending] = useState(false);
   const [handoffError, setHandoffError] = useState(false);
 
   const mountedRef = useRef(true);
+  const messageKey = `${message.thread_id}\0${message.id}`;
+  const messageKeyRef = useRef(messageKey);
+  messageKeyRef.current = messageKey;
   const requestSeqRef = useRef(0);
-  const requestToPartRef = useRef(new Map<string, { partId: string; filename: string }>());
+  const requestToPartRef = useRef(
+    new Map<string, { partId: string; filename: string; kind: "download" | "preview" }>(),
+  );
+  const quickLookTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const clearQuickLookTimers = useCallback(() => {
+    for (const timer of quickLookTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    quickLookTimersRef.current.clear();
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearQuickLookTimers();
     };
-  }, []);
+  }, [clearQuickLookTimers]);
 
   useEffect(() => {
     setDownloads({});
+    setPreviews({});
+    setLightbox(null);
+    setLightboxQuickLookPending(false);
+    setLightboxQuickLookOpened(false);
     setHandoffPending(false);
     setHandoffError(false);
     setLiveStatus("");
     requestToPartRef.current.clear();
-  }, [message.thread_id, message.id]);
+    clearQuickLookTimers();
+  }, [message.thread_id, message.id, clearQuickLookTimers]);
 
   useEffect(() => {
     if (blockReason) {
@@ -178,16 +523,29 @@ export function AttachmentSection({
       if (!active) return;
       const mapped = requestToPartRef.current.get(payload.request_id);
       if (!mapped) return;
-      setDownloads((prev) => {
-        const current = prev[mapped.partId];
-        if (current?.status !== "active" || current.requestId !== payload.request_id) {
-          return prev;
-        }
-        return {
-          ...prev,
-          [mapped.partId]: { ...current, phase: payload.phase },
-        };
-      });
+      if (mapped.kind === "download") {
+        setDownloads((prev) => {
+          const current = prev[mapped.partId];
+          if (current?.status !== "active" || current.requestId !== payload.request_id) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [mapped.partId]: { ...current, phase: payload.phase },
+          };
+        });
+      } else {
+        setPreviews((prev) => {
+          const current = prev[mapped.partId];
+          if (current?.status !== "loading" || current.requestId !== payload.request_id) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [mapped.partId]: { ...current, phase: payload.phase },
+          };
+        });
+      }
       setLiveStatus(`${mapped.filename}: ${PHASE_LABELS[payload.phase]}`);
     })
       .then((fn) => {
@@ -210,14 +568,115 @@ export function AttachmentSection({
     return `att-${message.id}-${requestSeqRef.current}`;
   }
 
-  async function startDownload(item: AttachmentInfo) {
-    const existing = downloads[item.part_id];
-    if (existing?.status === "active") return;
+  function scheduleQuickLookReset(key: string, onReset: () => void) {
+    const existing = quickLookTimersRef.current.get(key);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      quickLookTimersRef.current.delete(key);
+      if (mountedRef.current) onReset();
+    }, QUICK_LOOK_BADGE_MS);
+    quickLookTimersRef.current.set(key, timer);
+  }
 
+  async function openPreview(item: AttachmentInfo, openNative = false) {
+    const currentPreview = previews[item.part_id];
+    if (!openNative && currentPreview?.status === "loading") return;
+    if (openNative && lightboxQuickLookPending) return;
+
+    const activeMessageKey = messageKeyRef.current;
     const requestId = nextRequestId();
     requestToPartRef.current.set(requestId, {
       partId: item.part_id,
       filename: item.filename,
+      kind: "preview",
+    });
+
+    if (openNative && lightbox?.item.part_id === item.part_id) {
+      setLightboxQuickLookPending(true);
+      setLightboxQuickLookOpened(false);
+    } else {
+      setPreviews((prev) => ({
+        ...prev,
+        [item.part_id]: { status: "loading", requestId, phase: "preparing" },
+      }));
+    }
+    setLiveStatus(`Opening preview for ${item.filename}…`);
+
+    try {
+      const result = await hearthApi.previewMessageAttachment(
+        message.thread_id,
+        message.id,
+        item.part_id,
+        requestId,
+        openNative,
+      );
+      if (!mountedRef.current || messageKeyRef.current !== activeMessageKey) return;
+
+      if (result.mode === "inline") {
+        setPreviews((prev) => {
+          const next = { ...prev };
+          delete next[item.part_id];
+          return next;
+        });
+        setLightbox({ item, result });
+        setLightboxQuickLookOpened(false);
+        setLiveStatus(`Previewing ${result.filename}.`);
+      } else {
+        if (openNative && lightbox?.item.part_id === item.part_id) {
+          setLightboxQuickLookOpened(true);
+          scheduleQuickLookReset(`lightbox:${item.part_id}`, () => {
+            setLightboxQuickLookOpened(false);
+          });
+        } else {
+          setPreviews((prev) => ({
+            ...prev,
+            [item.part_id]: { status: "quick_look_opened" },
+          }));
+          scheduleQuickLookReset(`card:${item.part_id}`, () => {
+            setPreviews((prev) => {
+              if (prev[item.part_id]?.status !== "quick_look_opened") return prev;
+              const next = { ...prev };
+              delete next[item.part_id];
+              return next;
+            });
+          });
+        }
+        setLiveStatus(`Opened ${result.filename} in Quick Look.`);
+      }
+    } catch (err) {
+      if (!mountedRef.current || messageKeyRef.current !== activeMessageKey) return;
+      const msg = getErrorMessage(err);
+      if (isDemoUnavailableError(msg, account)) {
+        setListState({
+          status: "demo",
+          reason: "Attachments are unavailable in demo mode.",
+        });
+        setLiveStatus("Attachments are unavailable in demo mode.");
+        return;
+      }
+      setPreviews((prev) => ({
+        ...prev,
+        [item.part_id]: { status: "error", message: msg },
+      }));
+      setLiveStatus(`Couldn't preview ${item.filename}: ${msg}`);
+    } finally {
+      requestToPartRef.current.delete(requestId);
+      if (mountedRef.current && messageKeyRef.current === activeMessageKey && openNative) {
+        setLightboxQuickLookPending(false);
+      }
+    }
+  }
+
+  async function startDownload(item: AttachmentInfo) {
+    const existing = downloads[item.part_id];
+    if (existing?.status === "active") return;
+
+    const activeMessageKey = messageKeyRef.current;
+    const requestId = nextRequestId();
+    requestToPartRef.current.set(requestId, {
+      partId: item.part_id,
+      filename: item.filename,
+      kind: "download",
     });
     setDownloads((prev) => ({
       ...prev,
@@ -232,7 +691,7 @@ export function AttachmentSection({
         item.part_id,
         requestId,
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || messageKeyRef.current !== activeMessageKey) return;
       if (outcome === "cancelled") {
         setDownloads((prev) => ({
           ...prev,
@@ -247,7 +706,7 @@ export function AttachmentSection({
         setLiveStatus(`Saved ${item.filename}.`);
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || messageKeyRef.current !== activeMessageKey) return;
       const msg = getErrorMessage(err);
       if (isDemoUnavailableError(msg, account)) {
         setListState({
@@ -304,19 +763,28 @@ export function AttachmentSection({
     }
   }
 
+  const closeLightbox = useCallback(() => {
+    setLightbox(null);
+    setLightboxQuickLookPending(false);
+    setLightboxQuickLookOpened(false);
+  }, []);
+
   const hasActiveDownload = Object.values(downloads).some((d) => d.status === "active");
+  const hasActivePreview = Object.values(previews).some((p) => p.status === "loading");
   const hasDownloadError = Object.values(downloads).some((d) => d.status === "error");
+  const hasPreviewError = Object.values(previews).some((p) => p.status === "error");
   const showHandoffFallback =
     canLoadAttachments &&
     (listState.status === "error" ||
       (listState.status === "loaded" && listState.items.length === 0) ||
-      hasDownloadError);
+      hasDownloadError ||
+      hasPreviewError);
 
   return (
     <section
       className="message-attachments"
       aria-labelledby={headingId}
-      aria-busy={listState.status === "loading" || hasActiveDownload}
+      aria-busy={listState.status === "loading" || hasActiveDownload || hasActivePreview}
     >
       <div className="attachments-header">
         <span className="attachments-title">
@@ -361,7 +829,7 @@ export function AttachmentSection({
             </button>
             <button
               type="button"
-              className="btn-triage"
+              className="attachment-fallback-link"
               disabled={handoffPending}
               onClick={() => void openProvider()}
             >
@@ -392,25 +860,66 @@ export function AttachmentSection({
         <ul className="attachment-list">
           {listState.items.map((item) => {
             const dl = downloads[item.part_id];
+            const pv = previews[item.part_id];
+            const chip = classifyAttachmentChip(item.filename, item.mime_type);
+            const itemError =
+              dl?.status === "error"
+                ? dl.message
+                : pv?.status === "error"
+                  ? pv.message
+                  : null;
+            const isPreviewLoading = pv?.status === "loading";
+
             return (
-              <li key={item.part_id} className="attachment-item">
-                <div className="attachment-row">
-                  <div className="attachment-leading">
-                    <span className="attachment-file-icon" aria-hidden="true">
-                      <Icon name="paperclip" />
+              <li
+                key={item.part_id}
+                className={`attachment-item${isPreviewLoading ? " is-previewing" : ""}`}
+              >
+                <div className="attachment-card">
+                  <button
+                    type="button"
+                    className="attachment-card-main"
+                    disabled={isPreviewLoading}
+                    aria-label={`Open preview for ${item.filename}`}
+                    title={item.mime_type ? `${item.filename} (${item.mime_type})` : item.filename}
+                    onClick={() => void openPreview(item, false)}
+                  >
+                    <span className="attachment-type-chip" data-kind={chip.kind}>
+                      {chip.label}
                     </span>
-                    <div className="attachment-info">
+                    <span className="attachment-info">
                       <span className="attachment-name">{item.filename}</span>
-                      <div className="attachment-meta-row">
+                      <span className="attachment-meta-row">
                         <span className="attachment-size tabular">
                           {formatAttachmentSize(item.size)}
                         </span>
-                        {item.mime_type && (
-                          <span className="attachment-mime">{item.mime_type}</span>
+                        {isPreviewLoading && (
+                          <span
+                            className="attachment-phase"
+                            data-phase={pv.phase}
+                          >
+                            {pv.phase === "downloading" ? "Downloading…" : "Opening…"}
+                          </span>
                         )}
-                      </div>
-                    </div>
-                  </div>
+                        {pv?.status === "quick_look_opened" && (
+                          <span className="attachment-badge quick-look">
+                            Opened in Quick Look
+                          </span>
+                        )}
+                        {dl?.status === "saved" && (
+                          <span className="attachment-badge saved" data-phase="saved">
+                            Saved
+                          </span>
+                        )}
+                        {dl?.status === "cancelled" && (
+                          <span className="attachment-badge cancelled">
+                            Cancelled
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+
                   <div className="attachment-item-actions">
                     {dl?.status === "active" ? (
                       <>
@@ -422,7 +931,7 @@ export function AttachmentSection({
                         </span>
                         <button
                           type="button"
-                          className="btn-triage"
+                          className="btn-triage attachment-cancel-btn"
                           disabled={Boolean(dl.cancelling)}
                           aria-label={`Cancel downloading ${item.filename}`}
                           onClick={() => void cancelDownload(item)}
@@ -430,51 +939,50 @@ export function AttachmentSection({
                           {dl.cancelling ? "Cancelling…" : "Cancel"}
                         </button>
                       </>
-                    ) : dl?.status === "error" ? (
-                      <button
-                        type="button"
-                        className="btn-triage"
-                        aria-label={`Retry downloading ${item.filename}`}
-                        onClick={() => void startDownload(item)}
-                      >
-                        Retry
-                      </button>
-                    ) : dl?.status === "saved" ? (
-                      <>
-                        <span className="attachment-badge saved" data-phase="saved">
-                          Saved
-                        </span>
-                        <button
-                          type="button"
-                          className="btn-triage"
-                          aria-label={`Download ${item.filename} again`}
-                          onClick={() => void startDownload(item)}
-                        >
-                          Download again
-                        </button>
-                      </>
                     ) : (
                       <>
-                        {dl?.status === "cancelled" && (
-                          <span className="attachment-badge cancelled">
-                            Cancelled
-                          </span>
-                        )}
                         <button
                           type="button"
-                          className="btn-triage"
-                          aria-label={`Download ${item.filename}`}
-                          onClick={() => void startDownload(item)}
+                          className="attachment-icon-btn primary"
+                          disabled={isPreviewLoading}
+                          aria-label={`Preview ${item.filename}`}
+                          title="Preview"
+                          onClick={() => void openPreview(item, false)}
                         >
-                          Download
+                          <EyeIcon />
                         </button>
+                        {dl?.status === "error" ? (
+                          <button
+                            type="button"
+                            className="btn-triage attachment-retry-btn"
+                            aria-label={`Retry downloading ${item.filename}`}
+                            onClick={() => void startDownload(item)}
+                          >
+                            Retry
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="attachment-icon-btn"
+                            aria-label={
+                              dl?.status === "saved"
+                                ? `Download ${item.filename} again`
+                                : `Download ${item.filename}`
+                            }
+                            title={dl?.status === "saved" ? "Save As… again" : "Save As…"}
+                            onClick={() => void startDownload(item)}
+                          >
+                            <DownloadIcon />
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
                 </div>
-                {dl?.status === "error" && (
+
+                {itemError && (
                   <p className="attachment-error" role="alert">
-                    {dl.message}
+                    {itemError}
                   </p>
                 )}
               </li>
@@ -488,7 +996,7 @@ export function AttachmentSection({
           <div className="attachment-actions">
             <button
               type="button"
-              className="btn-triage"
+              className="attachment-fallback-link"
               disabled={handoffPending}
               onClick={() => void openProvider()}
             >
@@ -505,6 +1013,18 @@ export function AttachmentSection({
             </p>
           )}
         </div>
+      )}
+
+      {lightbox && (
+        <AttachmentPreviewLightbox
+          lightbox={lightbox}
+          downloadState={downloads[lightbox.item.part_id]}
+          quickLookPending={lightboxQuickLookPending}
+          quickLookFeedback={lightboxQuickLookOpened}
+          onOpenNative={() => void openPreview(lightbox.item, true)}
+          onSave={() => void startDownload(lightbox.item)}
+          onClose={closeLightbox}
+        />
       )}
     </section>
   );

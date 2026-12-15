@@ -51,10 +51,382 @@ mod tests {
     }
 }
 
-use std::{collections::HashMap, io::Write, sync::{Mutex, OnceLock}};
+use std::{
+    collections::HashMap,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock},
+};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 use hearth_mail_gmail::attachments::AttachmentInfo;
+
+const MAX_INLINE_PREVIEW_BYTES: usize = 12 * 1024 * 1024;
+const MAX_INLINE_TEXT_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentPreviewMode {
+    Inline,
+    NativeQuickLook,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentInlineKind {
+    Image,
+    Pdf,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AttachmentPreviewResult {
+    pub mode: AttachmentPreviewMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline_kind: Option<AttachmentInlineKind>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_content: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PreviewCacheMeta {
+    filename: String,
+    mime_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedPreview {
+    path: PathBuf,
+    filename: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+}
+
+const BASE64_STANDARD_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode_standard(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(BASE64_STANDARD_ALPHABET[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_STANDARD_ALPHABET[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_STANDARD_ALPHABET[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_STANDARD_ALPHABET[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn normalize_mime_type(raw: Option<&str>) -> String {
+    raw.unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn filename_extension_lower(filename: &str) -> Option<String> {
+    Path::new(filename)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.trim().to_ascii_lowercase())
+        .filter(|ext| !ext.is_empty())
+}
+
+fn resolve_preview_mime(raw_mime: Option<&str>, filename: &str) -> String {
+    let normalized = normalize_mime_type(raw_mime);
+    let ext = filename_extension_lower(filename);
+    if !normalized.is_empty() && normalized != "application/octet-stream" {
+        return match normalized.as_str() {
+            "image/jpg" => "image/jpeg".to_string(),
+            _ => normalized,
+        };
+    }
+    match ext.as_deref() {
+        Some("png") => "image/png".to_string(),
+        Some("jpg" | "jpeg") => "image/jpeg".to_string(),
+        Some("gif") => "image/gif".to_string(),
+        Some("webp") => "image/webp".to_string(),
+        Some("svg" | "svgz") => "image/svg+xml".to_string(),
+        Some("pdf") => "application/pdf".to_string(),
+        Some("txt" | "log") => "text/plain".to_string(),
+        Some("md" | "markdown") => "text/markdown".to_string(),
+        Some("csv") => "text/csv".to_string(),
+        Some("json") => "application/json".to_string(),
+        Some("html" | "htm") => "text/html".to_string(),
+        _ if !normalized.is_empty() => normalized,
+        _ => "application/octet-stream".to_string(),
+    }
+}
+
+fn classify_inline_preview(
+    mime_type: &str,
+    filename: &str,
+    size_bytes: usize,
+) -> Option<AttachmentInlineKind> {
+    let mime = normalize_mime_type(Some(mime_type));
+    let ext = filename_extension_lower(filename);
+
+    // Never inline SVG or HTML in the webview (XSS safety — always hand off to native Quick Look).
+    if mime.contains("svg")
+        || mime == "text/html"
+        || mime == "application/xhtml+xml"
+        || matches!(ext.as_deref(), Some("svg" | "svgz" | "html" | "htm" | "xhtml"))
+    {
+        return None;
+    }
+
+    if size_bytes > MAX_INLINE_PREVIEW_BYTES {
+        return None;
+    }
+
+    match mime.as_str() {
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" => {
+            Some(AttachmentInlineKind::Image)
+        }
+        "application/pdf" => Some(AttachmentInlineKind::Pdf),
+        "text/plain" | "text/markdown" | "text/csv" | "application/json" => {
+            (size_bytes <= MAX_INLINE_TEXT_BYTES).then_some(AttachmentInlineKind::Text)
+        }
+        _ => None,
+    }
+}
+
+fn preview_cache_root() -> PathBuf {
+    std::env::temp_dir().join("hearth-mail-previews")
+}
+
+fn preview_cache_key(account_id: &str, thread_id: &str, message_id: &str, part_id: &str) -> String {
+    let mut input = Vec::with_capacity(
+        account_id.len() + thread_id.len() + message_id.len() + part_id.len() + 3,
+    );
+    input.extend_from_slice(account_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(thread_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(message_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(part_id.as_bytes());
+    let digest = hearth_mail_gmail::sha256(&input);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .map_err(|e| format!("Could not create preview cache directory: {e}"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Could not secure preview cache directory: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+            .map_err(|e| format!("Could not create preview cache directory: {e}"))?;
+    }
+    Ok(())
+}
+
+fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Preview cache path has no parent directory.".to_string())?;
+    let tmp_path = parent.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|e| format!("Could not create preview cache file: {e}"))?
+    };
+    #[cfg(not(unix))]
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("Could not create preview cache file: {e}"))?;
+
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Could not write preview cache file: {e}"));
+    }
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Could not secure preview cache file: {e}"));
+        }
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Could not finalize preview cache file: {e}"));
+    }
+    Ok(())
+}
+
+fn write_preview_cache_at(
+    root: &Path,
+    key: &str,
+    filename: &str,
+    mime_type: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    ensure_private_dir(root)?;
+    let item_dir = root.join(key);
+    ensure_private_dir(&item_dir)?;
+
+    let safe_name = safe_filename(filename);
+    let payload_path = item_dir.join(&safe_name);
+    write_private_file_atomic(&payload_path, bytes)?;
+
+    let meta = PreviewCacheMeta {
+        filename: safe_name,
+        mime_type: mime_type.to_string(),
+    };
+    let meta_bytes =
+        serde_json::to_vec(&meta).map_err(|e| format!("Could not serialize preview metadata: {e}"))?;
+    let meta_path = root.join(format!("{key}.meta.json"));
+    write_private_file_atomic(&meta_path, &meta_bytes)?;
+
+    Ok(payload_path)
+}
+
+fn read_preview_cache_at(root: &Path, key: &str) -> Option<CachedPreview> {
+    let meta_path = root.join(format!("{key}.meta.json"));
+    let meta_info = std::fs::symlink_metadata(&meta_path).ok()?;
+    if !meta_info.file_type().is_file() {
+        return None;
+    }
+    let meta_raw = std::fs::read(&meta_path).ok()?;
+    let meta: PreviewCacheMeta = serde_json::from_slice(&meta_raw).ok()?;
+    let safe_name = safe_filename(&meta.filename);
+    let payload_path = root.join(key).join(&safe_name);
+    let payload_info = std::fs::symlink_metadata(&payload_path).ok()?;
+    if !payload_info.file_type().is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(&payload_path).ok()?;
+    Some(CachedPreview {
+        path: payload_path,
+        filename: safe_name,
+        mime_type: meta.mime_type,
+        bytes,
+    })
+}
+
+fn open_native_quick_look(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("qlmanage");
+        c.arg("-p").arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(path);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not open native Quick Look preview: {e}"))?;
+    Ok(())
+}
+
+fn build_preview_result<F>(
+    filename: String,
+    mime_type: String,
+    bytes: &[u8],
+    cached_path: &Path,
+    open_native: bool,
+    launch_native: F,
+) -> Result<AttachmentPreviewResult, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let inline_kind = if open_native {
+        None
+    } else {
+        classify_inline_preview(&mime_type, &filename, bytes.len())
+    };
+
+    match inline_kind {
+        Some(AttachmentInlineKind::Image) | Some(AttachmentInlineKind::Pdf) => {
+            Ok(AttachmentPreviewResult {
+                mode: AttachmentPreviewMode::Inline,
+                inline_kind,
+                filename,
+                mime_type,
+                size_bytes,
+                data_base64: Some(base64_encode_standard(bytes)),
+                text_content: None,
+            })
+        }
+        Some(AttachmentInlineKind::Text) => Ok(AttachmentPreviewResult {
+            mode: AttachmentPreviewMode::Inline,
+            inline_kind,
+            filename,
+            mime_type,
+            size_bytes,
+            data_base64: None,
+            text_content: Some(String::from_utf8_lossy(bytes).into_owned()),
+        }),
+        None => {
+            launch_native(cached_path)?;
+            Ok(AttachmentPreviewResult {
+                mode: AttachmentPreviewMode::NativeQuickLook,
+                inline_kind: None,
+                filename,
+                mime_type,
+                size_bytes,
+                data_base64: None,
+                text_content: None,
+            })
+        }
+    }
+}
 
 static DOWNLOADS: OnceLock<Mutex<HashMap<String, oneshot::Sender<()>>>> = OnceLock::new();
 fn downloads() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
@@ -173,6 +545,81 @@ pub async fn save_message_attachment(app: AppHandle, state: State<'_, AppState>,
         progress(&app, &request_id, "saved");
         Ok("saved".into())
     }.await;
+    remove_download(&request_id);
+    result
+}
+
+#[tauri::command]
+pub async fn preview_message_attachment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    thread_id: String,
+    message_id: String,
+    part_id: String,
+    request_id: String,
+    open_native: Option<bool>,
+) -> Result<AttachmentPreviewResult, String> {
+    let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
+    let mut cancelled = register_download(&request_id)?;
+    let force_native = open_native.unwrap_or(false);
+
+    let result = async {
+        let cache_root = preview_cache_root();
+        let cache_key = preview_cache_key(&account.id, &thread_id, &message_id, &part_id);
+
+        let cached = if let Some(hit) = read_preview_cache_at(&cache_root, &cache_key) {
+            hit
+        } else {
+            progress(&app, &request_id, "preparing");
+            let entries = tokio::select! {
+                _ = &mut cancelled => return Err("Preview cancelled.".into()),
+                result = state.gmail_provider.list_attachments(&account, &provider_id) => {
+                    result.map_err(|e| e.to_string())?
+                }
+            };
+            let entry = entries
+                .iter()
+                .find(|entry| entry.part_id == part_id)
+                .ok_or("Attachment no longer available.")?;
+            let filename = safe_filename(&entry.filename);
+            let mime_type = resolve_preview_mime(entry.mime_type.as_deref(), &filename);
+
+            progress(&app, &request_id, "downloading");
+            let bytes = tokio::select! {
+                _ = &mut cancelled => return Err("Preview cancelled.".into()),
+                result = state.gmail_provider.download_attachment(&account, &provider_id, &part_id) => {
+                    result.map_err(|e| e.to_string())?
+                }
+            };
+            if cancelled.try_recv().is_ok() {
+                return Err("Preview cancelled.".into());
+            }
+
+            let path =
+                write_preview_cache_at(&cache_root, &cache_key, &filename, &mime_type, &bytes)?;
+            CachedPreview {
+                path,
+                filename,
+                mime_type,
+                bytes,
+            }
+        };
+
+        if cancelled.try_recv().is_ok() {
+            return Err("Preview cancelled.".into());
+        }
+
+        build_preview_result(
+            cached.filename,
+            cached.mime_type,
+            &cached.bytes,
+            &cached.path,
+            force_native,
+            open_native_quick_look,
+        )
+    }
+    .await;
+
     remove_download(&request_id);
     result
 }
@@ -341,5 +788,216 @@ mod extra_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"first-payload");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base64_encode_standard_matches_rfc4648_and_roundtrips() {
+        assert_eq!(base64_encode_standard(b""), "");
+        assert_eq!(base64_encode_standard(b"f"), "Zg==");
+        assert_eq!(base64_encode_standard(b"fo"), "Zm8=");
+        assert_eq!(base64_encode_standard(b"foo"), "Zm9v");
+        assert_eq!(base64_encode_standard(b"foobar"), "Zm9vYmFy");
+
+        let raw = b"\x89PNG\r\n\x1a\n\x00\xff\xfeHello!";
+        let encoded = base64_encode_standard(raw);
+        assert_eq!(hearth_mail_gmail::base64_decode_lenient(&encoded).unwrap(), raw);
+    }
+
+    #[test]
+    fn classify_inline_preview_allows_safe_types_and_blocks_svg_html_and_oversized() {
+        assert_eq!(
+            classify_inline_preview("image/png", "shot.png", 1024),
+            Some(AttachmentInlineKind::Image)
+        );
+        assert_eq!(
+            classify_inline_preview("IMAGE/JPEG; charset=binary", "photo.jpg", 2048),
+            Some(AttachmentInlineKind::Image)
+        );
+        assert_eq!(
+            classify_inline_preview("image/gif", "anim.gif", 4096),
+            Some(AttachmentInlineKind::Image)
+        );
+        assert_eq!(
+            classify_inline_preview("image/webp", "hero.webp", 4096),
+            Some(AttachmentInlineKind::Image)
+        );
+        assert_eq!(
+            classify_inline_preview("application/pdf", "invoice.pdf", MAX_INLINE_PREVIEW_BYTES),
+            Some(AttachmentInlineKind::Pdf)
+        );
+        assert_eq!(
+            classify_inline_preview("text/plain; charset=utf-8", "notes.txt", MAX_INLINE_TEXT_BYTES),
+            Some(AttachmentInlineKind::Text)
+        );
+        assert_eq!(
+            classify_inline_preview("text/markdown", "README.md", 1024),
+            Some(AttachmentInlineKind::Text)
+        );
+        assert_eq!(
+            classify_inline_preview("text/csv", "export.csv", 1024),
+            Some(AttachmentInlineKind::Text)
+        );
+        assert_eq!(
+            classify_inline_preview("application/json", "config.json", 1024),
+            Some(AttachmentInlineKind::Text)
+        );
+
+        // XSS safety: never inline SVG or HTML regardless of filename or MIME spoofing.
+        assert_eq!(classify_inline_preview("image/svg+xml", "vector.svg", 100), None);
+        assert_eq!(classify_inline_preview("image/svg+xml", "sneaky.png", 100), None);
+        assert_eq!(classify_inline_preview("image/png", "sneaky.svg", 100), None);
+        assert_eq!(classify_inline_preview("text/html", "page.html", 100), None);
+        assert_eq!(classify_inline_preview("text/plain", "page.htm", 100), None);
+
+        // Unsupported office / archive types route to native Quick Look.
+        assert_eq!(
+            classify_inline_preview(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "proposal.docx",
+                2048
+            ),
+            None
+        );
+        assert_eq!(classify_inline_preview("application/zip", "bundle.zip", 2048), None);
+
+        // Size ceilings route to native Quick Look.
+        assert_eq!(
+            classify_inline_preview("application/pdf", "huge.pdf", MAX_INLINE_PREVIEW_BYTES + 1),
+            None
+        );
+        assert_eq!(
+            classify_inline_preview("image/png", "huge.png", MAX_INLINE_PREVIEW_BYTES + 1),
+            None
+        );
+        assert_eq!(
+            classify_inline_preview("text/plain", "big.txt", MAX_INLINE_TEXT_BYTES + 1),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_preview_mime_infers_safe_types_from_octet_stream_only() {
+        assert_eq!(resolve_preview_mime(Some("application/octet-stream"), "invoice.pdf"), "application/pdf");
+        assert_eq!(resolve_preview_mime(None, "photo.JPG"), "image/jpeg");
+        assert_eq!(resolve_preview_mime(Some("image/svg+xml"), "photo.png"), "image/svg+xml");
+        assert_eq!(resolve_preview_mime(Some("text/plain; charset=utf-8"), "notes.txt"), "text/plain");
+    }
+
+    #[test]
+    fn preview_cache_writes_private_permissions_and_returns_instant_hits() {
+        let root = std::env::temp_dir().join(format!("hearth-preview-cache-{}", uuid::Uuid::new_v4()));
+        let key_a = preview_cache_key("acc-1", "thr-1", "msg-1", "1.2");
+        let key_b = preview_cache_key("acc-1", "thr-1", "msg-1", "1.3");
+        assert_ne!(key_a, key_b);
+        assert_eq!(key_a.len(), 64);
+
+        assert!(read_preview_cache_at(&root, &key_a).is_none());
+
+        let payload = b"%PDF-1.7 sample";
+        let cached_path = write_preview_cache_at(
+            &root,
+            &key_a,
+            "../../evil/quarterly.pdf",
+            "application/pdf",
+            payload,
+        )
+        .expect("write preview cache");
+        assert_eq!(cached_path.file_name().unwrap(), "quarterly.pdf");
+        assert!(cached_path.starts_with(&root));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&cached_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let dir_mode = std::fs::metadata(cached_path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        let hit = read_preview_cache_at(&root, &key_a).expect("cache hit");
+        assert_eq!(hit.filename, "quarterly.pdf");
+        assert_eq!(hit.mime_type, "application/pdf");
+        assert_eq!(hit.bytes, payload);
+        assert_eq!(hit.path, cached_path);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_preview_result_routes_inline_and_native_quick_look() {
+        let path = PathBuf::from("/tmp/hearth-test/sample.pdf");
+
+        // Inline image
+        let img = build_preview_result(
+            "shot.png".into(),
+            "image/png".into(),
+            b"png-bytes",
+            &path,
+            false,
+            |_| panic!("should not launch native"),
+        )
+        .unwrap();
+        assert_eq!(img.mode, AttachmentPreviewMode::Inline);
+        assert_eq!(img.inline_kind, Some(AttachmentInlineKind::Image));
+        assert_eq!(img.data_base64.as_deref(), Some("cG5nLWJ5dGVz"));
+        assert_eq!(img.text_content, None);
+        assert_eq!(img.size_bytes, 9);
+
+        // Inline text
+        let txt = build_preview_result(
+            "notes.txt".into(),
+            "text/plain".into(),
+            b"hello world",
+            &path,
+            false,
+            |_| panic!("should not launch native"),
+        )
+        .unwrap();
+        assert_eq!(txt.mode, AttachmentPreviewMode::Inline);
+        assert_eq!(txt.inline_kind, Some(AttachmentInlineKind::Text));
+        assert_eq!(txt.data_base64, None);
+        assert_eq!(txt.text_content.as_deref(), Some("hello world"));
+
+        // Forced native Quick Look on an otherwise-inlineable PDF
+        let mut launched_path = None;
+        let native = build_preview_result(
+            "report.pdf".into(),
+            "application/pdf".into(),
+            b"%PDF-1.7",
+            &path,
+            true,
+            |p| {
+                launched_path = Some(p.to_path_buf());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(native.mode, AttachmentPreviewMode::NativeQuickLook);
+        assert_eq!(native.inline_kind, None);
+        assert_eq!(native.data_base64, None);
+        assert_eq!(native.text_content, None);
+        assert_eq!(launched_path.as_deref(), Some(path.as_path()));
+
+        // SVG always routes to native Quick Look even with open_native = false
+        let mut svg_launched = false;
+        let svg = build_preview_result(
+            "diagram.svg".into(),
+            "image/svg+xml".into(),
+            b"<svg><script>alert(1)</script></svg>",
+            &path,
+            false,
+            |_| {
+                svg_launched = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(svg_launched);
+        assert_eq!(svg.mode, AttachmentPreviewMode::NativeQuickLook);
+        assert_eq!(svg.inline_kind, None);
     }
 }

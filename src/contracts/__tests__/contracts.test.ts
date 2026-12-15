@@ -6,6 +6,7 @@ import {
   hearthApi,
   type AppConfig,
   type AttachmentInfo,
+  type AttachmentPreviewResult,
   type AttachmentProgressEvent,
   type ClassifyBacklogRequest,
   type ClassifyBacklogResult,
@@ -42,6 +43,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(commandValues).toContain("open_attachment_in_provider");
     expect(commandValues).toContain("list_message_attachments");
     expect(commandValues).toContain("save_message_attachment");
+    expect(commandValues).toContain("preview_message_attachment");
     expect(commandValues).toContain("cancel_attachment_download");
     expect(commandValues).toContain("check_send_intent");
     expect(commandValues).toContain("list_pending_send_intents");
@@ -59,10 +61,12 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("exposes attachment contracts and attachment-progress event", () => {
     expect(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS).toBe("list_message_attachments");
     expect(HEARTH_COMMANDS.SAVE_MESSAGE_ATTACHMENT).toBe("save_message_attachment");
+    expect(HEARTH_COMMANDS.PREVIEW_MESSAGE_ATTACHMENT).toBe("preview_message_attachment");
     expect(HEARTH_COMMANDS.CANCEL_ATTACHMENT_DOWNLOAD).toBe("cancel_attachment_download");
     expect(HEARTH_EVENTS.ATTACHMENT_PROGRESS).toBe("attachment-progress");
     expect(typeof hearthApi.listMessageAttachments).toBe("function");
     expect(typeof hearthApi.saveMessageAttachment).toBe("function");
+    expect(typeof hearthApi.previewMessageAttachment).toBe("function");
     expect(typeof hearthApi.cancelAttachmentDownload).toBe("function");
 
     const info: AttachmentInfo = {
@@ -71,11 +75,28 @@ describe("Hearth Mail Phase 0 contracts", () => {
       size: 2048,
       mime_type: "application/pdf",
     };
+    const previewInline: AttachmentPreviewResult = {
+      mode: "inline",
+      inline_kind: "pdf",
+      filename: "report.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 2048,
+      data_base64: "JVBERi0xLjc=",
+    };
+    const previewNative: AttachmentPreviewResult = {
+      mode: "native_quick_look",
+      filename: "deck.pptx",
+      mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      size_bytes: 16384,
+    };
     const progress: AttachmentProgressEvent = {
       request_id: "req-att-1",
       phase: "downloading",
     };
     expect(info.part_id).toBe("1.2");
+    expect(previewInline.mode).toBe("inline");
+    expect(previewInline.inline_kind).toBe("pdf");
+    expect(previewNative.mode).toBe("native_quick_look");
     expect(progress.phase).toBe("downloading");
   });
 
