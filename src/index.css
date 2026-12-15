@@ -34,6 +34,12 @@ body {
   background: transparent;
 }
 
+/* Dedicated top-level stacking context for app-wide modal overlays (What's new, Update sheet, Quit guard) */
+.app-overlay-root {
+  position: relative;
+  z-index: 1000;
+}
+
 /* Native Tauri macOS translucency: let NSVisualEffectView vibrancy flow beneath glass panes */
 :root[data-tauri="true"],
 :root[data-tauri="true"] body,

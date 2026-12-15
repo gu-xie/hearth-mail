@@ -221,8 +221,9 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
         sidebar.querySelector(".btn-compose")!,
         ...Array.from(sidebar.querySelectorAll(".nav-label")).slice(0, 1),
         sidebar.querySelector('[data-testid="sidebar-inbox-nav"]')!,
-        sidebar.querySelector('[data-testid="sidebar-sent-nav"]')!,
         sidebar.querySelector("#inbox-category-list")!,
+        sidebar.querySelector('[data-testid="sidebar-drafts-nav"]')!,
+        sidebar.querySelector('[data-testid="sidebar-sent-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-archived-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-starred-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-spam-nav"]')!,
@@ -733,6 +734,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
 
     // All mailbox icon buttons stay mounted and functional
     for (const [testId, expectedTitle] of [
+      ["sidebar-sent-nav", "Sent"],
       ["sidebar-archived-nav", "Archived"],
       ["sidebar-starred-nav", "Starred"],
       ["sidebar-spam-nav", "Spam"],
@@ -746,5 +748,143 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
       });
       expect(container.querySelector(".list-title")?.textContent).toBe(expectedTitle);
     }
+  });
+
+  it("renders Inbox, five categories, then Drafts, Sent, Archived, Starred, Spam for All Accounts and each account with Sent below Inbox categories directly above Archived and matching keyboard navigation (#162, #160)", async () => {
+    const threads = makeFixtureThreads();
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const expectedTestIds = [
+      "sidebar-inbox-nav",
+      "sidebar-cat-primary",
+      "sidebar-cat-social",
+      "sidebar-cat-promotions",
+      "sidebar-cat-updates",
+      "sidebar-cat-needs-reply",
+      "sidebar-drafts-nav",
+      "sidebar-sent-nav",
+      "sidebar-archived-nav",
+      "sidebar-starred-nav",
+      "sidebar-spam-nav",
+    ];
+    const expectedLabels = [
+      "Inbox",
+      "Primary",
+      "Social",
+      "Promotions",
+      "Updates",
+      "Needs Reply",
+      "Drafts",
+      "Sent",
+      "Archived",
+      "Starred",
+      "Spam",
+    ];
+
+    const assertSidebarOrderAndHierarchy = () => {
+      const nav = container.querySelector<HTMLElement>(
+        '#inbox-sidebar nav[aria-label="Inbox categories"]',
+      )!;
+      const buttons = Array.from(nav.querySelectorAll<HTMLButtonElement>("button.nav-item"));
+      expect(buttons.map((btn) => btn.getAttribute("data-testid"))).toEqual(expectedTestIds);
+      expect(
+        buttons.map((btn) => btn.querySelector(".truncate")?.textContent?.trim()),
+      ).toEqual(expectedLabels);
+
+      const inboxBtn = nav.querySelector<HTMLButtonElement>('[data-testid="sidebar-inbox-nav"]')!;
+      const catList = nav.querySelector<HTMLElement>("#inbox-category-list")!;
+      const mailboxList = nav.querySelector<HTMLElement>(".nav-mailbox-list")!;
+      const draftsBtn = nav.querySelector<HTMLButtonElement>('[data-testid="sidebar-drafts-nav"]')!;
+      const sentBtn = nav.querySelector<HTMLButtonElement>('[data-testid="sidebar-sent-nav"]')!;
+      const archivedBtn = nav.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-archived-nav"]',
+      )!;
+
+      // Categories sit directly under Inbox and stay indented via .nav-category-item
+      expect(inboxBtn.nextElementSibling).toBe(catList);
+      const catButtons = Array.from(catList.querySelectorAll<HTMLButtonElement>("button"));
+      expect(catButtons.map((b) => b.getAttribute("data-testid"))).toEqual([
+        "sidebar-cat-primary",
+        "sidebar-cat-social",
+        "sidebar-cat-promotions",
+        "sidebar-cat-updates",
+        "sidebar-cat-needs-reply",
+      ]);
+      for (const catBtn of catButtons) {
+        expect(catBtn.classList.contains("nav-category-item")).toBe(true);
+      }
+
+      // Drafts then Sent sit in .nav-mailbox-list directly above Archived, at the same level
+      expect(catList.nextElementSibling).toBe(mailboxList);
+      expect(draftsBtn.parentElement).toBe(mailboxList);
+      expect(sentBtn.parentElement).toBe(mailboxList);
+      expect(archivedBtn.parentElement).toBe(mailboxList);
+      expect(mailboxList.firstElementChild).toBe(draftsBtn);
+      expect(draftsBtn.nextElementSibling).toBe(sentBtn);
+      expect(sentBtn.nextElementSibling).toBe(archivedBtn);
+      expect(draftsBtn.classList.contains("nav-mailbox-item")).toBe(true);
+      expect(sentBtn.classList.contains("nav-mailbox-item")).toBe(true);
+      expect(sentBtn.classList.contains("nav-category-item")).toBe(false);
+    };
+
+    // Verify under All Accounts
+    assertSidebarOrderAndHierarchy();
+
+    // Verify under each individual account
+    for (const account of ACCOUNTS) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="sidebar-account-${account.id}"]`)!
+          .click();
+      });
+      assertSidebarOrderAndHierarchy();
+    }
+
+    // Return to All Accounts and verify keyboard/arrow navigation matches the new order
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-account-all"]')!.click();
+    });
+
+    const activeNavTestId = () =>
+      container
+        .querySelector('#inbox-sidebar nav[aria-label="Inbox categories"] [aria-current="page"]')
+        ?.getAttribute("data-testid");
+
+    expect(activeNavTestId()).toBe("sidebar-inbox-nav");
+    for (const nextId of [
+      "sidebar-cat-primary",
+      "sidebar-cat-social",
+      "sidebar-cat-promotions",
+      "sidebar-cat-updates",
+      "sidebar-cat-needs-reply",
+      "sidebar-inbox-nav",
+    ]) {
+      await pressKey("ArrowRight");
+      expect(activeNavTestId()).toBe(nextId);
+    }
+
+    // From Sent, ArrowLeft enters Needs Reply (directly above Sent) and ArrowRight returns to Inbox
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-sent-nav"]')!.click();
+    });
+    expect(activeNavTestId()).toBe("sidebar-sent-nav");
+    await pressKey("ArrowLeft");
+    expect(activeNavTestId()).toBe("sidebar-cat-needs-reply");
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-sent-nav"]')!.click();
+    });
+    await pressKey("ArrowRight");
+    expect(activeNavTestId()).toBe("sidebar-inbox-nav");
   });
 });

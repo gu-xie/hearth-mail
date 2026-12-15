@@ -71,6 +71,7 @@ import {
   type RestoredQueuedDraft,
 } from "./ui/compose/localDraftStore";
 import { useSelfAliases } from "./ui/compose/selfAliases";
+import { useMailtoHandler } from "./ui/compose/useMailtoHandler";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
 import {
@@ -269,7 +270,7 @@ function MainApp() {
     if (
       typeof document !== "undefined" &&
       document.activeElement instanceof HTMLElement &&
-      !document.activeElement.closest(".hearth-settings-root")
+      !document.activeElement.closest(".hearth-settings-root, [data-overlay-root]")
     ) {
       document.activeElement.blur();
     }
@@ -320,6 +321,7 @@ function MainApp() {
     body: string;
     bodyHtml?: string;
     quotedForward?: QuotedForwardPayload | null;
+    notice?: string;
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
@@ -1538,6 +1540,27 @@ function MainApp() {
       void refreshLocalDrafts();
     });
   }, [refreshLocalDrafts, draftStoreRevision]);
+
+  const composeOpenRef = useRef(false);
+  composeOpenRef.current = composeOpen;
+  const { pendingMailtoCount } = useMailtoHandler({
+    enabled: tauri,
+    ready: configReady && startupOnboardingChecked,
+    view,
+    demoMode: showDemoData,
+    realAccounts: accounts,
+    shownAccounts,
+    getSelectedSidebarAccountId: () => activeFolderRef.current.accountId,
+    allAccountId: ALL_ACCOUNT_ID,
+    isComposeOpen: () => composeOpenRef.current,
+    onEnsureInboxVisible: () => setView("inbox"),
+    onOpenMainCompose: ({ accountId, draftId, prefill }) => {
+      setComposePrefill(prefill);
+      setComposeDraftId(draftId);
+      setComposeAccountId(accountId);
+      setComposeOpen(true);
+    },
+  });
   const shownAccountTabSources = showDemoData
     ? BROWSER_DEMO_ACCOUNT_TAB_SOURCES
     : accountTabSources;
@@ -2263,6 +2286,7 @@ function MainApp() {
       <FirstRunWizard
         config={config}
         accounts={accounts}
+        pendingMailtoCount={pendingMailtoCount}
         onSaveConfig={handleSaveConfig}
         onAccountConnected={() => {
           setDemoInbox(false);
@@ -2583,6 +2607,7 @@ function MainApp() {
         initialBody={composePrefill?.body}
         initialBodyHtml={composePrefill?.bodyHtml}
         initialQuotedForward={composePrefill?.quotedForward}
+        initialNotice={composePrefill?.notice}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
@@ -2617,15 +2642,6 @@ function MainApp() {
           showSentNotice();
         }}
       />}
-
-      <QuitWithQueuedDialog
-        open={Boolean(quitPrompt)}
-        queuedCount={quitPrompt?.queuedCount ?? 0}
-        mode={quitPrompt?.mode ?? "quit"}
-        submitting={quitSubmitting}
-        error={quitError}
-        onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
-      />
 
       {sendDelayToast && (
         <div
@@ -2717,30 +2733,40 @@ function MainApp() {
           onInstall={handleInstallUpdate}
         />
       )}
+      </div>
 
-      {effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config) && (
-        <UpdateSheet
-          open={updateSheetOpen}
-          result={effectiveUpdateStatus}
-          localOnly={config.privacy.local_only_mode}
-          installing={effectiveUpdateInstalling}
-          error={effectiveUpdateError}
-          onInstall={handleInstallUpdate}
-          onClose={() => {
-            if (!quitPrompt) setUpdateSheetOpen(false);
-          }}
-        />
-      )}
+      {/* Top-level modal overlays rendered outside the inbox wrapper so they stay visible over Settings and other views. */}
+      <div className="app-overlay-root" data-overlay-root="">
+        {effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config) && (
+          <UpdateSheet
+            open={updateSheetOpen}
+            result={effectiveUpdateStatus}
+            localOnly={config.privacy.local_only_mode}
+            installing={effectiveUpdateInstalling}
+            error={effectiveUpdateError}
+            onInstall={handleInstallUpdate}
+            onClose={() => setUpdateSheetOpen(false)}
+          />
+        )}
 
-      {whatsNew.sheet && (
-        <WhatsNewSheet
-          open={true}
-          fromVersion={whatsNew.sheet.fromVersion}
-          toVersion={whatsNew.sheet.toVersion}
-          localOnly={config.privacy.local_only_mode}
-          onClose={whatsNew.close}
+        {whatsNew.sheet && (
+          <WhatsNewSheet
+            open={true}
+            fromVersion={whatsNew.sheet.fromVersion}
+            toVersion={whatsNew.sheet.toVersion}
+            localOnly={config.privacy.local_only_mode}
+            onClose={whatsNew.close}
+          />
+        )}
+
+        <QuitWithQueuedDialog
+          open={Boolean(quitPrompt)}
+          queuedCount={quitPrompt?.queuedCount ?? 0}
+          mode={quitPrompt?.mode ?? "quit"}
+          submitting={quitSubmitting}
+          error={quitError}
+          onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
         />
-      )}
       </div>
     </>
   );

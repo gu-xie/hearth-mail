@@ -39,6 +39,7 @@ export interface ComposeLocalDraft {
   origin?: DraftOrigin;
   aiLabel?: string;
   conflictSnapshot?: DraftConflictSnapshot;
+  mailtoNotice?: string;
 }
 
 /** Persisted reply/reply-all/forward draft record (backward-compatible; no IDB schema bump). */

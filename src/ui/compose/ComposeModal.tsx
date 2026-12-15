@@ -103,6 +103,7 @@ export interface ComposeModalProps {
   initialBody?: string;
   initialBodyHtml?: string;
   initialQuotedForward?: QuotedForwardPayload | null;
+  initialNotice?: string | null;
   initialTone?: DraftTone;
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
@@ -142,6 +143,7 @@ export function ComposeModal({
   initialBody = "",
   initialBodyHtml,
   initialQuotedForward = null,
+  initialNotice = null,
   initialTone = DEFAULT_DRAFT_TONE,
   privacyBadge = null,
   autoDraftOnOpen = true,
@@ -183,6 +185,7 @@ export function ComposeModal({
   const [quotedForward, setQuotedForward] = useState<QuotedForwardPayload | null>(
     initialQuotedForward ?? null,
   );
+  const [prefillNotice, setPrefillNotice] = useState<string | null>(initialNotice);
   const [origin, setOrigin] = useState<DraftOrigin>("hand-written");
   const [aiLabel, setAiLabel] = useState<string | undefined>(undefined);
   const [aiOffline, setAiOffline] = useState(false);
@@ -289,6 +292,7 @@ export function ComposeModal({
       instruction: "",
       origin,
       ...(aiLabel ? { aiLabel } : {}),
+      ...(prefillNotice ? { mailtoNotice: prefillNotice } : {}),
     }),
     [
       accountId,
@@ -302,6 +306,7 @@ export function ComposeModal({
       initialTone,
       origin,
       aiLabel,
+      prefillNotice,
     ],
   );
 
@@ -341,6 +346,7 @@ export function ComposeModal({
       } else {
         editorRef.current?.setContentFromPlainText(resolved.plainText);
       }
+      setPrefillNotice(draft.mailtoNotice ?? null);
     },
     !!(
       initialTo ||
@@ -349,7 +355,8 @@ export function ComposeModal({
       initialSubject ||
       initialBody ||
       initialBodyHtml ||
-      initialQuotedForward
+      initialQuotedForward ||
+      initialNotice
     ),
   );
 
@@ -1218,6 +1225,16 @@ export function ComposeModal({
           </div>
         </div>
 
+        {prefillNotice && (
+          <div
+            className="compose-prefill-notice"
+            role="status"
+            data-testid="compose-prefill-notice"
+          >
+            <Icon name="warning" size={14} />
+            <span>{prefillNotice}</span>
+          </div>
+        )}
         {localDraft.error && (
           <div className="ai-draft-error" role="status">
             {localDraft.error}

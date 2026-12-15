@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { UpdateCheckResult } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { MODAL_LAYER_PRIORITY, useModalLayer } from "../shared/modalLayerStack";
 import {
   ReleaseNotes,
   useReleaseNotes,
@@ -37,8 +38,9 @@ export function UpdateSheet({
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const availableVersion = result.available_version ?? "";
+  const isOpen = open && Boolean(availableVersion);
   const { loading, result: notesResult } = useReleaseNotes({
-    enabled: open && Boolean(availableVersion),
+    enabled: isOpen,
     fromVersion: result.current_version || null,
     toVersion: availableVersion || null,
     fallbackNotes: result.notes ?? null,
@@ -48,7 +50,7 @@ export function UpdateSheet({
   });
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogRef.current?.focus({ preventScroll: true });
@@ -59,28 +61,23 @@ export function UpdateSheet({
         prev.focus({ preventScroll: true });
       }
     };
-  }, [open]);
+  }, [isOpen]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose]);
+  useModalLayer({
+    open: isOpen,
+    name: "update-sheet",
+    priority: MODAL_LAYER_PRIORITY.SHEET,
+    onEscape: onClose,
+  });
 
-  if (!open || !availableVersion) return null;
+  if (!isOpen) return null;
 
   const titleId = "hearth-update-sheet-title";
 
   return (
     <div
       className="hearth-update-sheet-overlay"
+      data-modal-layer="update-sheet"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

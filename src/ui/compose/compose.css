@@ -1137,6 +1137,17 @@
 }
 
 /* Send Safety Recovery Banner */
+.compose-prefill-notice {
+  padding: var(--space-2) var(--space-4);
+  background: var(--amber-soft);
+  border-bottom: var(--hairline) solid var(--amber-outline);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
 .send-safety-banner {
   padding: var(--space-3) var(--space-4);
   background: var(--amber-soft);

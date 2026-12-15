@@ -1,6 +1,6 @@
-import { useEffect } from "react";
 import type { QuitWithQueuedChoice } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { MODAL_LAYER_PRIORITY, useModalLayer } from "../shared/modalLayerStack";
 
 export type QuitWithQueuedMode = "quit" | "update_restart";
 
@@ -21,18 +21,14 @@ export function QuitWithQueuedDialog({
   error = null,
   onChoose,
 }: QuitWithQueuedDialogProps) {
-  useEffect(() => {
-    if (!open || submitting) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onChoose("cancel");
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, submitting, onChoose]);
+  useModalLayer({
+    open,
+    name: "quit-with-queued",
+    priority: MODAL_LAYER_PRIORITY.ALERT,
+    onEscape: () => {
+      if (!submitting) onChoose("cancel");
+    },
+  });
 
   if (!open) return null;
 
@@ -44,6 +40,7 @@ export function QuitWithQueuedDialog({
   return (
     <div
       className="overlay open quit-queued-overlay"
+      data-modal-layer="quit-with-queued"
       data-testid="quit-with-queued-overlay"
       onClick={(event) => {
         if (!submitting && event.target === event.currentTarget) {

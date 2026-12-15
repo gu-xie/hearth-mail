@@ -16,8 +16,14 @@ fn main() {
             .file("src/macos_wake.m")
             .flag("-fobjc-arc")
             .compile("hearth_macos_wake");
+        println!("cargo:rerun-if-changed=src/macos_default_mail.m");
+        cc::Build::new()
+            .file("src/macos_default_mail.m")
+            .flag("-fobjc-arc")
+            .compile("hearth_macos_default_mail");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=Contacts");
+        println!("cargo:rustc-link-lib=framework=CoreServices");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
