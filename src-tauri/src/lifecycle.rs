@@ -41,30 +41,45 @@ pub fn is_popout_label(label: &str) -> bool {
     label.starts_with("thread-") || label.starts_with("compose-") || label.starts_with("reply-")
 }
 
-/// Decision for the quit-time pending-send interlock (HEA-25 / HEA-42).
+/// Decision for the quit-time pending-send interlock (HEA-25 / HEA-42 / #149).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuitDecision {
-    /// No sends are in flight; quitting may proceed.
+    /// No sends are in flight (and either no queued sends exist or the user chose Keep queued); quitting may proceed.
     AllowQuit,
     /// One or more sends are actively in flight; warn the user and prevent silent drop.
     WarnPendingSends {
         in_flight_count: usize,
         message: String,
     },
+    /// No sends are actively in flight, but one or more delayed sends are still queued; prompt the user.
+    PromptQueuedSends {
+        queued_count: usize,
+    },
 }
 
 impl QuitDecision {
     pub fn should_prevent_quit(&self) -> bool {
-        matches!(self, Self::WarnPendingSends { .. })
+        matches!(
+            self,
+            Self::WarnPendingSends { .. } | Self::PromptQueuedSends { .. }
+        )
     }
 }
 
 /// Evaluates whether quitting must be prevented when `in_flight_count` sends
 /// are still in progress (`hearth_core::outbox::count_in_flight_send_intents`).
 pub fn quit_guard_for_pending_sends(in_flight_count: usize) -> QuitDecision {
-    if in_flight_count == 0 {
-        QuitDecision::AllowQuit
-    } else {
+    quit_guard_for_sends(in_flight_count, 0, false)
+}
+
+/// Evaluates quit behavior considering both actively in-flight sends (checked first)
+/// and delayed `send_queue` rows waiting in `queued` state.
+pub fn quit_guard_for_sends(
+    in_flight_count: usize,
+    queued_count: usize,
+    allow_quit_with_queued: bool,
+) -> QuitDecision {
+    if in_flight_count > 0 {
         let message = if in_flight_count == 1 {
             "1 message is still sending. Wait for delivery to finish before quitting.".to_string()
         } else {
@@ -76,6 +91,10 @@ pub fn quit_guard_for_pending_sends(in_flight_count: usize) -> QuitDecision {
             in_flight_count,
             message,
         }
+    } else if queued_count > 0 && !allow_quit_with_queued {
+        QuitDecision::PromptQueuedSends { queued_count }
+    } else {
+        QuitDecision::AllowQuit
     }
 }
 
@@ -137,7 +156,38 @@ mod tests {
                 assert_eq!(in_flight_count, 3);
                 assert!(message.contains("3 messages are still sending"));
             }
-            QuitDecision::AllowQuit => panic!("expected WarnPendingSends"),
+            QuitDecision::AllowQuit | QuitDecision::PromptQueuedSends { .. } => {
+                panic!("expected WarnPendingSends")
+            }
         }
+    }
+
+    #[test]
+    fn quit_guard_prioritizes_in_flight_then_prompts_for_queued_unless_keep_queued_allowed() {
+        // In-flight takes precedence even when queued rows also exist and keep_queued was set.
+        let both = quit_guard_for_sends(1, 2, true);
+        assert!(both.should_prevent_quit());
+        assert!(matches!(
+            both,
+            QuitDecision::WarnPendingSends {
+                in_flight_count: 1,
+                ..
+            }
+        ));
+
+        // Queued only -> prompts user with count.
+        let queued = quit_guard_for_sends(0, 2, false);
+        assert!(queued.should_prevent_quit());
+        assert_eq!(queued, QuitDecision::PromptQueuedSends { queued_count: 2 });
+
+        // User confirmed Keep queued -> allow exit.
+        let keep = quit_guard_for_sends(0, 2, true);
+        assert!(!keep.should_prevent_quit());
+        assert_eq!(keep, QuitDecision::AllowQuit);
+
+        // Neither in-flight nor queued -> allow exit.
+        let clean = quit_guard_for_sends(0, 0, false);
+        assert!(!clean.should_prevent_quit());
+        assert_eq!(clean, QuitDecision::AllowQuit);
     }
 }

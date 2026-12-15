@@ -289,6 +289,21 @@ impl FakeMailState {
     }
 
     pub fn add_generic_message(&self, folder: &str, flags: &[&str], raw_rfc822: &[u8]) -> u32 {
+        self.add_generic_message_with_internal_date(
+            folder,
+            flags,
+            "15-Dec-2026 10:00:00 +0000",
+            raw_rfc822,
+        )
+    }
+
+    pub fn add_generic_message_with_internal_date(
+        &self,
+        folder: &str,
+        flags: &[&str],
+        internal_date: &str,
+        raw_rfc822: &[u8],
+    ) -> u32 {
         let mut folders = self.folders.lock().unwrap();
         let f = folders
             .get_mut(folder)
@@ -296,13 +311,65 @@ impl FakeMailState {
         f.push_message(FakeMessage {
             uid: 0,
             flags: flags.iter().map(|s| (*s).to_string()).collect(),
-            internal_date: "15-Dec-2026 10:00:00 +0000".to_string(),
+            internal_date: internal_date.to_string(),
             x_gm_thrid: None,
             x_gm_msgid: None,
             x_gm_labels: HashSet::new(),
             gmail_raw_category: None,
             raw_rfc822: raw_rfc822.to_vec(),
         })
+    }
+
+    pub fn add_gmail_message_with_internal_date(
+        &self,
+        thrid: u64,
+        msgid: u64,
+        labels: &[&str],
+        flags: &[&str],
+        internal_date: &str,
+        raw_rfc822: &[u8],
+    ) {
+        let mut folders = self.folders.lock().unwrap();
+        let label_set: HashSet<String> = labels.iter().map(|s| (*s).to_string()).collect();
+        let flag_set: HashSet<String> = flags.iter().map(|s| (*s).to_string()).collect();
+        let msg = FakeMessage {
+            uid: 0,
+            flags: flag_set,
+            internal_date: internal_date.to_string(),
+            x_gm_thrid: Some(thrid),
+            x_gm_msgid: Some(msgid),
+            x_gm_labels: label_set.clone(),
+            gmail_raw_category: None,
+            raw_rfc822: raw_rfc822.to_vec(),
+        };
+
+        let is_trash = label_set.contains("\\Trash");
+        let is_spam = label_set.contains("\\Spam");
+        if !is_trash && !is_spam {
+            if let Some(f) = folders.get_mut("[Gmail]/All Mail") {
+                f.push_message(msg.clone());
+            }
+        }
+        if label_set.contains("\\Inbox") {
+            if let Some(f) = folders.get_mut("INBOX") {
+                f.push_message(msg.clone());
+            }
+        }
+        if is_spam {
+            if let Some(f) = folders.get_mut("[Gmail]/Spam") {
+                f.push_message(msg.clone());
+            }
+        }
+        if is_trash {
+            if let Some(f) = folders.get_mut("[Gmail]/Trash") {
+                f.push_message(msg.clone());
+            }
+        }
+        if label_set.contains("\\Sent") {
+            if let Some(f) = folders.get_mut("[Gmail]/Sent Mail") {
+                f.push_message(msg);
+            }
+        }
     }
 
     pub fn recorded_imap_commands(&self) -> Vec<String> {
@@ -794,6 +861,24 @@ fn run_fake_search(
     };
     if upper == "ALL" {
         return Ok(f.messages.keys().copied().collect());
+    }
+    if let Some(rest) = upper.strip_prefix("SINCE ") {
+        let date_token = rest.trim().trim_matches('"');
+        let Some(since_date) = parse_imap_date_token(date_token) else {
+            return Err("invalid SINCE date");
+        };
+        return Ok(f
+            .messages
+            .values()
+            .filter(|m| {
+                m.internal_date
+                    .split_whitespace()
+                    .next()
+                    .and_then(parse_imap_date_token)
+                    .is_some_and(|msg_date| msg_date >= since_date)
+            })
+            .map(|m| m.uid)
+            .collect());
     }
     if let Some(rest) = upper.strip_prefix("UID ") {
         let start = rest
@@ -1347,4 +1432,31 @@ fn extract_literal_len(line: &str) -> Option<usize> {
         return None;
     }
     line[open + 1..close].trim_end_matches('+').parse().ok()
+}
+
+/// Parses an RFC 3501 IMAP date token (`DD-Mon-YYYY`, case-insensitive month) into `(year, month, day)`.
+fn parse_imap_date_token(token: &str) -> Option<(i32, u32, u32)> {
+    let mut parts = token.trim().split('-');
+    let day: u32 = parts.next()?.parse().ok()?;
+    let mon_str = parts.next()?;
+    let year: i32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let month = match mon_str.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    Some((year, month, day))
 }

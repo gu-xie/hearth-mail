@@ -5,6 +5,7 @@ import type {
   ColorPalette,
   ListThreadsRequest,
   OpQueueItem,
+  OutboxItem,
   PrivacyBadge,
   SenderBundlePref,
 } from "../../contracts";
@@ -19,6 +20,7 @@ import {
 import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
 import { MoveCategoryPicker } from "./MoveCategoryPicker";
+import { OutboxSection } from "./OutboxSection";
 import { ShortcutsHud } from "./ShortcutsHud";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -57,8 +59,11 @@ import {
   extractPrimarySenderEmail,
   filterInboxThreads,
   formatOpToastLabel,
+  formatSentRecipientsLabel,
   getCategoryShortcutDigit,
   isNeedsReplyCategory,
+  isSentOnlyThread,
+  isSentThread,
   isSpamCategory,
   isSpamThread,
   isThreadNeedsReply,
@@ -192,6 +197,13 @@ export interface SplitInboxViewProps {
     accountId?: string | null;
     seq: number;
   } | null;
+  /** Active send-queue items (queued, sending, failed, unknown) for Outbox badge & Sent view. */
+  outboxItems?: OutboxItem[];
+  busyOutboxIds?: ReadonlySet<string>;
+  onUndoOutboxItem?: (item: OutboxItem) => void;
+  onEditOutboxItem?: (item: OutboxItem) => void;
+  onSendOutboxItemNow?: (item: OutboxItem) => void;
+  onRetryOutboxItem?: (item: OutboxItem) => void;
 }
 
 function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
@@ -202,6 +214,7 @@ function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
 
 const AUTO_CLASSIFY_BATCH_SIZE = 16;
 const AUTO_CLASSIFY_DEBOUNCE_MS = 300;
+const EMPTY_OUTBOX_ITEMS: OutboxItem[] = [];
 
 function handleTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
   if (
@@ -370,6 +383,12 @@ export function SplitInboxView({
   onSetSenderBundleEnabled,
   onSenderRulesChanged,
   openThreadRequest = null,
+  outboxItems = EMPTY_OUTBOX_ITEMS,
+  busyOutboxIds,
+  onUndoOutboxItem,
+  onEditOutboxItem,
+  onSendOutboxItemNow,
+  onRetryOutboxItem,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const [ctrlHeld, setCtrlHeld] = useState(false);
@@ -590,7 +609,8 @@ export function SplitInboxView({
         }
         if (isSpamThread(t)) return false;
         if (state.folder === "inbox" && t.is_archived) return false;
-        if (state.folder === "archived" && !t.is_archived) return false;
+        if (state.folder === "sent" && !isSentThread(t)) return false;
+        if (state.folder === "archived" && (!t.is_archived || isSentOnlyThread(t))) return false;
         if (state.folder === "starred" && !t.is_starred) return false;
         return true;
       }) ??
@@ -2116,6 +2136,7 @@ export function SplitInboxView({
         handleBulkToggleNeedsReply([thread], !isThreadNeedsReply(thread));
       },
       onOpenInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
+      onOpenSent: () => handleSelectFolder("sent"),
       onOpenArchived: () => handleSelectFolder("archived"),
       onOpenStarred: () => handleSelectFolder("starred"),
       onOpenAllMail: () => handleSelectFolder("all_mail"),
@@ -2240,15 +2261,17 @@ export function SplitInboxView({
             normalizeCategorySlug(state.categoryId)),
     ) ?? null;
   const folderLabel =
-    state.folder === "archived"
-      ? "Archived"
-      : state.folder === "starred"
-        ? "Starred"
-        : state.folder === "all_mail"
-          ? "All Mail"
-          : state.folder === "spam"
-            ? "Spam"
-            : null;
+    state.folder === "sent"
+      ? "Sent"
+      : state.folder === "archived"
+        ? "Archived"
+        : state.folder === "starred"
+          ? "Starred"
+          : state.folder === "all_mail"
+            ? "All Mail"
+            : state.folder === "spam"
+              ? "Spam"
+              : null;
   const activeCategoryName = folderLabel
     ? folderLabel
     : state.categoryId === ALL_CATEGORY_ID
@@ -2460,6 +2483,54 @@ export function SplitInboxView({
     [isSyncing, lastSyncedAt, accounts, state.accountId, syncFailures, countdownNowMs],
   );
 
+  const scopedOutboxItems = useMemo(() => {
+    const activeStatuses = new Set(["queued", "sending", "failed", "unknown"]);
+    return outboxItems.filter(
+      (item) =>
+        activeStatuses.has(item.status) &&
+        (state.accountId === ALL_ACCOUNT_ID || item.account_id === state.accountId),
+    );
+  }, [outboxItems, state.accountId]);
+  const scopedOutboxCount = scopedOutboxItems.length;
+
+  const visibleThreadById = useMemo(() => {
+    const map = new Map<string, Thread>();
+    for (const thread of visibleThreads) {
+      map.set(thread.id, thread);
+    }
+    return map;
+  }, [visibleThreads]);
+
+  const displayThreads = useMemo(() => {
+    if (state.folder !== "sent") return visibleThreads;
+    return visibleThreads.map((thread) => ({
+      ...thread,
+      participants: [
+        {
+          name: formatSentRecipientsLabel(thread, accounts, selfEmails),
+          email: "",
+        },
+      ],
+    }));
+  }, [state.folder, visibleThreads, accounts, selfEmails]);
+
+  const resolveOriginalThread = useCallback(
+    (thread: Thread) => visibleThreadById.get(thread.id) ?? thread,
+    [visibleThreadById],
+  );
+
+  const resolveOriginalThreads = useCallback(
+    (targets: Thread[]) => targets.map((t) => visibleThreadById.get(t.id) ?? t),
+    [visibleThreadById],
+  );
+
+  const handleVisibleThreadsChange = useCallback(
+    (targets: Thread[]) => {
+      setRenderedVisibleThreads(resolveOriginalThreads(targets));
+    },
+    [resolveOriginalThreads],
+  );
+
   const inboxUnread = categoryCounts[ALL_CATEGORY_ID] ?? 0;
   const inboxActive =
     state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID;
@@ -2526,6 +2597,31 @@ export function SplitInboxView({
                   </span>
                 )}
               </span>
+            </button>
+
+            <button
+              type="button"
+              className={`nav-item nav-sent-row nav-mailbox-item ${state.folder === "sent" ? "active" : ""}`}
+              data-testid="sidebar-sent-nav"
+              onClick={() => handleSelectFolder("sent")}
+              aria-current={state.folder === "sent" ? "page" : undefined}
+              title={`Sent${scopedOutboxCount > 0 ? ` · ${scopedOutboxCount} in Outbox` : ""}`}
+            >
+              <span className="nav-item-left">
+                <Icon name="send" size={14} />
+                <span className="truncate">Sent</span>
+              </span>
+              {scopedOutboxCount > 0 ? (
+                <span className="nav-item-right">
+                  <span
+                    className="count-pill outbox-count-pill tabular"
+                    data-testid="sidebar-sent-outbox-badge"
+                    aria-label={`${scopedOutboxCount} in Outbox`}
+                  >
+                    {scopedOutboxCount}
+                  </span>
+                </span>
+              ) : null}
             </button>
 
             <div id="inbox-category-list" className="nav-category-list">
@@ -3181,10 +3277,21 @@ export function SplitInboxView({
               </div>
             </div>
           )}
+          {state.folder === "sent" && scopedOutboxItems.length > 0 && (
+            <OutboxSection
+              items={scopedOutboxItems}
+              accounts={accounts}
+              busyIds={busyOutboxIds}
+              onUndo={onUndoOutboxItem}
+              onEdit={onEditOutboxItem}
+              onSendNow={onSendOutboxItemNow}
+              onRetry={onRetryOutboxItem}
+            />
+          )}
           {(dataIncomplete || syncIncomplete || hasAnySyncFailure) && visibleThreads.length === 0 && !isLoadingList ? (
             <div className="empty-state" role="status">Inbox data is incomplete. Retry sync to check for mail.</div>
-          ) : <VirtualizedThreadList
-            threads={visibleThreads}
+          ) : state.folder === "sent" && visibleThreads.length === 0 && scopedOutboxItems.length > 0 && !isLoadingList ? null : <VirtualizedThreadList
+            threads={displayThreads}
             items={isNotificationsCategory ? listItems : undefined}
             focusedItemId={isNotificationsCategory ? focusedItemId : undefined}
             expandedBundleIds={expandedBundleIds}
@@ -3207,35 +3314,41 @@ export function SplitInboxView({
             activeCategoryName={activeCategoryName}
             listViewKey={`${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}`}
             showCategoryPills={
-              (state.folder !== "inbox" && state.folder !== "spam") ||
+              (state.folder !== "inbox" && state.folder !== "spam" && state.folder !== "sent") ||
               state.categoryId === ALL_CATEGORY_ID ||
               isNeedsReplyCategory(state.categoryId)
             }
             showSubCategoryPills={isUpdatesView && !state.subCategoryId}
             dense={dense}
             isLoading={isLoadingList}
-            onSelectThread={handleSelectThread}
-            onToggleMultiSelect={handleToggleMultiSelect}
-            onRangeSelect={handleRangeSelect}
+            onSelectThread={(t) => handleSelectThread(resolveOriginalThread(t))}
+            onToggleMultiSelect={(t) => handleToggleMultiSelect(resolveOriginalThread(t))}
+            onRangeSelect={(t) => handleRangeSelect(resolveOriginalThread(t))}
             onClearSelection={handleClearSelection}
-            onPopoutThread={onOpenThreadWindow ?? (nativeWindow && enableTauriEvents ? handlePopout : undefined)}
-            onArchiveThread={handleArchive}
-            onTrashThread={handleTrash}
-            onToggleStarThread={handleToggleStar}
-            onArchiveThreads={handleBulkArchive}
-            onTrashThreads={handleBulkTrash}
-            onMarkSpamThreads={handleBulkMarkSpam}
-            onUnmarkSpamThreads={handleBulkUnmarkSpam}
-            onOpenMovePicker={handleOpenMovePicker}
-            onMarkThreadsUnread={handleBulkMarkUnread}
-            onStarThreads={handleBulkStar}
-            onToggleNeedsReplyThreads={handleBulkToggleNeedsReply}
-            onMoveThreadsToCategory={handleBulkMoveCategory}
-            onReplyThread={handleReply}
-            onReplyAllThread={handleReplyAll}
-            onForwardThread={handleForward}
+            onPopoutThread={
+              onOpenThreadWindow
+                ? (t) => onOpenThreadWindow(resolveOriginalThread(t))
+                : nativeWindow && enableTauriEvents
+                  ? (t) => handlePopout(resolveOriginalThread(t))
+                  : undefined
+            }
+            onArchiveThread={(t) => handleArchive(resolveOriginalThread(t))}
+            onTrashThread={(t) => handleTrash(resolveOriginalThread(t))}
+            onToggleStarThread={(t) => handleToggleStar(resolveOriginalThread(t))}
+            onArchiveThreads={(ts) => handleBulkArchive(resolveOriginalThreads(ts))}
+            onTrashThreads={(ts) => handleBulkTrash(resolveOriginalThreads(ts))}
+            onMarkSpamThreads={(ts) => handleBulkMarkSpam(resolveOriginalThreads(ts))}
+            onUnmarkSpamThreads={(ts) => handleBulkUnmarkSpam(resolveOriginalThreads(ts))}
+            onOpenMovePicker={(ts) => handleOpenMovePicker(resolveOriginalThreads(ts))}
+            onMarkThreadsUnread={(ts, unread) => handleBulkMarkUnread(resolveOriginalThreads(ts), unread)}
+            onStarThreads={(ts, starred) => handleBulkStar(resolveOriginalThreads(ts), starred)}
+            onToggleNeedsReplyThreads={(ts, needsReply) => handleBulkToggleNeedsReply(resolveOriginalThreads(ts), needsReply)}
+            onMoveThreadsToCategory={(ts, catId) => handleBulkMoveCategory(resolveOriginalThreads(ts), catId)}
+            onReplyThread={(t) => handleReply(resolveOriginalThread(t))}
+            onReplyAllThread={(t) => handleReplyAll(resolveOriginalThread(t))}
+            onForwardThread={(t) => handleForward(resolveOriginalThread(t))}
             onContextMenuOpenChange={setContextMenuOpen}
-            onVisibleThreadsChange={setRenderedVisibleThreads}
+            onVisibleThreadsChange={handleVisibleThreadsChange}
           />}
           {activeSyncCount > 0 ? (
             <div

@@ -14,11 +14,14 @@ import {
   type ClassifyBacklogResult,
   type DraftRequest,
   type DraftResponse,
+  type EmailAddress,
   type MenuAction,
   type Message,
   type NetworkLogEntry,
   type OpQueueItem,
+  type OutboxItem,
   type PrivacyBadge,
+  type QuitWithQueuedChoice,
   type SenderBundlePref,
   type SenderRule,
   type SendMessageRequest,
@@ -61,6 +64,7 @@ import {
   ALL_ACCOUNT_ID,
   DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
+  QuitWithQueuedDialog,
   classifySyncError,
   computeRetryAtMs,
   defaultInboxApi,
@@ -69,6 +73,7 @@ import {
   type InboxTheme,
 } from "./ui/inbox";
 import {
+  isSentThread,
   isSpamThread,
   isUnclassifiedInboxThread,
   resolveCategories,
@@ -94,6 +99,21 @@ import {
   useUpdater,
 } from "./ui/updates";
 import { GoogleContactsReconnectBanner } from "./ui/contacts";
+
+function formatEmailAddressList(addrs: readonly EmailAddress[]): string {
+  return addrs
+    .map((addr) => {
+      const name = addr.name?.trim();
+      return name ? `${name} <${addr.email}>` : addr.email;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+function isAlreadySendingError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /already sending/i.test(msg);
+}
 
 function isTauriRuntime(): boolean {
   return (
@@ -221,6 +241,19 @@ function MainApp() {
     tauri ? [] : BROWSER_DEMO_THREADS,
   );
   const [spamThreads, setSpamThreads] = useState<Thread[]>([]);
+  const [sentThreads, setSentThreads] = useState<Thread[]>([]);
+  const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
+  const [busyOutboxIds, setBusyOutboxIds] = useState<Set<string>>(() => new Set());
+  const [quitPrompt, setQuitPrompt] = useState<{ queuedCount: number } | null>(null);
+  const [quitSubmitting, setQuitSubmitting] = useState(false);
+  const [quitError, setQuitError] = useState<string | null>(null);
+  const [composePrefill, setComposePrefill] = useState<{
+    to: string;
+    cc: string;
+    bcc: string;
+    subject: string;
+    body: string;
+  } | null>(null);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [senderRules, setSenderRules] = useState<SenderRule[]>(() =>
     tauri ? [] : BROWSER_DEMO_SENDER_RULES,
@@ -241,10 +274,38 @@ function MainApp() {
   const loadedThreadCount = useRef(100);
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
+  const sentLoadGeneration = useRef(0);
   const activeFolderRef = useRef<{ folder: AccountFolder; accountId: string }>({
     folder: "inbox",
     accountId: ALL_ACCOUNT_ID,
   });
+  const refreshOutbox = useCallback(async () => {
+    if (!tauri) return [];
+    const rows = await Promise.resolve(hearthApi.listOutbox?.()).catch(() => null);
+    if (Array.isArray(rows)) {
+      setOutboxItems(rows);
+      return rows;
+    }
+    return [];
+  }, [tauri]);
+  const loadSentThreads = useCallback(async (accountId?: string | null) => {
+    const generation = ++sentLoadGeneration.current;
+    const rows = await hearthApi.listThreads({
+      folder: "sent",
+      account_id: accountId && accountId !== ALL_ACCOUNT_ID ? accountId : null,
+      limit: 100,
+    });
+    const sentOnly = Array.isArray(rows) ? rows.filter((t) => isSentThread(t)) : [];
+    if (generation === sentLoadGeneration.current) {
+      setSentThreads((prev) => {
+        if (!accountId || accountId === ALL_ACCOUNT_ID) {
+          return sentOnly;
+        }
+        return [...prev.filter((t) => t.account_id !== accountId), ...sentOnly];
+      });
+    }
+    return sentOnly;
+  }, []);
   const loadSpamThreads = useCallback(async (accountId?: string | null) => {
     const generation = ++spamLoadGeneration.current;
     const rows = await hearthApi.listThreads({
@@ -544,6 +605,10 @@ function MainApp() {
         ? activeFolderRef.current.accountId
         : ALL_ACCOUNT_ID;
     void loadSpamThreads(spamScope).catch(() => {});
+    if (activeFolderRef.current.folder === "sent") {
+      void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
+    }
+    void refreshOutbox();
     void hearthApi
       .listAccountTabSources()
       .then((rows) => {
@@ -558,7 +623,7 @@ function MainApp() {
     if (cats.status === "fulfilled") setCategories(cats.value);
     setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
     setIsLoadingList(false);
-  }, [tauri, loadInboxPages, loadSpamThreads]);
+  }, [tauri, loadInboxPages, loadSpamThreads, loadSentThreads, refreshOutbox]);
 
   useEffect(() => {
     if (!tauri) return;
@@ -598,6 +663,7 @@ function MainApp() {
         if (active && Array.isArray(ops)) setUnresolvedOps(ops);
       })
       .catch(() => {});
+    void refreshOutbox();
     void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
       .then((status) => {
         if (active && status && typeof status.hearth_oauth_available === "boolean") {
@@ -686,6 +752,9 @@ function MainApp() {
                 ? activeFolderRef.current.accountId
                 : ALL_ACCOUNT_ID;
             void loadSpamThreads(spamScope).catch(() => {});
+            if (activeFolderRef.current.folder === "sent") {
+              void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
+            }
           }
         }, 120);
       }),
@@ -897,6 +966,35 @@ function MainApp() {
     );
 
     register(
+      listenHearthEvent(HEARTH_EVENTS.SEND_QUEUE_CHANGED, (payload) => {
+        if (!active) return;
+        void refreshOutbox();
+        if (
+          payload.reason === "sent" ||
+          payload.reason === "send_succeeded" ||
+          activeFolderRef.current.folder === "sent"
+        ) {
+          void loadSentThreads(
+            activeFolderRef.current.folder === "sent"
+              ? activeFolderRef.current.accountId
+              : ALL_ACCOUNT_ID,
+          ).catch(() => {});
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED, (payload) => {
+        if (!active) return;
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitPrompt({
+          queuedCount: Math.max(1, payload.queued_count ?? 1),
+        });
+      }),
+    );
+
+    register(
       listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
         if (!active) return;
         setReconnectingAccountId(null);
@@ -962,7 +1060,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData]);
+  }, [tauri, refreshInboxData, loadSentThreads, refreshOutbox]);
 
   const checkForUpdatesNow = updater.checkNow;
   useEffect(() => {
@@ -1245,10 +1343,25 @@ function MainApp() {
   const shownSenderRules = demoInbox ? demoSenderRules : senderRules;
   const shownBundlePrefs = demoInbox ? demoBundlePrefs : senderBundlePrefs;
   const combinedShownThreads = useMemo(() => {
-    if (showDemoData || spamThreads.length === 0) return shownThreads;
+    if (showDemoData || (spamThreads.length === 0 && sentThreads.length === 0)) {
+      return shownThreads;
+    }
     const seen = new Set(shownThreads.map((t) => t.id));
-    return [...shownThreads, ...spamThreads.filter((t) => !seen.has(t.id))];
-  }, [showDemoData, shownThreads, spamThreads]);
+    const extras: Thread[] = [];
+    for (const t of sentThreads) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        extras.push(t);
+      }
+    }
+    for (const t of spamThreads) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        extras.push(t);
+      }
+    }
+    return extras.length > 0 ? [...shownThreads, ...extras] : shownThreads;
+  }, [showDemoData, shownThreads, sentThreads, spamThreads]);
 
   const activeClassifierId = config.classifier.active;
   const activeClassifierKind =
@@ -1270,9 +1383,181 @@ function MainApp() {
       activeFolderRef.current = { folder, accountId };
       if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
+      } else if (folder === "sent" && !showDemoData) {
+        void loadSentThreads(accountId).catch(() => {});
+        void refreshOutbox();
       }
     },
-    [showDemoData, loadSpamThreads],
+    [showDemoData, loadSpamThreads, loadSentThreads, refreshOutbox],
+  );
+
+  const setOutboxItemBusy = useCallback((id: string, busy: boolean) => {
+    setBusyOutboxIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const handleUndoOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSentNotice({ message: "Moved back to drafts" });
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        await hearthApi.undoQueuedSend(item.id);
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSentNotice({ message: "Moved back to drafts" });
+      } catch (err) {
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox],
+  );
+
+  const handleEditOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setComposePrefill({
+          to: formatEmailAddressList(item.to),
+          cc: formatEmailAddressList(item.cc),
+          bcc: formatEmailAddressList(item.bcc),
+          subject: item.subject,
+          body: "",
+        });
+        setComposeDraftId(localDraftId(true, item.account_id));
+        setComposeAccountId(item.account_id);
+        setComposeOpen(true);
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        const undone = await hearthApi.editQueuedSend(item.id);
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setComposePrefill({
+          to: formatEmailAddressList(undone.request.to),
+          cc: formatEmailAddressList(undone.request.cc),
+          bcc: formatEmailAddressList(undone.request.bcc),
+          subject: undone.request.subject,
+          body: undone.request.body_text,
+        });
+        setComposeDraftId(newComposeId(undone.account_id));
+        setComposeAccountId(undone.account_id);
+        setComposeOpen(true);
+      } catch (err) {
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox],
+  );
+
+  const handleSendOutboxItemNow = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSentNotice({ message: "Demo only · No email sent" });
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        const res = await hearthApi.sendQueuedNow(item.id);
+        if (res.status === "sent") {
+          setSentNotice({ message: "Message sent" });
+          void loadSentThreads(
+            activeFolderRef.current.folder === "sent"
+              ? activeFolderRef.current.accountId
+              : ALL_ACCOUNT_ID,
+          ).catch(() => {});
+        } else if (res.error) {
+          setSentNotice({ message: res.error });
+        }
+      } catch (err) {
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox, loadSentThreads],
+  );
+
+  const handleRetryOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setSentNotice({ message: "Demo only · No email sent" });
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        await hearthApi.retryQueuedSend(item.id);
+        setSentNotice({ message: "Retrying send…" });
+      } catch (err) {
+        setSentNotice({
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox],
+  );
+
+  const handleQuitWithQueuedChoice = useCallback(
+    async (choice: QuitWithQueuedChoice) => {
+      if (!tauri) {
+        setQuitPrompt(null);
+        return;
+      }
+      if (choice === "cancel") {
+        setQuitPrompt(null);
+        setQuitError(null);
+        setQuitSubmitting(false);
+        void hearthApi.confirmQuitWithQueued("cancel").catch(() => {});
+        return;
+      }
+      setQuitSubmitting(true);
+      setQuitError(null);
+      try {
+        await hearthApi.confirmQuitWithQueued(choice);
+        void refreshOutbox();
+        setQuitPrompt(null);
+      } catch (err) {
+        setQuitError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setQuitSubmitting(false);
+      }
+    },
+    [tauri, refreshOutbox],
   );
 
   const handleClassifyBacklog = useCallback(
@@ -1563,6 +1848,12 @@ function MainApp() {
         syncFailures={showDemoData ? {} : syncFailures}
         syncProgress={showDemoData ? {} : syncProgress}
         unresolvedOps={showDemoData ? [] : unresolvedOps}
+        outboxItems={showDemoData ? [] : outboxItems}
+        busyOutboxIds={busyOutboxIds}
+        onUndoOutboxItem={(item) => void handleUndoOutboxItem(item)}
+        onEditOutboxItem={(item) => void handleEditOutboxItem(item)}
+        onSendOutboxItemNow={(item) => void handleSendOutboxItemNow(item)}
+        onRetryOutboxItem={(item) => void handleRetryOutboxItem(item)}
         reconnectingAccountId={showDemoData ? null : reconnectingAccountId}
         onReconnectAccount={(account) => void handleReconnectAccount(account)}
         onRetryFailedOps={(accountId, opIds) => void handleRetryFailedOps(accountId, opIds)}
@@ -1572,7 +1863,7 @@ function MainApp() {
         olderThreadsError={olderThreadsError}
         onLoadOlderThreads={loadOlderThreads}
         searchThreads={showDemoData ? undefined : searchLocalThreads}
-        shortcutsEnabled={view === "inbox" && !composeOpen && !replyTarget}
+        shortcutsEnabled={view === "inbox" && !composeOpen && !replyTarget && !quitPrompt}
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         activeClassifierId={activeClassifierId}
@@ -1590,6 +1881,7 @@ function MainApp() {
         onOpenSettings={() => openSettings("accounts")}
         onCompose={(accountId) => {
           const sender = accountId ?? shownAccounts[0]?.id ?? "";
+          setComposePrefill(null);
           // Native drafts can be resumed independently from the command palette.
           setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
           setComposeAccountId(sender);
@@ -1728,6 +2020,11 @@ function MainApp() {
         isOpen={composeOpen}
         accounts={shownAccounts}
         initialAccountId={composeAccountId ?? shownAccounts[0]?.id ?? null}
+        initialTo={composePrefill?.to}
+        initialCc={composePrefill?.cc}
+        initialBcc={composePrefill?.bcc}
+        initialSubject={composePrefill?.subject}
+        initialBody={composePrefill?.body}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
@@ -1738,12 +2035,24 @@ function MainApp() {
         onSendWithIdempotency={handleSendMessage}
         onCheckSent={showDemoData ? undefined : hearthApi.checkSendIntent}
         onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
-        onClose={() => setComposeOpen(false)}
+        onClose={() => {
+          setComposeOpen(false);
+          setComposePrefill(null);
+        }}
         onSent={() => {
           setComposeOpen(false);
+          setComposePrefill(null);
           showSentNotice();
         }}
       />}
+
+      <QuitWithQueuedDialog
+        open={Boolean(quitPrompt)}
+        queuedCount={quitPrompt?.queuedCount ?? 0}
+        submitting={quitSubmitting}
+        error={quitError}
+        onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
+      />
 
       {(sentNotice || renderedSentNotice) && (
         <div

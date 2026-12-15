@@ -15,9 +15,13 @@ use hearth_core::{
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
+use crate::cursor::{FolderCursor, ImapSyncCursor};
 use crate::network::DatabaseNetworkLogSink;
-use crate::test_server::{spawn_fake_mail_server, FakeServerOptions};
-use crate::{ImapConfig, ImapProvider, InMemoryNetworkLogSink};
+use crate::test_server::{spawn_fake_mail_server, FakeFolder, FakeServerOptions};
+use crate::{
+    format_imap_search_date, ImapConfig, ImapProvider, InMemoryNetworkLogSink, SENT_BACKFILL_DAYS,
+    SENT_BACKFILL_MAX_THREADS,
+};
 
 #[allow(clippy::too_many_arguments)]
 fn setup_account_and_provider(
@@ -1565,4 +1569,267 @@ async fn generic_imap_archive_fails_explicitly_without_archive_folder_and_repair
         .unwrap_err();
     assert!(matches!(err, HearthError::Unsupported(_)));
     assert_eq!(srv.state.folder_messages("INBOX").len(), 1);
+}
+
+/// #149 Phase A: Initial IMAP sync Sent cap is raised from 25 to 500 and does not truncate INBOX.
+#[tokio::test]
+async fn imap_initial_sync_sent_cap_raised_to_500_without_truncating_inbox() {
+    assert_eq!(SENT_BACKFILL_MAX_THREADS, 500);
+    assert_eq!(SENT_BACKFILL_DAYS, 30);
+    assert_eq!(ImapConfig::default().sent_sync_max_threads, 500);
+
+    let srv = spawn_fake_mail_server(FakeServerOptions::generic(
+        "alex@example.com",
+        "synthetic-pass-1234",
+    ))
+    .await;
+
+    for i in 0..10 {
+        let raw = format!(
+            "From: Peer {i} <peer{i}@example.com>\r\nTo: Alex <alex@example.com>\r\nSubject: Inbox {i}\r\nMessage-ID: <inbox-{i}@example.com>\r\nDate: Tue, 15 Dec 2026 09:{i:02}:00 +0000\r\n\r\nInbox body {i}\r\n"
+        );
+        srv.state
+            .add_generic_message("INBOX", &["\\Seen"], raw.as_bytes());
+    }
+    // Seed 40 Sent messages (> old 25 cap) to prove initial sync fetches beyond 25.
+    for i in 0..40 {
+        let raw = format!(
+            "From: Alex <alex@example.com>\r\nTo: Sam {i} <sam{i}@example.com>\r\nSubject: Sent {i}\r\nMessage-ID: <sent-init-{i}@example.com>\r\nDate: Tue, 15 Dec 2026 10:{:02}:00 +0000\r\n\r\nSent body {i}\r\n",
+            i % 60
+        );
+        srv.state
+            .add_generic_message("Sent", &["\\Seen"], raw.as_bytes());
+    }
+
+    let (account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-imap-sent-cap",
+        "alex@example.com",
+        ImapPreset::Fastmail,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::StartTls,
+        "synthetic-pass-1234",
+        srv.tls_client.clone(),
+    );
+
+    let synced = provider.sync_detailed(&account).await.unwrap();
+    let inbox_count = synced
+        .fetched_threads
+        .iter()
+        .filter(|ft| ft.thread.label_ids.iter().any(|l| l == "INBOX"))
+        .count();
+    let sent_count = synced
+        .fetched_threads
+        .iter()
+        .filter(|ft| ft.thread.label_ids.iter().any(|l| l == "SENT"))
+        .count();
+    assert_eq!(inbox_count, 10, "INBOX threads must not be truncated by Sent");
+    assert_eq!(
+        sent_count, 40,
+        "initial IMAP sync must fetch more than old 25-message Sent cap"
+    );
+}
+
+/// #149 Phase A: IMAP Sent backfill selects `\Sent` or fallback folder, searches last 30 days
+/// via `UID SEARCH SINCE`, caps at newest 500, labels messages `SENT`, and runs even when an
+/// existing Sent UID cursor is already present.
+#[tokio::test]
+async fn imap_sent_backfill_selects_sent_filters_30d_caps_at_500_and_runs_with_existing_cursor() {
+    let now = Utc::now();
+    let recent_date_imap = format!("{} 10:00:00 +0000", format_imap_search_date(now - chrono::Duration::days(5)));
+    let old_date_imap = format!("{} 10:00:00 +0000", format_imap_search_date(now - chrono::Duration::days(45)));
+    let expected_since_cmd = format!(
+        "UID SEARCH SINCE {}",
+        format_imap_search_date(now - chrono::Duration::days(30))
+    );
+
+    // Part A: Generic IMAP with name-based fallback ("Sent Items", NO `\Sent` attribute),
+    // 5 old (>30d) + 515 recent Sent messages, AND an existing Sent UID cursor past all UIDs.
+    let srv = spawn_fake_mail_server(FakeServerOptions::generic(
+        "alex@example.com",
+        "synthetic-pass-5678",
+    ))
+    .await;
+    {
+        let mut folders = srv.state.folders.lock().unwrap();
+        folders.remove("Sent");
+        folders.insert(
+            "Sent Items".to_string(),
+            FakeFolder::new("Sent Items", &["\\HasNoChildren"], 303),
+        );
+    }
+
+    for i in 0..5 {
+        let raw = format!(
+            "From: Alex <alex@example.com>\r\nTo: Old {i} <old{i}@example.com>\r\nSubject: Old Sent {i}\r\nMessage-ID: <old-sent-{i}@example.com>\r\n\r\nOld body {i}\r\n"
+        );
+        srv.state.add_generic_message_with_internal_date(
+            "Sent Items",
+            &["\\Seen"],
+            &old_date_imap,
+            raw.as_bytes(),
+        );
+    }
+    for i in 0..515 {
+        let raw = format!(
+            "From: Alex <alex@example.com>\r\nTo: Sam <sam@example.com>\r\nSubject: Recent Sent {i:04}\r\nMessage-ID: <recent-sent-{i:04}@example.com>\r\n\r\nRecent body {i}\r\n"
+        );
+        srv.state.add_generic_message_with_internal_date(
+            "Sent Items",
+            &["\\Seen"],
+            &recent_date_imap,
+            raw.as_bytes(),
+        );
+    }
+
+    let (mut account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-imap-backfill-fallback",
+        "alex@example.com",
+        ImapPreset::Other,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::StartTls,
+        "synthetic-pass-5678",
+        srv.tls_client.clone(),
+    );
+
+    // Simulate an account that ALREADY has a Sent UID cursor past every existing UID (uid_next = 999).
+    let mut existing_cursor = ImapSyncCursor::default();
+    existing_cursor.set(
+        "INBOX".to_string(),
+        FolderCursor {
+            uid_validity: 201,
+            uid_next: 10,
+        },
+    );
+    existing_cursor.set(
+        "Sent Items".to_string(),
+        FolderCursor {
+            uid_validity: 303,
+            uid_next: 999,
+        },
+    );
+    account.sync_cursor = Some(existing_cursor.to_json_string());
+
+    // Normal incremental sync must fetch 0 Sent messages because Sent cursor is already at 999.
+    let inc = provider.sync_detailed(&account).await.unwrap();
+    assert_eq!(inc.fetched_threads.len(), 0);
+
+    // Backfill MUST ignore the existing Sent cursor, select "Sent Items" via fallback,
+    // query `UID SEARCH SINCE <30d>`, exclude the 5 old messages, and cap at newest 500!
+    let mut batches = 0usize;
+    let mut backfilled = Vec::new();
+    let mut on_batch = |batch: Vec<hearth_core::FetchedThread>| -> hearth_core::Result<()> {
+        batches += 1;
+        backfilled.extend(batch);
+        Ok(())
+    };
+    let summary = provider
+        .backfill_sent_threads_progressive(&account, &mut on_batch)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.account_id, account.id);
+    assert_eq!(summary.sent_folder.as_deref(), Some("Sent Items"));
+    assert_eq!(summary.threads_fetched, 500);
+    assert_eq!(summary.messages_fetched, 500);
+    assert_eq!(backfilled.len(), 500);
+    assert!(batches >= 10);
+
+    // All backfilled threads carry `SENT` label, parsed `to_addrs`, and exclude all 5 old messages
+    // as well as the oldest 15 recent messages (keeping recent-sent-0015..=recent-sent-0514).
+    assert!(backfilled
+        .iter()
+        .all(|ft| ft.thread.label_ids.iter().any(|l| l == "SENT")));
+    assert!(backfilled
+        .iter()
+        .all(|ft| !ft.thread.subject.starts_with("Old Sent")));
+    assert!(backfilled
+        .iter()
+        .any(|ft| ft.thread.subject == "Recent Sent 0514"));
+    assert!(backfilled
+        .iter()
+        .any(|ft| ft.thread.subject == "Recent Sent 0015"));
+    assert!(backfilled
+        .iter()
+        .all(|ft| ft.thread.subject != "Recent Sent 0014"));
+    assert_eq!(
+        backfilled[0].messages[0].to_addrs[0].email,
+        "sam@example.com"
+    );
+
+    let cmds = srv.state.recorded_imap_commands();
+    assert!(
+        cmds.iter().any(|c| c.contains("SELECT \"Sent Items\"")),
+        "expected SELECT on fallback Sent Items folder, got: {cmds:?}"
+    );
+    assert!(
+        cmds.iter().any(|c| c == &expected_since_cmd),
+        "expected `{expected_since_cmd}`, got: {cmds:?}"
+    );
+
+    // Part B: Gmail IMAP mode with RFC 6154 `\Sent` folder (`[Gmail]/Sent Mail`) and existing cursor.
+    let gmail_srv = spawn_fake_mail_server(FakeServerOptions::gmail(
+        "alex@example.com",
+        "synthetic-gmail-pass",
+    ))
+    .await;
+    let raw_old = b"From: Alex <alex@example.com>\r\nTo: Pat <pat@example.com>\r\nSubject: Old Gmail Sent\r\nMessage-ID: <gm-old@example.com>\r\n\r\nOld\r\n";
+    let raw_new = b"From: Alex <alex@example.com>\r\nTo: Pat <pat@example.com>\r\nSubject: Recent Gmail Sent\r\nMessage-ID: <gm-new@example.com>\r\n\r\nRecent\r\n";
+    gmail_srv.state.add_gmail_message_with_internal_date(
+        7001,
+        8001,
+        &["\\Sent"],
+        &["\\Seen"],
+        &old_date_imap,
+        raw_old,
+    );
+    gmail_srv.state.add_gmail_message_with_internal_date(
+        7002,
+        8002,
+        &["\\Sent"],
+        &["\\Seen"],
+        &recent_date_imap,
+        raw_new,
+    );
+
+    let (mut gm_account, _db2, _sec2, _logs2, gm_provider) = setup_account_and_provider(
+        "acc-imap-backfill-gmail",
+        "alex@example.com",
+        ImapPreset::Gmail,
+        gmail_srv.imap_port,
+        ImapTlsMode::Tls,
+        gmail_srv.smtp_port,
+        ImapTlsMode::Tls,
+        "synthetic-gmail-pass",
+        gmail_srv.tls_client.clone(),
+    );
+    let mut gm_cursor = ImapSyncCursor::default();
+    gm_cursor.set(
+        "[Gmail]/Sent Mail".to_string(),
+        FolderCursor {
+            uid_validity: 103,
+            uid_next: 50,
+        },
+    );
+    gm_account.sync_cursor = Some(gm_cursor.to_json_string());
+
+    let gm_backfilled = gm_provider.backfill_sent_threads(&gm_account).await.unwrap();
+    assert_eq!(gm_backfilled.len(), 1);
+    assert_eq!(gm_backfilled[0].thread.subject, "Recent Gmail Sent");
+    assert!(gm_backfilled[0]
+        .thread
+        .label_ids
+        .iter()
+        .any(|l| l == "SENT"));
+
+    // Part C: Auth failure propagates Err cleanly so caller does not mark backfill complete.
+    gmail_srv.state.set_password("changed-secret-pass");
+    let err = gm_provider
+        .backfill_sent_threads(&gm_account)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, HearthError::AuthRequired { .. }), "{err:?}");
 }

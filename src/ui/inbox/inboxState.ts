@@ -18,6 +18,8 @@ export const OTHER_CATEGORY_ID = "__other__";
 export const SPAM_CATEGORY_ID = "cat-spam";
 export const SPAM_CATEGORY_SLUG = "spam";
 export const GMAIL_SPAM_LABEL = "SPAM";
+export const GMAIL_SENT_LABEL = "SENT";
+export const GMAIL_INBOX_LABEL = "INBOX";
 
 export const PRIMARY_CATEGORY_SLUG = "primary";
 export const PRIMARY_CATEGORY_ID = "cat-primary";
@@ -184,6 +186,78 @@ export function isSpamThread(
     thread.category_id === SPAM_CATEGORY_SLUG ||
     Boolean(thread.label_ids?.includes(GMAIL_SPAM_LABEL))
   );
+}
+
+export function isSentThread(
+  thread: Pick<Thread, "label_ids">,
+): boolean {
+  return Boolean(
+    thread.label_ids?.some((id) => id.toUpperCase() === GMAIL_SENT_LABEL),
+  );
+}
+
+const SENT_ONLY_ALLOWED_FLAGS = new Set([
+  GMAIL_SENT_LABEL,
+  "UNREAD",
+  "STARRED",
+  "IMPORTANT",
+]);
+
+/**
+ * Returns true when a thread is ONLY in Sent (carries SENT, has no INBOX label,
+ * and carries no other mailbox/category/user labels). Sent-only threads appear
+ * in Sent (and Starred/All Mail), NOT in Archived.
+ */
+export function isSentOnlyThread(
+  thread: Pick<Thread, "label_ids">,
+): boolean {
+  if (!isSentThread(thread)) return false;
+  const labels = (thread.label_ids ?? []).map((id) => id.toUpperCase());
+  if (labels.includes(GMAIL_INBOX_LABEL)) return false;
+  return labels.every((id) => SENT_ONLY_ALLOWED_FLAGS.has(id));
+}
+
+/**
+ * Formats the recipient line ("To …") for a thread row in the Sent view by
+ * excluding self account email addresses from `thread.participants`.
+ */
+export function formatSentRecipientsLabel(
+  thread: Pick<Thread, "participants">,
+  accounts?: readonly Pick<Account, "id" | "email">[],
+  selfEmails?: ReadonlySet<string> | readonly string[],
+): string {
+  const selfSet = new Set<string>();
+  if (accounts) {
+    for (const acct of accounts) {
+      const email = acct.email?.trim().toLowerCase();
+      if (email) selfSet.add(email);
+    }
+  }
+  if (selfEmails) {
+    for (const email of selfEmails) {
+      const norm = email?.trim().toLowerCase();
+      if (norm) selfSet.add(norm);
+    }
+  }
+  const recipients: string[] = [];
+  const seen = new Set<string>();
+  for (const participant of thread.participants ?? []) {
+    const email = participant?.email?.trim().toLowerCase() ?? "";
+    if (email && selfSet.has(email)) continue;
+    const display = participant?.name?.trim() || participant?.email?.trim() || "";
+    if (!display) continue;
+    const key = email || display.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    recipients.push(display);
+  }
+  if (recipients.length === 0) {
+    return thread.participants?.length ? "To me" : "To (No recipients)";
+  }
+  if (recipients.length <= 2) {
+    return `To ${recipients.join(", ")}`;
+  }
+  return `To ${recipients.slice(0, 2).join(", ")} +${recipients.length - 2}`;
 }
 
 export function isThreadNeedsReply(
@@ -540,10 +614,17 @@ export interface UndoToastState {
 }
 
 export type InboxTheme = "dark" | "light";
-export type AccountFolder = "inbox" | "archived" | "starred" | "all_mail" | "spam";
+export type AccountFolder =
+  | "inbox"
+  | "sent"
+  | "archived"
+  | "starred"
+  | "all_mail"
+  | "spam";
 
 export interface AccountFolderCounts {
   inbox: number;
+  sent: number;
   archived: number;
   starred: number;
   all_mail: number;
@@ -766,7 +847,7 @@ export function filterInboxThreads(
 ): Thread[] {
   const cats = options.categories ?? DEFAULT_SPLIT_CATEGORIES;
   const folder = options.folder ?? "inbox";
-  return threads.filter((thread) => {
+  const filtered = threads.filter((thread) => {
     if (thread.is_trashed) return false;
     if (
       options.accountId &&
@@ -782,8 +863,10 @@ export function filterInboxThreads(
       return false;
     }
     switch (folder) {
+      case "sent":
+        return isSentThread(thread);
       case "archived":
-        return thread.is_archived;
+        return thread.is_archived && !isSentOnlyThread(thread);
       case "starred":
         return thread.is_starred;
       case "all_mail":
@@ -794,6 +877,17 @@ export function filterInboxThreads(
         return matchesCategory(thread, options.categoryId, cats, options.subCategoryId);
     }
   });
+  if (folder === "sent") {
+    return [...filtered].sort((a, b) => {
+      const tsA = Date.parse(a.last_message_at);
+      const tsB = Date.parse(b.last_message_at);
+      if (Number.isFinite(tsA) && Number.isFinite(tsB) && tsA !== tsB) {
+        return tsB - tsA;
+      }
+      return b.last_message_at.localeCompare(a.last_message_at);
+    });
+  }
+  return filtered;
 }
 
 export function computeAccountFolderCounts(
@@ -801,6 +895,7 @@ export function computeAccountFolderCounts(
   accountId: string,
 ): AccountFolderCounts {
   let inbox = 0;
+  let sent = 0;
   let archived = 0;
   let starred = 0;
   let all_mail = 0;
@@ -819,11 +914,15 @@ export function computeAccountFolderCounts(
       continue;
     }
     all_mail += 1;
-    if (thread.is_archived) archived += 1;
-    else inbox += 1;
+    if (isSentThread(thread)) sent += 1;
+    if (thread.is_archived) {
+      if (!isSentOnlyThread(thread)) archived += 1;
+    } else {
+      inbox += 1;
+    }
     if (thread.is_starred) starred += 1;
   }
-  return { inbox, archived, starred, all_mail, spam };
+  return { inbox, sent, archived, starred, all_mail, spam };
 }
 
 export function computeCategoryCounts(

@@ -77,6 +77,10 @@ pub use crate::quota::{
 pub use crate::people::{DEFAULT_GOOGLE_PEOPLE_API_BASE_URL, DIFFERENT_ACCOUNT_ERROR_MESSAGE};
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
+/// Maximum number of Sent threads fetched during the one-time 30-day Sent backfill.
+pub const SENT_BACKFILL_MAX_THREADS: usize = 500;
+/// Lookback window in days for the one-time Sent backfill (`q=newer_than:30d`).
+pub const SENT_BACKFILL_DAYS: u32 = 30;
 
 /// Fetch detail level for Gmail thread retrieval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -205,6 +209,15 @@ pub struct GmailSyncDetails {
     pub result: SyncResult,
     pub fetched_threads: Vec<FetchedThread>,
     pub deleted_thread_ids: Vec<String>,
+}
+
+/// Summary returned after a one-time Gmail Sent backfill completes cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GmailSentBackfillResult {
+    pub account_id: String,
+    pub threads_fetched: usize,
+    pub messages_fetched: usize,
+    pub completed_at: DateTime<Utc>,
 }
 
 /// Direct Gmail API provider implementing `hearth_core::MailProvider`.
@@ -1112,6 +1125,154 @@ impl GmailProvider {
             Ok(()) | Err(HearthError::NotFound(_)) => Ok(()),
             Err(err) => Err(err),
         }
+    }
+
+    /// Performs a one-time 30-day Sent backfill (`labelIds=SENT`, `q=newer_than:30d`, capped at
+    /// [`SENT_BACKFILL_MAX_THREADS`] newest threads) at [`QuotaPriority::Background`], returning
+    /// all fetched threads. Works even when `account.sync_cursor` is already set.
+    pub async fn backfill_sent_threads(&self, account: &Account) -> Result<Vec<FetchedThread>> {
+        let mut collected: Vec<FetchedThread> = Vec::new();
+        let mut collect = |batch: Vec<FetchedThread>| -> Result<()> {
+            collected.extend(batch);
+            Ok(())
+        };
+        let _ = self
+            .backfill_sent_threads_progressive(account, &mut collect)
+            .await?;
+        Ok(collected)
+    }
+
+    /// Progressive variant of [`Self::backfill_sent_threads`] that streams batches of fetched Sent
+    /// threads to `on_batch` as they arrive using [`QuotaPriority::Background`].
+    ///
+    /// Ignores `account.sync_cursor` so existing accounts with a history cursor are still
+    /// backfilled, and returns `Err` on failure without partial completion so callers can retry on
+    /// the next launch without marking backfill complete.
+    pub async fn backfill_sent_threads_progressive(
+        &self,
+        account: &Account,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+    ) -> Result<GmailSentBackfillResult> {
+        self.backfill_sent_threads_progressive_with_limits(
+            account,
+            SENT_BACKFILL_DAYS,
+            SENT_BACKFILL_MAX_THREADS,
+            on_batch,
+        )
+        .await
+    }
+
+    /// Configurable variant of [`Self::backfill_sent_threads_progressive`] allowing explicit
+    /// lookback `days` and `max_threads` cap.
+    pub async fn backfill_sent_threads_progressive_with_limits(
+        &self,
+        account: &Account,
+        days: u32,
+        max_threads: usize,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+    ) -> Result<GmailSentBackfillResult> {
+        if max_threads == 0 {
+            return Ok(GmailSentBackfillResult {
+                account_id: account.id.clone(),
+                threads_fetched: 0,
+                messages_fetched: 0,
+                completed_at: Utc::now(),
+            });
+        }
+
+        let query = format!("newer_than:{}d", days.max(1));
+        let mut thread_ids: Vec<String> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut page_token: Option<String> = None;
+
+        loop {
+            let remaining = max_threads.saturating_sub(thread_ids.len());
+            if remaining == 0 {
+                break;
+            }
+            let page_size = remaining.min(500);
+            let mut url = self.endpoint_url("/gmail/v1/users/me/threads")?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("labelIds", "SENT");
+                pairs.append_pair("q", &query);
+                pairs.append_pair("includeSpamTrash", "false");
+                pairs.append_pair("maxResults", &page_size.to_string());
+                if let Some(token) = page_token.as_deref() {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+
+            let resp = self
+                .authed_request(
+                    account,
+                    NetworkLogPurpose::MailSync,
+                    Method::GET,
+                    url.as_str(),
+                    None,
+                    None,
+                    quota_cost::THREADS_LIST,
+                    QuotaPriority::Background,
+                )
+                .await?;
+
+            if !(200..300).contains(&resp.status) {
+                return Err(self.api_error(resp.status, &resp.body, resp.retry_after_secs));
+            }
+
+            let list: GmailThreadListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+                HearthError::Serialization(format!("invalid Gmail sent threads.list response: {e}"))
+            })?;
+
+            for summary in list.threads.unwrap_or_default() {
+                if seen_ids.insert(summary.id.clone()) {
+                    thread_ids.push(summary.id);
+                    if thread_ids.len() >= max_threads {
+                        break;
+                    }
+                }
+            }
+
+            page_token = list.next_page_token.filter(|t| !t.is_empty());
+            if page_token.is_none() || thread_ids.len() >= max_threads {
+                break;
+            }
+        }
+
+        let batch_size = self.config.initial_sync_batch_size.max(1);
+        let fetch_format = self.config.initial_sync_fetch_format;
+        let mut batch_endpoint_supported = self.config.batch_max_requests > 1;
+        let mut threads_fetched = 0usize;
+        let mut messages_fetched = 0usize;
+
+        for chunk in thread_ids.chunks(batch_size) {
+            let (fetched_pairs, _not_found) = self
+                .fetch_threads_chunk_with_not_found(
+                    account,
+                    chunk,
+                    fetch_format,
+                    QuotaPriority::Background,
+                    &mut batch_endpoint_supported,
+                )
+                .await?;
+
+            let mut batch: Vec<FetchedThread> = Vec::with_capacity(fetched_pairs.len());
+            for (fetched, _hist) in fetched_pairs {
+                messages_fetched += fetched.messages.len();
+                threads_fetched += 1;
+                batch.push(fetched);
+            }
+            if !batch.is_empty() {
+                on_batch(batch)?;
+            }
+        }
+
+        Ok(GmailSentBackfillResult {
+            account_id: account.id.clone(),
+            threads_fetched,
+            messages_fetched,
+            completed_at: Utc::now(),
+        })
     }
 
     /// Lists up to `max_threads` recent Gmail thread IDs carrying the `"SPAM"` label.

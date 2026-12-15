@@ -6,6 +6,7 @@ pub mod error;
 pub mod outbox;
 pub mod privacy;
 pub mod secrets;
+pub mod send_queue;
 pub mod snippet;
 pub mod traits;
 pub mod types;
@@ -16,8 +17,9 @@ pub use config::{
     save_config, serialize_config, validate_config, AppConfig, ClassifierCompareConfig,
     ClassifierConfig, ClassifierProfile, ClassifierProfileKind, ColorPalette, DraftProfile,
     DraftProfileKind, DraftingConfig, LayoutConfig, LayoutDensity, NotificationsConfig,
-    OnboardingConfig, PrivacyConfig, QuietHoursConfig, ThemeMode, UpdatesConfig,
-    APP_SUPPORT_DIR_NAME,
+    OnboardingConfig, PrivacyConfig, QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig,
+    ALLOWED_SEND_DELAY_SECONDS, APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS,
+    MAX_SEND_DELAY_SECONDS,
 };
 pub use contact_index::{
     decayed_score_at, event_score_weight_ref, extract_name_tokens, has_bulk_headers,
@@ -37,9 +39,10 @@ pub use db::{
     delete_sender_rule_conn, detect_and_persist_account_tab_source_conn,
     extract_primary_sender_for_thread_conn, get_account_tab_source_conn,
     refile_inbox_threads_for_sender_rule_conn, resolve_gmail_category_for_thread_conn,
-    resolve_visible_category_id_conn, restore_sender_rule_conn, set_account_tab_source_conn,
-    upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
-    METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2,
+    resolve_visible_category_id_conn, restore_sender_rule_conn, sent_backfill_metadata_key,
+    set_account_tab_source_conn, upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY,
+    METADATA_NEEDS_V6_RECLASSIFY, METADATA_SENT_BACKFILL_DONE_PREFIX, METADATA_SNIPPET_CLEANUP_V1,
+    METADATA_SNIPPET_CLEANUP_V2,
 };
 pub use error::{HearthError, ProviderErrorKind, Result};
 pub use outbox::{
@@ -52,6 +55,14 @@ pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
 pub use secrets::{
     imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
     KeychainSecretStore,
+};
+pub use send_queue::{
+    claim_due_send, claim_send_by_id, count_active_outbox, count_queued_sends, count_sending_sends,
+    enqueue_send, get_queued_send, get_queued_send_by_idempotency_key, list_active_outbox,
+    list_due_queued, list_due_queued_one_per_account, list_queued_sends, list_unknown_sends,
+    mark_failed, mark_sent, mark_unknown, reconcile_sending_on_launch, requeue_with_backoff,
+    retry_failed, undo_queued_send, LaunchReconcileSummary, NewQueuedSend, QueuedSendPayload,
+    SendQueueKind, SendQueueRow, SendQueueStatus, SendQueueStatusDetail, UndoQueuedSendOutcome,
 };
 pub use snippet::{
     build_snippet, decode_html_entities, extract_visible_text_from_html, sanitize_snippet_text,

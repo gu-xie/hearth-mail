@@ -28,6 +28,8 @@ export const HEARTH_EVENTS = {
   NOTIFICATION_OPEN_THREAD: "hearth://notification-open-thread",
   CONTACT_SOURCES_UPDATED: "hearth://contact-sources-updated",
   ATTACHMENT_PROGRESS: "attachment-progress",
+  SEND_QUEUE_CHANGED: "hearth://send-queue-changed",
+  QUIT_REQUESTED_WITH_QUEUED: "hearth://quit-requested-with-queued",
 } as const;
 
 export interface SyncProgressEvent {
@@ -101,6 +103,17 @@ export interface AttachmentProgressEvent {
   phase: AttachmentDownloadPhase;
 }
 
+export interface SendQueueChangedEvent {
+  account_id?: string | null;
+  queue_id?: string | null;
+  reason: string;
+  active_count: number;
+}
+
+export interface QuitRequestedWithQueuedEvent {
+  queued_count: number;
+}
+
 export type ZoomAction = "in" | "out" | "reset";
 
 export type MenuAction = "settings" | "check_updates";
@@ -120,6 +133,8 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD]: NotificationOpenThreadEvent;
   [HEARTH_EVENTS.CONTACT_SOURCES_UPDATED]: ContactSourcesStatus;
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
+  [HEARTH_EVENTS.SEND_QUEUE_CHANGED]: SendQueueChangedEvent;
+  [HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED]: QuitRequestedWithQueuedEvent;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(

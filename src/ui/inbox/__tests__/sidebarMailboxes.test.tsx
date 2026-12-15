@@ -221,6 +221,7 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
         sidebar.querySelector(".btn-compose")!,
         ...Array.from(sidebar.querySelectorAll(".nav-label")).slice(0, 1),
         sidebar.querySelector('[data-testid="sidebar-inbox-nav"]')!,
+        sidebar.querySelector('[data-testid="sidebar-sent-nav"]')!,
         sidebar.querySelector("#inbox-category-list")!,
         sidebar.querySelector('[data-testid="sidebar-archived-nav"]')!,
         sidebar.querySelector('[data-testid="sidebar-starred-nav"]')!,

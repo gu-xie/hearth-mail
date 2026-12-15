@@ -919,6 +919,7 @@ describe("Account folders and unarchive switching", () => {
 
     expect(computeAccountFolderCounts(threads, ALL_ACCOUNT_ID)).toEqual({
       inbox: 1,
+      sent: 0,
       archived: 2,
       starred: 2,
       all_mail: 3,
@@ -926,6 +927,7 @@ describe("Account folders and unarchive switching", () => {
     });
     expect(computeAccountFolderCounts(threads, "acc-work")).toEqual({
       inbox: 1,
+      sent: 0,
       archived: 1,
       starred: 1,
       all_mail: 2,

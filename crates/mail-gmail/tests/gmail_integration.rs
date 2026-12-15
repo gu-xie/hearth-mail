@@ -19,9 +19,10 @@ use hearth_mail_gmail::{
     embedded_hearth_oauth_client, parse_client_secret_json, people_token_secret_key,
     save_oauth_client, token_has_any_people_scope, token_has_scope, token_secret_key, GmailConfig,
     GmailFetchFormat, GmailOAuthClient, GmailOAuthClientKind, GmailOAuthClientSource,
-    GmailProvider, OAuthTokens, QuotaClock, QuotaConfig, VirtualQuotaClock, DEFAULT_GMAIL_SCOPES,
-    DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE, GOOGLE_PEOPLE_CONTACTS_SCOPE,
-    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES,
+    GmailProvider, OAuthTokens, QuotaClock, QuotaConfig, QuotaPriority, VirtualQuotaClock,
+    DEFAULT_GMAIL_SCOPES, DIFFERENT_ACCOUNT_ERROR_MESSAGE, GMAIL_MODIFY_SCOPE,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, HEARTH_GMAIL_SCOPES,
+    SENT_BACKFILL_DAYS, SENT_BACKFILL_MAX_THREADS,
 };
 
 #[derive(Debug, Clone)]
@@ -3935,4 +3936,242 @@ async fn people_fetch_handles_legacy_tokens_and_client_kind_errors() {
             assert!(!err.contains(forbidden), "{acc_id}: {err}");
         }
     }
+}
+
+/// #149 Phase A: Gmail Sent backfill queries `labelIds=SENT` & `q=newer_than:30d`, pages and
+/// strictly caps at 500 newest threads, uses `QuotaPriority::Background`, works even when an
+/// existing history cursor is already present, and propagates errors cleanly for retry.
+#[tokio::test]
+async fn sent_backfill_queries_sent_30d_caps_at_500_uses_background_quota_and_ignores_cursor() {
+    assert_eq!(SENT_BACKFILL_MAX_THREADS, 500);
+    assert_eq!(SENT_BACKFILL_DAYS, 30);
+
+    // 550 synthetic sent threads across 2 pages (300 + 250) -> backfill must cap at newest 500.
+    let server = MockHttpServer::start_with_headers(|req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            let parsed = Url::parse(&format!("http://localhost{}", req.target)).unwrap();
+            let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+            assert_eq!(params.get("labelIds").map(String::as_str), Some("SENT"));
+            assert_eq!(params.get("q").map(String::as_str), Some("newer_than:30d"));
+            assert_eq!(
+                params.get("includeSpamTrash").map(String::as_str),
+                Some("false")
+            );
+
+            let (start, end, next_token) = match params.get("pageToken").map(String::as_str) {
+                None => (0usize, 300usize, Some("page-2")),
+                Some("page-2") => (300usize, 550usize, None),
+                other => panic!("unexpected pageToken: {other:?}"),
+            };
+            let threads: Vec<Value> = (start..end)
+                .map(|i| json!({ "id": format!("sent-thr-{i:04}"), "historyId": "9000" }))
+                .collect();
+            let mut body = json!({ "threads": threads });
+            if let Some(tok) = next_token {
+                body["nextPageToken"] = json!(tok);
+            }
+            (200, vec![], body.to_string())
+        } else if req.method == "POST" && req.target == "/batch/gmail/v1" {
+            // Return multipart/mixed response with one synthetic Sent thread per sub-request.
+            let boundary = "sent_backfill_resp_boundary";
+            let mut resp_body = String::new();
+            let mut cur_cid: Option<String> = None;
+            for line in req.body.lines() {
+                if let Some(rest) = line.strip_prefix("Content-ID:") {
+                    cur_cid = Some(
+                        rest.trim()
+                            .trim_start_matches('<')
+                            .trim_end_matches('>')
+                            .to_string(),
+                    );
+                } else if line.starts_with("GET /gmail/v1/users/me/threads/") {
+                    let path = line.split_whitespace().nth(1).unwrap_or("");
+                    let tid = path
+                        .trim_start_matches("/gmail/v1/users/me/threads/")
+                        .split('?')
+                        .next()
+                        .unwrap_or("unknown");
+                    let cid = cur_cid.take().unwrap_or_else(|| "item-0".to_string());
+                    let thread_json = json!({
+                        "id": tid,
+                        "historyId": "9000",
+                        "snippet": format!("Sent body for {tid}"),
+                        "messages": [{
+                            "id": format!("msg-{tid}"),
+                            "threadId": tid,
+                            "labelIds": ["SENT"],
+                            "snippet": format!("Sent body for {tid}"),
+                            "internalDate": "1797300000000",
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [
+                                    { "name": "From", "value": "Alex <alex@example.com>" },
+                                    { "name": "To", "value": "Sam <sam@example.com>" },
+                                    { "name": "Subject", "value": format!("Sent subject {tid}") },
+                                    { "name": "Date", "value": "Tue, 15 Dec 2026 10:00:00 +0000" }
+                                ]
+                            }
+                        }]
+                    })
+                    .to_string();
+                    resp_body.push_str(&format!(
+                        "--{boundary}\r\nContent-Type: application/http\r\nContent-ID: <response-{cid}>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{thread_json}\r\n"
+                    ));
+                }
+            }
+            resp_body.push_str(&format!("--{boundary}--\r\n"));
+            (
+                200,
+                vec![(
+                    "Content-Type".to_string(),
+                    format!("multipart/mixed; boundary={boundary}"),
+                )],
+                resp_body,
+            )
+        } else {
+            (404, vec![], json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let tokens = OAuthTokens {
+        access_token: "synthetic-sent-access".to_string(),
+        refresh_token: Some("synthetic-sent-refresh".to_string()),
+        token_type: "Bearer".to_string(),
+        scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
+        expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+        client_kind: GmailOAuthClientKind::BringYourOwn,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
+
+    // Use VirtualQuotaClock so 500 threads (5,000+ quota units) pace instantaneously in virtual
+    // time AND prove QuotaPriority::Background respects the interactive_reserve_units floor!
+    let clock = Arc::new(VirtualQuotaClock::new(Utc::now(), 0.5));
+    let provider = GmailProvider::with_dependencies_and_clock(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            initial_sync_batch_size: 50,
+            batch_max_requests: 50,
+            quota: QuotaConfig {
+                units_per_minute: 6_000,
+                burst_units: 600,
+                interactive_reserve_units: 100,
+                max_in_flight_per_account: 2,
+            },
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+        clock.clone(),
+    );
+
+    // Account ALREADY has a history cursor! Backfill must still run and ignore the cursor.
+    let account = sample_account(Some("88888"));
+    let mut batches_seen = 0usize;
+    let mut collected = Vec::new();
+    let mut on_batch = |batch: Vec<hearth_core::FetchedThread>| -> hearth_core::Result<()> {
+        batches_seen += 1;
+        collected.extend(batch);
+        Ok(())
+    };
+
+    let summary = provider
+        .backfill_sent_threads_progressive(&account, &mut on_batch)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.account_id, account.id);
+    assert_eq!(summary.threads_fetched, 500);
+    assert_eq!(summary.messages_fetched, 500);
+    assert_eq!(collected.len(), 500);
+    assert!(batches_seen >= 10, "expected progressive batches, got {batches_seen}");
+
+    // Verify first and 500th thread IDs (0000..0499) and that 0500..0549 were NOT fetched.
+    assert_eq!(collected[0].thread.provider_thread_id, "sent-thr-0000");
+    assert_eq!(collected[499].thread.provider_thread_id, "sent-thr-0499");
+    assert!(collected
+        .iter()
+        .all(|ft| ft.thread.label_ids.iter().any(|l| l == "SENT")));
+    assert_eq!(
+        collected[0].messages[0].to_addrs[0].email,
+        "sam@example.com"
+    );
+
+    // Verify requests never touched history.list and sent exact Sent 30d params.
+    let reqs = server.requests();
+    let list_reqs: Vec<&RecordedHttpRequest> = reqs
+        .iter()
+        .filter(|r| r.method == "GET" && r.target.starts_with("/gmail/v1/users/me/threads?"))
+        .collect();
+    assert_eq!(list_reqs.len(), 2, "expected 2 paginated threads.list calls");
+    assert!(reqs.iter().all(|r| !r.target.contains("/history")));
+
+    // Verify QuotaPriority::Background pacing occurred and left interactive reserve usable
+    // immediately without waiting (an Interactive call of 100 units succeeds with 0 extra sleep).
+    let sleeps_before_interactive = clock.recorded_sleeps().len();
+    assert!(
+        sleeps_before_interactive > 0,
+        "background quota pacing should have yielded virtual sleeps across 500 threads"
+    );
+    let _interactive_lease = provider
+        .quota_manager()
+        .acquire(
+            &account.id,
+            100,
+            QuotaPriority::Interactive,
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("interactive reserve must remain immediately available during/after background backfill");
+    assert_eq!(
+        clock.recorded_sleeps().len(),
+        sleeps_before_interactive,
+        "Interactive reserve must NOT have been starved by Background Sent backfill"
+    );
+}
+
+/// #149 Phase A: Gmail Sent backfill returns Err cleanly on server error so callers do NOT mark
+/// backfill complete and retry on next launch.
+#[tokio::test]
+async fn sent_backfill_returns_err_on_api_failure_for_retry() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            (
+                500,
+                json!({ "error": { "code": 500, "message": "synthetic backend error" } })
+                    .to_string(),
+            )
+        } else {
+            (404, json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let tokens = OAuthTokens {
+        access_token: "synthetic-sent-err-access".to_string(),
+        refresh_token: None,
+        token_type: "Bearer".to_string(),
+        scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
+        expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+        client_kind: GmailOAuthClientKind::BringYourOwn,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
+
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+
+    let account = sample_account(Some("12345"));
+    let err = provider.backfill_sent_threads(&account).await.unwrap_err();
+    assert!(
+        err.to_string().contains("500") || err.to_string().contains("synthetic backend error"),
+        "expected HTTP 500 error, got: {err}"
+    );
 }

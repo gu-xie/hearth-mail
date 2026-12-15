@@ -48,6 +48,11 @@ export {
 } from "./PrivacyControlsSettings";
 
 export {
+  SendingSettings,
+  type SendingSettingsProps,
+} from "./SendingSettings";
+
+export {
   UpdatesSettings,
   type UpdatesSettingsProps,
 } from "./UpdatesSettings";
@@ -61,7 +66,9 @@ export {
 export {
   DEFAULT_APP_CONFIG,
   DEFAULT_CATEGORIES,
+  DEFAULT_SEND_DELAY_SECONDS,
   LAYOUT_DENSITIES,
+  SEND_DELAY_OPTIONS,
   SHORTCUT_MAPS,
   THEME_MODES,
   addFallbackItem,
@@ -70,6 +77,7 @@ export {
   deleteDraftProfile,
   duplicateClassifierProfile,
   duplicateDraftProfile,
+  formatSendDelayLabel,
   isClassifierProfileBlockedByLocalOnly,
   isDraftProfileBlockedByLocalOnly,
   moveFallbackItem,
@@ -77,6 +85,7 @@ export {
   normalizeProfileId,
   removeFallbackItem,
   reorderFallbackList,
+  resolveSendingDelaySeconds,
   sanitizeClassifierProfile,
   sanitizeDraftProfile,
   stripSecretsFromConfig,

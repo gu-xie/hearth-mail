@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use hearth_core::{
     imap_password_secret_key, normalize_app_password, Account, AttachmentInfo, Database,
     EmailAddress, FetchedThread, HearthError, ImapAccountConfig, ImapConnectionParams,
@@ -69,10 +69,16 @@ const HEADER_IMAP_UID: &str = "X-Hearth-Imap-Uid";
 const HEADER_IMAP_GMAIL_THRID: &str = "X-Hearth-Imap-Gmail-Thrid";
 const HEADER_IMAP_GMAIL_MSGID: &str = "X-Hearth-Imap-Gmail-Msgid";
 
+/// Maximum number of Sent messages/threads fetched on initial sync or one-time 30-day Sent backfill.
+pub const SENT_BACKFILL_MAX_THREADS: usize = 500;
+/// Lookback window in days for the one-time Sent backfill (`UID SEARCH SINCE <DD-Mon-YYYY>`).
+pub const SENT_BACKFILL_DAYS: u32 = 30;
+
 /// Configuration for [`ImapProvider`].
 #[derive(Debug, Clone)]
 pub struct ImapConfig {
     pub initial_sync_max_threads: usize,
+    pub sent_sync_max_threads: usize,
     pub spam_sync_max_threads: usize,
     pub request_timeout: Duration,
     pub max_regular_connections_per_account: usize,
@@ -89,6 +95,7 @@ impl Default for ImapConfig {
     fn default() -> Self {
         Self {
             initial_sync_max_threads: 100,
+            sent_sync_max_threads: SENT_BACKFILL_MAX_THREADS,
             spam_sync_max_threads: 25,
             request_timeout: Duration::from_secs(30),
             max_regular_connections_per_account: MAX_REGULAR_IMAP_CONNECTIONS,
@@ -101,6 +108,16 @@ impl Default for ImapConfig {
             idle_reconnect_max_backoff: Duration::from_secs(60),
         }
     }
+}
+
+/// Summary returned after a one-time IMAP Sent backfill completes cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImapSentBackfillResult {
+    pub account_id: String,
+    pub sent_folder: Option<String>,
+    pub threads_fetched: usize,
+    pub messages_fetched: usize,
+    pub completed_at: DateTime<Utc>,
 }
 
 /// Detailed IMAP sync output matching `GmailSyncDetails`.
@@ -608,7 +625,7 @@ impl ImapProvider {
         }
         if let Some(sent) = &special.sent {
             if !sent.eq_ignore_ascii_case(&special.inbox) {
-                let sent_cap = self.config.initial_sync_max_threads.min(25);
+                let sent_cap = self.config.sent_sync_max_threads;
                 if sent_cap > 0 {
                     folders_to_sync.push((sent.clone(), sent_cap));
                 }
@@ -784,19 +801,26 @@ impl ImapProvider {
         // Sort newest threads first for progressive inbox fill.
         fetched_threads.sort_by_key(|a| std::cmp::Reverse(a.thread.last_message_at));
 
-        // Enforce initial_sync_max_threads cap across combined non-spam threads on first sync.
+        // Enforce per-bucket caps on first sync (Inbox/other vs Spam vs Sent-only) so
+        // Sent's 500-message initial cap does not truncate Inbox or vice versa.
         if account.sync_cursor.is_none() {
             let mut non_spam_count = 0usize;
             let mut spam_count = 0usize;
+            let mut sent_only_count = 0usize;
             fetched_threads.retain(|ft| {
                 let is_spam = ft
                     .thread
                     .label_ids
                     .iter()
                     .any(|l| l == GMAIL_SPAM_LABEL);
+                let has_sent = ft.thread.label_ids.iter().any(|l| l == "SENT");
+                let has_inbox = ft.thread.label_ids.iter().any(|l| l == "INBOX");
                 if is_spam {
                     spam_count += 1;
                     spam_count <= self.config.spam_sync_max_threads
+                } else if has_sent && !has_inbox {
+                    sent_only_count += 1;
+                    sent_only_count <= self.config.sent_sync_max_threads
                 } else {
                     non_spam_count += 1;
                     non_spam_count <= self.config.initial_sync_max_threads
@@ -837,6 +861,205 @@ impl ImapProvider {
             deleted_thread_ids: Vec::new(),
             gmail_ext_supported: gmail_mode,
             gmail_categories_synced,
+        })
+    }
+
+    /// Performs a one-time 30-day Sent backfill on the account's discovered Sent folder (capped at
+    /// [`SENT_BACKFILL_MAX_THREADS`] newest messages/threads), returning all fetched threads.
+    ///
+    /// Ignores any existing Sent UID cursor in `account.sync_cursor` so already-synced accounts
+    /// still backfill older Sent messages from the last 30 days.
+    pub async fn backfill_sent_threads(&self, account: &Account) -> Result<Vec<FetchedThread>> {
+        let mut collected = Vec::new();
+        let mut collect = |batch: Vec<FetchedThread>| -> Result<()> {
+            collected.extend(batch);
+            Ok(())
+        };
+        let _ = self
+            .backfill_sent_threads_progressive(account, &mut collect)
+            .await?;
+        Ok(collected)
+    }
+
+    /// Progressive variant of [`Self::backfill_sent_threads`] handing batches of `FetchedThread`s
+    /// to `on_batch` as they are built.
+    ///
+    /// Returns `Err` cleanly on auth, network, or protocol failure so callers do not mark the
+    /// one-time backfill complete and retry on the next launch.
+    pub async fn backfill_sent_threads_progressive<F>(
+        &self,
+        account: &Account,
+        on_batch: &mut F,
+    ) -> Result<ImapSentBackfillResult>
+    where
+        F: FnMut(Vec<FetchedThread>) -> Result<()> + Send,
+    {
+        self.backfill_sent_threads_progressive_with_limits(
+            account,
+            SENT_BACKFILL_DAYS,
+            SENT_BACKFILL_MAX_THREADS,
+            on_batch,
+        )
+        .await
+    }
+
+    /// Configurable variant of [`Self::backfill_sent_threads_progressive`] allowing explicit
+    /// lookback `days` and `max_threads` cap.
+    pub async fn backfill_sent_threads_progressive_with_limits<F>(
+        &self,
+        account: &Account,
+        days: u32,
+        max_threads: usize,
+        on_batch: &mut F,
+    ) -> Result<ImapSentBackfillResult>
+    where
+        F: FnMut(Vec<FetchedThread>) -> Result<()> + Send,
+    {
+        if max_threads == 0 {
+            return Ok(ImapSentBackfillResult {
+                account_id: account.id.clone(),
+                sent_folder: None,
+                threads_fetched: 0,
+                messages_fetched: 0,
+                completed_at: Utc::now(),
+            });
+        }
+
+        let (_permit, mut session, _endpoints, _cfg) = self
+            .open_authenticated_imap(account, NetworkLogPurpose::MailSync)
+            .await?;
+
+        let mailboxes = session
+            .list_mailboxes(self.network_log.as_ref(), NetworkLogPurpose::MailSync)
+            .await
+            .map_err(ImapProtoError::into_hearth_error)?;
+        let special = discover_special_folders(&mailboxes);
+        let gmail_mode = session.is_gmail_ext();
+
+        let Some(sent_folder) = special.sent.clone() else {
+            session
+                .logout(self.network_log.as_ref(), NetworkLogPurpose::MailSync)
+                .await;
+            return Ok(ImapSentBackfillResult {
+                account_id: account.id.clone(),
+                sent_folder: None,
+                threads_fetched: 0,
+                messages_fetched: 0,
+                completed_at: Utc::now(),
+            });
+        };
+
+        let selected = match session
+            .select(
+                &sent_folder,
+                self.network_log.as_ref(),
+                NetworkLogPurpose::MailSync,
+            )
+            .await
+        {
+            Ok(sel) => sel,
+            Err(ImapProtoError::NotFound(_)) => {
+                session
+                    .logout(self.network_log.as_ref(), NetworkLogPurpose::MailSync)
+                    .await;
+                return Ok(ImapSentBackfillResult {
+                    account_id: account.id.clone(),
+                    sent_folder: None,
+                    threads_fetched: 0,
+                    messages_fetched: 0,
+                    completed_at: Utc::now(),
+                });
+            }
+            Err(err) => return Err(err.into_hearth_error()),
+        };
+
+        let cutoff_dt = Utc::now() - ChronoDuration::days(i64::from(days.max(1)));
+        let since_criteria = format!("SINCE {}", format_imap_search_date(cutoff_dt));
+        let mut used_all_fallback = false;
+        let mut uids = match session
+            .uid_search(
+                &since_criteria,
+                self.network_log.as_ref(),
+                NetworkLogPurpose::MailSync,
+            )
+            .await
+        {
+            Ok(found) => found,
+            Err(ImapProtoError::Protocol(_)) => {
+                used_all_fallback = true;
+                session
+                    .uid_search(
+                        "ALL",
+                        self.network_log.as_ref(),
+                        NetworkLogPurpose::MailSync,
+                    )
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?
+            }
+            Err(err) => return Err(err.into_hearth_error()),
+        };
+
+        uids.sort_unstable();
+        uids.dedup();
+        if uids.len() > max_threads {
+            let start = uids.len() - max_threads;
+            uids = uids.split_off(start);
+        }
+
+        let mut all_raw_messages: Vec<(String, u32, FetchedImapMessage)> =
+            Vec::with_capacity(uids.len());
+        if !uids.is_empty() {
+            for chunk in uids.chunks(25) {
+                let fetched = session
+                    .uid_fetch_messages(
+                        chunk,
+                        gmail_mode,
+                        self.network_log.as_ref(),
+                        NetworkLogPurpose::MailSync,
+                    )
+                    .await
+                    .map_err(ImapProtoError::into_hearth_error)?;
+                for msg in fetched {
+                    all_raw_messages.push((sent_folder.clone(), selected.uid_validity, msg));
+                }
+            }
+        }
+
+        session
+            .logout(self.network_log.as_ref(), NetworkLogPurpose::MailSync)
+            .await;
+
+        let mut fetched_threads =
+            self.build_fetched_threads(account, &special, gmail_mode, all_raw_messages);
+
+        if used_all_fallback {
+            fetched_threads.retain(|ft| ft.thread.last_message_at >= cutoff_dt);
+        }
+
+        fetched_threads.sort_by_key(|a| std::cmp::Reverse(a.thread.last_message_at));
+        if fetched_threads.len() > max_threads {
+            fetched_threads.truncate(max_threads);
+        }
+
+        let threads_fetched = fetched_threads.len();
+        let messages_fetched: usize = fetched_threads.iter().map(|ft| ft.messages.len()).sum();
+
+        let batch_size = self.config.initial_sync_batch_size.max(1);
+        let mut iter = fetched_threads.into_iter();
+        loop {
+            let batch: Vec<FetchedThread> = iter.by_ref().take(batch_size).collect();
+            if batch.is_empty() {
+                break;
+            }
+            on_batch(batch)?;
+        }
+
+        Ok(ImapSentBackfillResult {
+            account_id: account.id.clone(),
+            sent_folder: Some(sent_folder),
+            threads_fetched,
+            messages_fetched,
+            completed_at: Utc::now(),
         })
     }
 
@@ -2933,4 +3156,13 @@ fn folder_hash_short(folder: &str) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("{hash:08x}")
+}
+
+/// Formats a UTC timestamp as an RFC 3501 IMAP search date (`DD-Mon-YYYY` in English).
+fn format_imap_search_date(dt: DateTime<Utc>) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS[(dt.month0() as usize).min(11)];
+    format!("{:02}-{month}-{:04}", dt.day(), dt.year())
 }

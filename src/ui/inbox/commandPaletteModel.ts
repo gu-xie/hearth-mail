@@ -92,6 +92,7 @@ export interface BuildPaletteItemsOptions {
   onUnmarkSpam?: (thread: Thread) => void;
   onToggleNeedsReply?: (thread: Thread) => void;
   onOpenInbox?: () => void;
+  onOpenSent?: () => void;
   onOpenArchived?: () => void;
   onOpenStarred?: () => void;
   onOpenAllMail?: () => void;
@@ -333,6 +334,17 @@ export function buildCommandPaletteItems(
         else opts.onSwitchCategory(ALL_CATEGORY_ID);
       },
     },
+    ...(opts.onOpenSent
+      ? [
+          {
+            id: "folder-sent",
+            label: "Go to Sent",
+            group: "Navigation" as const,
+            keywords: "sent outbox outgoing mailbox folder",
+            run: opts.onOpenSent,
+          },
+        ]
+      : []),
     ...(opts.onOpenArchived
       ? [
           {

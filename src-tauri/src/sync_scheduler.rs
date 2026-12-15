@@ -344,6 +344,22 @@ async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
             }
             let sync_outcome =
                 trigger_sync_with_sink(state, Arc::clone(&sink), account.id.clone()).await;
+            // Spawn one-time 30-day Sent backfill in the background for accounts not yet
+            // backfilled (e.g. newly connected accounts or prior transient failure) without
+            // blocking Inbox sync.
+            if !state.demo_mode && !state.db.is_sent_backfill_done(&account.id).unwrap_or(true) {
+                let bg_state = state.clone();
+                let bg_sink = Arc::clone(&sink);
+                let bg_account = account.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = crate::commands::run_sent_backfill_for_account(
+                        &bg_state,
+                        bg_sink.as_ref(),
+                        &bg_account,
+                    )
+                    .await;
+                });
+            }
             // If mail sync failed transiently (non-rate-limit, non-auth), still attempt to drain
             // due local mutations independently so archive/read/star write-backs are not starved.
             if sync_outcome.is_err() && !should_skip_background_sync(state, &account) {
