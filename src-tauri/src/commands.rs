@@ -19,7 +19,7 @@ use hearth_core::{
     ProviderHealth, SendIntent, SendIntentStatus, SendResult, SenderBundlePref, SenderRule,
     SenderRuleSource, SyncResult, Thread, UpsertSenderRule, UserInitiatedSend,
 };
-use hearth_mail_gmail::{token_secret_key, GmailProvider};
+use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailProvider};
 use hearth_mail_imap::ImapProvider;
 use hearth_mail_outlook::OutlookProvider;
 use hearth_ops::{
@@ -1669,6 +1669,7 @@ pub async fn start_oauth_login(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: MailProviderKind,
+    client_kind: Option<GmailOAuthClientKind>,
 ) -> Result<OAuthLoginStart, String> {
     match provider {
         MailProviderKind::Outlook => Err(HearthError::Unsupported(
@@ -1687,9 +1688,10 @@ pub async fn start_oauth_login(
                 )
                 .to_string());
             }
+            let resolved_kind = client_kind.unwrap_or(GmailOAuthClientKind::BringYourOwn);
             let session = state
                 .gmail_provider
-                .start_oauth_flow()
+                .start_oauth_flow_for_kind(resolved_kind)
                 .await
                 .map_err(err_str)?;
             let start = OAuthLoginStart {
@@ -1704,13 +1706,14 @@ pub async fn start_oauth_login(
             tokio::spawn(async move {
                 let outcome = match session.wait_for_callback(Duration::from_secs(300)).await {
                     Ok(cb) => {
-                        crate::onboarding::finish_gmail_login(
+                        crate::onboarding::finish_gmail_login_for_kind(
                             &bg_state.gmail_provider,
                             &bg_state.db,
                             bg_state.secrets.as_ref(),
                             &cb.code,
                             &verifier,
                             &cb.redirect_uri,
+                            resolved_kind,
                         )
                         .await
                     }
@@ -2898,6 +2901,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
+            client_kind: GmailOAuthClientKind::default(),
         };
         hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail", &tokens).unwrap();
 
@@ -5466,6 +5470,7 @@ mod tests {
                 token_type: "Bearer".to_string(),
                 scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
                 expires_at: None,
+                client_kind: GmailOAuthClientKind::default(),
             },
         )
         .unwrap();
@@ -5597,6 +5602,7 @@ mod tests {
                 token_type: "Bearer".to_string(),
                 scope: None,
                 expires_at: None,
+                client_kind: GmailOAuthClientKind::default(),
             },
         )
         .unwrap();
@@ -5616,6 +5622,92 @@ mod tests {
             .is_some_and(|e| e.contains("revoke unavailable")));
 
         // Local cleanup STILL completed: Keychain deleted, DB rows deleted, previews cleared.
+        assert_eq!(secrets.get_secret(&token_secret_key("acc-1")).unwrap(), None);
+        assert!(state.db.list_accounts().unwrap().is_empty());
+        assert!(!preview_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disconnect_hearth_oauth_account_revokes_and_clears_keychain_db_and_previews() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_body = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_body_clone = Arc::clone(&seen_body);
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            *seen_body_clone.lock().unwrap() = body;
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-disconnect-hearth-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let preview_dir = dir.join("hearth-mail-previews");
+        std::fs::create_dir_all(&preview_dir).unwrap();
+        std::fs::write(preview_dir.join("cached-hearth.pdf"), b"synthetic-bytes").unwrap();
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                oauth_revoke_url: format!("http://{addr}/revoke"),
+                hearth_oauth_client: Some(hearth_mail_gmail::GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
+                    project_id: None,
+                }),
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_test_account_and_threads(&state);
+
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-hearth-access".to_string(),
+                refresh_token: Some("synthetic-hearth-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
+                expires_at: None,
+                client_kind: GmailOAuthClientKind::Hearth,
+            },
+        )
+        .unwrap();
+
+        let sink = RecordingEventSink::default();
+        let result =
+            disconnect_account_with_sink(&state, &sink, "acc-1".to_string(), &preview_dir)
+                .await
+                .expect("disconnect hearth account succeeds");
+        server.await.unwrap();
+
+        assert_eq!(
+            result,
+            DisconnectAccountResult {
+                account_id: "acc-1".to_string(),
+                revoked: true,
+                revoke_error: None,
+            }
+        );
+        assert_eq!(
+            seen_body.lock().unwrap().as_str(),
+            "token=synthetic-hearth-refresh"
+        );
         assert_eq!(secrets.get_secret(&token_secret_key("acc-1")).unwrap(), None);
         assert!(state.db.list_accounts().unwrap().is_empty());
         assert!(!preview_dir.exists());

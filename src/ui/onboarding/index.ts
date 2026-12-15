@@ -3,9 +3,12 @@ export {
   type GmailClientSetupProps,
 } from "./GmailClientSetup";
 export {
+  classifyGoogleSignInError,
   useGmailConnect,
+  type ClassifiedGoogleSignInError,
   type GmailConnectPhase,
   type GmailConnectState,
+  type GoogleSignInErrorKind,
 } from "./useGmailConnect";
 export {
   EMPTY_GMAIL_CLIENT_STATUS,

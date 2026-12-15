@@ -82,9 +82,15 @@ When no mail account is configured, Hearth Mail opens a 5-step wizard:
 
 You can **Explore the demo inbox** or **Skip setup** from any step, and re-run the wizard later from **Settings (`⌘,`) → Accounts & Connections**.
 
-### Connecting Gmail (Bring Your Own Desktop OAuth)
+### Connecting Gmail
 
 Hearth Mail talks directly from your Mac to Google's Gmail API—there is no intermediary server holding your tokens.
+
+- **Official signed releases** include **Sign in with Google** next to **IMAP + app password** setup, with bring-your-own OAuth available under **Advanced**.
+- **Local development builds and forks** compiled without the release build-time OAuth environment variables automatically hide **Sign in with Google** and fall back to **IMAP + app password** and bring-your-own OAuth.
+- **Forks and third-party redistributions** must configure their own Google OAuth client and must not ship or reuse Hearth Mail's client ID—see [`TRADEMARKS.md`](TRADEMARKS.md).
+
+#### Bring Your Own Desktop OAuth (Advanced)
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project and enable the **Gmail API**.
 2. Open **OAuth consent screen**, configure your app, and set **Publishing status** to **External → In Production (Unverified)** for personal use.
@@ -267,3 +273,5 @@ pnpm typecheck && pnpm test && pnpm build
 ## License
 
 Hearth Mail is licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [`LICENSE`](LICENSE) for the full license text.
+
+For trademark guidelines and official Google OAuth client rules for forks and redistributions, see [`TRADEMARKS.md`](TRADEMARKS.md).

@@ -8,7 +8,7 @@ use hearth_core::{Account, Database, HearthError, MailProviderKind, SecretStore}
 use hearth_mail_gmail::oauth::{load_tokens, save_tokens};
 use hearth_mail_gmail::{
     client_from_parts, delete_oauth_client, parse_client_secret_json, save_oauth_client,
-    token_secret_key, GmailOAuthClientStatus, GmailProvider,
+    token_secret_key, GmailOAuthClientKind, GmailOAuthClientStatus, GmailProvider,
 };
 use tauri::State;
 use url::Url;
@@ -141,13 +141,37 @@ pub async fn finish_gmail_login(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> hearth_core::Result<Account> {
-    finish_gmail_login_with_retry(
+    finish_gmail_login_for_kind(
         gmail,
         db,
         secrets,
         code,
         code_verifier,
         redirect_uri,
+        GmailOAuthClientKind::BringYourOwn,
+    )
+    .await
+}
+
+/// Finishes a Gmail sign-in using the specified `client_kind` (official Hearth OAuth or
+/// bring-your-own client) and stores the resulting tokens tagged with `client_kind`.
+pub async fn finish_gmail_login_for_kind(
+    gmail: &GmailProvider,
+    db: &Database,
+    secrets: &dyn SecretStore,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    client_kind: GmailOAuthClientKind,
+) -> hearth_core::Result<Account> {
+    finish_gmail_login_for_kind_with_retry(
+        gmail,
+        db,
+        secrets,
+        code,
+        code_verifier,
+        redirect_uri,
+        client_kind,
         &PROFILE_RETRY_DELAYS,
     )
     .await
@@ -162,9 +186,33 @@ pub async fn finish_gmail_login_with_retry(
     redirect_uri: &str,
     retry_delays: &[Duration],
 ) -> hearth_core::Result<Account> {
+    finish_gmail_login_for_kind_with_retry(
+        gmail,
+        db,
+        secrets,
+        code,
+        code_verifier,
+        redirect_uri,
+        GmailOAuthClientKind::BringYourOwn,
+        retry_delays,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn finish_gmail_login_for_kind_with_retry(
+    gmail: &GmailProvider,
+    db: &Database,
+    secrets: &dyn SecretStore,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    client_kind: GmailOAuthClientKind,
+    retry_delays: &[Duration],
+) -> hearth_core::Result<Account> {
     let new_id = format!("acc-gmail-{}", uuid::Uuid::new_v4());
     gmail
-        .exchange_code(&new_id, code, code_verifier, redirect_uri)
+        .exchange_code_for_kind(&new_id, code, code_verifier, redirect_uri, client_kind)
         .await?;
 
     let now = Utc::now();
@@ -627,5 +675,84 @@ mod tests {
         let accounts = db.list_accounts().unwrap();
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].email, "riley.chen@synthetic-mail.example");
+    }
+
+    #[tokio::test]
+    async fn finish_login_for_kind_hearth_stores_client_kind_and_reports_in_connections_health() {
+        let base = spawn_google_mock("morgan.quinn@synthetic-mail.example", 4);
+        let dir = std::env::temp_dir().join(format!("hearth-onb-kind-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.clone(),
+                oauth_token_url: format!("{base}/token"),
+                client_id: FAKE_ID.to_string(),
+                hearth_oauth_client: Some(hearth_mail_gmail::GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("SYNTHETIC-hearth-secret".to_string()),
+                    project_id: None,
+                }),
+                ..GmailConfig::default()
+            },
+            secrets.clone(),
+            Arc::new(InMemoryNetworkLogSink::new()),
+        ));
+
+        let account = finish_gmail_login_for_kind(
+            &state.gmail_provider,
+            &state.db,
+            secrets.as_ref(),
+            "c-hearth-1",
+            "v-hearth-1",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::Hearth,
+        )
+        .await
+        .unwrap();
+        assert_eq!(account.email, "morgan.quinn@synthetic-mail.example");
+
+        let stored = load_tokens(secrets.as_ref(), &account.id).unwrap();
+        assert_eq!(stored.client_kind, GmailOAuthClientKind::Hearth);
+
+        let health = crate::connections_health::build_connections_health(&state, Utc::now())
+            .expect("connections health");
+        assert!(health.gmail_client.hearth_oauth_available);
+        assert_eq!(health.accounts.len(), 1);
+        assert_eq!(
+            health.accounts[0].oauth_client_kind,
+            Some(GmailOAuthClientKind::Hearth)
+        );
+
+        // Reconnecting the same address with BYO replaces tokens and updates client_kind cleanly.
+        let reconnected = finish_gmail_login_for_kind(
+            &state.gmail_provider,
+            &state.db,
+            secrets.as_ref(),
+            "c-byo-2",
+            "v-byo-2",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reconnected.id, account.id);
+        assert_eq!(state.db.list_accounts().unwrap().len(), 1);
+        assert_eq!(
+            load_tokens(secrets.as_ref(), &account.id)
+                .unwrap()
+                .client_kind,
+            GmailOAuthClientKind::BringYourOwn
+        );
+        let updated_health =
+            crate::connections_health::build_connections_health(&state, Utc::now())
+                .expect("connections health");
+        assert_eq!(
+            updated_health.accounts[0].oauth_client_kind,
+            Some(GmailOAuthClientKind::BringYourOwn)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
