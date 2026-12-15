@@ -221,6 +221,7 @@
 
 .reply-draft-header {
   min-height: 40px;
+  flex-shrink: 0;
   padding: var(--space-1-5) var(--space-3) var(--space-1-5) var(--space-4);
   border-bottom: var(--hairline) solid var(--border-hairline);
   background: var(--bg-surface);
@@ -766,6 +767,7 @@
 .modal-header {
   height: var(--topbar-height);
   min-height: var(--topbar-height);
+  flex-shrink: 0;
   box-sizing: border-box;
   padding: 0 var(--space-3) 0 var(--space-4);
   background: var(--bg-surface);

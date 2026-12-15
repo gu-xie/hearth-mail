@@ -268,8 +268,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           <div>
             <div className="hearth-toggle-title">Split Inbox tabs</div>
             <div className="hearth-toggle-desc">
-              Display AI-classified category tabs across the top of the thread
-              list.
+              Group mail into AI-classified categories in the sidebar.
             </div>
           </div>
           <button

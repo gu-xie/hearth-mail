@@ -56,8 +56,32 @@
   white-space: nowrap;
 }
 
-.popout-titlebar-account {
+.popout-titlebar-meta {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.popout-titlebar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.popout-titlebar-account {
   flex-shrink: 1;
   min-width: 0;
   max-width: 240px;
@@ -254,6 +278,7 @@
   width: 100%;
   max-width: none;
   flex: 1;
+  min-height: 0;
   height: 100%;
   max-height: none;
   border: none;
@@ -263,22 +288,45 @@
   animation: none;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
 }
 
+/* Redundant in standalone popout: title, account, and Manual Send Only badge live in .popout-titlebar */
 .popout-body > .hearth-compose-root.overlay .compose-modal .modal-header {
-  height: auto;
+  display: none;
+}
+
+.popout-body > .hearth-compose-root.overlay .compose-modal > .compose-fieldset {
+  flex: 1;
   min-height: 0;
-  padding: var(--space-1-5) var(--space-4);
-  background: var(--bg-surface);
-  justify-content: flex-end;
+  display: flex;
+  flex-direction: column;
 }
 
-.popout-body > .hearth-compose-root.overlay .compose-modal .modal-header > span:first-child {
-  display: none;
+.popout-body > .hearth-compose-root.overlay .compose-modal .form-row,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-banner,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-controls,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-instruction-row,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-footer,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-confirm,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-error,
+.popout-body > .hearth-compose-root.overlay .compose-modal .ai-draft-status-bar,
+.popout-body > .hearth-compose-root.overlay .compose-modal .send-safety-banner {
+  flex-shrink: 0;
 }
 
-.popout-body > .hearth-compose-root.overlay .compose-modal .modal-header button[aria-label="Close compose modal"] {
-  display: none;
+.popout-body > .hearth-compose-root.overlay .compose-modal .compose-editor-wrap {
+  flex: 1 1 140px;
+  min-height: 112px;
+  display: flex;
+  flex-direction: column;
+}
+
+.popout-body > .hearth-compose-root.overlay .compose-modal .compose-body-editor {
+  flex: 1 1 auto;
+  min-height: 112px;
+  height: 100%;
+  resize: none;
 }
 
 /* Smoked-glass floating Undo (Z) toast */

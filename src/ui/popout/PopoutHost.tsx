@@ -360,11 +360,19 @@ export function PopoutHost({
       <span className="popout-title" data-tauri-drag-region>
         {windowTitle}
       </span>
-      {account && (
-        <span className="popout-titlebar-account" data-tauri-drag-region>
-          {account.email}
-        </span>
-      )}
+      <div className="popout-titlebar-meta" data-tauri-drag-region>
+        {route.kind === "compose" && (
+          <span className="popout-titlebar-badge" data-tauri-drag-region>
+            <Icon name="shield" size={14} />
+            <span>Manual Send Only</span>
+          </span>
+        )}
+        {account && (
+          <span className="popout-titlebar-account" data-tauri-drag-region>
+            {account.email}
+          </span>
+        )}
+      </div>
     </header>
   );
 

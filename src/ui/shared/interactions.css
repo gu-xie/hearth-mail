@@ -1,5 +1,5 @@
 /* Shared interaction feedback. Keep selectors more specific than feature defaults. */
-:root :is(button, a, summary, [tabindex], [role="button"], [role="switch"], [role="tab"]):focus-visible {
+:root :is(button, a, summary, [tabindex]:not([tabindex="-1"]), [role="button"], [role="switch"], [role="tab"]):focus-visible {
   outline: 1px solid transparent;
   box-shadow: var(--focus-ring);
 }

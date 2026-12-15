@@ -117,6 +117,7 @@ it("falls back to demo accounts and demo handlers when popping out compose with 
     const titlebar = element.querySelector<HTMLElement>(".popout-titlebar[data-tauri-drag-region]");
     expect(titlebar).not.toBeNull();
     expect(titlebar?.textContent).toContain("New Message");
+    expect(titlebar?.textContent).toContain("Manual Send Only");
     await act(async () => {
       titlebar!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     });

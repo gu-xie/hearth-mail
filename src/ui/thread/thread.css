@@ -13,6 +13,7 @@
 
 /* Unified 44px reader toolbar */
 .reader-toolbar {
+  box-sizing: border-box;
   height: var(--topbar-height);
   min-height: var(--topbar-height);
   padding: 0 var(--space-4);
@@ -23,6 +24,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   flex-shrink: 0;
+  overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
   container-type: inline-size;
@@ -40,6 +42,11 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
+}
+
+.toolbar-group-primary {
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .toolbar-group-secondary {
@@ -170,16 +177,31 @@
   text-overflow: ellipsis;
 }
 
-@container (max-width: 780px) {
+@container (max-width: 1120px) {
   .toolbar-btn-label {
     display: none;
   }
 }
 
-@container (max-width: 540px) {
-  .toolbar-btn .kbd,
-  .reader-account-chip {
+@container (max-width: 740px) {
+  .toolbar-btn .kbd {
     display: none;
+  }
+}
+
+@container (max-width: 580px) {
+  .reader-pane .reader-account-chip {
+    display: none;
+  }
+}
+
+@container (max-width: 460px) {
+  .toolbar-group-secondary {
+    display: none;
+  }
+
+  .toolbar-btn {
+    padding: 0 var(--space-1-5);
   }
 }
 

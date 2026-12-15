@@ -1,6 +1,12 @@
 @import "./ui/shared/tokens.css";
 @import "./ui/shared/components.css";
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 html,
 body,
 #root {

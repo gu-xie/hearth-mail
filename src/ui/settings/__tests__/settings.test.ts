@@ -282,6 +282,7 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(layoutHtml).toContain("Ctrl+0");
     expect(layoutHtml).toContain("Ctrl+1–9");
     expect(layoutHtml).toContain("Split Inbox tabs");
+    expect(layoutHtml).toContain("Group mail into AI-classified categories in the sidebar.");
     for (const keycap of [
       "/",
       "⌘K",
