@@ -1,0 +1,227 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Category, Thread } from "../../contracts";
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
+import { OTHER_CATEGORY_ID } from "./inboxState";
+import "./moveCategoryPicker.css";
+
+export interface MoveCategoryPickerProps {
+  open: boolean;
+  targetThreads: Thread[];
+  categories: Category[];
+  onMove: (threads: Thread[], categoryId: string) => void;
+  onClose: () => void;
+}
+
+export function MoveCategoryPicker({
+  open,
+  targetThreads,
+  categories,
+  onMove,
+  onClose,
+}: MoveCategoryPickerProps) {
+  const assignable = useMemo(
+    () => categories.filter((c) => c.id !== OTHER_CATEGORY_ID),
+    [categories],
+  );
+  const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+
+  const restoreFocus = () => {
+    const focused = document.activeElement;
+    if (
+      previousFocus.current?.isConnected &&
+      (focused === document.body || dialogRef.current?.contains(focused))
+    ) {
+      previousFocus.current.focus();
+    }
+    previousFocus.current = null;
+  };
+
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) {
+      previousFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const single = targetThreads.length === 1 ? targetThreads[0] : null;
+      const currentIdx = single
+        ? assignable.findIndex(
+            (c) => c.id === single.category_id || c.slug === single.category_id,
+          )
+        : -1;
+      setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
+      dialogRef.current?.focus({ preventScroll: true });
+    } else if (!open && wasOpen.current) {
+      restoreFocus();
+    }
+    wasOpen.current = open;
+  }, [open, assignable, targetThreads]);
+
+  useEffect(
+    () => () => {
+      if (wasOpen.current) restoreFocus();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setActiveIndex((idx) =>
+      assignable.length === 0 ? 0 : Math.max(0, Math.min(idx, assignable.length - 1)),
+    );
+  }, [assignable.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
+  if (!open || targetThreads.length === 0) return null;
+
+  const commitCategory = (cat: Category | undefined) => {
+    if (!cat) return;
+    restoreFocus();
+    onClose();
+    onMove(targetThreads, cat.id);
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowDown" || event.key.toLowerCase() === "j") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (assignable.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % assignable.length);
+      }
+      return;
+    }
+    if (event.key === "ArrowUp" || event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (assignable.length > 0) {
+        setActiveIndex((prev) => (prev - 1 + assignable.length) % assignable.length);
+      }
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      commitCategory(assignable[activeIndex]);
+      return;
+    }
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && /^[1-9]$/.test(event.key)) {
+      const idx = Number.parseInt(event.key, 10) - 1;
+      if (idx >= 0 && idx < assignable.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        commitCategory(assignable[idx]);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+  };
+
+  const isBulk = targetThreads.length > 1;
+  const singleThread = !isBulk ? targetThreads[0] : null;
+  const heading = isBulk
+    ? `Move ${targetThreads.length} conversations`
+    : "Move to Category";
+
+  return (
+    <div
+      className="overlay open move-picker-overlay"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="move-picker surface-glass"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Move to Category"
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+      >
+        <div className="move-picker-header">
+          <div className="move-picker-title-wrap">
+            <Icon name="folderMove" size={16} />
+            <div className="move-picker-titles">
+              <span className="move-picker-title type-heading">{heading}</span>
+              {singleThread && (
+                <span className="move-picker-subtitle">
+                  {singleThread.subject || "(No subject)"}
+                </span>
+              )}
+            </div>
+          </div>
+          <KeyboardHint>Esc</KeyboardHint>
+        </div>
+
+        <div className="move-picker-list" role="listbox" aria-label="Categories">
+          {assignable.length === 0 ? (
+            <div className="move-picker-empty">No categories available</div>
+          ) : (
+            assignable.map((cat, idx) => {
+              const isActive = idx === activeIndex;
+              const isCurrent =
+                Boolean(singleThread) &&
+                (singleThread?.category_id === cat.id ||
+                  singleThread?.category_id === cat.slug);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={isActive}
+                  className={`move-picker-item ${isActive ? "active" : ""}`}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => commitCategory(cat)}
+                >
+                  <span className="move-picker-item-left">
+                    <span
+                      className="move-picker-dot"
+                      style={{ background: cat.color ?? "var(--text-muted)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="move-picker-name">{cat.name}</span>
+                    {isCurrent && (
+                      <span className="move-picker-current" aria-label="Current category">
+                        <Icon name="check" size={14} />
+                      </span>
+                    )}
+                  </span>
+                  {idx < 9 && <KeyboardHint subtle={!isActive}>{String(idx + 1)}</KeyboardHint>}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="move-picker-footer">
+          <span>
+            <KeyboardHint subtle>↑</KeyboardHint> <KeyboardHint subtle>↓</KeyboardHint> navigate
+          </span>
+          <span>
+            <KeyboardHint subtle>1</KeyboardHint>–<KeyboardHint subtle>{String(Math.min(9, assignable.length || 1))}</KeyboardHint> quick move
+          </span>
+          <span>
+            <KeyboardHint subtle>↵</KeyboardHint> confirm
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

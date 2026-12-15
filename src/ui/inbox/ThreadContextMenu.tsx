@@ -15,8 +15,12 @@ export interface ThreadContextMenuProps {
   selectedCount: number;
   onClose: () => void;
   onReply?: (thread: Thread) => void;
+  onReplyAll?: (thread: Thread) => void;
+  onForward?: (thread: Thread) => void;
   onOpenThreadWindow?: (thread: Thread) => void;
   onArchive: (threads: Thread[]) => void;
+  onTrash?: (threads: Thread[]) => void;
+  onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkUnread: (threads: Thread[], unread: boolean) => void;
   onStar: (threads: Thread[], starred: boolean) => void;
   onMoveCategory: (threads: Thread[], categoryId: string) => void;
@@ -37,8 +41,12 @@ export function ThreadContextMenu({
   selectedCount,
   onClose,
   onReply,
+  onReplyAll,
+  onForward,
   onOpenThreadWindow,
   onArchive,
+  onTrash,
+  onOpenMovePicker,
   onMarkUnread,
   onStar,
   onMoveCategory,
@@ -182,10 +190,42 @@ export function ThreadContextMenu({
             }}
           >
             <span className="thread-context-item-left">
-              <Icon name="mail" />
+              <Icon name="reply" />
               <span className="thread-context-item-label">Reply</span>
             </span>
             <KeyboardHint subtle>R</KeyboardHint>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="thread-context-item"
+            onClick={() => {
+              onReplyAll?.(thread);
+              onClose();
+            }}
+          >
+            <span className="thread-context-item-left">
+              <Icon name="replyAll" />
+              <span className="thread-context-item-label">Reply All</span>
+            </span>
+            <KeyboardHint subtle>A</KeyboardHint>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="thread-context-item"
+            onClick={() => {
+              onForward?.(thread);
+              onClose();
+            }}
+          >
+            <span className="thread-context-item-left">
+              <Icon name="forwardMail" />
+              <span className="thread-context-item-label">Forward</span>
+            </span>
+            <KeyboardHint subtle>F</KeyboardHint>
           </button>
 
           {onOpenThreadWindow && (
@@ -220,13 +260,33 @@ export function ThreadContextMenu({
         }}
       >
         <span className="thread-context-item-left">
-          <Icon name="inbox" />
+          <Icon name="archive" />
           <span className="thread-context-item-label">
             {isBulkTarget ? `Archive ${targetCount} selected` : "Archive"}
           </span>
         </span>
         <KeyboardHint subtle>E</KeyboardHint>
       </button>
+
+      {onTrash && (
+        <button
+          type="button"
+          role="menuitem"
+          className="thread-context-item thread-context-item-danger"
+          onClick={() => {
+            onTrash(targets);
+            onClose();
+          }}
+        >
+          <span className="thread-context-item-left">
+            <Icon name="trash" />
+            <span className="thread-context-item-label">
+              {isBulkTarget ? `Trash ${targetCount} selected` : "Trash"}
+            </span>
+          </span>
+          <KeyboardHint subtle>#</KeyboardHint>
+        </button>
+      )}
 
       <button
         type="button"
@@ -275,6 +335,26 @@ export function ThreadContextMenu({
         </span>
         <KeyboardHint subtle>S</KeyboardHint>
       </button>
+
+      {onOpenMovePicker && assignableCategories.length > 0 && (
+        <button
+          type="button"
+          role="menuitem"
+          className="thread-context-item"
+          onClick={() => {
+            onClose();
+            onOpenMovePicker(targets);
+          }}
+        >
+          <span className="thread-context-item-left">
+            <Icon name="folderMove" />
+            <span className="thread-context-item-label">
+              {isBulkTarget ? `Move ${targetCount}…` : "Move…"}
+            </span>
+          </span>
+          <KeyboardHint subtle>V</KeyboardHint>
+        </button>
+      )}
 
       {assignableCategories.length > 0 && (
         <>
@@ -329,11 +409,12 @@ export function ThreadContextMenu({
         }}
       >
         <span className="thread-context-item-left">
-          <Icon name="check" />
+          <Icon name={isThreadSelected ? "checkSquare" : "square"} />
           <span className="thread-context-item-label">
             {isThreadSelected ? "Remove from selection" : "Select thread"}
           </span>
         </span>
+        <KeyboardHint subtle>X</KeyboardHint>
       </button>
 
       <button

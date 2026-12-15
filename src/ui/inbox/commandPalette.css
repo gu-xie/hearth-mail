@@ -6,38 +6,100 @@
   animation: palette-backdrop-out var(--dur-context, 200ms) ease-in both;
 }
 .command-palette-overlay .command-palette {
+  background: var(--bg-glass);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border: var(--hairline) solid var(--border-strong);
+  box-shadow: var(--specular-top), var(--shadow-popover);
   animation: palette-enter var(--dur-travel, 140ms) ease-out both;
 }
 .command-palette-overlay.is-exiting .command-palette {
   animation: palette-exit var(--dur-travel, 140ms) ease-in both;
 }
-.command-palette .palette-list { position: relative; }
-.command-palette .palette-input { min-width: 0; }
+.command-palette .palette-list {
+  position: relative;
+}
+.command-palette .palette-input {
+  min-width: 0;
+  outline: none;
+}
+.command-palette .palette-input::placeholder {
+  color: var(--text-muted);
+}
 .command-palette .palette-indicator {
   position: absolute;
   top: 0;
-  left: var(--space-1);
-  right: var(--space-1);
+  left: var(--space-1-5);
+  right: var(--space-1-5);
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
+  background: var(--bg-surface-active);
+  border: var(--hairline) solid var(--accent-outline);
+  box-shadow: var(--specular-top);
   pointer-events: none;
-  transition: transform var(--dur-travel, 140ms) ease-out, height var(--dur-travel, 140ms) ease-out;
+  transition: transform var(--dur-travel, 140ms) ease-out,
+    height var(--dur-travel, 140ms) ease-out;
 }
-.command-palette .palette-list.is-repeating .palette-indicator { transition: none; }
-.command-palette .palette-item { position: relative; }
+.command-palette .palette-list.is-repeating .palette-indicator {
+  transition: none;
+}
+.command-palette .palette-item {
+  position: relative;
+  z-index: 1;
+}
 .command-palette .palette-item.active,
-.command-palette .palette-item:hover { background: transparent; }
-.command-palette .palette-item[aria-disabled="true"] { opacity: 0.5; cursor: default; }
-@keyframes palette-backdrop-in { from { background-color: transparent; } }
-@keyframes palette-backdrop-out { from { opacity: 1; } to { opacity: 0; } }
-@keyframes palette-enter { from { transform: translateY(-4px); } to { transform: translateY(0); } }
-@keyframes palette-exit { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-4px); } }
+.command-palette .palette-item:hover {
+  background: transparent;
+}
+.command-palette .palette-item[aria-disabled="true"] {
+  opacity: 0.48;
+  cursor: default;
+}
+@keyframes palette-backdrop-in {
+  from {
+    background-color: transparent;
+  }
+}
+@keyframes palette-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes palette-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes palette-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .command-palette-overlay.is-open, .command-palette-overlay.is-exiting,
-  .command-palette-overlay .command-palette, .command-palette-overlay.is-exiting .command-palette {
+  .command-palette-overlay.is-open,
+  .command-palette-overlay.is-exiting,
+  .command-palette-overlay .command-palette,
+  .command-palette-overlay.is-exiting .command-palette {
     animation-duration: 1ms;
     animation-name: palette-backdrop-in;
   }
-  .command-palette-overlay.is-exiting, .command-palette-overlay.is-exiting .command-palette { animation-name: palette-backdrop-out; }
-  .command-palette .palette-indicator { transition: none; }
+  .command-palette-overlay.is-exiting,
+  .command-palette-overlay.is-exiting .command-palette {
+    animation-name: palette-backdrop-out;
+  }
+  .command-palette .palette-indicator {
+    transition: none;
+  }
 }

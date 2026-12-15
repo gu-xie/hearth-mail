@@ -83,15 +83,21 @@ export interface BuildPaletteItemsOptions {
   accounts: Account[];
   canUndo: boolean;
   onArchive: (thread: Thread) => void;
+  onTrash?: (thread: Thread) => void;
+  onOpenMovePicker?: () => void;
   onReply: (thread: Thread) => void;
+  onReplyAll?: (thread: Thread) => void;
+  onForward?: (thread: Thread) => void;
   onCompose: () => void;
   onToggleStar: (thread: Thread) => void;
   onToggleUnread: (thread: Thread) => void;
   onUndo: () => void;
+  onOpenSearch?: () => void;
   onSwitchCategory: (categoryId: string) => void;
   onSwitchAccount: (accountId: string) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
 }
 
@@ -122,6 +128,28 @@ export function buildCommandPaletteItems(
       },
     },
     {
+      id: "reply-all",
+      label: "Reply All to Selected Thread",
+      group: "Triage",
+      hint: "A",
+      keywords: "respond everyone cc all",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onReplyAll?.(selectedThread);
+      },
+    },
+    {
+      id: "forward",
+      label: "Forward Selected Thread",
+      group: "Triage",
+      hint: "F",
+      keywords: "forward share send",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onForward?.(selectedThread);
+      },
+    },
+    {
       id: "archive",
       label: "Archive Selected Thread",
       group: "Triage",
@@ -131,6 +159,26 @@ export function buildCommandPaletteItems(
       run: () => {
         if (selectedThread) opts.onArchive(selectedThread);
       },
+    },
+    {
+      id: "trash",
+      label: "Trash Selected Thread",
+      group: "Triage",
+      hint: "#",
+      keywords: "delete remove bin trash",
+      disabled: !selectedThread,
+      run: () => {
+        if (selectedThread) opts.onTrash?.(selectedThread);
+      },
+    },
+    {
+      id: "move-category",
+      label: "Move to Category…",
+      group: "Triage",
+      hint: "V",
+      keywords: "move categorize folder label split",
+      disabled: !selectedThread,
+      run: () => opts.onOpenMovePicker?.(),
     },
     {
       id: "star",
@@ -163,9 +211,17 @@ export function buildCommandPaletteItems(
       label: "Undo Last Action",
       group: "Triage",
       hint: "Z",
-      keywords: "revert restore archive",
+      keywords: "revert restore archive trash",
       disabled: !opts.canUndo,
       run: opts.onUndo,
+    },
+    {
+      id: "search-mail",
+      label: "Search Local Mail",
+      group: "Navigation",
+      hint: "/",
+      keywords: "search find filter query mail",
+      run: () => opts.onOpenSearch?.(),
     },
     ...resolvedCategories.map((cat, idx) => ({
       id: `cat-${cat.id}`,
@@ -220,8 +276,16 @@ export function buildCommandPaletteItems(
       label: "Toggle Dark / Light Theme",
       group: "App",
       hint: "L",
-      keywords: "obsidian light dark appearance",
+      keywords: "smoked glass stone light dark appearance",
       run: opts.onToggleTheme,
+    },
+    {
+      id: "shortcuts-hud",
+      label: "Keyboard Shortcuts",
+      group: "App",
+      hint: "?",
+      keywords: "help keys hotkeys cheatsheet hud shortcuts",
+      run: () => opts.onToggleShortcutsHud?.(),
     },
   ];
 

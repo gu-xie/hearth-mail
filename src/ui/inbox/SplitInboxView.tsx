@@ -1,6 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ColorPalette, ListThreadsRequest } from "../../contracts";
+import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
+import { MoveCategoryPicker } from "./MoveCategoryPicker";
+import { ShortcutsHud } from "./ShortcutsHud";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { Icon } from "../shared/Icon";
@@ -70,6 +73,7 @@ export interface SplitInboxViewProps {
   initialAccountId?: string;
   initialCategoryId?: string;
   initialTheme?: InboxTheme;
+  /** @deprecated Legacy palette prop kept optional for backwards compatibility; ignored. */
   colorPalette?: ColorPalette;
   dense?: boolean;
   isLoadingList?: boolean;
@@ -87,7 +91,7 @@ export interface SplitInboxViewProps {
   extraPaletteItems?: CommandPaletteActionExtra[];
   onOpenSettings?: () => void;
   onCompose?: (accountId: string | null) => void;
-  onReply?: (thread: Thread) => void;
+  onReply?: (thread: Thread, mode?: ReplyMode) => void;
   onOpenThread?: (thread: Thread) => void;
   onOpenThreadWindow?: (thread: Thread) => void;
   onThemeChange?: (theme: InboxTheme) => void;
@@ -109,6 +113,41 @@ function getAccountMonogram(account: Account): string {
 
 function synthesizeFetchedThread(thread: Thread): FetchedThread {
   return { thread, labels: [], messages: [] };
+}
+
+function buildSyncButtonTooltip(options: {
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+  accounts: Account[];
+  activeAccountId: string;
+  syncFailures: Record<string, boolean>;
+}): string {
+  const { isSyncing, lastSyncedAt, accounts, activeAccountId, syncFailures } = options;
+  if (isSyncing) return "Syncing… (⌘R)";
+  const scopedAccounts = accounts.filter(
+    (account) => activeAccountId === ALL_ACCOUNT_ID || account.id === activeAccountId,
+  );
+  const failed = scopedAccounts.filter((account) => Boolean(syncFailures[account.id]));
+  if (failed.length > 0) {
+    return `Sync failed (${failed.map((a) => a.display_name ?? a.email).join(", ")}) · Retry sync (⌘R)`;
+  }
+  const latestAccountSync = scopedAccounts
+    .map((account) => account.last_sync_at)
+    .filter((ts): ts is string => Boolean(ts))
+    .sort()
+    .pop();
+  const effectiveSyncAt = lastSyncedAt ?? latestAccountSync ?? null;
+  if (effectiveSyncAt) {
+    const formatted = new Date(effectiveSyncAt).toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return `Last synced ${formatted} · Sync now (⌘R)`;
+  }
+  if (scopedAccounts.length > 0) {
+    return "Not synced yet · Sync now (⌘R)";
+  }
+  return "Sync now (⌘R)";
 }
 
 function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
@@ -142,7 +181,7 @@ export function SplitInboxView({
   initialAccountId,
   initialCategoryId,
   initialTheme = "dark",
-  colorPalette,
+  colorPalette: _ignoredColorPalette,
   dense = false,
   isLoadingList = false,
   isLoadingThread = false,
@@ -185,6 +224,9 @@ export function SplitInboxView({
   const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(() => new Set());
   const selectionAnchorRef = useRef<string | null>(null);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [movePickerTargets, setMovePickerTargets] = useState<Thread[] | null>(null);
+  const [shortcutsHudOpen, setShortcutsHudOpen] = useState(false);
+  const movePickerOpen = movePickerTargets !== null;
   useEffect(() => {
     if (!searchOpen) return;
     const back = (event: KeyboardEvent) => {
@@ -407,7 +449,7 @@ export function SplitInboxView({
       const localId = requestedId ?? triageId();
       triageChannelRef.current?.postMessage({ type: "started", id: localId } satisfies TriageMessage);
 
-      if (kind === "archive") animateArchive(thread.id);
+      if (kind === "archive" || kind === "trash") animateArchive(thread.id);
       const entry: UndoEntry = { localId, opId: null, threadId: thread.id, accountId: thread.account_id, kind, previousThread: thread, label: formatOpToastLabel(kind, thread), payload };
       undoEntriesRef.current = [entry, ...undoEntriesRef.current].slice(0, 25);
       dispatch({
@@ -444,6 +486,13 @@ export function SplitInboxView({
     [runOptimisticOp],
   );
 
+  const handleTrash = useCallback(
+    (thread: Thread) => {
+      runOptimisticOp(thread, "trash");
+    },
+    [runOptimisticOp],
+  );
+
   const handleToggleStar = useCallback(
     (thread: Thread) => {
       runOptimisticOp(thread, thread.is_starred ? "unstar" : "star");
@@ -465,7 +514,7 @@ export function SplitInboxView({
     if (!top) return;
     triageChannelRef.current?.postMessage({ type: "removed", id: top.localId } satisfies TriageMessage);
     dispatch({ type: "APPLY_UNDO", localId: top.localId });
-    if (top.kind === "archive") animateUndo(top.threadId);
+    if (top.kind === "archive" || top.kind === "trash") animateUndo(top.threadId);
     void operations.undo(top.localId).then((result) => {
       if (result !== "failed") {
         dispatch({ type: "TRIAGE_SETTLED", localId: top.localId, phase: "undo" });
@@ -597,6 +646,22 @@ export function SplitInboxView({
     [runOptimisticOp],
   );
 
+  const handleBulkTrash = useCallback(
+    (targets: Thread[]) => {
+      if (targets.length === 0) return;
+      for (const thread of targets) {
+        runOptimisticOp(thread, "trash");
+      }
+      setSelectedThreadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const thread of targets) next.delete(thread.id);
+        return next;
+      });
+    },
+    [runOptimisticOp],
+  );
+
   const handleBulkMarkUnread = useCallback(
     (targets: Thread[], unread: boolean) => {
       for (const thread of targets) {
@@ -677,6 +742,58 @@ export function SplitInboxView({
     [resolvedCategories],
   );
 
+  const handleExtendSelection = useCallback(
+    (delta: 1 | -1) => {
+      if (visibleThreads.length === 0) return;
+      const currentIdx = Math.max(
+        0,
+        visibleThreads.findIndex((t) => t.id === selectedThread?.id),
+      );
+      let anchorId = selectionAnchorRef.current;
+      if (!anchorId || !visibleThreads.some((t) => t.id === anchorId)) {
+        anchorId = visibleThreads[currentIdx].id;
+        selectionAnchorRef.current = anchorId;
+      }
+      const anchorIdx = visibleThreads.findIndex((t) => t.id === anchorId);
+      const nextIdx = Math.max(0, Math.min(visibleThreads.length - 1, currentIdx + delta));
+      const start = Math.min(anchorIdx, nextIdx);
+      const end = Math.max(anchorIdx, nextIdx);
+      setSelectedThreadIds(
+        new Set(visibleThreads.slice(start, end + 1).map((t) => t.id)),
+      );
+      dispatch({ type: "SELECT_THREAD", threadId: visibleThreads[nextIdx].id });
+    },
+    [visibleThreads, selectedThread],
+  );
+
+  const handleScrollReader = useCallback((direction: 1 | -1) => {
+    const scroller = readerRef.current?.querySelector<HTMLElement>(".reader-scroll");
+    if (!scroller) return;
+    const step = Math.max(120, Math.round((scroller.clientHeight || 400) * 0.8));
+    if (typeof scroller.scrollBy === "function") {
+      scroller.scrollBy({ top: direction * step, behavior: "smooth" });
+    } else {
+      scroller.scrollTop += direction * step;
+    }
+  }, []);
+
+  const handleOpenMovePicker = useCallback(
+    (targets?: Thread[]) => {
+      const resolved =
+        targets && targets.length > 0
+          ? targets
+          : selectedThreadsForBulk.length > 0
+            ? selectedThreadsForBulk
+            : selectedThread
+              ? [selectedThread]
+              : [];
+      if (resolved.length > 0) {
+        setMovePickerTargets(resolved);
+      }
+    },
+    [selectedThreadsForBulk, selectedThread],
+  );
+
   const handleSwitchCategory = useCallback(
     (categoryId: string) => {
       dispatch({
@@ -714,7 +831,7 @@ export function SplitInboxView({
     void openPopout({ kind: "thread", id: thread.id }).catch(() => setPopoutError(true));
   }, []);
   useEffect(() => {
-    if (!nativeWindow || !enableTauriEvents || !shortcutsEnabled || state.paletteOpen) return;
+    if (!nativeWindow || !enableTauriEvents || !shortcutsEnabled || state.paletteOpen || searchOpen || movePickerOpen || shortcutsHudOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
@@ -748,11 +865,26 @@ export function SplitInboxView({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [nativeWindow, enableTauriEvents, shortcutsEnabled, state.paletteOpen, selectedThread, handlePopout, accounts, state.accountId, onCompose]);
+  }, [nativeWindow, enableTauriEvents, shortcutsEnabled, state.paletteOpen, searchOpen, movePickerOpen, shortcutsHudOpen, selectedThread, handlePopout, accounts, state.accountId, onCompose]);
 
   const handleReply = useCallback(
+    (thread: Thread, mode?: ReplyMode) => {
+      if (mode) onReply?.(thread, mode);
+      else onReply?.(thread);
+    },
+    [onReply],
+  );
+
+  const handleReplyAll = useCallback(
     (thread: Thread) => {
-      onReply?.(thread);
+      onReply?.(thread, "replyAll");
+    },
+    [onReply],
+  );
+
+  const handleForward = useCallback(
+    (thread: Thread) => {
+      onReply?.(thread, "forward");
     },
     [onReply],
   );
@@ -775,12 +907,19 @@ export function SplitInboxView({
   }, [onSyncNow, state.accountId]);
 
   useInboxShortcuts({
-    enabled: shortcutsEnabled && !searchOpen && !contextMenuOpen,
+    enabled:
+      shortcutsEnabled &&
+      !searchOpen &&
+      !contextMenuOpen &&
+      !movePickerOpen &&
+      !shortcutsHudOpen,
     paletteOpen: state.paletteOpen,
     categories: resolvedCategories,
     accounts,
     selectedThread,
     onMoveSelection: handleMoveSelection,
+    onExtendSelection: handleExtendSelection,
+    onToggleSelect: handleToggleMultiSelect,
     onOpenThread: handleOpenSelectedThread,
     onArchive: (thread) => {
       if (selectedThreadsForBulk.length > 0) {
@@ -789,8 +928,18 @@ export function SplitInboxView({
         handleArchive(thread);
       }
     },
+    onTrash: (thread) => {
+      if (selectedThreadsForBulk.length > 0) {
+        handleBulkTrash(selectedThreadsForBulk);
+      } else {
+        handleTrash(thread);
+      }
+    },
+    onOpenMovePicker: () => handleOpenMovePicker(),
     onUndo: handleUndo,
     onReply: handleReply,
+    onReplyAll: handleReplyAll,
+    onForward: handleForward,
     onCompose: handleCompose,
     onToggleStar: (thread) => {
       if (selectedThreadsForBulk.length > 0) {
@@ -806,13 +955,16 @@ export function SplitInboxView({
         handleToggleUnread(thread);
       }
     },
+    onScrollReader: handleScrollReader,
     onSwitchCategory: handleSwitchCategory,
     onSwitchAccount: handleSwitchAccount,
     onTogglePalette: () =>
       dispatch({ type: "SET_PALETTE_OPEN", open: !state.paletteOpen }),
     onClosePalette: () => dispatch({ type: "SET_PALETTE_OPEN", open: false }),
+    onOpenSearch: () => setSearchOpen(true),
     onOpenSettings: handleOpenSettings,
     onToggleTheme: handleToggleTheme,
+    onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
     onSyncNow: handleSyncNow,
     onEscape: () => {
       if (selectedThreadIds.size > 0) {
@@ -832,16 +984,28 @@ export function SplitInboxView({
       categories: resolvedCategories,
       accounts,
       canUndo: state.undoStack.length > 0,
-      onArchive: handleArchive,
+      onArchive: (thread) => {
+        if (selectedThreadsForBulk.length > 0) handleBulkArchive(selectedThreadsForBulk);
+        else handleArchive(thread);
+      },
+      onTrash: (thread) => {
+        if (selectedThreadsForBulk.length > 0) handleBulkTrash(selectedThreadsForBulk);
+        else handleTrash(thread);
+      },
+      onOpenMovePicker: () => handleOpenMovePicker(),
       onReply: handleReply,
+      onReplyAll: handleReplyAll,
+      onForward: handleForward,
       onCompose: handleCompose,
       onToggleStar: handleToggleStar,
       onToggleUnread: handleToggleUnread,
       onUndo: handleUndo,
+      onOpenSearch: () => setSearchOpen(true),
       onSwitchCategory: handleSwitchCategory,
       onSwitchAccount: handleSwitchAccount,
       onOpenSettings: handleOpenSettings,
       onToggleTheme: handleToggleTheme,
+      onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
       onSyncNow: handleSyncNow,
     });
     const windows: CommandPaletteActionExtra[] = [];
@@ -875,8 +1039,15 @@ export function SplitInboxView({
     resolvedCategories,
     accounts,
     state.undoStack.length,
+    selectedThreadsForBulk,
     handleArchive,
+    handleBulkArchive,
+    handleTrash,
+    handleBulkTrash,
+    handleOpenMovePicker,
     handleReply,
+    handleReplyAll,
+    handleForward,
     handleCompose,
     handleToggleStar,
     handleToggleUnread,
@@ -954,8 +1125,35 @@ export function SplitInboxView({
     [resolvedCategories],
   );
 
+  const resolvedTheme = onThemeChange ? initialTheme : state.theme;
+  const scopedAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (account) => state.accountId === ALL_ACCOUNT_ID || state.accountId === account.id,
+      ),
+    [accounts, state.accountId],
+  );
+  const failedAccounts = useMemo(
+    () => scopedAccounts.filter((account) => Boolean(syncFailures[account.id])),
+    [scopedAccounts, syncFailures],
+  );
+  const hasScopedSyncFailure = failedAccounts.length > 0;
+  const showSyncFeedback =
+    isSyncing || isLoadingList || hasOlderThreads || dataIncomplete || hasScopedSyncFailure;
+  const syncButtonTooltip = useMemo(
+    () =>
+      buildSyncButtonTooltip({
+        isSyncing,
+        lastSyncedAt,
+        accounts,
+        activeAccountId: state.accountId,
+        syncFailures,
+      }),
+    [isSyncing, lastSyncedAt, accounts, state.accountId, syncFailures],
+  );
+
   return (
-    <div className="app-shell" data-theme={onThemeChange ? initialTheme : state.theme} data-palette={colorPalette}
+    <div className="app-shell" data-theme={resolvedTheme}
       data-sidebar={sidebar} data-list-hidden={layout.listHidden || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
       style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}
       onContextMenu={(event) => {
@@ -963,7 +1161,7 @@ export function SplitInboxView({
           event.preventDefault();
         }
       }}>
-      {/* Left Translucent macOS Sidebar — strictly Accounts, Split Inbox, Shortcuts, and single Settings button */}
+      {/* Left Translucent Smoked-Glass Sidebar — strictly Accounts, Split Inbox, and footer controls */}
       <aside id="inbox-sidebar" className="sidebar" aria-label="Inbox Navigation">
         <div className="titlebar" data-tauri-drag-region>
           <div className="brand-tag">
@@ -979,17 +1177,11 @@ export function SplitInboxView({
             onClick={handleCompose}
             title="Compose (C)"
           >
-            <Icon name="mail" /><span>Compose</span>
+            <span className="btn-compose-left">
+              <Icon name="mail" />
+              <span>Compose</span>
+            </span>
             <KeyboardHint>C</KeyboardHint>
-          </button>
-          <button
-            type="button"
-            className="btn-icon"
-            onClick={handleToggleTheme}
-            title="Toggle Light / Dark Theme (L)"
-            aria-label="Toggle theme"
-          >
-            <Icon name="sun" />
           </button>
         </div>
 
@@ -1136,41 +1328,6 @@ export function SplitInboxView({
             );
           })}
 
-          <div className="nav-label">Shortcuts</div>
-          <div className="shortcuts-legend">
-            <span>Navigate</span>
-            <span>
-              <KeyboardHint>J</KeyboardHint> <KeyboardHint>K</KeyboardHint>
-            </span>
-            <span>Archive / Undo</span>
-            <span>
-              <KeyboardHint>E</KeyboardHint> <KeyboardHint>Z</KeyboardHint>
-            </span>
-            <span>Reply / Compose</span>
-            <span>
-              <KeyboardHint>R</KeyboardHint> <KeyboardHint>C</KeyboardHint>
-            </span>
-            <span>Split Jump</span>
-            <span>
-              <KeyboardHint>1</KeyboardHint>–<KeyboardHint>5</KeyboardHint>
-            </span>
-            <span>Switch Account</span>
-            <span>
-              <KeyboardHint>⌃0</KeyboardHint>–<KeyboardHint>⌃9</KeyboardHint>
-            </span>
-            <span>Command Palette</span>
-            <span>
-              <KeyboardHint>⌘K</KeyboardHint>
-            </span>
-            <span>Sync Now</span>
-            <span>
-              <KeyboardHint>⌘R</KeyboardHint>
-            </span>
-            <span>Settings</span>
-            <span>
-              <KeyboardHint>⌘,</KeyboardHint>
-            </span>
-          </div>
         </div>
 
         <div className="sidebar-footer">
@@ -1186,6 +1343,27 @@ export function SplitInboxView({
             </span>
             <KeyboardHint>⌘,</KeyboardHint>
           </button>
+          <div className="sidebar-footer-utils">
+            <button
+              type="button"
+              className="btn-icon sidebar-util-btn"
+              onClick={handleToggleTheme}
+              title="Toggle Light / Dark Theme (L)"
+              aria-label="Toggle theme"
+            >
+              <Icon name={resolvedTheme === "dark" ? "sun" : "moon"} />
+            </button>
+            <button
+              type="button"
+              className="btn-icon sidebar-util-btn"
+              onClick={() => setShortcutsHudOpen((open) => !open)}
+              title="Keyboard Shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              aria-expanded={shortcutsHudOpen}
+            >
+              <Icon name="help" />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1230,11 +1408,7 @@ export function SplitInboxView({
                 className={`pane-control pane-control-icon sync-btn ${isSyncing ? "is-syncing" : ""}`}
                 onClick={handleSyncNow}
                 aria-label="Sync now"
-                title={
-                  lastSyncedAt
-                    ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · Sync now (⌘R)`
-                    : "Sync now (⌘R)"
-                }
+                title={syncButtonTooltip}
               >
                 <Icon name="sync" />
               </button>
@@ -1250,19 +1424,28 @@ export function SplitInboxView({
             </div>
           </div>
 
-          {(isSyncing || isLoadingList || hasOlderThreads || dataIncomplete || Object.values(syncFailures).some(Boolean) || accounts.length > 0) && (
+          {showSyncFeedback && (
             <div className="sync-feedback" role="status">
               {isSyncing && <div className="sync-progress-line" aria-hidden="true" />}
-              {isSyncing && Object.entries(syncProgress).map(([id, progress]) => <span key={id}>
-                {accounts.find((account) => account.id === id)?.display_name ?? accounts.find((account) => account.id === id)?.email ?? id}: {progress.phase} · {progress.processed}{progress.total != null ? ` / ${progress.total}` : ""}
-              </span>)}
+              {isSyncing && Object.entries(syncProgress).map(([id, progress]) => (
+                <span key={id} className="tabular">
+                  {accounts.find((account) => account.id === id)?.display_name ?? accounts.find((account) => account.id === id)?.email ?? id}: {progress.phase} · {progress.processed}{progress.total != null ? ` / ${progress.total}` : ""}
+                </span>
+              ))}
               {isSyncing && Object.keys(syncProgress).length === 0 && <span>Syncing…</span>}
               {isLoadingList && <span>Loading conversations…</span>}
               {hasOlderThreads && <span>Counts show loaded mail</span>}
-              {dataIncomplete && <span>Some inbox data could not be loaded. <button type="button" onClick={handleSyncNow}>Retry</button></span>}
-              {accounts.filter((account) => state.accountId === ALL_ACCOUNT_ID || state.accountId === account.id).map((account) => <span key={account.id}>
-                {account.display_name ?? account.email}: {syncFailures[account.id] ? "Sync failed · showing cached mail" : account.last_sync_at ? `Last synced ${new Date(account.last_sync_at).toLocaleString()}` : "Not synced yet"}
-              </span>)}
+              {dataIncomplete && (
+                <span>
+                  Some inbox data could not be loaded.{" "}
+                  <button type="button" onClick={handleSyncNow}>Retry</button>
+                </span>
+              )}
+              {failedAccounts.map((account) => (
+                <span key={account.id} className="sync-feedback-error">
+                  {account.display_name ?? account.email}: Sync failed · showing cached mail
+                </span>
+              ))}
             </div>
           )}
 
@@ -1281,8 +1464,30 @@ export function SplitInboxView({
                   title="Archive selected (E)"
                   onClick={() => handleBulkArchive(selectedThreadsForBulk)}
                 >
+                  <Icon name="archive" size={14} />
                   <span>Archive</span>
                   <KeyboardHint subtle>E</KeyboardHint>
+                </button>
+                <button
+                  type="button"
+                  className="bulk-triage-btn bulk-triage-btn-danger"
+                  title="Trash selected (#)"
+                  onClick={() => handleBulkTrash(selectedThreadsForBulk)}
+                >
+                  <Icon name="trash" size={14} />
+                  <span>Trash</span>
+                  <KeyboardHint subtle>#</KeyboardHint>
+                </button>
+                <button
+                  type="button"
+                  className="bulk-triage-btn"
+                  title="Move selected to category (V)"
+                  aria-label="Move selected to category"
+                  onClick={() => handleOpenMovePicker(selectedThreadsForBulk)}
+                >
+                  <Icon name="folderMove" size={14} />
+                  <span>Move</span>
+                  <KeyboardHint subtle>V</KeyboardHint>
                 </button>
                 <button
                   type="button"
@@ -1302,24 +1507,6 @@ export function SplitInboxView({
                   <span>{bulkAllStarred ? "Unstar" : "Star"}</span>
                   <KeyboardHint subtle>S</KeyboardHint>
                 </button>
-                <select
-                  className="bulk-triage-select"
-                  aria-label="Move selected to category"
-                  value=""
-                  onChange={(event) => {
-                    const nextCategory = event.target.value;
-                    if (nextCategory) {
-                      handleBulkMoveCategory(selectedThreadsForBulk, nextCategory);
-                    }
-                  }}
-                >
-                  <option value="" disabled>Move…</option>
-                  {assignableCategories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
                 <button
                   type="button"
                   className="bulk-triage-btn"
@@ -1368,15 +1555,33 @@ export function SplitInboxView({
             onClearSelection={handleClearSelection}
             onPopoutThread={onOpenThreadWindow ?? (nativeWindow && enableTauriEvents ? handlePopout : undefined)}
             onArchiveThread={handleArchive}
+            onTrashThread={handleTrash}
             onToggleStarThread={handleToggleStar}
             onArchiveThreads={handleBulkArchive}
+            onTrashThreads={handleBulkTrash}
+            onOpenMovePicker={handleOpenMovePicker}
             onMarkThreadsUnread={handleBulkMarkUnread}
             onStarThreads={handleBulkStar}
             onMoveThreadsToCategory={handleBulkMoveCategory}
             onReplyThread={handleReply}
+            onReplyAllThread={handleReplyAll}
+            onForwardThread={handleForward}
             onContextMenuOpenChange={setContextMenuOpen}
           />}
-          {hasOlderThreads && <button type="button" disabled={loadingOlderThreads} onClick={onLoadOlderThreads}>{loadingOlderThreads ? "Loading older mail…" : olderThreadsError ? "Retry loading older mail" : "Load older mail"}</button>}
+          {hasOlderThreads && (
+            <button
+              type="button"
+              className="load-older-btn"
+              disabled={loadingOlderThreads}
+              onClick={onLoadOlderThreads}
+            >
+              {loadingOlderThreads
+                ? "Loading older mail…"
+                : olderThreadsError
+                  ? "Retry loading older mail"
+                  : "Load older mail"}
+            </button>
+          )}
           </div>
         </section>
 
@@ -1420,6 +1625,19 @@ export function SplitInboxView({
         open={state.paletteOpen}
         items={paletteItems}
         onClose={() => dispatch({ type: "SET_PALETTE_OPEN", open: false })}
+      />
+
+      <MoveCategoryPicker
+        open={movePickerOpen}
+        targetThreads={movePickerTargets ?? []}
+        categories={assignableCategories}
+        onMove={handleBulkMoveCategory}
+        onClose={() => setMovePickerTargets(null)}
+      />
+
+      <ShortcutsHud
+        open={shortcutsHudOpen}
+        onClose={() => setShortcutsHudOpen(false)}
       />
 
       <UndoToast

@@ -38,12 +38,17 @@ export interface VirtualizedThreadListProps {
   onClearSelection?: () => void;
   onPopoutThread?: (thread: Thread) => void;
   onArchiveThread: (thread: Thread) => void;
+  onTrashThread?: (thread: Thread) => void;
   onToggleStarThread: (thread: Thread) => void;
   onArchiveThreads?: (threads: Thread[]) => void;
+  onTrashThreads?: (threads: Thread[]) => void;
+  onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkThreadsUnread?: (threads: Thread[], unread: boolean) => void;
   onStarThreads?: (threads: Thread[], starred: boolean) => void;
   onMoveThreadsToCategory?: (threads: Thread[], categoryId: string) => void;
   onReplyThread?: (thread: Thread) => void;
+  onReplyAllThread?: (thread: Thread) => void;
+  onForwardThread?: (thread: Thread) => void;
   onContextMenuOpenChange?: (open: boolean) => void;
 }
 
@@ -87,12 +92,17 @@ export function VirtualizedThreadList({
   onClearSelection,
   onPopoutThread,
   onArchiveThread,
+  onTrashThread,
   onToggleStarThread,
   onArchiveThreads,
+  onTrashThreads,
+  onOpenMovePicker,
   onMarkThreadsUnread,
   onStarThreads,
   onMoveThreadsToCategory,
   onReplyThread,
+  onReplyAllThread,
+  onForwardThread,
   onContextMenuOpenChange,
 }: VirtualizedThreadListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -337,14 +347,26 @@ export function VirtualizedThreadList({
     return (
       <div className="thread-list" data-testid="thread-list-empty">
         <div className="empty-state">
-          {inboxEmpty && <div className={`empty-check${celebrateZero ? " ambient-zero" : ""}`} aria-hidden="true">
-            <Icon name="check" size={20} />
-          </div>}
-          <h4>{inboxEmpty ? "Inbox Zero" : hasOlderThreads && activeCategoryName === "Inbox" ? "No loaded conversations" : `Nothing in ${activeCategoryName}`}</h4>
-          {!inboxEmpty && (hasOlderThreads && activeCategoryName === "Inbox"
-            ? <p>Load older mail to see earlier conversations.</p>
-            : <p>Press <KeyboardHint>0</KeyboardHint> to see all conversations.</p>)}
-          {canUndo && <p>Press <KeyboardHint>Z</KeyboardHint> to undo.</p>}
+          {inboxEmpty && (
+            <div className={`empty-check${celebrateZero ? " ambient-zero" : ""}`} aria-hidden="true">
+              <Icon name="check" size={20} />
+            </div>
+          )}
+          <h4 className="type-heading">
+            {inboxEmpty
+              ? "Inbox Zero"
+              : hasOlderThreads && activeCategoryName === "Inbox"
+                ? "No loaded conversations"
+                : `Nothing in ${activeCategoryName}`}
+          </h4>
+          {inboxEmpty ? (
+            <p className="empty-subtitle">All caught up. Press <KeyboardHint>?</KeyboardHint> for shortcuts.</p>
+          ) : hasOlderThreads && activeCategoryName === "Inbox" ? (
+            <p>Load older mail to see earlier conversations.</p>
+          ) : (
+            <p>Press <KeyboardHint>0</KeyboardHint> to see all conversations.</p>
+          )}
+          {canUndo && <p className="empty-undo-hint">Press <KeyboardHint>Z</KeyboardHint> to undo.</p>}
         </div>
       </div>
     );
@@ -395,11 +417,22 @@ export function VirtualizedThreadList({
         selectedCount={selectedThreadIds?.size ?? 0}
         onClose={closeContext}
         onReply={onReplyThread}
+        onReplyAll={onReplyAllThread}
+        onForward={onForwardThread}
         onOpenThreadWindow={onPopoutThread}
         onArchive={(targets) => {
           if (onArchiveThreads) onArchiveThreads(targets);
           else targets.forEach(onArchiveThread);
         }}
+        onTrash={
+          onTrashThreads || onTrashThread
+            ? (targets) => {
+                if (onTrashThreads) onTrashThreads(targets);
+                else if (onTrashThread) targets.forEach(onTrashThread);
+              }
+            : undefined
+        }
+        onOpenMovePicker={onOpenMovePicker}
         onMarkUnread={(targets, unread) => {
           onMarkThreadsUnread?.(targets, unread);
         }}
@@ -543,8 +576,19 @@ export function VirtualizedThreadList({
                         aria-label={`Archive ${thread.subject}`}
                         onClick={() => onArchiveThread(thread)}
                       >
-                        E
+                        <Icon name="archive" size={14} />
                       </button>
+                      {onTrashThread && (
+                        <button
+                          type="button"
+                          className="mini-act mini-act-danger"
+                          title="Trash (#)"
+                          aria-label={`Trash ${thread.subject}`}
+                          onClick={() => onTrashThread(thread)}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={`mini-act ${thread.is_starred ? "active-star" : ""}`}
@@ -554,7 +598,7 @@ export function VirtualizedThreadList({
                         } ${thread.subject}`}
                         onClick={() => onToggleStarThread(thread)}
                       >
-                        <Icon name="star" />
+                        <Icon name="star" size={14} />
                       </button>
                     </div>
                   </div>

@@ -20,16 +20,25 @@ export type InboxShortcutAction =
   | { type: "toggle_palette" }
   | { type: "close_palette" }
   | { type: "open_settings" }
+  | { type: "open_search" }
   | { type: "escape" }
   | { type: "move_selection"; delta: 1 | -1 }
+  | { type: "extend_selection"; delta: 1 | -1 }
+  | { type: "toggle_select" }
   | { type: "open_thread" }
   | { type: "archive" }
+  | { type: "trash" }
+  | { type: "open_move_picker" }
   | { type: "undo" }
   | { type: "reply" }
+  | { type: "reply_all" }
+  | { type: "forward" }
   | { type: "compose" }
   | { type: "toggle_star" }
   | { type: "toggle_unread" }
+  | { type: "scroll_reader"; direction: 1 | -1 }
   | { type: "toggle_theme" }
+  | { type: "toggle_shortcuts_hud" }
   | { type: "sync_now" }
   | { type: "switch_category"; categoryId: string }
   | { type: "switch_account"; accountId: string };
@@ -71,6 +80,47 @@ export function isEditableEventTarget(
   return false;
 }
 
+/**
+ * Returns true when Space should activate a focused interactive control
+ * instead of scrolling the thread reader.
+ */
+export function isInteractiveSpaceTarget(
+  target: EventTarget | null | undefined,
+): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as ElementLike;
+  const tag = (el.tagName ?? "").toLowerCase();
+  if (tag === "button" || tag === "a" || tag === "summary") {
+    return true;
+  }
+  const role = (el.getAttribute?.("role") ?? "").toLowerCase();
+  if (
+    role === "button" ||
+    role === "link" ||
+    role === "menuitem" ||
+    role === "checkbox" ||
+    role === "switch" ||
+    role === "tab" ||
+    role === "radio"
+  ) {
+    return true;
+  }
+  if (typeof el.closest === "function") {
+    try {
+      if (
+        el.closest(
+          'button, a[href], summary, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="tab"], [role="radio"]',
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid selector in non-DOM mocks
+    }
+  }
+  return false;
+}
+
 export interface ResolveShortcutContext {
   paletteOpen: boolean;
   categories: Category[];
@@ -93,6 +143,7 @@ export function resolveInboxShortcut(
   const lower = key.toLowerCase();
   const hasCmdOrCtrl = Boolean(event.metaKey || event.ctrlKey);
   const hasAlt = Boolean(event.altKey);
+  const hasShift = Boolean(event.shiftKey);
 
   // Global: Cmd+K / Ctrl+K toggles Command Palette
   if (hasCmdOrCtrl && !hasAlt && lower === "k") {
@@ -139,11 +190,47 @@ export function resolveInboxShortcut(
     return null;
   }
 
+  // Shifted symbol shortcuts (must allow shiftKey: true)
+  if (key === "?") {
+    return { type: "toggle_shortcuts_hud" };
+  }
+  if (key === "#") {
+    return { type: "trash" };
+  }
+
+  // Space / Shift+Space scrolls the thread reader when focus is not on a button/link
+  if (key === " " || key === "Spacebar") {
+    if (
+      isInteractiveSpaceTarget(event.target) ||
+      isInteractiveSpaceTarget(ctx.activeElement)
+    ) {
+      return null;
+    }
+    return { type: "scroll_reader", direction: hasShift ? -1 : 1 };
+  }
+
+  // Shift+J / Shift+K (and Shift+ArrowDown / Shift+ArrowUp) extend multi-selection
+  // Checked BEFORE plain j/k navigation.
+  if (hasShift && (lower === "j" || key === "ArrowDown")) {
+    return { type: "extend_selection", delta: 1 };
+  }
+  if (hasShift && (lower === "k" || key === "ArrowUp")) {
+    return { type: "extend_selection", delta: -1 };
+  }
+
+  // Remaining single-key shortcuts require no Shift modifier
+  if (hasShift) {
+    return null;
+  }
+
   if (lower === "j" || key === "ArrowDown") {
     return { type: "move_selection", delta: 1 };
   }
   if (lower === "k" || key === "ArrowUp") {
     return { type: "move_selection", delta: -1 };
+  }
+  if (lower === "x") {
+    return { type: "toggle_select" };
   }
   if (key === "Enter") {
     return { type: "open_thread" };
@@ -151,11 +238,20 @@ export function resolveInboxShortcut(
   if (lower === "e") {
     return { type: "archive" };
   }
+  if (lower === "v") {
+    return { type: "open_move_picker" };
+  }
   if (lower === "z") {
     return { type: "undo" };
   }
   if (lower === "r") {
     return { type: "reply" };
+  }
+  if (lower === "a") {
+    return { type: "reply_all" };
+  }
+  if (lower === "f") {
+    return { type: "forward" };
   }
   if (lower === "c") {
     return { type: "compose" };
@@ -170,7 +266,7 @@ export function resolveInboxShortcut(
     return { type: "toggle_theme" };
   }
   if (key === "/") {
-    return { type: "toggle_palette" };
+    return { type: "open_search" };
   }
   if (/^[0-9]$/.test(key)) {
     const categoryId = resolveCategoryByShortcutDigit(key, ctx.categories);
@@ -188,19 +284,28 @@ export interface UseInboxShortcutsOptions {
   accounts: Account[];
   selectedThread: Thread | null;
   onMoveSelection: (delta: 1 | -1) => void;
+  onExtendSelection?: (delta: 1 | -1) => void;
+  onToggleSelect?: (thread: Thread) => void;
   onOpenThread: (thread: Thread) => void;
   onArchive: (thread: Thread) => void;
+  onTrash?: (thread: Thread) => void;
+  onOpenMovePicker?: () => void;
   onUndo: () => void;
   onReply: (thread: Thread) => void;
+  onReplyAll?: (thread: Thread) => void;
+  onForward?: (thread: Thread) => void;
   onCompose: () => void;
   onToggleStar: (thread: Thread) => void;
   onToggleUnread: (thread: Thread) => void;
+  onScrollReader?: (direction: 1 | -1) => void;
   onSwitchCategory: (categoryId: string) => void;
   onSwitchAccount: (accountId: string) => void;
   onTogglePalette: () => void;
   onClosePalette: () => void;
+  onOpenSearch?: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
   onEscape?: () => void;
 }
@@ -213,19 +318,28 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     accounts,
     selectedThread,
     onMoveSelection,
+    onExtendSelection,
+    onToggleSelect,
     onOpenThread,
     onArchive,
+    onTrash,
+    onOpenMovePicker,
     onUndo,
     onReply,
+    onReplyAll,
+    onForward,
     onCompose,
     onToggleStar,
     onToggleUnread,
+    onScrollReader,
     onSwitchCategory,
     onSwitchAccount,
     onTogglePalette,
     onClosePalette,
+    onOpenSearch,
     onOpenSettings,
     onToggleTheme,
+    onToggleShortcutsHud,
     onSyncNow,
     onEscape,
   } = options;
@@ -256,6 +370,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onOpenSettings();
           break;
+        case "open_search":
+          event.preventDefault();
+          onOpenSearch?.();
+          break;
         case "escape":
           onEscape?.();
           break;
@@ -263,6 +381,17 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           noteNavigation(action.delta, event.repeat);
           onMoveSelection(action.delta);
+          break;
+        case "extend_selection":
+          event.preventDefault();
+          noteNavigation(action.delta, event.repeat);
+          onExtendSelection?.(action.delta);
+          break;
+        case "toggle_select":
+          if (selectedThread) {
+            event.preventDefault();
+            onToggleSelect?.(selectedThread);
+          }
           break;
         case "open_thread":
           if (selectedThread) {
@@ -276,6 +405,18 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
             onArchive(selectedThread);
           }
           break;
+        case "trash":
+          if (selectedThread) {
+            event.preventDefault();
+            onTrash?.(selectedThread);
+          }
+          break;
+        case "open_move_picker":
+          if (selectedThread) {
+            event.preventDefault();
+            onOpenMovePicker?.();
+          }
+          break;
         case "undo":
           event.preventDefault();
           onUndo();
@@ -284,6 +425,18 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           if (selectedThread) {
             event.preventDefault();
             onReply(selectedThread);
+          }
+          break;
+        case "reply_all":
+          if (selectedThread) {
+            event.preventDefault();
+            onReplyAll?.(selectedThread);
+          }
+          break;
+        case "forward":
+          if (selectedThread) {
+            event.preventDefault();
+            onForward?.(selectedThread);
           }
           break;
         case "compose":
@@ -302,9 +455,17 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
             onToggleUnread(selectedThread);
           }
           break;
+        case "scroll_reader":
+          event.preventDefault();
+          onScrollReader?.(action.direction);
+          break;
         case "toggle_theme":
           event.preventDefault();
           onToggleTheme();
+          break;
+        case "toggle_shortcuts_hud":
+          event.preventDefault();
+          onToggleShortcutsHud?.();
           break;
         case "sync_now":
           event.preventDefault();
@@ -330,19 +491,28 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     accounts,
     selectedThread,
     onMoveSelection,
+    onExtendSelection,
+    onToggleSelect,
     onOpenThread,
     onArchive,
+    onTrash,
+    onOpenMovePicker,
     onUndo,
     onReply,
+    onReplyAll,
+    onForward,
     onCompose,
     onToggleStar,
     onToggleUnread,
+    onScrollReader,
     onSwitchCategory,
     onSwitchAccount,
     onTogglePalette,
     onClosePalette,
+    onOpenSearch,
     onOpenSettings,
     onToggleTheme,
+    onToggleShortcutsHud,
     onSyncNow,
     onEscape,
   ]);

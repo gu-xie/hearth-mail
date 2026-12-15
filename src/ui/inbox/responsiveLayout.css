@@ -8,18 +8,19 @@
 .app-shell[data-sidebar="rail"] .titlebar { padding: 0; }
 .app-shell[data-sidebar="rail"] .brand-tag { visibility: hidden; }
 .app-shell[data-sidebar="rail"] .sidebar-top-actions { flex-direction: column; align-items: center; }
-.app-shell[data-sidebar="rail"] .btn-compose { flex: none; width: 30px; justify-content: center; padding: 0; }
-.app-shell[data-sidebar="rail"] .nav-label,
-.app-shell[data-sidebar="rail"] .shortcuts-legend { display: none; }
+.app-shell[data-sidebar="rail"] .btn-compose { flex: none; width: 32px; justify-content: center; padding: 0; }
+.app-shell[data-sidebar="rail"] .nav-label { display: none; }
 .app-shell[data-sidebar="rail"] .nav-item { justify-content: center; padding: 0; }
 .app-shell[data-sidebar="rail"] .nav-disclosure-btn { display: none; }
 .app-shell[data-sidebar="rail"] .nav-inbox-btn { flex: 0 0 auto; justify-content: center; }
-.app-shell[data-sidebar="rail"] .settings-launch-btn { justify-content: center; padding: 0; }
+.app-shell[data-sidebar="rail"] .sidebar-footer { flex-direction: column; align-items: center; }
+.app-shell[data-sidebar="rail"] .sidebar-footer-utils { flex-direction: column; }
+.app-shell[data-sidebar="rail"] .settings-launch-btn { flex: none; width: 32px; justify-content: center; padding: 0; }
 /* Clip labels visually, but keep them in accessible names. */
 .app-shell[data-sidebar="rail"] .nav-item .truncate,
 .app-shell[data-sidebar="rail"] .nav-item-right,
 .app-shell[data-sidebar="rail"] .nav-item > .count-pill,
-.app-shell[data-sidebar="rail"] .btn-compose > span,
+.app-shell[data-sidebar="rail"] .btn-compose-left > span,
 .app-shell[data-sidebar="rail"] .btn-compose .kbd,
 .app-shell[data-sidebar="rail"] .settings-launch-btn .nav-item-left > span,
 .app-shell[data-sidebar="rail"] .settings-launch-btn > .kbd {
@@ -40,6 +41,7 @@
   color: var(--text-secondary);
   background: var(--bg-surface);
   border: var(--hairline) solid var(--border-hairline);
+  box-shadow: var(--specular-top);
   border-radius: var(--radius-sm);
   cursor: pointer;
   font-family: inherit;
@@ -62,7 +64,7 @@
 .reader-wrapper .reader-pane { height: auto; }
 .list-pane[hidden], .reader-wrapper[hidden] { display: none; }
 .app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
-.reader-layout-controls { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; padding: 0 var(--space-3); border-bottom: var(--hairline) solid var(--border-hairline); }
+.reader-layout-controls { display: flex; align-items: center; gap: var(--space-2); height: var(--topbar-height); min-height: var(--topbar-height); padding: 0 var(--space-3); border-bottom: var(--hairline) solid var(--border-hairline); }
 .app-shell[data-sidebar="rail"] .list-topbar,
 .app-shell[data-sidebar="rail"] .reader-layout-controls { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
 @media (max-width: 760px) {

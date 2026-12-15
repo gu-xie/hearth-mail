@@ -14,6 +14,8 @@ export {
 } from "./VirtualizedThreadList";
 
 export { CommandPalette, type CommandPaletteProps } from "./CommandPalette";
+export { MoveCategoryPicker, type MoveCategoryPickerProps } from "./MoveCategoryPicker";
+export { ShortcutsHud, type ShortcutsHudProps } from "./ShortcutsHud";
 export {
   buildCommandPaletteItems,
   filterCommandPaletteItems,
@@ -26,6 +28,7 @@ export { UndoToast, type UndoToastProps } from "./UndoToast";
 
 export {
   isEditableEventTarget,
+  isInteractiveSpaceTarget,
   resolveInboxShortcut,
   useInboxShortcuts,
   type InboxShortcutAction,

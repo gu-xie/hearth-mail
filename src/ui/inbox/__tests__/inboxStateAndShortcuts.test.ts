@@ -276,6 +276,40 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: "s" }, ctx)).toEqual({ type: "toggle_star" });
     expect(resolveInboxShortcut({ key: "u" }, ctx)).toEqual({ type: "toggle_unread" });
     expect(resolveInboxShortcut({ key: "l" }, ctx)).toEqual({ type: "toggle_theme" });
+    expect(resolveInboxShortcut({ key: "/" }, ctx)).toEqual({ type: "open_search" });
+    expect(resolveInboxShortcut({ key: "x" }, ctx)).toEqual({ type: "toggle_select" });
+    expect(resolveInboxShortcut({ key: "J", shiftKey: true }, ctx)).toEqual({
+      type: "extend_selection",
+      delta: 1,
+    });
+    expect(resolveInboxShortcut({ key: "K", shiftKey: true }, ctx)).toEqual({
+      type: "extend_selection",
+      delta: -1,
+    });
+    expect(resolveInboxShortcut({ key: "a" }, ctx)).toEqual({ type: "reply_all" });
+    expect(resolveInboxShortcut({ key: "f" }, ctx)).toEqual({ type: "forward" });
+    expect(resolveInboxShortcut({ key: "v" }, ctx)).toEqual({ type: "open_move_picker" });
+    expect(resolveInboxShortcut({ key: "#", shiftKey: true }, ctx)).toEqual({ type: "trash" });
+    expect(resolveInboxShortcut({ key: "?", shiftKey: true }, ctx)).toEqual({
+      type: "toggle_shortcuts_hud",
+    });
+    expect(resolveInboxShortcut({ key: " " }, ctx)).toEqual({
+      type: "scroll_reader",
+      direction: 1,
+    });
+    expect(resolveInboxShortcut({ key: " ", shiftKey: true }, ctx)).toEqual({
+      type: "scroll_reader",
+      direction: -1,
+    });
+    const buttonTarget = { tagName: "BUTTON" } as unknown as EventTarget;
+    const linkTarget = { tagName: "A" } as unknown as EventTarget;
+    const roleButtonTarget = {
+      tagName: "DIV",
+      getAttribute: (name: string) => (name === "role" ? "button" : null),
+    } as unknown as EventTarget;
+    expect(resolveInboxShortcut({ key: " ", target: buttonTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: " ", target: linkTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: " ", target: roleButtonTarget }, ctx)).toBeNull();
   });
 
   it("maps bare 1-5 and 0 to split categories without conflicting with Ctrl+0..9", () => {
@@ -388,6 +422,13 @@ describe("CommandPalette fuzzy filtering", () => {
     const syncMatches = filterCommandPaletteItems(items, "sync now");
     expect(syncMatches[0]?.id).toBe("sync-now");
     expect(syncMatches[0]?.hint).toBe("⌘R");
+
+    expect(items.find((i) => i.id === "trash")?.hint).toBe("#");
+    expect(items.find((i) => i.id === "move-category")?.hint).toBe("V");
+    expect(items.find((i) => i.id === "reply-all")?.hint).toBe("A");
+    expect(items.find((i) => i.id === "forward")?.hint).toBe("F");
+    expect(items.find((i) => i.id === "search-mail")?.hint).toBe("/");
+    expect(items.find((i) => i.id === "shortcuts-hud")?.hint).toBe("?");
   });
 });
 

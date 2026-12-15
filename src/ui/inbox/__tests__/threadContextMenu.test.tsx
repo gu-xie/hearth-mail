@@ -252,10 +252,14 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
     const menu = document.querySelector<HTMLElement>('[role="menu"]');
     expect(menu).not.toBeNull();
     expect(menu?.textContent).toContain("Reply");
+    expect(menu?.textContent).toContain("Reply All");
+    expect(menu?.textContent).toContain("Forward");
     expect(menu?.textContent).toContain("Open in New Window");
     expect(menu?.textContent).toContain("Archive");
+    expect(menu?.textContent).toContain("Trash");
     expect(menu?.textContent).toContain("Mark as Read");
     expect(menu?.textContent).toContain("Star");
+    expect(menu?.textContent).toContain("Move…");
     expect(menu?.textContent).toContain("Move to Category");
     expect(menu?.textContent).toContain("Important");
     expect(menu?.textContent).toContain("Needs Reply");
@@ -342,6 +346,15 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
     act(() => findMenuItem("Reply").click());
     expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "t-1" }));
     expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    // Reply All & Forward
+    dispatchContextMenu(getRow("t-1"));
+    act(() => findMenuItem("Reply All").click());
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "t-1" }), "replyAll");
+
+    dispatchContextMenu(getRow("t-1"));
+    act(() => findMenuItem("Forward").click());
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "t-1" }), "forward");
 
     // Open in New Window
     dispatchContextMenu(getRow("t-1"));
@@ -551,7 +564,7 @@ describe("Multi-select & bulk triage", () => {
     expect(document.querySelector('[data-thread-id="t-4"]')).not.toBeNull();
   });
 
-  it("supports bulk Move dropdown in bulk-triage-bar", async () => {
+  it("supports bulk Move picker and Trash in bulk-triage-bar", async () => {
     const threads = makeThreads();
     const api = createMockApi();
 
@@ -575,10 +588,15 @@ describe("Multi-select & bulk triage", () => {
     });
     expect(document.querySelector(".bulk-triage-bar")?.textContent).toContain("2 selected");
 
-    const moveSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Move selected to category"]')!;
+    const moveBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Move selected to category"]')!;
+    act(() => {
+      moveBtn.click();
+    });
+    const newslettersOption = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-label="Move to Category"] [role="option"]'),
+    ).find((opt) => opt.textContent?.includes("Newsletters"))!;
     await act(async () => {
-      moveSelect.value = "newsletters";
-      moveSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      newslettersOption.click();
     });
     expect(api.enqueueOp).toHaveBeenCalledWith({
       account_id: "acc-1",
@@ -591,6 +609,29 @@ describe("Multi-select & bulk triage", () => {
       thread_id: "t-2",
       kind: "move_category",
       payload_json: { category_id: "newsletters" },
+    });
+    expect(document.querySelector(".bulk-triage-bar")).toBeNull();
+
+    // Select t-3 and t-4 and Trash via bulk-triage-bar
+    act(() => {
+      getRow("t-3").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      getRow("t-4").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    });
+    const trashBtn = document.querySelector<HTMLButtonElement>('button[title="Trash selected (#)"]')!;
+    await act(async () => {
+      trashBtn.click();
+    });
+    expect(api.enqueueOp).toHaveBeenCalledWith({
+      account_id: "acc-1",
+      thread_id: "t-3",
+      kind: "trash",
+      payload_json: null,
+    });
+    expect(api.enqueueOp).toHaveBeenCalledWith({
+      account_id: "acc-1",
+      thread_id: "t-4",
+      kind: "trash",
+      payload_json: null,
     });
     expect(document.querySelector(".bulk-triage-bar")).toBeNull();
   });

@@ -54,3 +54,58 @@ it("returns to the same search row and offset after a refresh in narrow reader m
   expect(document.activeElement).toBe(row);
   expect(document.querySelector(".mail-search-results")?.scrollTop).toBe(731);
 });
+
+it("supports ArrowDown, ArrowUp, Enter, and Escape keyboard navigation in MailSearch", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  document.body.innerHTML = '<div id="app"></div>';
+  root = createRoot(document.getElementById("app")!);
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  const search = vi.fn(async () => [thread(0), thread(1), thread(2)]);
+
+  act(() => {
+    root.render(
+      <MailSearch
+        accounts={[]}
+        threads={[]}
+        search={search}
+        incomplete={false}
+        selectedId={null}
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
+    );
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(160);
+  });
+
+  const input = document.querySelector<HTMLInputElement>(".mail-search-main-input")!;
+  expect(document.querySelectorAll(".mail-search-row")[0]?.getAttribute("data-active")).toBe("true");
+
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(document.querySelectorAll(".mail-search-row")[1]?.getAttribute("data-active")).toBe("true");
+
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(document.querySelectorAll(".mail-search-row")[2]?.getAttribute("data-active")).toBe("true");
+
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  });
+  expect(document.querySelectorAll(".mail-search-row")[1]?.getAttribute("data-active")).toBe("true");
+
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "1" }));
+
+  act(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(onClose).toHaveBeenCalledOnce();
+});
