@@ -773,6 +773,7 @@ export interface AttachmentInfo {
   filename: string;
   size?: number | null;
   mime_type?: string | null;
+  content_id?: string | null;
 }
 
 export type AttachmentDownloadPhase =

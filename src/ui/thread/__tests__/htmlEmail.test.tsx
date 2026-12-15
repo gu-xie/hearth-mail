@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HtmlEmailBody, linkTargetForClick, measureEmailDocumentHeight } from "../HtmlEmailBody";
-import { hasRenderableHtml, prepareEmailHtml } from "../htmlEmail";
+import { extractCidReferences, hasRenderableHtml, normalizeCid, prepareEmailHtml } from "../htmlEmail";
 
 const NEWSLETTER = `<!doctype html><html><head>
 <meta http-equiv="refresh" content="0;url=https://evil.example/">
@@ -81,18 +81,21 @@ describe("prepareEmailHtml", () => {
     expect(tricky).not.toMatch(/<\/style><script/i);
   });
 
-  it("holds back obfuscated, relative and SVG image sources and disables DNS prefetch", () => {
+  it("holds back obfuscated, relative and SVG image sources, tracks unresolved cid:, and disables DNS prefetch", () => {
     const tricky = [
       '<img src="ht&#9;tps://track.example.com/a.gif">',
       '<img src="&#1;https://track.example.com/b.gif">',
       '<img src="//track.example.com/c.gif">',
-      '<img src="cid:logo@example.com">',
+      '<img id="missing-cid" src="cid:logo@example.com">',
       '<svg><image href="https://track.example.com/d.png"></image></svg>',
       '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">',
     ].join("");
     const blocked = prepareEmailHtml(tricky, { allowRemoteImages: false });
-    expect(blocked.blockedRemoteImages).toBe(5);
+    expect(blocked.blockedRemoteImages).toBe(4);
+    expect(blocked.unresolvedCids).toEqual(["logo@example.com"]);
     expect(blocked.document).not.toMatch(/\s(src|href)="[^"]*track\.example\.com/);
+    expect(blocked.document).not.toContain('src="cid:');
+    expect(blocked.document).toContain('data-hearth-cid="logo@example.com"');
     expect(blocked.document).toContain('src="data:image/gif;base64,R0lGODlhAQABAAAAACw="');
     expect(blocked.document).toContain('x-dns-prefetch-control" content="off"');
   });
@@ -151,6 +154,120 @@ describe("prepareEmailHtml", () => {
     const allowedParsed = new DOMParser().parseFromString(allowed.document, "text/html");
     expect(allowedParsed.getElementById("remote")?.getAttribute("decoding")).toBe("async");
     expect(allowedParsed.getElementById("inline")?.getAttribute("decoding")).toBe("async");
+  });
+
+  it("handles synthetic fixture with http://, https://, cid:, 1x1 pixel, inline display styles, scripts, forms, and CSS url() when allowed vs blocked (#129)", () => {
+    const CID_PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const FIXTURE_EMAIL = `<!doctype html><html><head>
+      <style>
+        img { display: block !important; }
+        .bg { background-image: url(http://bg.example.com/tile.png); }
+      </style>
+    </head><body>
+      <img id="http-img" src="http://images.example.com/header.png" alt="Header" style="display:block;border:1px solid #ccc">
+      <img id="https-img" src="https://cdn.example.com/photo.jpg" alt="Photo" style="display:inline !important">
+      <img id="cid-img" src="cid:Logo%40example.com" alt="Inline Logo" style="display:block">
+      <img id="pixel-img" src="http://track.example.com/open.gif" width="1" height="1" style="display:inline-block">
+      <table class="bg" background="http://bg.example.com/legacy.png"><tr><td>Body</td></tr></table>
+      <script>window.__xss = true;</script>
+      <form action="https://evil.example/submit"><input name="secret"></form>
+    </body></html>`;
+
+    expect(extractCidReferences(FIXTURE_EMAIL)).toEqual(["Logo@example.com"]);
+    expect(normalizeCid("cid:<Logo%40example.com>")).toBe("Logo@example.com");
+
+    const inlineImages = {
+      "<logo@example.com>": CID_PNG_DATA_URL,
+      "svg-attempt@example.com": "data:image/svg+xml;base64,PHN2Zy8+",
+    };
+
+    // 1. Remote images ALLOWED
+    const allowed = prepareEmailHtml(FIXTURE_EMAIL, {
+      allowRemoteImages: true,
+      inlineImages,
+    });
+    expect(allowed.blockedRemoteImages).toBe(0);
+    expect(allowed.unresolvedCids).toEqual([]);
+    expect(allowed.document).toContain('<meta name="referrer" content="no-referrer">');
+    expect(allowed.document).toContain(
+      "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data: https: http:\"",
+    );
+    expect(allowed.document).not.toContain("<script");
+    expect(allowed.document).not.toContain("<form");
+    expect(allowed.document).not.toContain("<input");
+
+    const allowedDom = new DOMParser().parseFromString(allowed.document, "text/html");
+    const allowedHttp = allowedDom.getElementById("http-img")!;
+    const allowedHttps = allowedDom.getElementById("https-img")!;
+    const allowedCid = allowedDom.getElementById("cid-img")!;
+    const allowedPixel = allowedDom.getElementById("pixel-img")!;
+
+    expect(allowedHttp.getAttribute("src")).toBe("http://images.example.com/header.png");
+    expect(allowedHttp.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(allowedHttp.getAttribute("style")).toContain("display:block");
+    expect(allowedHttps.getAttribute("src")).toBe("https://cdn.example.com/photo.jpg");
+    expect(allowedHttps.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(allowedCid.getAttribute("src")).toBe(CID_PNG_DATA_URL);
+    expect(allowedCid.hasAttribute("data-hearth-src")).toBe(false);
+    expect(allowedPixel.getAttribute("src")).toBe("http://track.example.com/open.gif");
+    expect(allowedPixel.getAttribute("referrerpolicy")).toBe("no-referrer");
+
+    // 2. Remote images BLOCKED
+    const blocked = prepareEmailHtml(FIXTURE_EMAIL, {
+      allowRemoteImages: false,
+      inlineImages,
+    });
+    expect(blocked.blockedRemoteImages).toBe(3); // http + https + 1x1 pixel (NOT cid)
+    expect(blocked.unresolvedCids).toEqual([]);
+    expect(blocked.document).toContain(
+      "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:\"",
+    );
+    expect(blocked.document).toContain("img[data-hearth-src], img[data-hearth-cid] { display: none !important; }");
+    expect(blocked.document).not.toContain("<script");
+    expect(blocked.document).not.toContain("<form");
+    expect(blocked.document).not.toContain('background="http://');
+
+    const blockedDom = new DOMParser().parseFromString(blocked.document, "text/html");
+    for (const [id, expectedSrc] of [
+      ["http-img", "http://images.example.com/header.png"],
+      ["https-img", "https://cdn.example.com/photo.jpg"],
+      ["pixel-img", "http://track.example.com/open.gif"],
+    ] as const) {
+      const img = blockedDom.getElementById(id) as HTMLImageElement;
+      expect(img.hasAttribute("src"), id).toBe(false);
+      expect(img.getAttribute("data-hearth-src"), id).toBe(expectedSrc);
+      expect(img.hasAttribute("hidden"), id).toBe(true);
+      expect(img.style.display, id).toBe("none");
+      expect(img.style.getPropertyPriority("display"), id).toBe("important");
+    }
+
+    // cid: inline image STILL renders as a data: URL even when remote images are blocked!
+    const blockedCid = blockedDom.getElementById("cid-img") as HTMLImageElement;
+    expect(blockedCid.getAttribute("src")).toBe(CID_PNG_DATA_URL);
+    expect(blockedCid.hasAttribute("hidden")).toBe(false);
+    expect(blockedCid.hasAttribute("data-hearth-src")).toBe(false);
+    expect(blockedCid.style.display).toBe("block");
+
+    // Unsafe SVG/HTML data URLs in inlineImages are ignored.
+    const svgCheck = prepareEmailHtml('<img id="svg" src="cid:svg-attempt@example.com">', {
+      allowRemoteImages: true,
+      inlineImages,
+    });
+    expect(svgCheck.document).not.toContain("image/svg+xml");
+    expect(svgCheck.unresolvedCids).toEqual(["svg-attempt@example.com"]);
+  });
+
+  it("keeps app CSP tight (only img-src adds http:) and uses narrow macOS ATS exception", () => {
+    const tauriConf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+    expect(tauriConf.app.security.csp).toBe(
+      "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'",
+    );
+    expect(tauriConf.app.security.csp).not.toContain("cid:");
+
+    const plist = readFileSync("src-tauri/Info.plist", "utf8");
+    expect(plist).toContain("<key>NSAppTransportSecurity</key>");
+    expect(plist).toContain("<key>NSAllowsArbitraryLoadsInWebContent</key>");
+    expect(plist).not.toContain("<key>NSAllowsArbitraryLoads</key>");
   });
 });
 
@@ -754,6 +871,63 @@ describe("HtmlEmailBody", () => {
     });
     await flushFrame();
     expect(frame.style.height).toBe("710px");
+  });
+
+  it("resolves cid: inline images into data: URLs whether remote images are blocked or allowed, and keeps Load images bar for http/https/pixel", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const CID_PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const fixtureHtml = [
+      '<img id="http-img" src="http://images.example.com/banner.png" style="display:block">',
+      '<img id="https-img" src="https://cdn.example.com/hero.png" style="display:inline">',
+      '<img id="cid-img" src="cid:logo@example.com">',
+      '<img id="pixel-img" src="http://track.example.com/1x1.gif" width="1" height="1">',
+    ].join("");
+    const resolver = vi.fn().mockResolvedValue({ "logo@example.com": CID_PNG_DATA_URL });
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html={fixtureHtml}
+          threadId="thr-129"
+          messageId="msg-129"
+          loadRemoteImagesByDefault={false}
+          resolveInlineImages={resolver}
+          openLink={() => {}}
+        />,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(resolver).toHaveBeenCalledWith(["logo@example.com"]);
+
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+    const blockedSrcdoc = frame.getAttribute("srcdoc") ?? "";
+    expect(blockedSrcdoc).toContain(`src="${CID_PNG_DATA_URL}"`);
+    expect(blockedSrcdoc).toContain('data-hearth-src="http://images.example.com/banner.png"');
+    expect(blockedSrcdoc).toContain('data-hearth-src="https://cdn.example.com/hero.png"');
+    expect(blockedSrcdoc).toContain('data-hearth-src="http://track.example.com/1x1.gif"');
+    expect(document.querySelector(".msg-images-banner")).not.toBeNull();
+
+    // Clicking "Load images" reveals http://, https://, and 1x1 pixel without re-fetching cid:.
+    const loadBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "Load images",
+    )!;
+    await act(async () => {
+      loadBtn.click();
+    });
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".msg-images-banner")).toBeNull();
+    const allowedSrcdoc = frame.getAttribute("srcdoc") ?? "";
+    expect(allowedSrcdoc).toContain(`src="${CID_PNG_DATA_URL}"`);
+    expect(allowedSrcdoc).toContain('src="http://images.example.com/banner.png"');
+    expect(allowedSrcdoc).toContain('src="https://cdn.example.com/hero.png"');
+    expect(allowedSrcdoc).toContain('src="http://track.example.com/1x1.gif"');
   });
 });
 
