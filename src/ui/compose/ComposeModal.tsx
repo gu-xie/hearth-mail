@@ -17,6 +17,7 @@ import {
   DRAFT_TONES,
   buildDraftRequest,
   executeExplicitSend,
+  formatRecipientStrings,
   validateComposeSend,
 } from "./helpers";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
@@ -176,10 +177,24 @@ export function ComposeModal({
     bodyText,
   });
 
+  const selectedAccount = accounts.find((a) => a.id === accountId);
+  const selfAddress = selectedAccount
+    ? selectedAccount.display_name
+      ? `${selectedAccount.display_name} <${selectedAccount.email}>`
+      : selectedAccount.email
+    : null;
   const promptParts = [instruction.trim(), subject.trim() ? `Subject: ${subject.trim()}` : "", toRaw.trim() ? `Recipients: ${toRaw.trim()}` : ""].filter(Boolean);
-  const draftRequest = buildDraftRequest({ accountId, threadId: null,
+  const draftRequest = buildDraftRequest({
+    accountId,
+    threadId: null,
     prompt: promptParts.join("\n") || `Draft a ${tone} new email message.`,
-    threadContext: bodyText.trim() || null, tone });
+    threadContext: bodyText.trim() || null,
+    tone,
+    to: formatRecipientStrings(toRaw),
+    cc: formatRecipientStrings(ccRaw),
+    subject: subject.trim() || null,
+    selfAddress,
+  });
 
   async function handleGenerateAiDraft() {
     const version = ++requestVersion.current;

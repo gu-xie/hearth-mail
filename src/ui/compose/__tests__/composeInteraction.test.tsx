@@ -7,7 +7,7 @@ import { ComposeModal } from "../ComposeModal";
 import { ReplyDraftCard } from "../ReplyDraftCard";
 import { localDraftId, readLocalDraft } from "../localDraftStore";
 import { loadOrCreateIdempotencyKey } from "../sendSafety";
-import type { DraftResponse, Message, PrivacyBadge, SendResult } from "../../../contracts/types";
+import type { DraftRequest, DraftResponse, Message, PrivacyBadge, SendResult } from "../../../contracts/types";
 
 const response: DraftResponse = { request_id: "r", provider_id: "local", model: "model", body_text: "AI text", latency_ms: 1, leaves_device: false };
 let container: HTMLDivElement;
@@ -357,7 +357,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     await settle();
 
     expect(generate).toHaveBeenCalledTimes(1);
-    expect(container.querySelector(".ghost-editor-loading")?.textContent).toContain("Drafting suggested reply…");
+    expect(container.querySelector(".ghost-editor-loading")?.textContent).toContain("Drafting context-aware reply…");
     const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
     expect(editor.disabled).toBe(false);
 
@@ -369,8 +369,9 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Tuesday at 10am works for me.");
     expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Tab");
+    expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Click to apply");
     expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Esc");
-    expect(container.querySelector(".ghost-accept-btn")?.textContent).toBe("Accept");
+    expect(container.querySelector(".ghost-accept-btn")?.textContent).toContain("Click to apply");
     expect(editor.value).toBe("");
     expect(editor.placeholder).toBe("");
     expect(send).not.toHaveBeenCalled();
@@ -530,8 +531,15 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!.value).toBe("Cloud manual draft");
   });
 
-  it("does not auto-trigger ghost draft in Forward mode or when a draft body already exists", async () => {
-    const generate = vi.fn(async () => ({ ...response, body_text: "Should not run" }));
+  it("auto-triggers ghost draft in Forward mode on untouched quote, but skips when a custom draft body already exists", async () => {
+    const generate = vi.fn(async (_req: DraftRequest) => ({ ...response, body_text: "Sharing the quarterly notes below for your review." }));
+    const localBadge: PrivacyBadge = {
+      scope: "on_this_mac",
+      host: "127.0.0.1",
+      label: "Stays on this Mac",
+      leaves_device: false,
+      is_cloud: false,
+    };
     const msg: Message = {
       id: "m-fwd",
       thread_id: "thr-fwd",
@@ -562,13 +570,24 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         to={[]}
         initialMode="forward"
         message={msg}
+        privacyBadge={localBadge}
         onGenerateDraft={generate}
       />,
     ));
     await settle();
-    expect(generate).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate.mock.calls[0][0]).toMatchObject({
+      reply_mode: "forward",
+      to: [],
+      cc: [],
+      subject: "Fwd: Quarterly Notes",
+    });
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe(
+      "Sharing the quarterly notes below for your review.",
+    );
 
-    // Non-empty existing draft also skips auto-draft
+    // Non-empty existing draft skips auto-draft
+    generate.mockClear();
     await act(async () => { root.unmount(); root = createRoot(container); });
     await act(async () => root.render(
       <ReplyDraftCard
@@ -577,6 +596,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         subject="Existing"
         to={[{ email: "sam@example.com" }]}
         initialBody="Already started typing"
+        privacyBadge={localBadge}
         onGenerateDraft={generate}
       />,
     ));

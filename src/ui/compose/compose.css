@@ -1,7 +1,7 @@
 /*
  * Hearth Mail — Surface 3: Compose, Inline Reply & AI Draft Review
- * Dark:  Smoked Glass & Cast Iron
- * Light: Warm Stone & Frosted Paper
+ * Dark:  Smoked Glass & Graphite
+ * Light: Frosted Glass & Mist Grey
  */
 
 .hearth-compose-root {
@@ -204,7 +204,9 @@
 .ai-draft-card {
   margin-top: var(--space-3);
   border: var(--hairline) solid var(--border-strong);
-  background: var(--bg-elevated);
+  background: var(--bg-glass);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--specular-top), var(--shadow-card);
@@ -516,14 +518,40 @@
   font-size: var(--text-base);
   line-height: var(--leading-relaxed);
   color: var(--text-muted);
-  opacity: 0.72;
+  opacity: 0.74;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   pointer-events: none;
   overflow: hidden;
 }
 
-.ghost-editor-wrap.has-ghost .ghost-editor-overlay {
+.ghost-editor-overlay.is-inline-block {
+  position: relative;
+  inset: auto;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+
+.ghost-editor-text {
+  z-index: 2;
+  pointer-events: auto;
+  cursor: pointer;
+  overflow-y: auto;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    opacity var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.ghost-editor-text:hover {
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  color: var(--text-secondary);
+  opacity: 0.92;
+}
+
+.ghost-editor-text.is-inline-block {
+  border-bottom: var(--hairline) dashed var(--border-hairline);
+}
+
+.ghost-editor-wrap.has-ghost:not(.is-forward-ghost) .ghost-editor-overlay {
   padding-bottom: var(--space-12);
 }
 
@@ -546,27 +574,25 @@
   position: absolute;
   right: var(--space-3);
   bottom: var(--space-2-5);
-  z-index: 2;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-2-5);
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-pill);
   border: var(--hairline) solid var(--border-strong);
   background: var(--bg-glass);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
   box-shadow: var(--specular-top), var(--shadow-card);
   font-size: var(--text-sm);
   line-height: var(--leading-tight);
   color: var(--text-secondary);
 }
 
-.ghost-hint-text {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  pointer-events: none;
+.ghost-hint-sep {
+  color: var(--text-faint);
+  user-select: none;
 }
 
 .ghost-accept-btn {
@@ -584,6 +610,32 @@
   background: var(--accent);
   border-color: var(--border-specular);
   color: var(--text-on-accent);
+}
+
+.ghost-dismiss-btn {
+  height: 22px;
+  padding: 0 var(--space-1-5);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-none);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy);
+}
+
+.ghost-dismiss-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
 }
 
 /* Footer, Confirmation & Status Bars */
@@ -907,8 +959,8 @@
   border-radius: var(--radius-md);
   border: var(--hairline) solid var(--border-strong);
   background: var(--bg-glass);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
   box-shadow: var(--specular-top), var(--shadow-card);
   animation: hearthSlideIn var(--dur-mid) var(--ease-snappy);
 }
@@ -969,6 +1021,34 @@
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--text-muted);
+}
+
+.ai-draft-review-context {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
+.ai-draft-review-context-row {
+  display: contents;
+}
+
+.ai-draft-review-context dt {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.ai-draft-review-context dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ai-draft-payload-grid {
