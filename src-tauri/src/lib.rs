@@ -6,6 +6,7 @@ pub mod events;
 pub mod fake_provider;
 pub mod lifecycle;
 pub mod macos_install;
+pub mod notifications;
 pub mod onboarding;
 pub mod popout;
 pub mod smoke;
@@ -234,6 +235,16 @@ pub fn run() {
 
             let sink: Arc<dyn commands::HearthEventSink> =
                 Arc::new(commands::TauriEventSink::new(app.handle().clone()));
+            let _ = notifications::install_notification_delegate(app.handle().clone());
+            let initial_notifications_enabled = scheduler_state
+                .read_config()
+                .map(|cfg| cfg.notifications.enabled)
+                .unwrap_or(false);
+            let _ = notifications::request_permission_if_needed(
+                &scheduler_state.db,
+                initial_notifications_enabled,
+                scheduler_state.demo_mode,
+            );
             if !scheduler_state.demo_mode
                 && scheduler_state.db.needs_v4_reclassify().unwrap_or(false)
             {
@@ -491,6 +502,7 @@ mod tests {
             events::EVENT_UPDATE_STATUS,
             events::EVENT_OAUTH_COMPLETE,
             events::EVENT_ACCOUNT_AUTH_CHANGED,
+            events::EVENT_NOTIFICATION_OPEN_THREAD,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));

@@ -330,6 +330,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     );
     expect(HEARTH_COMMANDS.LIST_IMAP_ACCOUNT_CONFIGS).toBe("list_imap_account_configs");
     expect(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED).toBe("hearth://account-auth-changed");
+    expect(HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD).toBe("hearth://notification-open-thread");
     expect(typeof hearthApi.testImapConnection).toBe("function");
     expect(typeof hearthApi.connectImapAccount).toBe("function");
     expect(typeof hearthApi.reconnectImapAccount).toBe("function");

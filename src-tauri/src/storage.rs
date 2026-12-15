@@ -7,6 +7,7 @@ use hearth_core::{
     Message, NetworkLogEntry, NetworkLogPurpose, Result, Thread, CLASSIFICATION_SOURCE_GMAIL_SPAM,
     CLASSIFICATION_SOURCE_MANUAL,
 };
+use crate::notifications::{NotificationCandidate, METADATA_NOTIFICATIONS_BASELINE_AT};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn upsert_account(db: &Database, account: &Account) -> Result<()> {
@@ -176,8 +177,20 @@ pub fn upsert_fetched_threads(
     fetched_threads: &[FetchedThread],
     deleted_thread_ids: &[String],
 ) -> Result<()> {
+    upsert_fetched_threads_with_new_messages(db, fetched_threads, deleted_thread_ids).map(|_| ())
+}
+
+/// Upserts fetched threads and messages, returning [`NotificationCandidate`] snapshots for
+/// messages that did not previously exist in `messages` or `notification_seen_messages`.
+pub fn upsert_fetched_threads_with_new_messages(
+    db: &Database,
+    fetched_threads: &[FetchedThread],
+    deleted_thread_ids: &[String],
+) -> Result<Vec<NotificationCandidate>> {
     db.with_connection(|conn| {
+        ensure_notification_state_table(conn)?;
         let tx = conn.unchecked_transaction()?;
+        let mut newly_inserted: Vec<NotificationCandidate> = Vec::new();
 
         hearth_core::subtract_deleted_threads_conn(&tx, deleted_thread_ids)?;
 
@@ -399,6 +412,20 @@ pub fn upsert_fetched_threads(
             }
 
             for msg in &ft.messages {
+                let already_known: bool = tx
+                    .query_row(
+                        "SELECT 1 FROM messages
+                          WHERE id = ?1 OR (account_id = ?2 AND provider_message_id = ?3)
+                         UNION ALL
+                         SELECT 1 FROM notification_seen_messages
+                          WHERE message_id = ?1
+                         LIMIT 1",
+                        params![msg.id, msg.account_id, msg.provider_message_id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+
                 let from_json = serde_json::to_string(&msg.from_addr)
                     .map_err(|e| HearthError::Serialization(e.to_string()))?;
                 let to_json = serde_json::to_string(&msg.to_addrs)
@@ -451,6 +478,36 @@ pub fn upsert_fetched_threads(
                         msg.created_at.to_rfc3339(),
                     ],
                 )?;
+
+                if !already_known {
+                    let subject = if !msg.subject.trim().is_empty() {
+                        msg.subject.clone()
+                    } else {
+                        t.subject.clone()
+                    };
+                    let snippet = if !msg.snippet.trim().is_empty() {
+                        msg.snippet.clone()
+                    } else {
+                        t.snippet.clone()
+                    };
+                    newly_inserted.push(NotificationCandidate {
+                        message_id: msg.id.clone(),
+                        thread_id: msg.thread_id.clone(),
+                        account_id: msg.account_id.clone(),
+                        sender_name: msg.from_addr.name.clone(),
+                        sender_email: msg.from_addr.email.clone(),
+                        subject,
+                        snippet,
+                        sent_at: msg.sent_at,
+                        is_unread: msg.is_unread,
+                        is_draft: msg.is_draft,
+                        message_label_ids: msg.label_ids.clone(),
+                        thread_label_ids: effective_label_ids.clone(),
+                        thread_is_trashed: t.is_trashed,
+                        thread_is_archived: effective_is_archived,
+                        category_id: resolved_cat.clone(),
+                    });
+                }
             }
         }
 
@@ -461,7 +518,7 @@ pub fn upsert_fetched_threads(
         hearth_core::index_threads_conn(&tx, &upserted_thread_ids)?;
 
         tx.commit()?;
-        Ok(())
+        Ok(newly_inserted)
     })
 }
 
@@ -1172,4 +1229,191 @@ fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Er
         .map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
         })
+}
+
+fn ensure_notification_state_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS notification_seen_messages (
+            message_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            seen_at TEXT NOT NULL,
+            notified INTEGER NOT NULL DEFAULT 0 CHECK (notified IN (0, 1))
+        );
+        CREATE INDEX IF NOT EXISTS idx_notification_seen_account
+            ON notification_seen_messages (account_id, seen_at DESC);",
+    )?;
+    Ok(())
+}
+
+/// Ensures `notification_seen_messages` exists and records the one-time install/launch
+/// baseline timestamp in `app_metadata`. On first run of this feature against an existing
+/// database, every pre-existing row in `messages` is seeded as seen (`notified = 0`) so
+/// historical messages are never notified after an update or relaunch.
+pub fn ensure_notification_baseline(db: &Database, now: DateTime<Utc>) -> Result<DateTime<Utc>> {
+    db.with_connection(|conn| {
+        ensure_notification_state_table(conn)?;
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_metadata WHERE key = ?1",
+                params![METADATA_NOTIFICATIONS_BASELINE_AT],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = existing {
+            if let Ok(parsed) = DateTime::parse_from_rfc3339(&raw) {
+                return Ok(parsed.with_timezone(&Utc));
+            }
+        }
+
+        let now_str = now.to_rfc3339();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO notification_seen_messages (message_id, account_id, seen_at, notified)
+             SELECT id, account_id, created_at, 0 FROM messages",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO app_metadata (key, value, updated_at)
+             VALUES (?1, ?2, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![METADATA_NOTIFICATIONS_BASELINE_AT, now_str],
+        )?;
+        tx.commit()?;
+        Ok(now)
+    })
+}
+
+/// Persists `message_ids` as seen in `notification_seen_messages` so they are never
+/// re-notified on a subsequent resync or relaunch.
+pub fn mark_messages_notification_seen(
+    db: &Database,
+    account_id: &str,
+    message_ids: &[String],
+    notified_ids: &HashSet<String>,
+    seen_at: DateTime<Utc>,
+) -> Result<()> {
+    if message_ids.is_empty() {
+        return Ok(());
+    }
+    let seen_str = seen_at.to_rfc3339();
+    db.with_connection(|conn| {
+        ensure_notification_state_table(conn)?;
+        let tx = conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "INSERT INTO notification_seen_messages (message_id, account_id, seen_at, notified)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(message_id) DO NOTHING",
+        )?;
+        for msg_id in message_ids {
+            let trimmed = msg_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let notified = if notified_ids.contains(trimmed) { 1i64 } else { 0i64 };
+            stmt.execute(params![trimmed, account_id, seen_str, notified])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+/// Returns the subset of `message_ids` already persisted in `notification_seen_messages`.
+pub fn list_seen_notification_message_ids(
+    db: &Database,
+    message_ids: &[String],
+) -> Result<HashSet<String>> {
+    if message_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    db.with_connection(|conn| {
+        ensure_notification_state_table(conn)?;
+        let mut seen = HashSet::new();
+        let mut stmt = conn.prepare(
+            "SELECT message_id FROM notification_seen_messages WHERE message_id = ?1 LIMIT 1",
+        )?;
+        for msg_id in message_ids {
+            let trimmed = msg_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(found) = stmt
+                .query_row(params![trimmed], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                seen.insert(found);
+            }
+        }
+        Ok(seen)
+    })
+}
+
+/// Refreshes each candidate's post-classification thread and message flags from SQLite
+/// so notifications always see the authoritative category (e.g. `cat-needs-reply`, `cat-spam`)
+/// and read/trash/archive state.
+pub fn hydrate_notification_candidates(
+    db: &Database,
+    candidates: &mut [NotificationCandidate],
+) -> Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    db.with_connection(|conn| {
+        let mut thread_stmt = conn.prepare(
+            "SELECT category_id, is_unread, is_archived, is_trashed, subject, snippet
+             FROM threads
+             WHERE id = ?1",
+        )?;
+        let mut msg_stmt = conn.prepare(
+            "SELECT is_unread, is_draft
+             FROM messages
+             WHERE id = ?1",
+        )?;
+
+        for candidate in candidates.iter_mut() {
+            let thread_row = thread_stmt
+                .query_row(params![candidate.thread_id], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)? != 0,
+                        row.get::<_, i64>(3)? != 0,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                })
+                .optional()?;
+
+            if let Some((cat_id, thr_unread, thr_archived, thr_trashed, thr_subj, thr_snip)) =
+                thread_row
+            {
+                candidate.category_id = cat_id;
+                candidate.thread_is_archived = thr_archived;
+                candidate.thread_is_trashed = thr_trashed;
+                if !thr_unread {
+                    candidate.is_unread = false;
+                }
+                if candidate.subject.trim().is_empty() && !thr_subj.trim().is_empty() {
+                    candidate.subject = thr_subj;
+                }
+                if candidate.snippet.trim().is_empty() && !thr_snip.trim().is_empty() {
+                    candidate.snippet = thr_snip;
+                }
+            } else {
+                // Thread was deleted during sync/drain; never notify.
+                candidate.thread_is_trashed = true;
+            }
+
+            if let Some((msg_unread, msg_draft)) = msg_stmt
+                .query_row(params![candidate.message_id], |row| {
+                    Ok((row.get::<_, i64>(0)? != 0, row.get::<_, i64>(1)? != 0))
+                })
+                .optional()?
+            {
+                candidate.is_unread = candidate.is_unread && msg_unread;
+                candidate.is_draft = candidate.is_draft || msg_draft;
+            }
+        }
+        Ok(())
+    })
 }
