@@ -155,6 +155,12 @@ export interface SplitInboxViewProps {
     displayName?: string | null,
   ) => Promise<SenderBundlePref | void> | void;
   onSenderRulesChanged?: () => void;
+  /** External request to select and open a specific thread (e.g. clicking a macOS notification). */
+  openThreadRequest?: {
+    threadId: string;
+    accountId?: string | null;
+    seq: number;
+  } | null;
 }
 
 const ACCOUNT_FOLDERS: ReadonlyArray<{
@@ -329,6 +335,7 @@ export function SplitInboxView({
   senderBundlePrefs,
   onSetSenderBundleEnabled,
   onSenderRulesChanged,
+  openThreadRequest = null,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const [inboxExpanded, setInboxExpanded] = useState(true);
@@ -1116,6 +1123,41 @@ export function SplitInboxView({
     },
     [onOpenThread, loadThreadDetails, narrow, setReading, autoMarkThreadRead],
   );
+
+  const lastHandledOpenSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!openThreadRequest || openThreadRequest.seq === lastHandledOpenSeqRef.current) {
+      return;
+    }
+    const target = state.threads.find((t) => t.id === openThreadRequest.threadId);
+    if (!target) {
+      return;
+    }
+    lastHandledOpenSeqRef.current = openThreadRequest.seq;
+    const needsAccountOrFolderSwitch =
+      state.folder !== "inbox" ||
+      (state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id);
+    if (needsAccountOrFolderSwitch) {
+      const nextAccountId =
+        state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id
+          ? ALL_ACCOUNT_ID
+          : state.accountId;
+      dispatch({
+        type: "SET_ACCOUNT_FOLDER",
+        accountId: nextAccountId,
+        folder: "inbox",
+        categories: resolvedCategories,
+      });
+    }
+    handleSelectThread(target);
+  }, [
+    openThreadRequest,
+    state.threads,
+    state.folder,
+    state.accountId,
+    resolvedCategories,
+    handleSelectThread,
+  ]);
 
   const handleToggleMultiSelect = useCallback((thread: Thread) => {
     selectionAnchorRef.current = thread.id;
