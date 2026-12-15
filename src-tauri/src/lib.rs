@@ -965,9 +965,36 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                            for line in headers.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if req_buf.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&req_buf);
                 let first_line = req_str.lines().next().unwrap_or("");
 
                 let body = if first_line.contains("/v1/chat/completions") {
@@ -1008,6 +1035,7 @@ mod tests {
                 );
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
 

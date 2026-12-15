@@ -582,6 +582,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn read_full_http_request_sync(stream: &mut std::net::TcpStream) -> String {
+        let mut req_buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        while let Ok(n) = stream.read(&mut tmp) {
+            if n == 0 {
+                break;
+            }
+            req_buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                    for line in headers.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if req_buf.len() >= end + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&req_buf).into_owned()
+    }
+
+    fn write_http_response_and_shutdown_sync(stream: &mut std::net::TcpStream, resp: &[u8]) {
+        let _ = stream.write_all(resp);
+        let _ = stream.flush();
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    }
+
     fn spawn_google_mock(email: &'static str, requests: usize) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -590,9 +629,7 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_full_http_request_sync(&mut stream);
                 let body = if req.starts_with("POST /token") {
                     serde_json::json!({
                         "access_token": "synthetic-access",
@@ -609,7 +646,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes());
+                write_http_response_and_shutdown_sync(&mut stream, resp.as_bytes());
             }
         });
         format!("http://{addr}")
@@ -673,9 +710,7 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_full_http_request_sync(&mut stream);
                 let (status, body) = if req.starts_with("POST /token") {
                     (
                         "200 OK",
@@ -705,7 +740,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes());
+                write_http_response_and_shutdown_sync(&mut stream, resp.as_bytes());
             }
         });
         format!("http://{addr}")
@@ -904,9 +939,7 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_full_http_request_sync(&mut stream);
                 let body = if req.starts_with("POST /token") {
                     serde_json::json!({
                         "access_token": "synthetic-new-access",
@@ -924,7 +957,7 @@ mod tests {
                     body.len(),
                     body
                 );
-                let _ = stream.write_all(resp.as_bytes());
+                write_http_response_and_shutdown_sync(&mut stream, resp.as_bytes());
             }
         });
         format!("http://{addr}")
