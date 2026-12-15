@@ -14,6 +14,7 @@ import {
   type DecisionResponse,
   type DraftReplyMode,
   type DraftRequest,
+  type DraftSuggestionKind,
   type ListThreadsRequest,
 } from "../index";
 
@@ -218,7 +219,9 @@ describe("Hearth Mail Phase 0 contracts", () => {
 
   it("supports backward-compatible and mode-/recipient-aware DraftRequest contracts", () => {
     expect(HEARTH_COMMANDS.GENERATE_DRAFT).toBe("generate_draft");
+    expect(HEARTH_COMMANDS.CANCEL_DRAFT_REQUEST).toBe("cancel_draft_request");
     expect(typeof hearthApi.generateDraft).toBe("function");
+    expect(typeof hearthApi.cancelDraftRequest).toBe("function");
 
     const legacyReq: DraftRequest = {
       request_id: "req-legacy",
@@ -229,9 +232,18 @@ describe("Hearth Mail Phase 0 contracts", () => {
       tone: "concise",
     };
     expect(legacyReq.reply_mode).toBeUndefined();
+    expect(legacyReq.suggestion_kind).toBeUndefined();
+    expect(legacyReq.typed_prefix).toBeUndefined();
 
-    const modes: DraftReplyMode[] = ["reply", "reply_all", "forward"];
-    expect(modes).toEqual(["reply", "reply_all", "forward"]);
+    const modes: DraftReplyMode[] = ["reply", "reply_all", "forward", "compose"];
+    expect(modes).toEqual(["reply", "reply_all", "forward", "compose"]);
+
+    const kinds: DraftSuggestionKind[] = [
+      "manual",
+      "initial_ghost",
+      "continuation_ghost",
+    ];
+    expect(kinds).toEqual(["manual", "initial_ghost", "continuation_ghost"]);
 
     const contextAwareReq: DraftRequest = {
       request_id: "req-context",
@@ -246,6 +258,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
       subject: "Re: Q3 numbers",
       self_address: "Me <me@example.com>",
       category: "Important",
+      suggestion_kind: "continuation_ghost",
+      typed_prefix: "Thanks for ",
     };
     expect(contextAwareReq.reply_mode).toBe("reply_all");
     expect(contextAwareReq.to).toHaveLength(2);
@@ -253,6 +267,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(contextAwareReq.subject).toBe("Re: Q3 numbers");
     expect(contextAwareReq.self_address).toBe("Me <me@example.com>");
     expect(contextAwareReq.category).toBe("Important");
+    expect(contextAwareReq.suggestion_kind).toBe("continuation_ghost");
+    expect(contextAwareReq.typed_prefix).toBe("Thanks for ");
 
     const spamQuery: ListThreadsRequest = {
       account_id: "acc-1",

@@ -369,9 +369,9 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Tuesday at 10am works for me.");
     expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Tab");
-    expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Click to apply");
+    expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("accept");
     expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Esc");
-    expect(container.querySelector(".ghost-accept-btn")?.textContent).toContain("Click to apply");
+    expect(container.querySelector(".ghost-accept-btn")?.textContent).toContain("accept");
     expect(editor.value).toBe("");
     expect(editor.placeholder).toBe("");
     expect(send).not.toHaveBeenCalled();
@@ -496,8 +496,8 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.textContent).toContain("Resume reply");
   });
 
-  it("does not auto-draft on Cloud profiles before explicit click, while keeping manual Generate AI Draft intact", async () => {
-    const generate = vi.fn(async () => ({ ...response, body_text: "Cloud manual draft", leaves_device: true }));
+  it("auto-drafts on Cloud profiles by default while showing PrivacyBadgePill and respecting autoDraftOnReply={false}", async () => {
+    const generate = vi.fn(async (_req: DraftRequest) => ({ ...response, body_text: "Cloud ghost draft", leaves_device: true }));
     const cloudBadge: PrivacyBadge = {
       scope: "external_host",
       host: "api.example.com",
@@ -518,9 +518,45 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     ));
     await settle();
 
+    // Cloud profiles auto-draft by default and keep the privacy badge visible
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate.mock.calls[0][0]).toMatchObject({
+      suggestion_kind: "initial_ghost",
+      prompt: "",
+      typed_prefix: null,
+    });
+    expect(container.querySelector('[data-privacy-scope="external_host"]')).not.toBeNull();
+    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Cloud ghost draft");
+
+    // Tab accepts the Cloud ghost suggestion without sending
+    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    editor.focus();
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    });
+    expect(editor.value).toBe("Cloud ghost draft");
+
+    // Respects autoDraftOnReply={false} as the off switch while keeping manual Generate AI Draft intact
+    generate.mockClear();
+    generate.mockResolvedValueOnce({ ...response, body_text: "Cloud manual draft", leaves_device: true });
+    await act(async () => { root.unmount(); root = createRoot(container); });
+    await act(async () => root.render(
+      <ReplyDraftCard
+        accountId="acc-cloud"
+        threadId="thr-cloud-off"
+        subject="Confidential"
+        to={[{ email: "sam@example.com" }]}
+        privacyBadge={cloudBadge}
+        autoDraftOnReply={false}
+        onGenerateDraft={generate}
+      />,
+    ));
+    await settle();
+
     expect(generate).not.toHaveBeenCalled();
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
+    expect(container.querySelector('[data-privacy-scope="external_host"]')).not.toBeNull();
 
     await click("Generate AI Draft");
     expect(generate).not.toHaveBeenCalled();

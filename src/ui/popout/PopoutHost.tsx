@@ -17,6 +17,7 @@ import {
   BROWSER_DEMO_CATEGORIES,
   BROWSER_DEMO_CONFIG,
   BROWSER_DEMO_FETCHED,
+  browserFallbackCancelDraftRequest,
   browserFallbackGenerateDraft,
   browserFallbackSendMessage,
   createBrowserFallbackInboxApi,
@@ -25,6 +26,7 @@ import { ComposeModal, ReplyDraftCard } from "../compose";
 import { localDraftId } from "../compose/localDraftStore";
 import { messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
+import { renderSafeEmailBody } from "../thread/sanitize";
 import {
   GMAIL_SPAM_LABEL,
   SPAM_CATEGORY_ID,
@@ -499,6 +501,32 @@ export function PopoutHost({
     </div>
   ) : null;
 
+  const demoPrivacyBadge: PrivacyBadge = {
+    scope: "on_this_mac",
+    host: "127.0.0.1",
+    label: "Stays on this Mac",
+    leaves_device: false,
+    is_cloud: false,
+  };
+  const effectivePrivacyBadge = isDemoFallback
+    ? (privacyBadge ?? demoPrivacyBadge)
+    : (configLoaded ? privacyBadge : null);
+  const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
+  const activeDraftProfile = effectiveConfig
+    ? effectiveConfig.drafting.profiles[effectiveConfig.drafting.active]
+    : undefined;
+  const draftingEnabled = isDemoFallback || activeDraftProfile?.kind !== "off";
+  const autoDraftOnOpen = isDemoFallback || configLoaded;
+  const autoDraftOnReply = effectiveConfig?.drafting.auto_draft_on_reply ?? true;
+  const threadCategory = useMemo(
+    () => resolveThreadCategory(thread?.thread.category_id, resolvedCategories),
+    [thread?.thread.category_id, resolvedCategories],
+  );
+  const threadAiPrivacyBadge = useMemo(
+    () => resolveClassifierPrivacyBadge(effectiveConfig, thread?.thread.ai_provider_id),
+    [effectiveConfig, thread?.thread.ai_provider_id],
+  );
+
   if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
     <div className="popout-body">
@@ -506,12 +534,16 @@ export function PopoutHost({
       <ComposeModal
         closeRef={closeRef}
         onDiscard={() => { sent.current = true; }}
-        privacyBadge={privacyBadge}
+        privacyBadge={effectivePrivacyBadge}
+        autoDraftOnOpen={autoDraftOnOpen}
+        autoDraftOnReply={autoDraftOnReply}
+        draftingEnabled={draftingEnabled}
         isOpen
         draftId={route.id}
         accounts={accounts}
         initialAccountId={route.accountId}
         onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
+        onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
         onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
         onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
         onCheckSent={isDemoFallback ? async (idempotency_key) => ({
@@ -526,25 +558,6 @@ export function PopoutHost({
       />
     </div>
   </div>;
-  const demoPrivacyBadge: PrivacyBadge = {
-    scope: "on_this_mac",
-    host: "127.0.0.1",
-    label: "Stays on this Mac",
-    leaves_device: false,
-    is_cloud: false,
-  };
-  const effectivePrivacyBadge = isDemoFallback
-    ? (privacyBadge ?? demoPrivacyBadge)
-    : (configLoaded ? privacyBadge : null);
-  const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
-  const threadCategory = useMemo(
-    () => resolveThreadCategory(thread?.thread.category_id, resolvedCategories),
-    [thread?.thread.category_id, resolvedCategories],
-  );
-  const threadAiPrivacyBadge = useMemo(
-    () => resolveClassifierPrivacyBadge(effectiveConfig, thread?.thread.ai_provider_id),
-    [effectiveConfig, thread?.thread.ai_provider_id],
-  );
   const openReplyWindow = () => {
     if (!thread) return;
     if (browserDemo) return;
@@ -572,8 +585,9 @@ export function PopoutHost({
           <ReplyDraftCard
             closeRef={closeRef}
             privacyBadge={effectivePrivacyBadge}
-            autoDraftOnOpen={isDemoFallback || configLoaded}
-            autoDraftOnReply={effectiveConfig?.drafting.auto_draft_on_reply ?? true}
+            autoDraftOnOpen={autoDraftOnOpen}
+            autoDraftOnReply={autoDraftOnReply}
+            draftingEnabled={draftingEnabled}
             draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)}
             accounts={accounts}
             accountId={thread.thread.account_id}
@@ -586,8 +600,9 @@ export function PopoutHost({
             message={message}
             selfEmails={accounts.map((a) => a.email)}
             inReplyToMessageId={messageHeader(message?.headers_json, "message-id")}
-            threadContext={message?.body_text ?? thread.thread.snippet}
+            threadContext={message ? renderSafeEmailBody(message) : thread.thread.snippet}
             onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
+            onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
             onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
             onCollapse={close}
             onDiscard={() => { sent.current = true; close(); }}

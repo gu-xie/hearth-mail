@@ -217,7 +217,12 @@ export interface ProviderHealth {
 
 export type DraftTone = "concise" | "warm" | "formal" | "direct";
 
-export type DraftReplyMode = "reply" | "reply_all" | "forward";
+export type DraftReplyMode = "reply" | "reply_all" | "forward" | "compose";
+
+export type DraftSuggestionKind =
+  | "manual"
+  | "initial_ghost"
+  | "continuation_ghost";
 
 export interface DraftRequest {
   request_id: string;
@@ -226,7 +231,7 @@ export interface DraftRequest {
   prompt: string;
   thread_context?: string | null;
   tone?: DraftTone | null;
-  /** Outgoing compose action (`reply` | `reply_all` | `forward`); defaults to `reply`. */
+  /** Outgoing compose action (`reply` | `reply_all` | `forward` | `compose`); defaults to `reply`. */
   reply_mode?: DraftReplyMode | null;
   /** Exact outgoing `To` recipients for context-aware greetings and pronouns. */
   to?: string[] | null;
@@ -238,6 +243,10 @@ export interface DraftRequest {
   self_address?: string | null;
   /** Thread category name or slug (e.g., `Important`, `Needs Reply`, `Newsletters`) for category-aware drafting. */
   category?: string | null;
+  /** Differentiates manual drafts, initial reply ghost suggestions, and inline continuations. */
+  suggestion_kind?: DraftSuggestionKind | null;
+  /** Current editable text immediately preceding the cursor for inline continuations. */
+  typed_prefix?: string | null;
 }
 
 export interface DraftResponse {

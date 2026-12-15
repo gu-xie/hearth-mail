@@ -479,6 +479,10 @@
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-relaxed);
+  letter-spacing: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
   resize: vertical;
 }
 
@@ -517,11 +521,13 @@
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-relaxed);
+  letter-spacing: inherit;
   color: var(--text-muted);
-  opacity: 0.74;
   white-space: pre-wrap;
   overflow-wrap: break-word;
+  word-break: break-word;
   pointer-events: none;
+  user-select: none;
   overflow: hidden;
 }
 
@@ -531,32 +537,32 @@
   padding: var(--space-3) var(--space-4) var(--space-2);
 }
 
+.ghost-editor-mirror {
+  z-index: 0;
+  pointer-events: none;
+}
+
+.ghost-mirror-prefix {
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+}
+
 .ghost-editor-text {
-  z-index: 2;
-  pointer-events: auto;
-  cursor: pointer;
-  overflow-y: auto;
+  color: var(--text-muted);
+  opacity: 0.74;
+  pointer-events: none;
+  user-select: none;
   animation: hearthGhostReveal var(--dur-travel) var(--ease-out) both;
-  transition: background var(--dur-fast) var(--ease-snappy),
-    opacity var(--dur-fast) var(--ease-snappy),
-    color var(--dur-fast) var(--ease-snappy);
 }
 
 @keyframes hearthGhostReveal {
   from {
     opacity: 0;
-    transform: translateY(2px);
   }
   to {
     opacity: 0.74;
-    transform: translateY(0);
   }
-}
-
-.ghost-editor-text:hover {
-  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
-  color: var(--text-secondary);
-  opacity: 0.92;
 }
 
 .ghost-editor-text.is-inline-block {

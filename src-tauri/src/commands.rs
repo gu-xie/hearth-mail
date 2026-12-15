@@ -1173,6 +1173,9 @@ pub async fn generate_draft_with_sink(
     sink: &dyn HearthEventSink,
     mut req: DraftRequest,
 ) -> Result<DraftResponse, String> {
+    let Some((cancel_rx, _cancel_guard)) = state.register_draft_request(&req.request_id) else {
+        return Err("draft request cancelled".to_string());
+    };
     if req
         .self_address
         .as_deref()
@@ -1195,9 +1198,23 @@ pub async fn generate_draft_with_sink(
     }
     let router = state.draft_router().map_err(err_str)?;
     let started_at = Utc::now();
-    let resp = router.draft(req).await.map_err(err_str)?;
+    let resp = tokio::select! {
+        biased;
+        _ = cancel_rx => {
+            return Err("draft request cancelled".to_string());
+        }
+        res = router.draft(req) => res.map_err(err_str)?,
+    };
     emit_new_network_logs(state, sink, started_at);
     Ok(resp)
+}
+
+pub fn cancel_draft_request_with_state(
+    state: &AppState,
+    request_id: String,
+) -> Result<(), String> {
+    state.cancel_draft_request(&request_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1488,6 +1505,14 @@ pub async fn generate_draft(
 ) -> Result<DraftResponse, String> {
     let sink = TauriEventSink::new(app);
     generate_draft_with_sink(&state, &sink, req).await
+}
+
+#[tauri::command]
+pub async fn cancel_draft_request(
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<(), String> {
+    cancel_draft_request_with_state(&state, request_id)
 }
 
 #[tauri::command]
@@ -2378,6 +2403,7 @@ mod tests {
                 subject: Some("Re: Release".to_string()),
                 self_address: None,
                 category: None,
+                ..DraftRequest::default()
             },
         )
         .await
@@ -2797,6 +2823,150 @@ mod tests {
         .unwrap();
         assert_eq!(ids_in_folder(Some("inbox")), vec!["thr-other"]);
         assert_eq!(ids_in_folder(Some("spam")), vec!["thr-gmail-spam", "thr-ai-spam"]);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn draft_cancel_registry_raii_cleanup_pre_cancel_and_duplicate_id() {
+        let registry = crate::state::DraftCancelRegistry::default();
+
+        // 1) Normal registration + RAII drop cleanup.
+        {
+            let (_rx, _guard) = registry.register("req-1").expect("register req-1");
+            assert_eq!(registry.in_flight_count(), 1);
+        }
+        assert_eq!(registry.in_flight_count(), 0);
+
+        // 2) Pre-cancel before registration returns None and consumes the pre-cancel entry.
+        registry.cancel("req-pre");
+        assert_eq!(registry.pre_cancelled_count(), 1);
+        assert!(registry.register("req-pre").is_none());
+        assert_eq!(registry.pre_cancelled_count(), 0);
+        assert_eq!(registry.in_flight_count(), 0);
+
+        // 3) Duplicate registration cancels old receiver, and dropping old guard does not remove new entry.
+        let (mut rx1, guard1) = registry.register("req-dup").expect("first register");
+        let (mut rx2, guard2) = registry.register("req-dup").expect("second register");
+        assert!(rx1.try_recv().is_ok(), "old receiver must be signalled");
+        drop(guard1);
+        assert_eq!(registry.in_flight_count(), 1);
+        assert!(rx2.try_recv().is_err(), "new receiver must remain pending");
+        registry.cancel("req-dup");
+        assert!(rx2.try_recv().is_ok(), "new receiver must be cancelled");
+        drop(guard2);
+        assert_eq!(registry.in_flight_count(), 0);
+
+        // 4) Pre-cancel queue stays bounded at 64 entries.
+        for i in 0..80 {
+            registry.cancel(&format!("req-bound-{i}"));
+        }
+        assert_eq!(registry.pre_cancelled_count(), 64);
+    }
+
+    #[tokio::test]
+    async fn cancel_draft_request_aborts_in_flight_http_and_prevents_pre_cancelled_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
+        let accepted_tx = Arc::new(std::sync::Mutex::new(Some(accepted_tx)));
+
+        let hits_clone = Arc::clone(&hits);
+        let accepted_tx_clone = Arc::clone(&accepted_tx);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                if let Some(tx) = accepted_tx_clone.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                // Stall deliberately without sending response until client drops connection.
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-cancel-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.drafting.active = "local".to_string();
+        cfg.drafting.timeout_ms = 10_000;
+        cfg.drafting.profiles.insert(
+            "local".to_string(),
+            hearth_core::DraftProfile {
+                kind: hearth_core::DraftProfileKind::OpenaiCompatible,
+                base_url: Some(format!("http://{addr}/v1")),
+                model: Some("qwen4-35b-q4".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        let sink = RecordingEventSink::default();
+
+        // 1) Pre-cancel prevents any HTTP call from being made.
+        cancel_draft_request_with_state(&state, "req-precancel".to_string()).unwrap();
+        let pre_err = generate_draft_with_sink(
+            &state,
+            &sink,
+            DraftRequest {
+                request_id: "req-precancel".to_string(),
+                account_id: "acc-1".to_string(),
+                thread_context: Some("Can we meet Friday?".to_string()),
+                ..DraftRequest::default()
+            },
+        )
+        .await
+        .expect_err("pre-cancelled request must fail immediately");
+        assert_eq!(pre_err, "draft request cancelled");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(state.draft_cancels.in_flight_count(), 0);
+
+        // 2) Active cancel aborts in-flight HTTP call promptly and cleans up registry.
+        let state_bg = state.clone();
+        let draft_task = tokio::spawn(async move {
+            let sink_bg = RecordingEventSink::default();
+            generate_draft_with_sink(
+                &state_bg,
+                &sink_bg,
+                DraftRequest {
+                    request_id: "req-inflight".to_string(),
+                    account_id: "acc-1".to_string(),
+                    thread_context: Some("Please review the Q4 slides.".to_string()),
+                    ..DraftRequest::default()
+                },
+            )
+            .await
+        });
+
+        // Wait until the server actually accepted the HTTP request.
+        tokio::time::timeout(Duration::from_secs(2), accepted_rx)
+            .await
+            .expect("server should accept in-flight request")
+            .expect("accepted signal");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(state.draft_cancels.in_flight_count(), 1);
+
+        cancel_draft_request_with_state(&state, "req-inflight".to_string()).unwrap();
+
+        let err = tokio::time::timeout(Duration::from_secs(2), draft_task)
+            .await
+            .expect("cancelled draft must abort promptly")
+            .expect("task join")
+            .expect_err("cancelled draft must return Err");
+        assert_eq!(err, "draft request cancelled");
+        assert_eq!(state.draft_cancels.in_flight_count(), 0);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

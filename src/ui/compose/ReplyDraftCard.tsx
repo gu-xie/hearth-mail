@@ -1,6 +1,14 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { hearthApi } from "../../contracts/commands";
 import type {
   Account,
@@ -35,6 +43,8 @@ import { useSelfAliases } from "./selfAliases";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
+import { splitForwardBody } from "./ghostAutocomplete";
+import { useGhostAutocomplete } from "./useGhostAutocomplete";
 import "./compose.css";
 
 export interface ReplyDraftState {
@@ -71,17 +81,17 @@ export interface ReplyDraftCardProps {
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
   autoDraftOnReply?: boolean;
+  draftingEnabled?: boolean;
   selfAddress?: string | null;
   threadCategory?: string | null;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
+  onCancelDraftRequest?: (requestId: string) => Promise<void>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
   onCollapse?: (draft: ReplyDraftState) => void;
   onDiscard?: () => void;
   onSent?: (result: SendResult | void) => void;
   onStorageError?: () => void;
 }
-
-const AUTO_GHOST_RECIPIENT_DEBOUNCE_MS = 450;
 
 export function ReplyDraftCard({
   draftId,
@@ -105,9 +115,11 @@ export function ReplyDraftCard({
   privacyBadge = null,
   autoDraftOnOpen = true,
   autoDraftOnReply = true,
+  draftingEnabled = true,
   selfAddress = null,
   threadCategory = null,
   onGenerateDraft = hearthApi.generateDraft,
+  onCancelDraftRequest,
   onSend = hearthApi.sendMessage,
   onCollapse,
   onDiscard,
@@ -137,8 +149,6 @@ export function ReplyDraftCard({
   const [draftResponse, setDraftResponse] = useState<DraftResponse | null>(
     initialDraftResponse,
   );
-  const [ghostDraft, setGhostDraft] = useState<string | null>(null);
-  const [isAutoDrafting, setIsAutoDrafting] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
@@ -150,13 +160,10 @@ export function ReplyDraftCard({
   const [collapsed, setCollapsed] = useState(false);
   const [sent, setSent] = useState(false);
   const requestVersion = useRef(0);
-  const ghostSeqRef = useRef(0);
-  const ghostDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastAutoGhostSigRef = useRef<string | null>(null);
-  const lastAutoGhostRecipientsSigRef = useRef<string | null>(null);
-  const pendingCaretToEndRef = useRef<number | null>(null);
+  const pendingCaretPosRef = useRef<number | null>(null);
   const sendLock = useRef(false);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
   const recipientsEditedRef = useRef(false);
   const restoredEnvelopeRef = useRef(Boolean(initialDraft));
   const lastActionSeq = useRef(actionSeq);
@@ -164,27 +171,22 @@ export function ReplyDraftCard({
   bodyTextRef.current = bodyText;
   const modeRef = useRef(mode);
   modeRef.current = mode;
-  const collapsedRef = useRef(collapsed);
-  collapsedRef.current = collapsed;
-  const sentRef = useRef(sent);
-  sentRef.current = sent;
-  const onGenerateDraftRef = useRef(onGenerateDraft);
-  onGenerateDraftRef.current = onGenerateDraft;
-  const autoDraftEnabled = autoDraftOnOpen && autoDraftOnReply;
-  const autoDraftEnabledRef = useRef(autoDraftEnabled);
-  autoDraftEnabledRef.current = autoDraftEnabled;
+  const autoDraftEnabled = autoDraftOnOpen && autoDraftOnReply && draftingEnabled;
+  const effectiveCancelDraftRequest =
+    onCancelDraftRequest ??
+    (onGenerateDraft === hearthApi.generateDraft
+      ? hearthApi.cancelDraftRequest
+      : undefined);
   const defaultForwardBody = useMemo(
     () => (message ? formatForwardedBody(message) : ""),
     [message],
   );
+  const { note: editableNote, tail: forwardTail } = useMemo(
+    () => splitForwardBody(bodyText, defaultForwardBody, mode),
+    [bodyText, defaultForwardBody, mode],
+  );
   const isUntouchedForwardBody =
-    mode === "forward" &&
-    defaultForwardBody.length > 0 &&
-    bodyText === defaultForwardBody;
-  const isBodyEmptyForGhost =
-    bodyText.trim().length === 0 || isUntouchedForwardBody;
-  const isBodyEmptyForGhostRef = useRef(isBodyEmptyForGhost);
-  isBodyEmptyForGhostRef.current = isBodyEmptyForGhost;
+    mode === "forward" && editableNote.length === 0 && forwardTail.length > 0;
   const computedEnvelope = useMemo(
     () => (message ? replyEnvelope(message, effectiveSelfEmails, mode) : null),
     [message, effectiveSelfEmails, mode],
@@ -237,85 +239,20 @@ export function ReplyDraftCard({
       const editor = bodyRef.current;
       editor?.scrollIntoView?.({ block: "nearest" });
       editor?.focus();
-      if (editor) editor.setSelectionRange(editor.value.length, editor.value.length);
+      if (editor) {
+        const { note } = splitForwardBody(editor.value, defaultForwardBody, modeRef.current);
+        const caretPos = modeRef.current === "forward" ? note.length : editor.value.length;
+        editor.setSelectionRange(caretPos, caretPos);
+      }
     }
     return () => { requestVersion.current++; };
-  }, [collapsed, threadId, accountId, localDraft.ready]);
+  }, [collapsed, threadId, accountId, localDraft.ready, defaultForwardBody]);
 
   useEffect(() => {
     if (!computedEnvelope || recipientsEditedRef.current || restoredEnvelopeRef.current || mode === "forward") return;
     setToRaw(formatEmailAddresses(computedEnvelope.to));
     setCcRaw(formatEmailAddresses(computedEnvelope.cc));
   }, [computedEnvelope, mode]);
-
-  useEffect(() => {
-    if (actionSeq === undefined || actionSeq === lastActionSeq.current) return;
-    lastActionSeq.current = actionSeq;
-    recipientsEditedRef.current = false;
-    restoredEnvelopeRef.current = false;
-    lastAutoGhostSigRef.current = null;
-    lastAutoGhostRecipientsSigRef.current = null;
-    cancelAutoGhost();
-    setMode(initialMode);
-    setToRaw(formatEmailAddresses(to));
-    setCcRaw(formatEmailAddresses(cc));
-    setBccRaw("");
-    setSelectedAccountId(accountId);
-    setCollapsed(false);
-    setAwaitingConfirm(false);
-    setErrorMsg(null);
-    setSent(false);
-    if (initialMode === "forward" && message) {
-      setBodyText((current) => (current.trim() ? current : formatForwardedBody(message)));
-    } else if (initialMode !== "forward" && defaultForwardBody) {
-      setBodyText((current) => (current === defaultForwardBody ? "" : current));
-    }
-    const editor = bodyRef.current;
-    editor?.scrollIntoView?.({ block: "nearest" });
-    editor?.focus();
-  }, [actionSeq, initialMode, to, cc, accountId, message, defaultForwardBody]);
-
-  function cancelAutoGhost() {
-    if (ghostDebounceTimerRef.current !== null) {
-      clearTimeout(ghostDebounceTimerRef.current);
-      ghostDebounceTimerRef.current = null;
-    }
-    ghostSeqRef.current++;
-    setGhostDraft(null);
-    setIsAutoDrafting(false);
-  }
-
-  useEffect(() => {
-    if (pendingCaretToEndRef.current === null) return;
-    const pos = pendingCaretToEndRef.current;
-    pendingCaretToEndRef.current = null;
-    const editor = bodyRef.current;
-    if (editor) {
-      editor.focus();
-      editor.setSelectionRange(pos, pos);
-    }
-  }, [bodyText]);
-
-  useEffect(() => {
-    lastAutoGhostSigRef.current = null;
-    lastAutoGhostRecipientsSigRef.current = null;
-    cancelAutoGhost();
-  }, [threadId, accountId, message?.id]);
-
-  useEffect(() => {
-    if (!autoDraftEnabled || !privacyBadge || privacyBadge.is_cloud) {
-      lastAutoGhostSigRef.current = null;
-      cancelAutoGhost();
-    }
-  }, [autoDraftEnabled, privacyBadge]);
-
-  useEffect(() => () => {
-    if (ghostDebounceTimerRef.current !== null) {
-      clearTimeout(ghostDebounceTimerRef.current);
-      ghostDebounceTimerRef.current = null;
-    }
-    ghostSeqRef.current++;
-  }, []);
 
   const selectedAccount = accounts?.find((a) => a.id === selectedAccountId);
   const selectedAccountEmail =
@@ -346,25 +283,6 @@ export function ReplyDraftCard({
   const validation = validateComposeSend({ accountId: selectedAccountId, toRaw, ccRaw, bccRaw, subject: sendSubject, bodyText });
   const validationErrors = validation.errors;
   const canSend = validation.valid && !isSending && !isGenerating && localDraft.ready && localDraft.owned && !localDraft.pendingSend;
-
-  function changeMode(next: ReplyMode) {
-    const envelope = replyEnvelope(message, effectiveSelfEmails, next);
-    recipientsEditedRef.current = false;
-    restoredEnvelopeRef.current = false;
-    lastAutoGhostSigRef.current = null;
-    lastAutoGhostRecipientsSigRef.current = null;
-    cancelAutoGhost();
-    setMode(next);
-    setToRaw(formatEmailAddresses(envelope.to));
-    setCcRaw(formatEmailAddresses(envelope.cc));
-    setBccRaw("");
-    if (next === "forward" && !bodyText.trim() && message) {
-      setBodyText(formatForwardedBody(message));
-    } else if (next !== "forward" && defaultForwardBody && bodyText === defaultForwardBody) {
-      setBodyText("");
-    }
-    setAwaitingConfirm(false);
-  }
 
   const parsedTo = useMemo(() => parseRecipientList(toRaw), [toRaw]);
   const parsedCc = useMemo(() => parseRecipientList(ccRaw), [ccRaw]);
@@ -412,6 +330,7 @@ export function ReplyDraftCard({
         subject: sendSubject,
         selfAddress: resolvedSelfAddress,
         category: threadCategory ?? null,
+        suggestionKind: "manual",
       }),
     [
       selectedAccountId,
@@ -427,8 +346,6 @@ export function ReplyDraftCard({
       threadCategory,
     ],
   );
-  const draftRequestRef = useRef(draftRequest);
-  draftRequestRef.current = draftRequest;
 
   const autoGhostSkippedByContext = useMemo(
     () =>
@@ -449,129 +366,140 @@ export function ReplyDraftCard({
         ccRaw !== formatEmailAddresses(computedEnvelope.cc)),
   );
 
-  useEffect(() => {
-    if (autoGhostSkippedByContext) {
-      cancelAutoGhost();
-      return;
-    }
-    if (
-      !autoDraftEnabled ||
+  const handleAcceptGhost = useCallback((nextFullBody: string, nextCaretPos: number) => {
+    pendingCaretPosRef.current = nextCaretPos;
+    setBodyText(nextFullBody);
+    setAwaitingConfirm(false);
+  }, []);
+
+  const ghost = useGhostAutocomplete({
+    enableInitialGhost: true,
+    enabled: autoDraftEnabled,
+    privacyBadgeReady: privacyBadge !== null,
+    leaseOwned: localDraft.ready && localDraft.owned && !localDraft.pendingSend,
+    suspended:
       collapsed ||
       sent ||
       isDiscarding ||
       showPreview ||
       isGenerating ||
       draftResponse !== null ||
-      envelopeSyncPending ||
-      !localDraft.ready ||
-      !localDraft.owned ||
-      localDraft.pendingSend ||
-      !isBodyEmptyForGhost ||
-      !onGenerateDraftRef.current ||
-      !privacyBadge ||
-      privacyBadge.is_cloud
-    ) {
-      return;
-    }
-    if (recipientsEditedRef.current && hasInvalidDraftRecipients) {
-      cancelAutoGhost();
-      return;
-    }
-
-    const sig = `${threadId}::${message?.id ?? ""}::${selectedAccountId}::${mode}::${tone}::${recipientsSig}`;
-    if (lastAutoGhostSigRef.current === sig) return;
-
-    const recipientsChanged =
-      recipientsEditedRef.current &&
-      lastAutoGhostRecipientsSigRef.current !== null &&
-      lastAutoGhostRecipientsSigRef.current !== recipientsSig;
-
-    const runGhostGeneration = () => {
-      ghostDebounceTimerRef.current = null;
-      if (
-        !autoDraftEnabledRef.current ||
-        collapsedRef.current ||
-        sentRef.current ||
-        !isBodyEmptyForGhostRef.current ||
-        !onGenerateDraftRef.current
-      ) {
-        return;
-      }
-      lastAutoGhostSigRef.current = sig;
-      lastAutoGhostRecipientsSigRef.current = recipientsSig;
-      const seq = ++ghostSeqRef.current;
-      setGhostDraft(null);
-      setIsAutoDrafting(true);
-      const baseReq = draftRequestRef.current;
-      const ghostReq: DraftRequest =
-        !instruction.trim() && baseReq.thread_context?.trim()
-          ? { ...baseReq, prompt: "" }
-          : baseReq;
-      void onGenerateDraftRef.current(ghostReq)
-        .then((resp) => {
-          if (
-            ghostSeqRef.current !== seq ||
-            !autoDraftEnabledRef.current ||
-            !isBodyEmptyForGhostRef.current ||
-            collapsedRef.current ||
-            sentRef.current
-          ) {
-            return;
-          }
-          const suggested = resp.body_text;
-          setGhostDraft(suggested && suggested.trim().length > 0 ? suggested : null);
-        })
-        .catch(() => {
-          // Auto ghost draft is silent; manual Generate AI Draft surfaces errors explicitly.
-        })
-        .finally(() => {
-          if (ghostSeqRef.current === seq) {
-            setIsAutoDrafting(false);
-          }
-        });
-    };
-
-    if (recipientsChanged) {
-      cancelAutoGhost();
-      ghostDebounceTimerRef.current = setTimeout(
-        runGhostGeneration,
-        AUTO_GHOST_RECIPIENT_DEBOUNCE_MS,
-      );
-      return () => {
-        if (ghostDebounceTimerRef.current !== null) {
-          clearTimeout(ghostDebounceTimerRef.current);
-          ghostDebounceTimerRef.current = null;
-        }
-      };
-    }
-
-    runGhostGeneration();
-  }, [
-    autoDraftEnabled,
-    collapsed,
-    sent,
-    isDiscarding,
-    showPreview,
-    isGenerating,
-    draftResponse,
-    envelopeSyncPending,
-    mode,
-    tone,
-    selectedAccountId,
-    localDraft.ready,
-    localDraft.owned,
-    localDraft.pendingSend,
-    isBodyEmptyForGhost,
-    privacyBadge,
-    autoGhostSkippedByContext,
-    hasInvalidDraftRecipients,
-    recipientsSig,
+      envelopeSyncPending,
+    skippedByContext: autoGhostSkippedByContext,
+    hasInvalidRecipients: hasInvalidDraftRecipients,
+    recipientsEdited: recipientsEditedRef.current,
+    note: editableNote,
+    tail: forwardTail,
+    replyMode: draftReplyMode,
     threadId,
-    message?.id,
-  ]);
+    messageId: message?.id ?? null,
+    accountId: selectedAccountId,
+    subject: sendSubject,
+    recipientsSig,
+    to: parsedToList,
+    cc: parsedCcList,
+    tone,
+    threadContext,
+    selfAddress: resolvedSelfAddress,
+    category: threadCategory ?? null,
+    textareaRef: bodyRef,
+    onGenerateDraft,
+    onCancelDraftRequest: effectiveCancelDraftRequest,
+    onAcceptGhost: handleAcceptGhost,
+  });
+
+  const syncMirrorScroll = useCallback(() => {
+    const editor = bodyRef.current;
+    const mirror = mirrorRef.current;
+    if (editor && mirror) {
+      mirror.scrollTop = editor.scrollTop;
+      mirror.scrollLeft = editor.scrollLeft;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    syncMirrorScroll();
+  }, [ghost.ghostText, editableNote, syncMirrorScroll]);
+
+  useEffect(() => {
+    if (pendingCaretPosRef.current === null) return;
+    const pos = pendingCaretPosRef.current;
+    pendingCaretPosRef.current = null;
+    const editor = bodyRef.current;
+    if (editor) {
+      editor.focus();
+      editor.setSelectionRange(pos, pos);
+    }
+  }, [bodyText, mode]);
+
+  useEffect(() => {
+    if (actionSeq === undefined || actionSeq === lastActionSeq.current) return;
+    lastActionSeq.current = actionSeq;
+    recipientsEditedRef.current = false;
+    restoredEnvelopeRef.current = false;
+    ghost.resetInitialTracking();
+    setMode(initialMode);
+    setToRaw(formatEmailAddresses(to));
+    setCcRaw(formatEmailAddresses(cc));
+    setBccRaw("");
+    setSelectedAccountId(accountId);
+    setCollapsed(false);
+    setAwaitingConfirm(false);
+    setErrorMsg(null);
+    setSent(false);
+    const willInsertForwardBody =
+      initialMode === "forward" &&
+      Boolean(message) &&
+      !bodyTextRef.current.trim();
+    if (willInsertForwardBody && message) {
+      pendingCaretPosRef.current = 0;
+      setBodyText(formatForwardedBody(message));
+    } else if (initialMode !== "forward" && defaultForwardBody) {
+      pendingCaretPosRef.current = null;
+      setBodyText((current) => (current === defaultForwardBody ? "" : current));
+    } else {
+      pendingCaretPosRef.current = null;
+    }
+    const editor = bodyRef.current;
+    editor?.scrollIntoView?.({ block: "nearest" });
+    editor?.focus();
+    if (editor && initialMode === "forward" && !willInsertForwardBody) {
+      const { note } = splitForwardBody(
+        bodyTextRef.current,
+        defaultForwardBody,
+        "forward",
+      );
+      editor.setSelectionRange(note.length, note.length);
+    }
+  }, [actionSeq, initialMode, to, cc, accountId, message, defaultForwardBody, ghost.resetInitialTracking]);
+
+  function changeMode(next: ReplyMode) {
+    const envelope = replyEnvelope(message, effectiveSelfEmails, next);
+    recipientsEditedRef.current = false;
+    restoredEnvelopeRef.current = false;
+    ghost.resetInitialTracking();
+    setMode(next);
+    setToRaw(formatEmailAddresses(envelope.to));
+    setCcRaw(formatEmailAddresses(envelope.cc));
+    setBccRaw("");
+    if (next === "forward" && !bodyText.trim() && message) {
+      pendingCaretPosRef.current = 0;
+      setBodyText(formatForwardedBody(message));
+    } else if (next !== "forward" && defaultForwardBody && bodyText === defaultForwardBody) {
+      pendingCaretPosRef.current = null;
+      setBodyText("");
+    } else {
+      pendingCaretPosRef.current = null;
+      if (next === "forward" && bodyRef.current) {
+        const { note } = splitForwardBody(bodyText, defaultForwardBody, "forward");
+        bodyRef.current.setSelectionRange(note.length, note.length);
+      }
+    }
+    setAwaitingConfirm(false);
+  }
 
   async function handleGenerateDraft() {
-    cancelAutoGhost();
+    ghost.cancelGhost();
     const version = ++requestVersion.current;
     setShowPreview(false);
     setErrorMsg(null);
@@ -597,7 +525,7 @@ export function ReplyDraftCard({
     }
     setErrorMsg(null);
     setAwaitingConfirm(false);
-    cancelAutoGhost();
+    ghost.cancelGhost();
     sendLock.current = true;
     setIsSending(true);
     setSent(false);
@@ -646,7 +574,7 @@ export function ReplyDraftCard({
       return;
     }
     requestVersion.current++;
-    cancelAutoGhost();
+    ghost.cancelGhost();
     setIsGenerating(false);
     setShowPreview(false);
     setSent(false);
@@ -660,59 +588,19 @@ export function ReplyDraftCard({
     setIsDiscarding(false);
   }
 
-  function acceptGhostDraft() {
-    if (!ghostDraft || !isBodyEmptyForGhost) return;
-    const accepted = ghostDraft;
-    if (ghostDebounceTimerRef.current !== null) {
-      clearTimeout(ghostDebounceTimerRef.current);
-      ghostDebounceTimerRef.current = null;
-    }
-    ghostSeqRef.current++;
-    setGhostDraft(null);
-    setIsAutoDrafting(false);
-    pendingCaretToEndRef.current = accepted.length;
-    if (isUntouchedForwardBody) {
-      setBodyText(`${accepted}${defaultForwardBody}`);
-    } else {
-      setBodyText(accepted);
-    }
-    setAwaitingConfirm(false);
-  }
-
-  function handleTextareaKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      if (ghostDraft && isBodyEmptyForGhost) {
-        event.preventDefault();
-        event.stopPropagation();
-        acceptGhostDraft();
-      }
-      return;
-    }
-    if (event.key === "Escape" && (ghostDraft || isAutoDrafting) && isBodyEmptyForGhost) {
-      event.preventDefault();
-      event.stopPropagation();
-      cancelAutoGhost();
-      return;
-    }
-    if (!event.metaKey && !event.ctrlKey && !event.altKey && (event.key.length === 1 || event.key === "Enter")) {
-      if (ghostDraft !== null || isAutoDrafting) {
-        cancelAutoGhost();
-      }
-    }
-  }
-
   function handleEditorKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === "Escape") {
+      if (event.nativeEvent.isComposing || ghost.isComposing()) return;
       if (event.target instanceof HTMLSelectElement) return;
       event.preventDefault();
       event.stopPropagation();
       if (awaitingConfirm) setAwaitingConfirm(false);
       else if (showPreview) setShowPreview(false);
       else if (draftResponse) setDraftResponse(null);
-      else if ((ghostDraft || isAutoDrafting) && isBodyEmptyForGhost) cancelAutoGhost();
+      else if (ghost.isActive) ghost.dismissGhost();
       else if (!isSending) {
         requestVersion.current++;
-        cancelAutoGhost();
+        ghost.cancelGhost();
         setIsGenerating(false);
         if (!closeRef) setCollapsed(true);
         onCollapse?.({
@@ -741,8 +629,19 @@ export function ReplyDraftCard({
     }
   }
 
-  const showGhostText = Boolean(ghostDraft && isBodyEmptyForGhost);
-  const showGhostLoading = Boolean(isAutoDrafting && !showGhostText && isBodyEmptyForGhost);
+  const showGhostText = Boolean(ghost.ghostText);
+  const showForwardInlineBlock = Boolean(
+    showGhostText &&
+      mode === "forward" &&
+      forwardTail.length > 0 &&
+      (isUntouchedForwardBody || ghost.ghostText?.includes("\n")),
+  );
+  const showGhostLoading = Boolean(
+    ghost.isAutoDrafting &&
+      ghost.activeGhostKind === "initial_ghost" &&
+      !showGhostText &&
+      editableNote.trim().length === 0,
+  );
   const ghostLoadingLabel =
     mode === "replyAll"
       ? "Drafting reply all…"
@@ -849,7 +748,10 @@ export function ReplyDraftCard({
               title="Open in New Window"
               aria-label="Pop out reply draft into new window"
               disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
-              onClick={() => void localDraft.handoff((key) => onPopout(key, selectedAccountId))}
+              onClick={() => {
+                ghost.cancelGhost();
+                void localDraft.handoff((key) => onPopout(key, selectedAccountId));
+              }}
             >
               <Icon name="popout" size={14} />
               <span>Pop out</span>
@@ -968,7 +870,7 @@ export function ReplyDraftCard({
           className="btn-triage primary"
           disabled={isGenerating || isSending}
           onClick={() => {
-            cancelAutoGhost();
+            ghost.cancelGhost();
             setShowPreview(true);
           }}
         >
@@ -1001,7 +903,7 @@ export function ReplyDraftCard({
       )}
       <div
         className={`ghost-editor-wrap ${showGhostText ? "has-ghost" : ""} ${
-          isUntouchedForwardBody ? "is-forward-ghost" : ""
+          showForwardInlineBlock ? "is-forward-ghost" : ""
         }`}
       >
         {showGhostLoading && (
@@ -1017,21 +919,24 @@ export function ReplyDraftCard({
             </span>
           </div>
         )}
-        {showGhostText && (
+        {showForwardInlineBlock && (
           <div
-            role="button"
-            tabIndex={-1}
-            aria-label="Apply AI suggested draft"
-            title="Click or press Tab to apply suggested draft"
-            className={`ghost-editor-overlay ghost-editor-text ${
-              isUntouchedForwardBody ? "is-inline-block" : ""
-            }`}
-            onMouseDown={(e) => {
-              e.preventDefault();
-            }}
-            onClick={acceptGhostDraft}
+            aria-hidden="true"
+            className="ghost-editor-overlay ghost-editor-text is-inline-block"
           >
-            {ghostDraft}
+            {ghost.ghostText}
+          </div>
+        )}
+        {showGhostText && !showForwardInlineBlock && (
+          <div
+            ref={mirrorRef}
+            aria-hidden="true"
+            className="ghost-editor-overlay ghost-editor-mirror"
+          >
+            {editableNote.length > 0 && (
+              <span className="ghost-mirror-prefix">{editableNote}</span>
+            )}
+            <span className="ghost-editor-text">{ghost.ghostText}</span>
           </div>
         )}
         <textarea
@@ -1041,13 +946,32 @@ export function ReplyDraftCard({
           aria-label="Reply draft body"
           placeholder={showGhostText || showGhostLoading ? "" : "Review or edit your reply before clicking Send..."}
           value={bodyText}
-          onKeyDown={handleTextareaKeyDown}
+          onKeyDown={ghost.handleTextareaKeyDown}
+          onSelect={ghost.handleSelectionChange}
+          onKeyUp={ghost.handleSelectionChange}
+          onMouseUp={ghost.handleSelectionChange}
+          onFocus={ghost.handleFocus}
+          onBlur={ghost.handleBlur}
+          onCompositionStart={ghost.handleCompositionStart}
+          onCompositionEnd={(e) => {
+            const next = e.currentTarget.value;
+            const { note: nextNote } = splitForwardBody(next, defaultForwardBody, mode);
+            ghost.handleCompositionEnd(
+              nextNote,
+              e.currentTarget.selectionStart,
+              e.currentTarget.selectionEnd,
+            );
+          }}
+          onScroll={syncMirrorScroll}
           onChange={(e) => {
             const next = e.target.value;
+            const { note: nextNote } = splitForwardBody(next, defaultForwardBody, mode);
             setBodyText(next);
-            if (ghostDraft !== null || isAutoDrafting) {
-              cancelAutoGhost();
-            }
+            ghost.handleBodyChange(
+              nextNote,
+              e.target.selectionStart,
+              e.target.selectionEnd,
+            );
             if (awaitingConfirm) {
               setAwaitingConfirm(false);
             }
@@ -1058,10 +982,14 @@ export function ReplyDraftCard({
             <button
               type="button"
               className="btn-triage ghost-accept-btn"
-              onClick={acceptGhostDraft}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                ghost.acceptGhost();
+                bodyRef.current?.focus();
+              }}
             >
               <KeyboardHint>Tab</KeyboardHint>
-              <span>or Click to apply</span>
+              <span>accept</span>
             </button>
             <span className="ghost-hint-sep" aria-hidden="true">
               ·
@@ -1069,8 +997,9 @@ export function ReplyDraftCard({
             <button
               type="button"
               className="ghost-dismiss-btn"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
-                cancelAutoGhost();
+                ghost.dismissGhost();
                 bodyRef.current?.focus();
               }}
             >

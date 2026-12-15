@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -20,6 +20,138 @@ use hearth_ops::{OpEngine, OpEventSink};
 use crate::fake_provider::FakeMailProvider;
 use crate::storage;
 
+const MAX_PRE_CANCELLED_DRAFT_IDS: usize = 64;
+
+#[derive(Default)]
+struct DraftCancelInner {
+    next_token: u64,
+    in_flight: HashMap<String, (u64, tokio::sync::oneshot::Sender<()>)>,
+    pre_cancelled: VecDeque<String>,
+}
+
+/// Per-`AppState` cancellation registry for in-flight AI draft requests.
+#[derive(Clone, Default)]
+pub struct DraftCancelRegistry {
+    inner: Arc<Mutex<DraftCancelInner>>,
+}
+
+/// RAII drop guard that cleans up a registered draft request entry when the request completes or drops.
+pub struct DraftCancelGuard {
+    registry: DraftCancelRegistry,
+    request_id: String,
+    token: u64,
+    _keep_alive: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Drop for DraftCancelGuard {
+    fn drop(&mut self) {
+        if self.request_id.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let matches = guard
+            .in_flight
+            .get(&self.request_id)
+            .is_some_and(|(tok, _)| *tok == self.token);
+        if matches {
+            guard.in_flight.remove(&self.request_id);
+        }
+    }
+}
+
+impl DraftCancelRegistry {
+    /// Registers an in-flight draft request.
+    ///
+    /// Returns `None` if `request_id` was already pre-cancelled before registration.
+    pub fn register(
+        &self,
+        request_id: &str,
+    ) -> Option<(tokio::sync::oneshot::Receiver<()>, DraftCancelGuard)> {
+        let id = request_id.trim();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if id.is_empty() {
+            return Some((
+                rx,
+                DraftCancelGuard {
+                    registry: self.clone(),
+                    request_id: String::new(),
+                    token: 0,
+                    _keep_alive: Some(tx),
+                },
+            ));
+        }
+
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = guard.pre_cancelled.iter().position(|entry| entry == id) {
+            guard.pre_cancelled.remove(pos);
+            return None;
+        }
+
+        guard.next_token = guard.next_token.wrapping_add(1);
+        let token = guard.next_token;
+        if let Some((_, old_tx)) = guard.in_flight.insert(id.to_string(), (token, tx)) {
+            let _ = old_tx.send(());
+        }
+
+        Some((
+            rx,
+            DraftCancelGuard {
+                registry: self.clone(),
+                request_id: id.to_string(),
+                token,
+                _keep_alive: None,
+            },
+        ))
+    }
+
+    /// Cancels an active draft request, or records `request_id` in the bounded pre-cancel queue
+    /// if cancellation arrived before registration.
+    pub fn cancel(&self, request_id: &str) {
+        let id = request_id.trim();
+        if id.is_empty() {
+            return;
+        }
+
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, tx)) = guard.in_flight.remove(id) {
+            let _ = tx.send(());
+            return;
+        }
+        if !guard.pre_cancelled.iter().any(|entry| entry == id) {
+            if guard.pre_cancelled.len() >= MAX_PRE_CANCELLED_DRAFT_IDS {
+                guard.pre_cancelled.pop_front();
+            }
+            guard.pre_cancelled.push_back(id.to_string());
+        }
+    }
+
+    pub fn in_flight_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .in_flight
+            .len()
+    }
+
+    pub fn pre_cancelled_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pre_cancelled
+            .len()
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
@@ -31,6 +163,7 @@ pub struct AppState {
     pub gmail_provider: Arc<GmailProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub draft_cancels: DraftCancelRegistry,
 }
 
 impl AppState {
@@ -78,6 +211,7 @@ impl AppState {
             gmail_provider,
             outlook_provider,
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
+            draft_cancels: DraftCancelRegistry::default(),
         };
 
         if demo_mode {
@@ -187,6 +321,17 @@ impl AppState {
             Arc::clone(&self.secrets),
             sqlite_network_log_sink(self.db.clone()),
         )
+    }
+
+    pub fn register_draft_request(
+        &self,
+        request_id: &str,
+    ) -> Option<(tokio::sync::oneshot::Receiver<()>, DraftCancelGuard)> {
+        self.draft_cancels.register(request_id)
+    }
+
+    pub fn cancel_draft_request(&self, request_id: &str) {
+        self.draft_cancels.cancel(request_id);
     }
 
     pub fn read_config(&self) -> Result<AppConfig, String> {
