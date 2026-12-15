@@ -359,6 +359,139 @@ describe("RichTextEditor & FormatToolbar", () => {
     }
   });
 
+  it("Cmd+A inside editor selects editor content without selecting all threads; Cmd+A outside editor resolves to select_all threads", async () => {
+    const editorRef = createRef<RichTextEditorHandle>();
+    const selectAllThreadsSpy = vi.fn();
+
+    const docHandler = (event: KeyboardEvent) => {
+      const action = resolveInboxShortcut(event, {
+        paletteOpen: false,
+        categories: [],
+        accounts: [],
+        activeElement: document.activeElement,
+      });
+      if (action?.type === "select_all") {
+        selectAllThreadsSpy();
+      }
+    };
+    document.addEventListener("keydown", docHandler);
+
+    try {
+      const initialText = "Hello Hearth\n\nSecond paragraph";
+      await act(async () => {
+        root.render(
+          <div>
+            <button type="button" id="outside-btn">
+              Outside
+            </button>
+            <RichTextEditor
+              ref={editorRef}
+              ariaLabel="Message body"
+              initialText={initialText}
+              quotedForward={{
+                headerText:
+                  "---------- Forwarded message ----------\nFrom: Alex <alex@example.com>",
+                bodyHtml: "<p>Forwarded body</p>",
+              }}
+            />
+          </div>,
+        );
+      });
+
+      const el = getEditorEl();
+      await act(async () => {
+        editorRef.current!.focus(3);
+      });
+      expect(editorRef.current!.getSelection()).toEqual({ start: 3, end: 3 });
+
+      // Even without defaultPrevented, useInboxShortcuts must ignore Cmd+A inside contenteditable
+      expect(
+        resolveInboxShortcut(
+          { key: "a", metaKey: true, target: el },
+          {
+            paletteOpen: false,
+            categories: [],
+            accounts: [],
+            activeElement: el,
+          },
+        ),
+      ).toBeNull();
+
+      // Cmd+A INSIDE editor (with quotedForward): selects all editable content without selecting all threads
+      const insideEvent = await dispatchKey(el, { key: "a", metaKey: true });
+      expect(insideEvent.defaultPrevented).toBe(true);
+      expect(selectAllThreadsSpy).not.toHaveBeenCalled();
+      expect(editorRef.current!.getSelection()).toEqual({
+        start: 0,
+        end: initialText.length,
+      });
+
+      // Cmd+A INSIDE plain editor (no quotedForward): also selects all content without triggering select_all
+      await act(async () => {
+        root.render(
+          <div>
+            <button type="button" id="outside-btn">
+              Outside
+            </button>
+            <RichTextEditor
+              ref={editorRef}
+              ariaLabel="Message body"
+              initialText={initialText}
+            />
+          </div>,
+        );
+      });
+      await act(async () => {
+        editorRef.current!.focus(4);
+      });
+      expect(editorRef.current!.getSelection()).toEqual({ start: 4, end: 4 });
+      const plainInsideEvent = await dispatchKey(getEditorEl(), {
+        key: "a",
+        metaKey: true,
+      });
+      expect(plainInsideEvent.defaultPrevented).toBe(true);
+      expect(selectAllThreadsSpy).not.toHaveBeenCalled();
+      expect(editorRef.current!.getSelection()).toEqual({
+        start: 0,
+        end: initialText.length,
+      });
+
+      // Cmd+A OUTSIDE editor: resolves to select_all and fires selectAllThreadsSpy
+      const outsideBtn = container.querySelector<HTMLButtonElement>("#outside-btn")!;
+      outsideBtn.focus();
+      const outsideCmdEvent = await dispatchKey(outsideBtn, {
+        key: "a",
+        metaKey: true,
+      });
+      expect(
+        resolveInboxShortcut(outsideCmdEvent, {
+          paletteOpen: false,
+          categories: [],
+          accounts: [],
+          activeElement: outsideBtn,
+        }),
+      ).toEqual({ type: "select_all" });
+      expect(selectAllThreadsSpy).toHaveBeenCalledTimes(1);
+
+      // Ctrl+A OUTSIDE editor: also resolves to select_all
+      const outsideCtrlEvent = await dispatchKey(outsideBtn, {
+        key: "a",
+        ctrlKey: true,
+      });
+      expect(
+        resolveInboxShortcut(outsideCtrlEvent, {
+          paletteOpen: false,
+          categories: [],
+          accounts: [],
+          activeElement: outsideBtn,
+        }),
+      ).toEqual({ type: "select_all" });
+      expect(selectAllThreadsSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      document.removeEventListener("keydown", docHandler);
+    }
+  });
+
   it("ignores G-prefix inbox shortcuts while focused inside the contenteditable editor", async () => {
     const editorRef = createRef<RichTextEditorHandle>();
     await act(async () => {

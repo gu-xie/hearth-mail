@@ -846,6 +846,26 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             return false;
           }
 
+          // Select All: Cmd+A / Ctrl+A selects the editable body (excluding any non-editable
+          // quotedForward block) and works reliably across macOS, Linux, and jsdom.
+          if (!event.shiftKey && lower === "a") {
+            event.preventDefault();
+            const { doc } = ed.state;
+            const editableEnd = getEditableEndPos(doc);
+            if (editableEnd < doc.content.size) {
+              const selection = TextSelection.between(
+                doc.resolve(0),
+                doc.resolve(editableEnd),
+              );
+              ed.view.dispatch(
+                ed.state.tr.setSelection(selection).setMeta("addToHistory", false),
+              );
+            } else {
+              ed.commands.selectAll();
+            }
+            return true;
+          }
+
           // Cmd+K: open inline link editor and prevent global command palette.
           if (!event.shiftKey && lower === "k") {
             event.preventDefault();
