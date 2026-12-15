@@ -552,6 +552,47 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     );
   });
 
+  it("strips bracketed and bare tracking URLs in message-list row previews", async () => {
+    const threads = [
+      makeThread(0, {
+        id: "t-bracketed-url",
+        participants: [{ name: "Store", email: "deals@example.com" }],
+        subject: "Spring Offer",
+        snippet:
+          "[https://cdn.example.com/hero.jpg] ----- Save 25% on spring essentials today.",
+      }),
+      makeThread(1, {
+        id: "t-bare-tracking-url",
+        participants: [{ name: "Alerts", email: "alerts@example.com" }],
+        subject: "Monthly Report",
+        snippet:
+          "Sender: https://click.e.example.com/u/?qs=abc123 Your monthly alert is ready.",
+      }),
+    ];
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const rowSnippet = (id: string) =>
+      container.querySelector(`[data-thread-id="${id}"] .row-snippet`)?.textContent ?? "";
+
+    const first = rowSnippet("t-bracketed-url");
+    expect(first).toBe("Save 25% on spring essentials today.");
+    expect(first).not.toMatch(/https?:\/\//i);
+
+    const second = rowSnippet("t-bare-tracking-url");
+    expect(second).toBe("Sender: Your monthly alert is ready.");
+    expect(second).not.toMatch(/https?:\/\//i);
+  });
+
   it("auto-loads older threads when scrolling near bottom and shows only a subtle spinner while loading", async () => {
     const threads = Array.from({ length: 25 }, (_, i) => makeThread(i));
     const onLoadOlderThreads = vi.fn();
@@ -936,13 +977,14 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(container.querySelector('[data-thread-id="t-inbox"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-spam"]')).toBeNull();
 
-    // Dedicated Spam sidebar row sits directly inside nav[aria-label="Inbox categories"] before Accounts (no bottom .sidebar-spam-section)
+    // Dedicated Spam sidebar row sits in top-level mailboxes under #inbox-category-list inside nav[aria-label="Inbox categories"] before Accounts (with no count)
     expect(container.querySelector(".sidebar-spam-section")).toBeNull();
     const categoriesNav = container.querySelector<HTMLElement>('nav[aria-label="Inbox categories"]')!;
+    const mailboxList = container.querySelector<HTMLElement>(".nav-mailbox-list")!;
     const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
     expect(spamNav).not.toBeNull();
     expect(categoriesNav.contains(spamNav)).toBe(true);
-    expect(spamNav.previousElementSibling?.id).toBe("inbox-category-list");
+    expect(mailboxList.previousElementSibling?.id).toBe("inbox-category-list");
     const accountsHeading = Array.from(container.querySelectorAll(".nav-label")).find(
       (el) => el.textContent?.trim() === "Accounts",
     )!;
@@ -950,7 +992,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(
       Boolean(spamNav.compareDocumentPosition(accountsHeading) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
-    expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("1");
+    expect(spamNav.querySelector(".count-pill")).toBeNull();
 
     await act(async () => {
       spamNav.click();
@@ -980,7 +1022,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(undoOp).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-thread-id="t-spam"]')).not.toBeNull();
 
-    // Switch back to Inbox and Report Spam on t-inbox -> hides from Inbox and increments Spam count
+    // Switch back to Inbox and Report Spam on t-inbox -> hides from Inbox and appears in Spam
     const inboxBtn = container.querySelector<HTMLButtonElement>(".nav-inbox-btn")!;
     await act(async () => {
       inboxBtn.click();
@@ -993,10 +1035,14 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
       expect.objectContaining({ thread_id: "t-inbox", kind: "mark_spam" }),
     );
     expect(container.querySelector('[data-thread-id="t-inbox"]')).toBeNull();
-    expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("2");
+    await act(async () => {
+      spamNav.click();
+    });
+    expect(container.querySelector('[data-thread-id="t-inbox"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="t-spam"]')).not.toBeNull();
   });
 
-  it("shows per-account Spam folders with isolated counts/threads and shows per-account email chips in unified Spam when display_name is null", async () => {
+  it("scopes top-level Spam by selected account and shows per-account bars in unified Spam when display_name is null", async () => {
     const nullDisplayAccounts: Account[] = [
       {
         id: "acc-personal",
@@ -1052,7 +1098,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     ];
     const onFolderChange = vi.fn();
 
-    // First verify named accounts have per-account Spam folders inside each expanded account folder list
+    // First verify top-level Spam respects the selected account scope and switching accounts preserves Spam
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -1066,30 +1112,22 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
       );
     });
 
-    const togglePersonal = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Personal Gmail folders"]',
+    const personalAccountBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-account-acc-personal"]',
     )!;
-    const toggleWork = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Work Outlook folders"]',
+    const workAccountBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-account-acc-work"]',
     )!;
+    const topSpamBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-spam-nav"]',
+    )!;
+    expect(topSpamBtn.querySelector(".count-pill")).toBeNull();
+
     await act(async () => {
-      togglePersonal.click();
-      toggleWork.click();
+      personalAccountBtn.click();
     });
-
-    const personalSpamFolder = container.querySelector<HTMLButtonElement>(
-      '[data-testid="account-folder-acc-personal-spam"]',
-    )!;
-    const workSpamFolder = container.querySelector<HTMLButtonElement>(
-      '[data-testid="account-folder-acc-work-spam"]',
-    )!;
-    expect(personalSpamFolder).not.toBeNull();
-    expect(workSpamFolder).not.toBeNull();
-    expect(personalSpamFolder.querySelector(".count-pill")?.textContent).toBe("2");
-    expect(workSpamFolder.querySelector(".count-pill")?.textContent).toBe("1");
-
     await act(async () => {
-      personalSpamFolder.click();
+      topSpamBtn.click();
     });
     expect(onFolderChange).toHaveBeenLastCalledWith("spam", "acc-personal");
     expect(container.querySelector('[data-thread-id="spam-p1"]')).not.toBeNull();
@@ -1097,7 +1135,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(container.querySelector('[data-thread-id="spam-w1"]')).toBeNull();
 
     await act(async () => {
-      workSpamFolder.click();
+      workAccountBtn.click();
     });
     expect(onFolderChange).toHaveBeenLastCalledWith("spam", "acc-work");
     expect(container.querySelector('[data-thread-id="spam-w1"]')).not.toBeNull();
@@ -1124,7 +1162,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(inboxBarEmails).toEqual(["guxie04@gmail.com", "znender@gmail.com"]);
 
     const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
-    expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("3");
+    expect(spamNav.querySelector(".count-pill")).toBeNull();
 
     await act(async () => {
       spamNav.click();
@@ -1275,17 +1313,11 @@ describe("List scroll and triage motion reset across category, account, and fold
 
     seedTriageArtifacts();
 
-    const togglePersonal = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Personal Gmail folders"]',
+    const archivedBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-archived-nav"]',
     )!;
     await act(async () => {
-      togglePersonal.click();
-    });
-    const personalArchivedBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="account-folder-acc-personal-archived"]',
-    )!;
-    await act(async () => {
-      personalArchivedBtn.click();
+      archivedBtn.click();
     });
     expect(container.querySelector(".list-title")?.textContent).toBe("Archived");
     assertZeroedAtTop("arch-0");

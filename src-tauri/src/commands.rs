@@ -1237,7 +1237,6 @@ pub async fn classify_thread_with_sink(
             &sender_rules,
             ClassifyThreadOptions {
                 mode,
-                include_default_allowlist: false,
                 latest_message_label_ids: None,
                 resolved_gmail_category,
             },
@@ -1507,7 +1506,6 @@ pub async fn classify_backlog_with_sink(
                 &sender_rules,
                 ClassifyThreadOptions {
                     mode,
-                    include_default_allowlist: false,
                     latest_message_label_ids: None,
                     resolved_gmail_category,
                 },
@@ -4603,11 +4601,19 @@ mod tests {
         )
         .unwrap();
 
-        // Default seeded allowlist rules exist (Swappa + e-signature).
-        let allowlist = list_sender_rules_with_state(&state, Some("allowlist".to_string()), None)
-            .expect("list allowlist rules");
-        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
+        // Fresh DB has zero sender rules, and 'allowlist' source is rejected.
+        assert!(list_sender_rules_with_state(&state, None, None)
+            .expect("list all sender rules")
+            .is_empty());
+        assert!(list_sender_rules_with_state(&state, Some("allowlist".to_string()), None).is_err());
+        let allowlist_upsert = serde_json::from_value::<UpsertSenderRule>(serde_json::json!({
+            "account_id": null,
+            "sender_key": "relay.example.com",
+            "subject_pattern": null,
+            "category_id": "cat-needs-reply",
+            "source": "allowlist",
+        }));
+        assert!(allowlist_upsert.is_err());
 
         // Upsert correction rule re-files non-manual Updates sibling sub-label and emits thread-updated event,
         // while preserving manual thread untouched.
@@ -5893,6 +5899,16 @@ mod tests {
                 source: hearth_core::SenderRuleSource::Correction,
             })
             .unwrap();
+        state
+            .db
+            .upsert_sender_rule(&hearth_core::UpsertSenderRule {
+                account_id: None,
+                sender_key: "global@synthetic.example".to_string(),
+                subject_pattern: None,
+                category_id: "cat-shipping".to_string(),
+                source: hearth_core::SenderRuleSource::Correction,
+            })
+            .unwrap();
 
         let sink = RecordingEventSink::default();
         let result =
@@ -5928,17 +5944,14 @@ mod tests {
         assert!(hearth_core::get_send_intent(&state.db, "idem-disconnect-1")
             .unwrap()
             .is_none());
-        assert!(state
+        // Account-scoped correction rule is deleted while global correction rule (account_id IS NULL) stays intact.
+        let remaining_rules = state
             .db
-            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
-            .unwrap()
-            .is_empty());
-        // Global allowlist rules (account_id IS NULL) stay intact.
-        assert!(!state
-            .db
-            .list_sender_rules(None, Some(hearth_core::SenderRuleSource::Allowlist))
-            .unwrap()
-            .is_empty());
+            .list_sender_rules(None, Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(remaining_rules.len(), 1);
+        assert_eq!(remaining_rules[0].account_id, None);
+        assert_eq!(remaining_rules[0].sender_key, "global@synthetic.example");
 
         // Preview cache directory cleared.
         assert!(!preview_dir.exists());

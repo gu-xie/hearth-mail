@@ -645,14 +645,14 @@ describe("Fix 4: Non-swallowing targets and stale replyTarget guard", () => {
     await press("r");
     await settleUntil(() => Boolean(container.querySelector(".ai-draft-card")));
 
-    const togglePersonal = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Alex Morgan (Personal) folders"]',
+    const personalAccountBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-account-acc-demo-personal"]',
     )!;
     await act(async () => {
-      togglePersonal.click();
+      personalAccountBtn.click();
     });
     const archivedBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="account-folder-acc-demo-personal-archived"]',
+      '[data-testid="sidebar-archived-nav"]',
     )!;
     await act(async () => {
       archivedBtn.click();

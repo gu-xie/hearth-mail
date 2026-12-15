@@ -39,7 +39,7 @@ pub use db::{
     refile_inbox_threads_for_sender_rule_conn, resolve_gmail_category_for_thread_conn,
     resolve_visible_category_id_conn, restore_sender_rule_conn, set_account_tab_source_conn,
     upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
-    METADATA_SNIPPET_CLEANUP_V1,
+    METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2,
 };
 pub use error::{HearthError, Result};
 pub use outbox::{
@@ -72,8 +72,8 @@ pub use types::{
     Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SenderBundlePref,
     SenderRule, SenderRuleSource, SiblingThreadSnapshot, SyncResult, Thread,
     ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome, UserInitiatedSend,
-    CLASSIFICATION_SOURCE_ALLOWLIST, CLASSIFICATION_SOURCE_BULK_GUARD,
-    CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
+    CLASSIFICATION_SOURCE_BULK_GUARD, CLASSIFICATION_SOURCE_FALLBACK,
+    CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
     CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_MODEL,
     CLASSIFICATION_SOURCE_RULE, CLASSIFICATION_SOURCE_SENDER_RULE, FORUMS_CATEGORY_ID,
     FORUMS_CATEGORY_SLUG, GMAIL_CATEGORY_FORUMS, GMAIL_CATEGORY_LABELS, GMAIL_CATEGORY_PERSONAL,

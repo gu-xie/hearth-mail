@@ -67,6 +67,7 @@ export const HEARTH_COMMANDS = {
   GET_THREAD: "get_thread",
   OPEN_ATTACHMENT_IN_PROVIDER: "open_attachment_in_provider",
   LIST_MESSAGE_ATTACHMENTS: "list_message_attachments",
+  RESOLVE_MESSAGE_INLINE_IMAGES: "resolve_message_inline_images",
   SAVE_MESSAGE_ATTACHMENT: "save_message_attachment",
   PREVIEW_MESSAGE_ATTACHMENT: "preview_message_attachment",
   CANCEL_ATTACHMENT_DOWNLOAD: "cancel_attachment_download",
@@ -170,6 +171,17 @@ export const hearthApi = {
     messageId: string,
   ): Promise<AttachmentInfo[]> =>
     invoke(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS, { threadId, messageId }),
+
+  resolveMessageInlineImages: (
+    threadId: string,
+    messageId: string,
+    contentIds: string[],
+  ): Promise<Record<string, string>> =>
+    invoke(HEARTH_COMMANDS.RESOLVE_MESSAGE_INLINE_IMAGES, {
+      threadId,
+      messageId,
+      contentIds,
+    }),
 
   saveMessageAttachment: (
     threadId: string,

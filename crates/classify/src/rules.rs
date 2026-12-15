@@ -1,5 +1,5 @@
 //! Deterministic pre-model rule engine, Gmail category inheritance, Updates sub-label
-//! splitting, cross-category Needs Reply detection, relay allowlist, bulk guard, and
+//! splitting, cross-category Needs Reply detection, bulk guard, and
 //! privacy-safe model input formatter.
 //!
 //! Two classification modes (GitHub issue #112):
@@ -10,7 +10,7 @@
 //!    - Inside `updates` ONLY: local rules + optional model restricted strictly to the 4
 //!      Updates sub-labels (`receipts`, `shipping`, `security`, `notifications`).
 //!    - Cross-category `needs_reply` flag runs deterministically on EVERY inbox thread in
-//!      EVERY tab (with relay allowlist and bulk guard, ZERO model calls).
+//!      EVERY tab (with bulk guard, ZERO model calls).
 //! 2. **Fallback mode (`ClassificationMode::LocalFallback`)**:
 //!    - Non-Gmail IMAP or Gmail with categories off.
 //!    - Local rules (+ optional model) map into the 5 top-level tabs (`primary`, `social`,
@@ -27,13 +27,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::rule_config::{
-    category_id_for_slug, default_relay_allowlist, gmail_category_label_to_tab,
+    category_id_for_slug, gmail_category_label_to_tab,
     normalize_category_slug, normalize_top_level_tab, normalize_updates_sub_label,
     AMAZON_SHIPPING_SENDERS, BROKERAGE_DOMAINS, BULK_MARKETING_OUTREACH_PHRASES,
     BULK_PRECEDENCE_VALUES, CALENDAR_RSVP_PREFIXES, CARRIER_DOMAINS, CAT_FORUMS, CAT_NEEDS_REPLY,
     CAT_NOTIFICATIONS, CAT_PRIMARY, CAT_PROMOTIONS, CAT_RECEIPTS, CAT_SECURITY, CAT_SHIPPING,
     CAT_SOCIAL, CAT_SPAM, CAT_UPDATES, EDITORIAL_NEWSLETTER_PHRASES, ESIGNATURE_DOMAINS,
-    ESIGNATURE_NON_REQUEST_PHRASES, FORUM_DOMAINS, LINKEDIN_DOMAINS, LINKEDIN_NEWSLETTER_SENDERS,
+    FORUM_DOMAINS, LINKEDIN_DOMAINS, LINKEDIN_NEWSLETTER_SENDERS,
     MEDIUM_DIGEST_HINTS, NEEDS_REPLY_ACTION_PHRASES, NEEDS_REPLY_CLOSURE_PHRASES,
     NEWSLETTER_PLATFORM_DOMAINS, NO_REPLY_LOCAL_TOKENS, OBVIOUS_SPAM_PHRASES,
     OTHER_SOCIAL_DOMAINS, PROMO_SUBJECT_PHRASES, RECEIPT_SENDER_LOCAL_PREFIXES,
@@ -76,7 +76,6 @@ pub enum ClassificationSource {
     GmailSpam,
     GmailCategory,
     SenderRule,
-    Allowlist,
     Rule,
     BulkGuard,
     Model,
@@ -90,7 +89,6 @@ impl ClassificationSource {
             Self::GmailSpam => "gmail_spam",
             Self::GmailCategory => "gmail_category",
             Self::SenderRule => "sender_rule",
-            Self::Allowlist => "allowlist",
             Self::Rule => "rule",
             Self::BulkGuard => "bulk_guard",
             Self::Model => "model",
@@ -105,14 +103,13 @@ impl ClassificationSource {
             Self::GmailSpam
                 | Self::GmailCategory
                 | Self::SenderRule
-                | Self::Allowlist
                 | Self::Rule
                 | Self::BulkGuard
         )
     }
 }
 
-/// Sender rule entry (user correction or relay allowlist), mirroring `hearth_core::SenderRule`.
+/// Sender rule entry (user correction), mirroring `hearth_core::SenderRule`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SenderRuleSpec {
     pub id: String,
@@ -120,7 +117,7 @@ pub struct SenderRuleSpec {
     pub sender_key: String,
     pub subject_pattern: Option<String>,
     pub category_id: String,
-    /// `"correction"` or `"allowlist"`
+    /// `"correction"`
     pub source: String,
 }
 
@@ -193,22 +190,8 @@ impl RuleInput {
 }
 
 /// Options controlling rule evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuleEvalOptions {
-    /// When `true`, built-in default relay allowlist entries (Swappa + e-signature) are evaluated
-    /// in addition to any `"allowlist"` entries in `sender_rules`.
-    /// Set to `false` when `sender_rules` already comes from an authoritative DB table so user
-    /// deletions of default allowlist entries are respected.
-    pub include_default_allowlist: bool,
-}
-
-impl Default for RuleEvalOptions {
-    fn default() -> Self {
-        Self {
-            include_default_allowlist: true,
-        }
-    }
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuleEvalOptions {}
 
 /// Deterministic decision produced by the pre-model rule engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +205,6 @@ pub struct RuleDecision {
     pub reason: String,
     pub matched_rule_id: Option<String>,
     pub is_bulk: bool,
-    pub is_allowlisted: bool,
 }
 
 impl RuleDecision {
@@ -232,7 +214,6 @@ impl RuleDecision {
         reason: impl Into<String>,
         matched_rule_id: Option<String>,
         is_bulk: bool,
-        is_allowlisted: bool,
     ) -> Self {
         let canonical = normalize_category_slug(category).unwrap_or(CAT_NOTIFICATIONS);
         Self {
@@ -242,7 +223,6 @@ impl RuleDecision {
             reason: reason.into(),
             matched_rule_id,
             is_bulk,
-            is_allowlisted,
         }
     }
 }
@@ -473,10 +453,6 @@ fn sender_key_matches(email: &str, domain: &str, sender_key: &str) -> bool {
     }
 }
 
-fn is_esignature_completion_notice(subject_lower: &str) -> bool {
-    contains_any_phrase(subject_lower, ESIGNATURE_NON_REQUEST_PHRASES)
-}
-
 /// Tests whether a `SenderRuleSpec` matches the given `RuleInput`.
 pub fn matches_sender_rule(input: &RuleInput, rule: &SenderRuleSpec) -> bool {
     if let Some(rule_acc) = rule
@@ -497,25 +473,6 @@ pub fn matches_sender_rule(input: &RuleInput, rule: &SenderRuleSpec) -> bool {
     }
 
     let subject_lower = input.subject.to_ascii_lowercase();
-
-    // Relay allowlist entries MUST match a non-empty subject pattern (sender + subject, never bare sender).
-    if rule.source.eq_ignore_ascii_case("allowlist") {
-        let Some(pattern) = rule
-            .subject_pattern
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return false;
-        };
-        // Guard e-signature allowlist entries so completed/signed/declined/voided notices NEVER
-        // land in Needs Reply even if a custom/seeded pattern omitted `!completed` exclusions.
-        if domain_in_list(&domain, ESIGNATURE_DOMAINS) && is_esignature_completion_notice(&subject_lower)
-        {
-            return false;
-        }
-        return matches_subject_pattern(&subject_lower, pattern);
-    }
 
     match rule
         .subject_pattern
@@ -552,62 +509,15 @@ fn rule_specificity(rule: &SenderRuleSpec) -> u8 {
     score
 }
 
-/// Evaluates whether `input` matches a relay allowlist entry (checking `sender_rules` plus
-/// built-in defaults when `options.include_default_allowlist` is `true`).
-pub fn match_relay_allowlist(
-    input: &RuleInput,
-    sender_rules: &[SenderRuleSpec],
-    options: RuleEvalOptions,
-) -> Option<RuleDecision> {
-    let is_bulk = is_bulk_or_noreply(input);
-
-    let best_explicit = sender_rules
-        .iter()
-        .filter(|r| r.source.eq_ignore_ascii_case("allowlist"))
-        .filter(|r| matches_sender_rule(input, r))
-        .max_by_key(|r| rule_specificity(r));
-
-    if let Some(rule) = best_explicit {
-        let cat = normalize_category_slug(&rule.category_id).unwrap_or(CAT_NEEDS_REPLY);
-        return Some(RuleDecision::new(
-            cat,
-            ClassificationSource::Allowlist,
-            format!("allowlist:{}", rule.id),
-            Some(rule.id.clone()),
-            is_bulk,
-            true,
-        ));
-    }
-
-    if options.include_default_allowlist {
-        for rule in default_relay_allowlist() {
-            if matches_sender_rule(input, &rule) {
-                let cat = normalize_category_slug(&rule.category_id).unwrap_or(CAT_NEEDS_REPLY);
-                return Some(RuleDecision::new(
-                    cat,
-                    ClassificationSource::Allowlist,
-                    format!("allowlist:{}", rule.id),
-                    Some(rule.id),
-                    is_bulk,
-                    true,
-                ));
-            }
-        }
-    }
-
-    None
-}
-
 /// Result of evaluating the cross-category Needs Reply flag on an inbox thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsReplyDecision {
     pub needs_reply: bool,
-    /// Provenance when flagged (`SenderRule`, `Allowlist`, `Rule`) or explicitly blocked by `BulkGuard`.
+    /// Provenance when flagged (`SenderRule`, `Rule`) or explicitly blocked by `BulkGuard`.
     pub source: Option<ClassificationSource>,
     pub reason: String,
     pub matched_rule_id: Option<String>,
     pub is_bulk: bool,
-    pub is_allowlisted: bool,
 }
 
 /// Result of evaluating deterministic 5-tab rules in fallback mode (`ClassificationMode::LocalFallback`).
@@ -710,14 +620,13 @@ pub fn resolve_gmail_category_for_input(
 /// Runs on EVERY inbox thread in EVERY tab (both Gmail categories-on and fallback modes):
 /// 1. `SPAM` -> `false`
 /// 2. User correction (`source == "correction"` targeting `needs-reply`) -> `true` (`SenderRule`)
-/// 3. Relay allowlist (Swappa buyer comments/offers, e-signature requests excluding completions) -> `true` (`Allowlist`)
-/// 4. Bulk guard (`is_bulk_or_noreply`): non-allowlisted bulk/no-reply is NEVER flagged `needs_reply` (`BulkGuard`)
-/// 5. Calendar RSVPs, automated domains, obvious spam/scams, closures/FYI -> `false`
-/// 6. Non-bulk human direct question (`?`), action/reply request phrase, or active user-replied thread -> `true` (`Rule`)
+/// 3. Bulk guard (`is_bulk_or_noreply`): bulk/no-reply is NEVER flagged `needs_reply` (`BulkGuard`)
+/// 4. Calendar RSVPs, automated domains, obvious spam/scams, closures/FYI -> `false`
+/// 5. Non-bulk human direct question (`?`), action/reply request phrase, or active user-replied thread -> `true` (`Rule`)
 pub fn evaluate_needs_reply(
     input: &RuleInput,
     sender_rules: &[SenderRuleSpec],
-    options: RuleEvalOptions,
+    _options: RuleEvalOptions,
 ) -> NeedsReplyDecision {
     let is_bulk = is_bulk_or_noreply(input);
 
@@ -728,7 +637,6 @@ pub fn evaluate_needs_reply(
             reason: "needs_reply:spam_excluded".to_string(),
             matched_rule_id: None,
             is_bulk,
-            is_allowlisted: false,
         };
     }
 
@@ -746,25 +654,10 @@ pub fn evaluate_needs_reply(
             reason: format!("sender_rule:{}", correction.id),
             matched_rule_id: Some(correction.id.clone()),
             is_bulk,
-            is_allowlisted: false,
         };
     }
 
-    // Narrow relay allowlist (Swappa buyer comments/offers, e-signature signature requests).
-    if let Some(allow) = match_relay_allowlist(input, sender_rules, options) {
-        if allow.category == CAT_NEEDS_REPLY {
-            return NeedsReplyDecision {
-                needs_reply: true,
-                source: Some(ClassificationSource::Allowlist),
-                reason: allow.reason,
-                matched_rule_id: allow.matched_rule_id,
-                is_bulk,
-                is_allowlisted: true,
-            };
-        }
-    }
-
-    // Hard bulk guard: non-allowlisted bulk/no-reply mail can NEVER be flagged `needs_reply`.
+    // Hard bulk guard: bulk/no-reply mail can NEVER be flagged `needs_reply`.
     if is_bulk {
         return NeedsReplyDecision {
             needs_reply: false,
@@ -772,7 +665,6 @@ pub fn evaluate_needs_reply(
             reason: "bulk_guard:excluded".to_string(),
             matched_rule_id: None,
             is_bulk: true,
-            is_allowlisted: false,
         };
     }
 
@@ -795,7 +687,6 @@ pub fn evaluate_needs_reply(
             reason: "needs_reply:calendar_rsvp_excluded".to_string(),
             matched_rule_id: None,
             is_bulk: false,
-            is_allowlisted: false,
         };
     }
 
@@ -815,7 +706,6 @@ pub fn evaluate_needs_reply(
             reason: "needs_reply:automated_domain_excluded".to_string(),
             matched_rule_id: None,
             is_bulk: false,
-            is_allowlisted: false,
         };
     }
 
@@ -827,7 +717,6 @@ pub fn evaluate_needs_reply(
             reason: "needs_reply:spam_signal_excluded".to_string(),
             matched_rule_id: None,
             is_bulk: false,
-            is_allowlisted: false,
         };
     }
 
@@ -845,13 +734,12 @@ pub fn evaluate_needs_reply(
             reason: "needs_reply:closure_or_fyi".to_string(),
             matched_rule_id: None,
             is_bulk: false,
-            is_allowlisted: false,
         };
     }
 
     if has_question || has_action_request || input.has_user_sent_message {
         // Double-check through `apply_bulk_guard` as defense in depth.
-        let (guarded, remapped) = apply_bulk_guard(input, CAT_NEEDS_REPLY, false);
+        let (guarded, remapped) = apply_bulk_guard(input, CAT_NEEDS_REPLY);
         if !remapped && guarded == CAT_NEEDS_REPLY {
             return NeedsReplyDecision {
                 needs_reply: true,
@@ -859,7 +747,6 @@ pub fn evaluate_needs_reply(
                 reason: "needs_reply:human_reply_signal".to_string(),
                 matched_rule_id: None,
                 is_bulk: false,
-                is_allowlisted: false,
             };
         }
     }
@@ -870,7 +757,6 @@ pub fn evaluate_needs_reply(
         reason: "needs_reply:no_signal".to_string(),
         matched_rule_id: None,
         is_bulk: false,
-        is_allowlisted: false,
     }
 }
 
@@ -908,7 +794,6 @@ pub fn evaluate_updates_sub_label_rules(
                 format!("sender_rule:{}", correction.id),
                 Some(correction.id.clone()),
                 is_bulk,
-                false,
             ));
         }
     }
@@ -935,7 +820,6 @@ pub fn evaluate_updates_sub_label_rules(
             reason,
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -954,7 +838,6 @@ pub fn evaluate_updates_sub_label_rules(
             reason,
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -973,7 +856,6 @@ pub fn evaluate_updates_sub_label_rules(
             reason,
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -985,7 +867,6 @@ pub fn evaluate_updates_sub_label_rules(
             reason,
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1000,7 +881,6 @@ pub fn evaluate_updates_sub_label_rules(
             "notifications:calendar_rsvp",
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1011,7 +891,6 @@ pub fn evaluate_updates_sub_label_rules(
             "notifications:esignature_status",
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1022,7 +901,6 @@ pub fn evaluate_updates_sub_label_rules(
             "notifications:swappa_other",
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1033,7 +911,6 @@ pub fn evaluate_updates_sub_label_rules(
             "notifications:system_domain",
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1044,7 +921,6 @@ pub fn evaluate_updates_sub_label_rules(
             "notifications:status_subject",
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1289,7 +1165,7 @@ pub fn evaluate_fallback_tab_rules(
         ));
     }
 
-    // 3h. E-signature status notices & non-allowlisted Swappa -> `updates` (or promo for Swappa deals)
+    // 3h. E-signature status notices & Swappa -> `updates` (or promo for Swappa deals)
     if domain_in_list(&domain, ESIGNATURE_DOMAINS) {
         return Some(FallbackTabDecision::new(
             CAT_UPDATES,
@@ -1509,20 +1385,10 @@ fn match_forums_rule(
 
 /// Evaluates the deterministic pre-model rule engine (backwards-compatible entry point).
 ///
-/// Uses default relay allowlist entries automatically when `sender_rules` contains no
-/// `"allowlist"` entries. Prefer [`evaluate_fallback_tab_rules`],
-/// [`evaluate_updates_sub_label_rules`], and [`evaluate_needs_reply`] for the two-mode #112 pipeline.
+/// Prefer [`evaluate_fallback_tab_rules`], [`evaluate_updates_sub_label_rules`], and
+/// [`evaluate_needs_reply`] for the two-mode #112 pipeline.
 pub fn evaluate_rules(input: &RuleInput, sender_rules: &[SenderRuleSpec]) -> Option<RuleDecision> {
-    let has_explicit_allowlist = sender_rules
-        .iter()
-        .any(|r| r.source.eq_ignore_ascii_case("allowlist"));
-    evaluate_rules_with_options(
-        input,
-        sender_rules,
-        RuleEvalOptions {
-            include_default_allowlist: !has_explicit_allowlist,
-        },
-    )
+    evaluate_rules_with_options(input, sender_rules, RuleEvalOptions::default())
 }
 
 /// Evaluates deterministic pre-model rules with explicit options (never emits retired
@@ -1530,7 +1396,7 @@ pub fn evaluate_rules(input: &RuleInput, sender_rules: &[SenderRuleSpec]) -> Opt
 pub fn evaluate_rules_with_options(
     input: &RuleInput,
     sender_rules: &[SenderRuleSpec],
-    options: RuleEvalOptions,
+    _options: RuleEvalOptions,
 ) -> Option<RuleDecision> {
     let is_bulk = is_bulk_or_noreply(input);
 
@@ -1541,7 +1407,6 @@ pub fn evaluate_rules_with_options(
             "gmail_spam",
             None,
             is_bulk,
-            false,
         ));
     }
 
@@ -1558,13 +1423,8 @@ pub fn evaluate_rules_with_options(
                 format!("sender_rule:{}", correction.id),
                 Some(correction.id.clone()),
                 is_bulk,
-                false,
             ));
         }
-    }
-
-    if let Some(allow_decision) = match_relay_allowlist(input, sender_rules, options) {
-        return Some(allow_decision);
     }
 
     if let Some(fallback_dec) = evaluate_fallback_tab_rules(input, sender_rules) {
@@ -1575,7 +1435,6 @@ pub fn evaluate_rules_with_options(
             fallback_dec.reason,
             fallback_dec.matched_rule_id,
             is_bulk,
-            false,
         ));
     }
 
@@ -1834,7 +1693,7 @@ pub fn infer_bulk_fallback_category(input: &RuleInput) -> &'static str {
 
 /// Applies the deterministic Bulk Guard to a proposed label.
 ///
-/// Guarantees that a non-allowlisted bulk or no-reply message can NEVER land in `needs-reply`,
+/// Guarantees that a bulk or no-reply message can NEVER land in `needs-reply`,
 /// and that legacy/unknown labels (such as `important` or `newsletters`) resolve to a valid
 /// active slug (never `newsletters` or `important`).
 ///
@@ -1842,10 +1701,9 @@ pub fn infer_bulk_fallback_category(input: &RuleInput) -> &'static str {
 pub fn apply_bulk_guard(
     input: &RuleInput,
     proposed_category: &str,
-    is_allowlisted: bool,
 ) -> (String, bool) {
     let canonical = normalize_category_slug(proposed_category).unwrap_or(CAT_NOTIFICATIONS);
-    if canonical == CAT_NEEDS_REPLY && is_bulk_or_noreply(input) && !is_allowlisted {
+    if canonical == CAT_NEEDS_REPLY && is_bulk_or_noreply(input) {
         let remapped = infer_bulk_fallback_category(input);
         return (remapped.to_string(), true);
     }
@@ -1930,7 +1788,7 @@ mod tests {
     }
 
     #[test]
-    fn precedence_gmail_spam_beats_correction_and_allowlist() {
+    fn precedence_gmail_spam_beats_correction() {
         let mut inp = input_with("no-reply@swappa.com", "New comment on your listing");
         inp.label_ids = vec!["SPAM".to_string()];
         let correction = SenderRuleSpec {
@@ -1947,7 +1805,7 @@ mod tests {
     }
 
     #[test]
-    fn precedence_user_correction_beats_rules_and_allowlist() {
+    fn precedence_user_correction_beats_rules() {
         let inp = input_with("no-reply@swappa.com", "New comment on your listing");
         let correction = SenderRuleSpec {
             id: "c1".to_string(),
@@ -1964,17 +1822,21 @@ mod tests {
     }
 
     #[test]
-    fn swappa_allowlist_matches_buyer_comment_and_blocks_other_swappa() {
-        let buyer_comment = input_with("no-reply@swappa.com", "New comment on your Swappa listing #1234");
+    fn swappa_bulk_messages_route_to_notifications_or_promotions_without_needs_reply() {
+        let mut buyer_comment = input_with("no-reply@swappa.com", "New comment from buyer on listing #1234");
+        buyer_comment
+            .headers
+            .insert("Precedence".to_string(), "bulk".to_string());
         let dec1 = evaluate_rules(&buyer_comment, &[]).unwrap();
-        assert_eq!(dec1.category, CAT_NEEDS_REPLY);
-        assert_eq!(dec1.source, ClassificationSource::Allowlist);
-        assert!(dec1.is_allowlisted);
+        assert_eq!(dec1.category, CAT_NOTIFICATIONS);
+        assert_eq!(dec1.source, ClassificationSource::Rule);
+        let nr1 = evaluate_needs_reply(&buyer_comment, &[], RuleEvalOptions::default());
+        assert!(!nr1.needs_reply);
+        assert_eq!(nr1.source, Some(ClassificationSource::BulkGuard));
 
         let other_swappa = input_with("no-reply@swappa.com", "Your Swappa listing is live");
         let dec2 = evaluate_rules(&other_swappa, &[]).unwrap();
         assert_eq!(dec2.category, CAT_NOTIFICATIONS);
-        assert!(!dec2.is_allowlisted);
 
         let swappa_promo = input_with("no-reply@swappa.com", "Swappa Weekly Deals: 20% off phones");
         let dec3 = evaluate_rules(&swappa_promo, &[]).unwrap();
@@ -1982,16 +1844,29 @@ mod tests {
     }
 
     #[test]
-    fn esignature_requests_allowlisted_but_completed_notices_go_to_notifications() {
-        let req = input_with("dse@docusign.net", "Please DocuSign: Mutual NDA.pdf");
-        let dec_req = evaluate_rules(&req, &[]).unwrap();
-        assert_eq!(dec_req.category, CAT_NEEDS_REPLY);
-        assert_eq!(dec_req.source, ClassificationSource::Allowlist);
+    fn esignature_requests_and_completed_notices_go_to_notifications_without_needs_reply() {
+        let mut bulk_req = input_with("dse@docusign.net", "Please sign: Mutual NDA.pdf");
+        bulk_req
+            .headers
+            .insert("Precedence".to_string(), "bulk".to_string());
+        let dec_req = evaluate_rules(&bulk_req, &[]).unwrap();
+        assert_eq!(dec_req.category, CAT_NOTIFICATIONS);
+        assert_eq!(dec_req.source, ClassificationSource::Rule);
+        let nr_bulk_req = evaluate_needs_reply(&bulk_req, &[], RuleEvalOptions::default());
+        assert!(!nr_bulk_req.needs_reply);
+        assert_eq!(nr_bulk_req.source, Some(ClassificationSource::BulkGuard));
+
+        // Even without bulk headers, ESIGNATURE_DOMAINS are excluded from automated Needs Reply.
+        let non_bulk_req = input_with("dse@docusign.net", "Please sign: Mutual NDA.pdf");
+        let nr_domain_req = evaluate_needs_reply(&non_bulk_req, &[], RuleEvalOptions::default());
+        assert!(!nr_domain_req.needs_reply);
+        assert_eq!(nr_domain_req.reason, "needs_reply:automated_domain_excluded");
 
         let completed = input_with("dse@docusign.net", "Completed: Please DocuSign: Mutual NDA.pdf");
         let dec_done = evaluate_rules(&completed, &[]).unwrap();
         assert_eq!(dec_done.category, CAT_NOTIFICATIONS);
-        assert!(!dec_done.is_allowlisted);
+        let nr_done = evaluate_needs_reply(&completed, &[], RuleEvalOptions::default());
+        assert!(!nr_done.needs_reply);
 
         let signed = input_with("noreply@mail.hellosign.com", "Everyone has signed: Lease Agreement");
         let dec_signed = evaluate_rules(&signed, &[]).unwrap();
@@ -2087,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn needs_reply_flag_runs_across_tabs_with_bulk_guard_and_allowlist() {
+    fn needs_reply_flag_runs_across_tabs_with_bulk_guard_and_learned_corrections() {
         let human_q = input_with("alex@studio.example", "Thursday design review time?");
         let dec_q = evaluate_needs_reply(&human_q, &[], RuleEvalOptions::default());
         assert!(dec_q.needs_reply);
@@ -2110,16 +1985,60 @@ mod tests {
         assert!(!dec_bulk.needs_reply);
         assert_eq!(dec_bulk.source, Some(ClassificationSource::BulkGuard));
 
-        let swappa = RuleInput {
+        let mut swappa = RuleInput {
             from_address: "no-reply@swappa.com".to_string(),
-            subject: "New comment on your Swappa listing #99".to_string(),
+            subject: "New comment from buyer".to_string(),
             label_ids: vec!["CATEGORY_UPDATES".to_string()],
             ..RuleInput::default()
         };
+        swappa
+            .headers
+            .insert("Precedence".to_string(), "bulk".to_string());
         let dec_swappa = evaluate_needs_reply(&swappa, &[], RuleEvalOptions::default());
-        assert!(dec_swappa.needs_reply);
-        assert_eq!(dec_swappa.source, Some(ClassificationSource::Allowlist));
-        assert!(dec_swappa.is_allowlisted);
+        assert!(!dec_swappa.needs_reply);
+        assert_eq!(dec_swappa.source, Some(ClassificationSource::BulkGuard));
+
+        let mut esig = RuleInput {
+            from_address: "dse@docusign.net".to_string(),
+            subject: "Please sign: Consulting Agreement".to_string(),
+            label_ids: vec!["CATEGORY_UPDATES".to_string()],
+            ..RuleInput::default()
+        };
+        esig.headers
+            .insert("Precedence".to_string(), "bulk".to_string());
+        let dec_esig = evaluate_needs_reply(&esig, &[], RuleEvalOptions::default());
+        assert!(!dec_esig.needs_reply);
+        assert_eq!(dec_esig.source, Some(ClassificationSource::BulkGuard));
+
+        // Learned correction targeting `needs-reply` still flags matching threads.
+        let learned_correction = SenderRuleSpec {
+            id: "corr-needs-reply-1".to_string(),
+            account_id: None,
+            sender_key: "vendor-alerts@partner.example".to_string(),
+            subject_pattern: None,
+            category_id: "cat-needs-reply".to_string(),
+            source: "correction".to_string(),
+        };
+        let mut matched_thread = RuleInput {
+            from_address: "vendor-alerts@partner.example".to_string(),
+            subject: "Action required on renewal".to_string(),
+            label_ids: vec!["CATEGORY_UPDATES".to_string()],
+            ..RuleInput::default()
+        };
+        matched_thread
+            .headers
+            .insert("Precedence".to_string(), "bulk".to_string());
+        let dec_corr = evaluate_needs_reply(
+            &matched_thread,
+            &[learned_correction],
+            RuleEvalOptions::default(),
+        );
+        assert!(dec_corr.needs_reply);
+        assert_eq!(dec_corr.source, Some(ClassificationSource::SenderRule));
+        assert_eq!(
+            dec_corr.matched_rule_id.as_deref(),
+            Some("corr-needs-reply-1")
+        );
     }
 
     #[test]
