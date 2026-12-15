@@ -32,7 +32,7 @@ use crate::network::{
 };
 use crate::oauth::{
     load_tokens, DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_AUTH_URL,
-    DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
+    DEFAULT_GOOGLE_OAUTH_REVOKE_URL, DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
 };
 
 pub use crate::client_config::{
@@ -48,6 +48,7 @@ pub use crate::crypto::{
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
     build_authorize_url, token_secret_key, OAuthCallback, OAuthFlowSession, OAuthTokens,
+    DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
 };
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
@@ -58,6 +59,7 @@ pub struct GmailConfig {
     pub api_base_url: String,
     pub oauth_auth_url: String,
     pub oauth_token_url: String,
+    pub oauth_revoke_url: String,
     pub client_id: String,
     pub client_secret: Option<String>,
     pub scopes: Vec<String>,
@@ -87,6 +89,7 @@ impl Default for GmailConfig {
             api_base_url: DEFAULT_GMAIL_API_BASE_URL.to_string(),
             oauth_auth_url: DEFAULT_GOOGLE_OAUTH_AUTH_URL.to_string(),
             oauth_token_url: DEFAULT_GOOGLE_OAUTH_TOKEN_URL.to_string(),
+            oauth_revoke_url: DEFAULT_GOOGLE_OAUTH_REVOKE_URL.to_string(),
             client_id: String::new(),
             client_secret: None,
             scopes: DEFAULT_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect(),
@@ -276,6 +279,22 @@ impl GmailProvider {
             &self.config.oauth_token_url,
             &client.client_id,
             client.client_secret.as_deref(),
+            account_id,
+        )
+        .await
+    }
+
+    /// Revokes the stored Google OAuth token for `account_id` at Google's revocation endpoint.
+    ///
+    /// Returns `Ok(true)` if a stored token was revoked, `Ok(false)` if no OAuth token was stored
+    /// for `account_id`, or `Err` if the revocation request failed.
+    pub async fn revoke_tokens(&self, account_id: &str) -> Result<bool> {
+        oauth::revoke_token(
+            self.http_client()?,
+            self.network_log.as_ref(),
+            self.secrets.as_ref(),
+            self.id(),
+            &self.config.oauth_revoke_url,
             account_id,
         )
         .await

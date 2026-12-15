@@ -16,6 +16,7 @@ use crate::network::{execute_logged_request, LoggedRequest, NetworkLogSink};
 
 pub const DEFAULT_GOOGLE_OAUTH_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_GOOGLE_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+pub const DEFAULT_GOOGLE_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 pub const DEFAULT_GMAIL_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/gmail.send",
@@ -418,6 +419,68 @@ pub async fn refresh_access_token(
 
     save_tokens(secrets, account_id, &updated)?;
     Ok(updated)
+}
+
+/// Revokes the stored Google OAuth token for `account_id` at `oauth_revoke_url`.
+///
+/// Prefers `refresh_token` (revoking the full grant at Google) and falls back to `access_token`.
+/// Returns `Ok(true)` when a token was revoked, `Ok(false)` when no OAuth token is stored for
+/// `account_id`, or `Err` when the revoke endpoint fails or returns a non-2xx response.
+pub async fn revoke_token(
+    client: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+    oauth_revoke_url: &str,
+    account_id: &str,
+) -> Result<bool> {
+    let key = token_secret_key(account_id);
+    let Some(raw) = secrets.get_secret(&key)? else {
+        return Ok(false);
+    };
+    let tokens: OAuthTokens = serde_json::from_str(&raw)
+        .map_err(|e| HearthError::Serialization(format!("invalid stored OAuth tokens: {e}")))?;
+
+    let token_to_revoke = tokens
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = tokens.access_token.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+
+    let Some(token) = token_to_revoke else {
+        return Ok(false);
+    };
+
+    let form_body = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer.append_pair("token", token);
+        serializer.finish().into_bytes()
+    };
+
+    let resp = execute_logged_request(
+        client,
+        sink,
+        LoggedRequest {
+            provider_id,
+            purpose: NetworkLogPurpose::OAuth,
+            method: Method::POST,
+            url: oauth_revoke_url,
+            bearer_token: None,
+            content_type: Some("application/x-www-form-urlencoded"),
+            body: Some(form_body),
+        },
+    )
+    .await?;
+
+    if !(200..300).contains(&resp.status) {
+        return Err(parse_oauth_error(provider_id, resp.status, &resp.body));
+    }
+
+    Ok(true)
 }
 
 pub fn save_tokens(secrets: &dyn SecretStore, account_id: &str, tokens: &OAuthTokens) -> Result<()> {

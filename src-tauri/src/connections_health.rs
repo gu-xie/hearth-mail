@@ -149,7 +149,7 @@ pub fn account_health(
         account.email.trim().is_empty() || account.email == LEGACY_PLACEHOLDER_EMAIL;
     let token_bad = matches!(token, TokenHealth::Missing | TokenHealth::Expired);
     let detail = if address_unknown {
-        "Saved without its Gmail address, so a new sign-in can't update it. Remove it and connect Gmail again.".to_string()
+        "Saved without its Gmail address, so a new sign-in can't update it. Disconnect it and connect Gmail again.".to_string()
     } else if token_bad {
         "Signed out: the Keychain has no usable token. Connect Gmail again with this address."
             .to_string()
@@ -423,7 +423,7 @@ mod tests {
             now(),
         );
         assert!(legacy.address_unknown && legacy.needs_attention);
-        assert!(legacy.detail.contains("Remove it"));
+        assert!(legacy.detail.contains("Disconnect it"));
 
         let signed_out = account_health(
             &secrets,

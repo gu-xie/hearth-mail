@@ -1,22 +1,40 @@
-import type {
-  ClassifierProfile,
-  DraftProfile,
-  NetworkLogEntry,
-  PrivacyBadge,
-  PrivacyScope,
+import {
+  hearthApi,
+  type ClassifierProfile,
+  type DraftProfile,
+  type NetworkLogEntry,
+  type PrivacyBadge,
+  type PrivacyScope,
 } from "../../contracts";
 
 export const DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai";
-const LEGACY_JEV_HOSTS = new Set(["api.jev.ai"]);
-const DEFAULT_JEV_HOSTS = new Set(["api.typesafe.ai", "api.jev.ai"]);
+export const PRIVACY_POLICY_URL = "https://hearthmail.app/privacy.html";
 
 /**
- * Returns true for built-in default Jev Cloud sorting hosts (`api.typesafe.ai`, `api.jev.ai`).
+ * Opens the Hearth Mail privacy policy in the user's default browser.
  */
-export function isDefaultJevHost(host?: string | null): boolean {
+export async function openPrivacyPolicy(
+  openExternalUrl?: (url: string) => Promise<void>,
+): Promise<void> {
+  if (openExternalUrl) {
+    await openExternalUrl(PRIVACY_POLICY_URL);
+    return;
+  }
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    await hearthApi.openExternalUrl(PRIVACY_POLICY_URL);
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(PRIVACY_POLICY_URL, "_blank", "noopener,noreferrer");
+  }
+}
+const LEGACY_JEV_HOSTS = new Set(["api.jev.ai"]);
+const JEV_CLOUD_HOSTS = new Set(["api.typesafe.ai", "api.jev.ai"]);
+
+function isJevCloudHost(host?: string | null): boolean {
   if (!host) return false;
   const trimmed = host.trim().replace(/^\[/, "").replace(/\]$/, "").toLowerCase();
-  return DEFAULT_JEV_HOSTS.has(trimmed);
+  return JEV_CLOUD_HOSTS.has(trimmed);
 }
 
 /**
@@ -27,7 +45,7 @@ export function cloudProviderDisplayName(
   kind?: string | null,
 ): string {
   const normalizedHost = host?.trim().replace(/^\[/, "").replace(/\]$/, "").toLowerCase() ?? "";
-  if (kind === "jev" || isDefaultJevHost(normalizedHost)) {
+  if (kind === "jev" || isJevCloudHost(normalizedHost)) {
     return "TypeSafe Jev Cloud";
   }
   if (normalizedHost === "api.openai.com" || normalizedHost.endsWith(".openai.com")) {
@@ -257,16 +275,6 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
     };
   }
 
-  if (isDefaultJevHost(hostLower)) {
-    return {
-      scope: "external_host",
-      host: hostLower,
-      label: "Jev Cloud",
-      leaves_device: true,
-      is_cloud: true,
-    };
-  }
-
   return {
     scope: "external_host",
     host: hostLower,
@@ -283,8 +291,7 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
  * The badge is NEVER user-selectable:
  * - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> "Stays on this Mac"
  * - RFC1918 / link-local / ULA / `*.local` -> "Stays on your network"
- * - Default Jev Cloud (`api.typesafe.ai`, `api.jev.ai`) -> "Jev Cloud"
- * - Other external hosts -> "Sends email text to <host>"
+ * - Any external host (including `api.typesafe.ai` / `api.jev.ai`) -> "Sends email text to <host>"
  */
 export function classifyEndpointPrivacy(baseUrl: string): PrivacyBadge {
   let parsed: URL;

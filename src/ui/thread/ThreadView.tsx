@@ -34,7 +34,6 @@ import "./thread.css";
 import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
 import type { ReplyMode } from "../compose/helpers";
-import { isDefaultJevHost } from "../privacy/privacyBadge";
 
 export const ThreadMessageActionContext = createContext<
   ((thread: Thread, message: Message, mode: ReplyMode) => void) | undefined
@@ -88,11 +87,8 @@ const MESSAGE_ACTIONS: ReadonlyArray<readonly [ReplyMode, string, IconName]> = [
 
 function privacyScopeClass(
   scope: PrivacyScope,
-  host?: string | null,
+  _host?: string | null,
 ): string {
-  if (scope === "external_host" && isDefaultJevHost(host)) {
-    return "scope-mac";
-  }
   switch (scope) {
     case "on_this_mac":
       return "scope-mac";
@@ -674,7 +670,6 @@ export function ThreadView({
                     <span
                       className={`thread-privacy-indicator ${privacyScopeClass(aiPrivacyBadge.scope, aiPrivacyBadge.host)}`}
                       data-privacy-scope={aiPrivacyBadge.scope}
-                      data-jev-default={isDefaultJevHost(aiPrivacyBadge.host) ? "true" : undefined}
                       title={aiPrivacyBadge.label}
                       aria-label={aiPrivacyBadge.label}
                     >

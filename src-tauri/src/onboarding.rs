@@ -16,13 +16,15 @@ use url::Url;
 use crate::state::AppState;
 use crate::storage;
 
-/// Hosts the app may open in the user's browser: Google's sign-in page and the Google Cloud
-/// Console pages linked from the setup checklist. Opening a page is not an app network call.
+/// Hosts the app may open in the user's browser: Google's sign-in page, the Google Cloud
+/// Console pages linked from the setup checklist, and Hearth Mail's own site (privacy policy).
+/// Opening a page is not an app network call.
 pub const EXTERNAL_URL_ALLOWLIST: &[&str] = &[
     "accounts.google.com",
     "console.cloud.google.com",
     "developers.google.com",
     "support.google.com",
+    "hearthmail.app",
 ];
 
 /// `https` URLs on [`EXTERNAL_URL_ALLOWLIST`] only, with no embedded credentials or custom port.
@@ -253,7 +255,7 @@ pub async fn clear_gmail_oauth_client(
 pub async fn open_external_url(url: String) -> Result<(), String> {
     if !is_allowed_external_url(&url) {
         return Err(HearthError::InvalidUrl(
-            "Only Google sign-in and Google Cloud Console pages can be opened from Hearth Mail"
+            "Only Google sign-in, Google Cloud Console, and hearthmail.app pages can be opened from Hearth Mail"
                 .to_string(),
         )
         .to_string());
@@ -310,6 +312,15 @@ mod tests {
         ));
         assert!(is_allowed_external_url(
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=x"
+        ));
+        assert!(is_allowed_external_url(
+            "https://hearthmail.app/privacy.html"
+        ));
+        assert!(!is_allowed_external_url(
+            "http://hearthmail.app/privacy.html"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://hearthmail.app.evil.test/privacy.html"
         ));
         assert!(!is_allowed_external_url("http://console.cloud.google.com/"));
         assert!(!is_allowed_external_url(

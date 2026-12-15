@@ -1397,11 +1397,56 @@ pub async fn start_oauth_login(
     }
 }
 
-#[tauri::command]
-pub async fn remove_account(state: State<'_, AppState>, account_id: String) -> Result<(), String> {
-    storage::delete_account(&state.db, &account_id).map_err(err_str)?;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DisconnectAccountResult {
+    pub account_id: String,
+    pub revoked: bool,
+    pub revoke_error: Option<String>,
+}
+
+pub async fn disconnect_account_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: String,
+    preview_cache_dir: &std::path::Path,
+) -> Result<DisconnectAccountResult, String> {
+    let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
+
+    // Attempt Google OAuth revocation before deleting Keychain tokens.
+    // Revocation failures never block local Keychain, SQLite, or preview cache cleanup.
+    let (revoked, revoke_error) =
+        if !state.demo_mode && account.provider == MailProviderKind::Gmail {
+            let started_at = Utc::now();
+            let outcome = match state.gmail_provider.revoke_tokens(&account_id).await {
+                Ok(did_revoke) => (did_revoke, None),
+                Err(err) => (false, Some(err.to_string())),
+            };
+            emit_new_network_logs(state, sink, started_at);
+            outcome
+        } else {
+            (false, None)
+        };
+
     let _ = state.secrets.delete_secret(&token_secret_key(&account_id));
-    Ok(())
+    storage::delete_account(&state.db, &account_id).map_err(err_str)?;
+    let _ = crate::attachments::clear_preview_cache_at(preview_cache_dir);
+
+    Ok(DisconnectAccountResult {
+        account_id,
+        revoked,
+        revoke_error,
+    })
+}
+
+#[tauri::command]
+pub async fn remove_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<DisconnectAccountResult, String> {
+    let sink = TauriEventSink::new(app);
+    let preview_dir = crate::attachments::preview_cache_root();
+    disconnect_account_with_sink(&state, &sink, account_id, &preview_dir).await
 }
 
 #[tauri::command]
@@ -4275,6 +4320,211 @@ mod tests {
                 "zero network_log entries may be created for keyless cloud AI"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disconnect_account_revokes_oauth_clears_keychain_db_and_previews() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_body = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_body_clone = Arc::clone(&seen_body);
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            *seen_body_clone.lock().unwrap() = body;
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("hearth-disconnect-ok-{}", uuid::Uuid::new_v4()));
+        let preview_dir = dir.join("hearth-mail-previews");
+        std::fs::create_dir_all(&preview_dir).unwrap();
+        std::fs::write(preview_dir.join("cached-attachment.pdf"), b"synthetic-bytes").unwrap();
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                oauth_revoke_url: format!("http://{addr}/revoke"),
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_test_account_and_threads(&state);
+
+        // Seed Keychain OAuth tokens, send_intents, and an account-scoped sender_rule.
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-access".to_string(),
+                refresh_token: Some("synthetic-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        hearth_core::begin_send_intent(
+            &state.db,
+            hearth_core::NewSendIntent {
+                idempotency_key: "idem-disconnect-1".to_string(),
+                account_id: "acc-1".to_string(),
+                thread_id: Some("thr-uncat-1".to_string()),
+                to: vec![],
+                cc: vec![],
+                subject: "Synthetic subject".to_string(),
+                body_hash: "hash-1".to_string(),
+            },
+        )
+        .unwrap();
+        state
+            .db
+            .upsert_sender_rule(&hearth_core::UpsertSenderRule {
+                account_id: Some("acc-1".to_string()),
+                sender_key: "sender@synthetic.example".to_string(),
+                subject_pattern: None,
+                category_id: "cat-newsletters".to_string(),
+                source: hearth_core::SenderRuleSource::Correction,
+            })
+            .unwrap();
+
+        let sink = RecordingEventSink::default();
+        let result =
+            disconnect_account_with_sink(&state, &sink, "acc-1".to_string(), &preview_dir)
+                .await
+                .expect("disconnect succeeds");
+        server.await.unwrap();
+
+        assert_eq!(
+            result,
+            DisconnectAccountResult {
+                account_id: "acc-1".to_string(),
+                revoked: true,
+                revoke_error: None,
+            }
+        );
+        assert_eq!(seen_body.lock().unwrap().as_str(), "token=synthetic-refresh");
+
+        // Keychain item deleted.
+        assert_eq!(secrets.get_secret(&token_secret_key("acc-1")).unwrap(), None);
+
+        // Local SQLite data for acc-1 deleted (accounts, threads, send_intents, account sender_rules).
+        assert!(state.db.list_accounts().unwrap().is_empty());
+        assert!(state
+            .db
+            .query_threads(hearth_core::db::ThreadQuery {
+                account_id: Some("acc-1"),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty());
+        assert!(hearth_core::get_send_intent(&state.db, "idem-disconnect-1")
+            .unwrap()
+            .is_none());
+        assert!(state
+            .db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+        // Global allowlist rules (account_id IS NULL) stay intact.
+        assert!(!state
+            .db
+            .list_sender_rules(None, Some(hearth_core::SenderRuleSource::Allowlist))
+            .unwrap()
+            .is_empty());
+
+        // Preview cache directory cleared.
+        assert!(!preview_dir.exists());
+
+        // Revoke HTTP call logged in What Left My Mac.
+        let net_logs = state.db.list_network_log(10).unwrap();
+        assert!(net_logs
+            .iter()
+            .any(|e| e.method == "POST" && e.path == "/revoke" && e.status_code == Some(200)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disconnect_account_completes_local_cleanup_when_revoke_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = r#"{"error":"server_error","error_description":"revoke unavailable"}"#;
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let dir =
+            std::env::temp_dir().join(format!("hearth-disconnect-fail-{}", uuid::Uuid::new_v4()));
+        let preview_dir = dir.join("hearth-mail-previews");
+        std::fs::create_dir_all(&preview_dir).unwrap();
+        std::fs::write(preview_dir.join("cached-image.png"), b"synthetic-img").unwrap();
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                oauth_revoke_url: format!("http://{addr}/revoke"),
+                ..Default::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_test_account_and_threads(&state);
+        hearth_mail_gmail::oauth::save_tokens(
+            secrets.as_ref(),
+            "acc-1",
+            &OAuthTokens {
+                access_token: "synthetic-access".to_string(),
+                refresh_token: Some("synthetic-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: None,
+                expires_at: None,
+            },
+        )
+        .unwrap();
+
+        let sink = RecordingEventSink::default();
+        let result =
+            disconnect_account_with_sink(&state, &sink, "acc-1".to_string(), &preview_dir)
+                .await
+                .expect("revoke failure must not block local cleanup");
+        server.await.unwrap();
+
+        assert_eq!(result.account_id, "acc-1");
+        assert!(!result.revoked);
+        assert!(result
+            .revoke_error
+            .as_deref()
+            .is_some_and(|e| e.contains("revoke unavailable")));
+
+        // Local cleanup STILL completed: Keychain deleted, DB rows deleted, previews cleared.
+        assert_eq!(secrets.get_secret(&token_secret_key("acc-1")).unwrap(), None);
+        assert!(state.db.list_accounts().unwrap().is_empty());
+        assert!(!preview_dir.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

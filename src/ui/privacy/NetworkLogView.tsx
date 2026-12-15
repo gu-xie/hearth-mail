@@ -136,7 +136,7 @@ export function NetworkLogView({
   );
 
   // Overall distribution bar always shows full traffic breakdown across all entries
-  // so users can immediately see how traffic splits across Mac / Jev / LAN / External.
+  // so users can immediately see how traffic splits across Mac / LAN / External Cloud.
   const overallDistribution = useMemo(
     () => summarizeTrafficDistribution(entries),
     [entries],
@@ -175,12 +175,6 @@ export function NetworkLogView({
         label: "On This Mac",
         count: overallDistribution.onThisMac,
         tone: "mac",
-      },
-      {
-        id: "jev",
-        label: "Jev Cloud",
-        count: overallDistribution.jevCloud,
-        tone: "jev",
       },
       {
         id: "lan",
