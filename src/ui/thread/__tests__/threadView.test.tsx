@@ -804,4 +804,37 @@ describe("ThreadView keyboard navigation", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders 'Spam' instead of 'Uncategorized' in .thread-ai-pill for spam threads without a matching category", () => {
+    const spamByCategory: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: {
+        ...SAMPLE_FETCHED_THREAD.thread,
+        category_id: "cat-spam",
+        label_ids: ["SPAM"],
+      },
+    };
+    const spamByLabelOnly: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: {
+        ...SAMPLE_FETCHED_THREAD.thread,
+        category_id: null,
+        label_ids: ["SPAM"],
+      },
+    };
+
+    const htmlByCat = renderToStaticMarkup(
+      <ThreadView thread={spamByCategory} isSpam />,
+    );
+    expect(htmlByCat).toContain("thread-ai-pill");
+    expect(htmlByCat).toContain(">Spam<");
+    expect(htmlByCat).not.toContain("Uncategorized");
+
+    const htmlByLabel = renderToStaticMarkup(
+      <ThreadView thread={spamByLabelOnly} />,
+    );
+    expect(htmlByLabel).toContain("thread-ai-pill");
+    expect(htmlByLabel).toContain(">Spam<");
+    expect(htmlByLabel).not.toContain("Uncategorized");
+  });
 });

@@ -438,8 +438,13 @@ export function ThreadView({
       })
     : null;
 
-  const categoryColor = category?.color ?? "var(--accent)";
-  const categoryName = category?.name ?? "Uncategorized";
+  const isSpamThread =
+    isSpam ||
+    activeThread.category_id === "cat-spam" ||
+    activeThread.category_id === "spam" ||
+    Boolean(activeThread.label_ids?.includes("SPAM"));
+  const categoryColor = category?.color ?? (isSpamThread ? "var(--red)" : "var(--accent)");
+  const categoryName = category?.name ?? (isSpamThread ? "Spam" : "Uncategorized");
   const hasSecondaryToolbar = messages.length > 1 || Boolean(onPopout);
   const aiPillBaseTitle = activeThread.ai_provider_id
     ? `AI classification from ${activeThread.ai_provider_id}`
@@ -652,7 +657,7 @@ export function ThreadView({
               <h1 className="thread-subject-title">
                 {activeThread.subject || "(No subject)"}
               </h1>
-              {(category || activeThread.category_id) && (
+              {(category || activeThread.category_id || isSpamThread) && (
                 <div className="thread-ai-pill" title={aiPillTitle}>
                   <span
                     className="thread-cat-dot"
