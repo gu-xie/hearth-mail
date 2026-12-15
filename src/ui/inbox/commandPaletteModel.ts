@@ -91,6 +91,10 @@ export interface BuildPaletteItemsOptions {
   onMarkSpam?: (thread: Thread) => void;
   onUnmarkSpam?: (thread: Thread) => void;
   onToggleNeedsReply?: (thread: Thread) => void;
+  onOpenInbox?: () => void;
+  onOpenArchived?: () => void;
+  onOpenStarred?: () => void;
+  onOpenAllMail?: () => void;
   onOpenSpamFolder?: () => void;
   onOpenMovePicker?: () => void;
   onReply: (thread: Thread) => void;
@@ -309,6 +313,52 @@ export function buildCommandPaletteItems(
         }))
       : []),
     {
+      id: "folder-inbox",
+      label: "Go to Inbox",
+      group: "Navigation",
+      hint: "G I",
+      keywords: "inbox all mailbox folder unified",
+      run: () => {
+        if (opts.onOpenInbox) opts.onOpenInbox();
+        else opts.onSwitchCategory(ALL_CATEGORY_ID);
+      },
+    },
+    ...(opts.onOpenArchived
+      ? [
+          {
+            id: "folder-archived",
+            label: "Go to Archived",
+            group: "Navigation" as const,
+            hint: "G A",
+            keywords: "archive archived done mailbox folder",
+            run: opts.onOpenArchived,
+          },
+        ]
+      : []),
+    ...(opts.onOpenStarred
+      ? [
+          {
+            id: "folder-starred",
+            label: "Go to Starred",
+            group: "Navigation" as const,
+            hint: "G S",
+            keywords: "star starred favorites mailbox folder",
+            run: opts.onOpenStarred,
+          },
+        ]
+      : []),
+    ...(opts.onOpenAllMail
+      ? [
+          {
+            id: "folder-all-mail",
+            label: "Go to All Mail",
+            group: "Navigation" as const,
+            keywords: "all mail mailbox folder everything",
+            run: opts.onOpenAllMail,
+          },
+        ]
+      : []),
+    {
       id: "cat-all",
       label: "Switch Category: All Split Categories",
       group: "Navigation",
@@ -323,7 +373,7 @@ export function buildCommandPaletteItems(
             label: "Switch Folder: Spam",
             group: "Navigation" as const,
             hint: "9",
-            keywords: "spam junk quarantine folder",
+            keywords: "spam junk quarantine folder mailbox",
             run: opts.onOpenSpamFolder,
           },
         ]
