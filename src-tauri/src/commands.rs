@@ -716,13 +716,17 @@ fn extract_classifier_network_error(entries: &[NetworkLogEntry], active_profile:
         .iter()
         .rev()
         .find_map(|entry| {
-            if let Some(err) = entry.error.as_deref().filter(|s| !s.trim().is_empty()) {
-                Some(err.to_string())
-            } else if let Some(code) = entry.status_code.filter(|&c| !(200..300).contains(&c)) {
-                Some(format!("Classifier '{active_profile}' returned HTTP {code}"))
-            } else {
-                None
-            }
+            entry
+                .error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    entry
+                        .status_code
+                        .filter(|&c| !(200..300).contains(&c))
+                        .map(|code| format!("Classifier '{active_profile}' returned HTTP {code}"))
+                })
         })
         .unwrap_or_else(|| {
             format!("Active classifier '{active_profile}' failed and fell back to 'off'")
