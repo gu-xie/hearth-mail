@@ -33,6 +33,7 @@ function getShortcutGroups(): ShortcutGroup[] {
           keys: ["Space", formatShortcut({ shift: true, key: "Space" })],
         },
         { label: "Go to Inbox", keys: ["G I"] },
+        { label: "Go to Drafts", keys: ["G D"] },
         { label: "Go to Archived", keys: ["G A"] },
         { label: "Go to Starred", keys: ["G S"] },
         { label: "All Inbox", keys: ["0"] },
@@ -77,6 +78,10 @@ function getShortcutGroups(): ShortcutGroup[] {
         { label: "Reply", keys: ["R"] },
         { label: "Reply all", keys: ["A"] },
         { label: "Forward", keys: ["F"] },
+        { label: "Drafts: next / previous draft", keys: ["J", "K"] },
+        { label: "Drafts: resume / review draft", keys: [enterKeyLabel()] },
+        { label: "Drafts: delete draft", keys: ["#"] },
+        { label: "Drafts: undo delete / undo send", keys: ["Z"] },
       ],
     },
     {

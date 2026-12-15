@@ -278,3 +278,19 @@
   --bg-surface: rgba(242, 244, 247, 0.90);
   --text-faint: #59616e;
 }
+
+/* compose-v1 additions: AI accent reuses the app's semantic colors; no new hues. */
+:root,
+[data-theme="dark"] {
+  --ai-ghost: #9aa2b0;            /* ghost text: muted, 6.9:1 on reader */
+  --diff-del-bg: rgba(244, 92, 112, 0.18);
+  --diff-ins-bg: rgba(52, 211, 153, 0.18);
+  --ai-tint: rgba(216, 224, 236, 0.06);
+}
+
+[data-theme="light"] {
+  --ai-ghost: #5b6270;            /* 6.1:1 on white */
+  --diff-del-bg: rgba(185, 28, 60, 0.12);
+  --diff-ins-bg: rgba(14, 107, 75, 0.13);
+  --ai-tint: rgba(45, 51, 61, 0.035);
+}

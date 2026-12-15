@@ -17,17 +17,7 @@ import { hasRenderableHtml } from "../thread/htmlEmail";
 import { sanitizeForwardHtml, type QuotedForwardPayload } from "./composeHtml";
 import { readSelfAliases } from "./selfAliases";
 
-export const AI_DRAFT_REVIEW_BANNER =
-  "AI Draft — Review Only (never auto-sent)";
-
 export const DEFAULT_DRAFT_TONE: DraftTone = "concise";
-
-export const DRAFT_TONES: ReadonlyArray<{ value: DraftTone; label: string }> = [
-  { value: "concise", label: "Concise" },
-  { value: "warm", label: "Warm" },
-  { value: "formal", label: "Formal" },
-  { value: "direct", label: "Direct" },
-];
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -540,6 +530,32 @@ export function buildForwardedHtmlPayload(message: Message): QuotedForwardPayloa
     headerText: formatForwardedHeader(message),
     bodyHtml,
   };
+}
+
+export function buildQuotedReplyPayload(
+  message: Message | undefined,
+): { attribution: string; bodyText: string } | null {
+  if (!message) return null;
+  const bodyText = renderSafeEmailBody(message).trim();
+  if (!bodyText) return null;
+  const sender = formatEmailAddresses([message.from_addr]);
+  let dateLabel = "";
+  if (message.sent_at) {
+    const parsed = new Date(message.sent_at);
+    if (!Number.isNaN(parsed.getTime())) {
+      dateLabel = parsed.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+    }
+  }
+  const attribution = dateLabel
+    ? `On ${dateLabel}, ${sender} wrote:`
+    : `${sender} wrote:`;
+  return { attribution, bodyText };
 }
 
 function buildSelfPredicate(selfEmails: string[], declaredAliases: string[]) {

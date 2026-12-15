@@ -55,13 +55,25 @@ import {
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
-import { mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
+import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
+import { buildQuotedReplyPayload, mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
 import {
+  listAllLocalDrafts,
   localDraftId,
   newComposeId,
   readLocalDraft,
+  resolveDraftConflict,
+  restoreDeletedLocalDraft,
   restoreQueuedSendToLocalDraft,
+  softDeleteLocalDraft,
+  subscribeLocalDraftsChanged,
+  type ComposeLocalDraft,
+  type DeletedDraftSnapshot,
+  type DraftConflictChoice,
+  type LocalDraftListEntry,
+  type ReplyLocalDraft,
+  type RestoredQueuedDraft,
 } from "./ui/compose/localDraftStore";
 import { useSelfAliases } from "./ui/compose/selfAliases";
 import { useMailtoHandler } from "./ui/compose/useMailtoHandler";
@@ -92,6 +104,10 @@ import {
   resolveCategories,
   type AccountFolder,
 } from "./ui/inbox/inboxState";
+import {
+  isEditableEventTarget,
+  isModalOrPopoverTarget,
+} from "./ui/inbox/useInboxShortcuts";
 import {
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
@@ -188,6 +204,19 @@ type SendDelayToastState = {
   undoing?: boolean;
 };
 
+type DraftUndoToastState = {
+  id: string;
+  message: string;
+  snapshot: DeletedDraftSnapshot;
+};
+
+type PendingAiReplyDraftState = {
+  threadId: string;
+  accountId: string;
+  body: string;
+  aiLabel?: string;
+};
+
 type AppView = "inbox" | "settings" | "onboarding";
 type DemoUpdateState = "available" | "installing" | "ready" | "error";
 
@@ -209,13 +238,13 @@ function readDemoUpdateParam(tauri: boolean): DemoUpdateState | null {
   return null;
 }
 
-function ResumeStoredReply({ draftId, onResume, fallback }: { draftId: string; onResume: () => void; fallback: React.ReactNode }) {
+function ResumeStoredReply({ draftId, revision = 0, onResume, fallback }: { draftId: string; revision?: number; onResume: () => void; fallback: React.ReactNode }) {
   const [exists, setExists] = useState(false);
   useEffect(() => {
     let active = true;
     void readLocalDraft(draftId).then((draft) => { if (active) setExists(draft !== undefined); }).catch(() => {});
     return () => { active = false; };
-  }, [draftId]);
+  }, [draftId, revision]);
   return exists ? <button type="button" className="btn-triage" onClick={onResume}>Resume reply</button> : fallback;
 }
 
@@ -255,6 +284,9 @@ function MainApp() {
     setSettingsOpenSeq((seq) => seq + 1);
     setView("settings");
   }, []);
+  const handleOpenAiSettings = useCallback(() => {
+    openSettings("ai");
+  }, [openSettings]);
   const notificationOpenSeq = useRef(0);
   const [openThreadRequest, setOpenThreadRequest] = useState<{
     threadId: string;
@@ -294,9 +326,14 @@ function MainApp() {
     subject: string;
     body: string;
     bodyHtml?: string;
+    quotedForward?: QuotedForwardPayload | null;
     notice?: string;
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
+  const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
+  const [localDrafts, setLocalDrafts] = useState<LocalDraftListEntry[]>([]);
+  const [pendingAiReplyDraft, setPendingAiReplyDraft] =
+    useState<PendingAiReplyDraftState | null>(null);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [senderRules, setSenderRules] = useState<SenderRule[]>(() =>
     tauri ? [] : BROWSER_DEMO_SENDER_RULES,
@@ -462,6 +499,7 @@ function MainApp() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeAccountId, setComposeAccountId] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [draftStoreRevision, setDraftStoreRevision] = useState(0);
   const replyActionSeq = useRef(0);
   const declaredAliases = useSelfAliases();
   useEffect(() => {
@@ -499,6 +537,13 @@ function MainApp() {
     }, remainingMs);
     return () => window.clearTimeout(timer);
   }, [sendDelayToast]);
+  useEffect(() => {
+    if (!draftUndoToast) return;
+    const timer = window.setTimeout(() => {
+      setDraftUndoToast((curr) => (curr?.id === draftUndoToast.id ? null : curr));
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [draftUndoToast]);
   if (sentNotice && sentNotice !== renderedSentNotice) {
     setRenderedSentNotice(sentNotice);
   }
@@ -1484,6 +1529,31 @@ function MainApp() {
   );
 
   const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
+  const shownAccountIdsKey = useMemo(
+    () => shownAccounts.map((account) => account.id).filter(Boolean).join("\u0000"),
+    [shownAccounts],
+  );
+  const refreshLocalDrafts = useCallback(async () => {
+    const accountIds = shownAccountIdsKey ? shownAccountIdsKey.split("\u0000") : [];
+    if (accountIds.length === 0) {
+      setLocalDrafts([]);
+      return;
+    }
+    try {
+      const entries = await listAllLocalDrafts(accountIds, { demo: showDemoData });
+      setLocalDrafts(entries);
+    } catch {
+      // Keep last known local drafts if IndexedDB is transiently unavailable.
+    }
+  }, [shownAccountIdsKey, showDemoData]);
+
+  useEffect(() => {
+    void refreshLocalDrafts();
+    return subscribeLocalDraftsChanged(() => {
+      void refreshLocalDrafts();
+    });
+  }, [refreshLocalDrafts, draftStoreRevision]);
+
   const composeOpenRef = useRef(false);
   composeOpenRef.current = composeOpen;
   const { pendingMailtoCount } = useMailtoHandler({
@@ -1550,14 +1620,210 @@ function MainApp() {
   const handleFolderChange = useCallback(
     (folder: AccountFolder, accountId: string) => {
       activeFolderRef.current = { folder, accountId };
-      if (folder === "spam" && !showDemoData) {
+      if (folder === "drafts") {
+        void refreshLocalDrafts();
+      } else if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
       } else if (folder === "sent" && !showDemoData) {
         void loadSentThreads(accountId).catch(() => {});
         void refreshOutbox();
       }
     },
-    [showDemoData, loadSpamThreads, loadSentThreads, refreshOutbox],
+    [showDemoData, refreshLocalDrafts, loadSpamThreads, loadSentThreads, refreshOutbox],
+  );
+
+  const handleResumeLocalDraft = useCallback(
+    async (entry: LocalDraftListEntry) => {
+      if (entry.kind === "compose") {
+        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id).catch(() => undefined);
+        const subject =
+          stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject);
+        setComposePrefill({
+          to: stored?.toRaw ?? entry.toRaw,
+          cc: stored?.ccRaw ?? entry.ccRaw,
+          bcc: stored?.bccRaw ?? entry.bccRaw,
+          subject,
+          body: stored?.bodyText ?? entry.bodyText,
+          bodyHtml: stored?.bodyHtml ?? entry.bodyHtml,
+          quotedForward:
+            stored?.quotedForwardHeader && stored?.quotedForwardHtml
+              ? {
+                  headerText: stored.quotedForwardHeader,
+                  bodyHtml: stored.quotedForwardHtml,
+                }
+              : null,
+        });
+        setComposeDraftId(entry.id);
+        setComposeAccountId(entry.accountId);
+        setComposeOpen(true);
+        return;
+      }
+
+      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id).catch(() => undefined);
+      const targetThread = entry.threadId
+        ? combinedShownThreads.find((t) => t.id === entry.threadId) ?? null
+        : null;
+      if (targetThread) {
+        const replyDraftKey = JSON.stringify([
+          showDemoData,
+          targetThread.account_id,
+          targetThread.id,
+        ]);
+        collapsedReplies.current.delete(replyDraftKey);
+        if (entry.pendingAiReply) {
+          setPendingAiReplyDraft({
+            threadId: targetThread.id,
+            accountId: targetThread.account_id,
+            body: stored?.body ?? entry.bodyText,
+            aiLabel: entry.aiLabel,
+          });
+        } else {
+          setPendingAiReplyDraft(null);
+        }
+        setOpenThreadRequest({
+          threadId: targetThread.id,
+          accountId: targetThread.account_id,
+          seq: ++notificationOpenSeq.current,
+        });
+        const mode = stored?.mode ?? entry.replyMode ?? "reply";
+        setReplyTarget({
+          thread: targetThread,
+          mode,
+          restoredDraft: {
+            body: stored?.body ?? entry.bodyText,
+            bodyHtml: stored?.bodyHtml ?? entry.bodyHtml,
+            quotedForwardHeader: stored?.quotedForwardHeader,
+            quotedForwardHtml: stored?.quotedForwardHtml,
+            to: stored?.to ?? entry.toRaw,
+            cc: stored?.cc ?? entry.ccRaw,
+            bcc: stored?.bcc ?? entry.bccRaw,
+            mode,
+            accountId: entry.accountId,
+            messageId: stored?.messageId,
+          },
+        });
+        return;
+      }
+
+      // Fallback when the referenced thread is not currently in memory.
+      setComposePrefill({
+        to: stored?.to ?? entry.toRaw,
+        cc: stored?.cc ?? entry.ccRaw,
+        bcc: stored?.bcc ?? entry.bccRaw,
+        subject: stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject),
+        body: stored?.body ?? entry.bodyText,
+        bodyHtml: stored?.bodyHtml ?? entry.bodyHtml,
+      });
+      setComposeDraftId(
+        showDemoData ? localDraftId(true, entry.accountId) : newComposeId(entry.accountId),
+      );
+      setComposeAccountId(entry.accountId);
+      setComposeOpen(true);
+    },
+    [combinedShownThreads, showDemoData],
+  );
+
+  const handleDeleteLocalDraft = useCallback(
+    async (entry: LocalDraftListEntry) => {
+      const snapshot = await softDeleteLocalDraft(entry.id);
+      if (!snapshot) return;
+      setDraftStoreRevision((rev) => rev + 1);
+      void refreshLocalDrafts();
+      setDraftUndoToast({
+        id: `${entry.id}:${Date.now()}`,
+        message: "Draft deleted",
+        snapshot,
+      });
+    },
+    [refreshLocalDrafts],
+  );
+
+  const handleDraftDiscarded = useCallback(
+    (snapshot: DeletedDraftSnapshot) => {
+      setDraftStoreRevision((rev) => rev + 1);
+      void refreshLocalDrafts();
+      setDraftUndoToast({
+        id: `${snapshot.id}:${Date.now()}`,
+        message: "Draft discarded",
+        snapshot,
+      });
+    },
+    [refreshLocalDrafts],
+  );
+
+  const handleUndoDraftToast = useCallback(async () => {
+    const current = draftUndoToast;
+    if (!current) return;
+    setDraftUndoToast(null);
+    await restoreDeletedLocalDraft(current.snapshot);
+    setDraftStoreRevision((rev) => rev + 1);
+    void refreshLocalDrafts();
+  }, [draftUndoToast, refreshLocalDrafts]);
+
+  const handleResolveDraftConflict = useCallback(
+    async (entry: LocalDraftListEntry, choice: DraftConflictChoice) => {
+      await resolveDraftConflict(entry.id, choice);
+      setDraftStoreRevision((rev) => rev + 1);
+      await refreshLocalDrafts();
+      setSentNotice({
+        message:
+          choice === "keep_both"
+            ? "Kept both versions as separate drafts"
+            : "Draft conflict resolved",
+      });
+    },
+    [refreshLocalDrafts],
+  );
+
+  const reopenRestoredQueuedDraft = useCallback(
+    (
+      undone: { kind: string; account_id: string },
+      restored: RestoredQueuedDraft,
+    ) => {
+      const targetThread =
+        (undone.kind === "reply" || undone.kind === "forward") && restored.threadId
+          ? combinedShownThreads.find((t) => t.id === restored.threadId) ?? null
+          : null;
+      if (targetThread) {
+        const replyDraftKey = JSON.stringify([
+          showDemoData,
+          targetThread.account_id,
+          targetThread.id,
+        ]);
+        collapsedReplies.current.delete(replyDraftKey);
+        setOpenThreadRequest({
+          threadId: targetThread.id,
+          accountId: targetThread.account_id,
+          seq: ++notificationOpenSeq.current,
+        });
+        setReplyTarget({
+          thread: targetThread,
+          mode: restored.mode,
+          restoredDraft: restored.replyDraft,
+        });
+      } else {
+        setComposePrefill({
+          to: restored.composeDraft.toRaw,
+          cc: restored.composeDraft.ccRaw,
+          bcc: restored.composeDraft.bccRaw,
+          subject: restored.composeDraft.subject,
+          body: restored.composeDraft.bodyText,
+          bodyHtml: restored.composeDraft.bodyHtml,
+          quotedForward:
+            restored.composeDraft.quotedForwardHeader &&
+            restored.composeDraft.quotedForwardHtml
+              ? {
+                  headerText: restored.composeDraft.quotedForwardHeader,
+                  bodyHtml: restored.composeDraft.quotedForwardHtml,
+                }
+              : null,
+        });
+        setComposeDraftId(restored.draftId);
+        setComposeAccountId(undone.account_id);
+        setComposeOpen(true);
+      }
+    },
+    [combinedShownThreads, showDemoData],
   );
 
   const setOutboxItemBusy = useCallback((id: string, busy: boolean) => {
@@ -1570,7 +1836,11 @@ function MainApp() {
   }, []);
 
   const handleUndoQueuedById = useCallback(
-    async (queueId: string, previousIdempotencyKey?: string | null) => {
+    async (
+      queueId: string,
+      previousIdempotencyKey?: string | null,
+      options?: { reopenComposer?: boolean },
+    ) => {
       if (showDemoData) {
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
@@ -1583,13 +1853,17 @@ function MainApp() {
       );
       try {
         const undone = await hearthApi.undoQueuedSend(queueId);
-        await restoreQueuedSendToLocalDraft(undone, {
+        const restored = await restoreQueuedSendToLocalDraft(undone, {
           demo: showDemoData,
           previousIdempotencyKey,
         });
+        setDraftStoreRevision((rev) => rev + 1);
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         setSentNotice({ message: "Moved back to drafts" });
+        if (options?.reopenComposer) {
+          reopenRestoredQueuedDraft(undone, restored);
+        }
       } catch (err) {
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         setSentNotice({
@@ -1604,8 +1878,41 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox],
+    [showDemoData, setOutboxItemBusy, refreshOutbox, reopenRestoredQueuedDraft],
   );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!sendDelayToast && !draftUndoToast) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "z") return;
+      if (
+        isEditableEventTarget(event.target) ||
+        isEditableEventTarget(document.activeElement) ||
+        isModalOrPopoverTarget(event.target) ||
+        isModalOrPopoverTarget(document.activeElement)
+      ) {
+        return;
+      }
+      if (sendDelayToast && !sendDelayToast.undoing) {
+        event.preventDefault();
+        event.stopPropagation();
+        void handleUndoQueuedById(sendDelayToast.queueId, undefined, {
+          reopenComposer: true,
+        });
+        return;
+      }
+      if (draftUndoToast) {
+        event.preventDefault();
+        event.stopPropagation();
+        void handleUndoDraftToast();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [sendDelayToast, draftUndoToast, handleUndoQueuedById, handleUndoDraftToast]);
 
   const handleUndoOutboxItem = useCallback(
     async (item: OutboxItem) => {
@@ -1640,41 +1947,7 @@ function MainApp() {
         });
         setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
         setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
-
-        const targetThread =
-          (undone.kind === "reply" || undone.kind === "forward") && restored.threadId
-            ? combinedShownThreads.find((t) => t.id === restored.threadId) ?? null
-            : null;
-        if (targetThread) {
-          const replyDraftKey = JSON.stringify([
-            showDemoData,
-            targetThread.account_id,
-            targetThread.id,
-          ]);
-          collapsedReplies.current.delete(replyDraftKey);
-          setOpenThreadRequest({
-            threadId: targetThread.id,
-            accountId: targetThread.account_id,
-            seq: ++notificationOpenSeq.current,
-          });
-          setReplyTarget({
-            thread: targetThread,
-            mode: restored.mode,
-            restoredDraft: restored.replyDraft,
-          });
-        } else {
-          setComposePrefill({
-            to: restored.composeDraft.toRaw,
-            cc: restored.composeDraft.ccRaw,
-            bcc: restored.composeDraft.bccRaw,
-            subject: restored.composeDraft.subject,
-            body: restored.composeDraft.bodyText,
-            bodyHtml: restored.composeDraft.bodyHtml,
-          });
-          setComposeDraftId(restored.draftId);
-          setComposeAccountId(undone.account_id);
-          setComposeOpen(true);
-        }
+        reopenRestoredQueuedDraft(undone, restored);
       } catch (err) {
         setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
         setSentNotice({
@@ -1689,7 +1962,7 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox, combinedShownThreads],
+    [showDemoData, setOutboxItemBusy, refreshOutbox, reopenRestoredQueuedDraft],
   );
 
   const handleQueuedSendComplete = useCallback(
@@ -2129,6 +2402,14 @@ function MainApp() {
         onEditOutboxItem={(item) => void handleEditOutboxItem(item)}
         onSendOutboxItemNow={(item) => void handleSendOutboxItemNow(item)}
         onRetryOutboxItem={(item) => void handleRetryOutboxItem(item)}
+        drafts={localDrafts}
+        draftsCount={localDrafts.length}
+        draftPrivacyBadge={draftPrivacyBadge}
+        onResumeDraft={(entry) => void handleResumeLocalDraft(entry)}
+        onDeleteDraft={(entry) => void handleDeleteLocalDraft(entry)}
+        onResolveDraftConflict={(entry, choice) => void handleResolveDraftConflict(entry, choice)}
+        onUndoDeleteDraft={() => void handleUndoDraftToast()}
+        canUndoDeleteDraft={Boolean(draftUndoToast)}
         reconnectingAccountId={showDemoData ? null : reconnectingAccountId}
         onReconnectAccount={(account) => void handleReconnectAccount(account)}
         onRetryFailedOps={(accountId, opIds) => void handleRetryFailedOps(accountId, opIds)}
@@ -2159,7 +2440,7 @@ function MainApp() {
         senderBundlePrefs={shownBundlePrefs}
         onSetSenderBundleEnabled={handleSetSenderBundleEnabled}
         onSenderRulesChanged={refreshSenderRules}
-        onOpenAiSettings={() => openSettings("ai")}
+        onOpenAiSettings={handleOpenAiSettings}
         onOpenSettings={() => openSettings("accounts")}
         onCompose={(accountId) => {
           const sender = accountId ?? shownAccounts[0]?.id ?? "";
@@ -2208,7 +2489,7 @@ function MainApp() {
               <button type="button" className="btn-triage" onClick={() => setReplyTarget({ thread: ctx.thread, mode: collapsed.mode })}>
                 Resume reply
               </button>
-            ) : <ResumeStoredReply fallback={ctx.defaultActions} key={draftKey} draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)} onResume={() => setReplyTarget({ thread: ctx.thread, mode: "reply" })} />;
+            ) : <ResumeStoredReply fallback={ctx.defaultActions} key={draftKey} draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)} revision={draftStoreRevision} onResume={() => setReplyTarget({ thread: ctx.thread, mode: "reply" })} />;
           }
           const acct =
             shownAccounts.find((a) => a.id === ctx.thread.account_id) ?? null;
@@ -2237,6 +2518,14 @@ function MainApp() {
             (replyTarget.actionSeq !== undefined
               ? (collapsed && collapsed.messageId === targetMsg?.id && collapsed.mode === targetMode ? collapsed : undefined)
               : collapsed);
+          const activePendingAiDraft =
+            pendingAiReplyDraft &&
+            pendingAiReplyDraft.threadId === ctx.thread.id &&
+            pendingAiReplyDraft.accountId === ctx.thread.account_id
+              ? { body: pendingAiReplyDraft.body, aiLabel: pendingAiReplyDraft.aiLabel }
+              : null;
+          const replyQuotedThread =
+            targetMode === "forward" ? null : buildQuotedReplyPayload(targetMsg);
 
           return (
             <ReplyDraftCard
@@ -2248,6 +2537,10 @@ function MainApp() {
                 setReplyTarget(null);
               }}
               initialDraft={initialDraft}
+              initialPendingAiDraft={activePendingAiDraft}
+              quotedReply={replyQuotedThread}
+              onOpenAiSettings={handleOpenAiSettings}
+              onDraftDiscarded={handleDraftDiscarded}
               onCollapse={(draft) => {
                 collapsedReplies.current.set(draftKey, draft);
                 setReplyTarget(null);
@@ -2284,10 +2577,20 @@ function MainApp() {
               onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
               onDiscard={() => {
                 collapsedReplies.current.delete(draftKey);
+                setPendingAiReplyDraft((curr) =>
+                  curr && curr.threadId === ctx.thread.id && curr.accountId === ctx.thread.account_id
+                    ? null
+                    : curr,
+                );
                 setReplyTarget(null);
               }}
               onSent={() => {
                 collapsedReplies.current.delete(draftKey);
+                setPendingAiReplyDraft((curr) =>
+                  curr && curr.threadId === ctx.thread.id && curr.accountId === ctx.thread.account_id
+                    ? null
+                    : curr,
+                );
                 setReplyTarget(null);
                 showSentNotice();
               }}
@@ -2316,6 +2619,7 @@ function MainApp() {
         initialSubject={composePrefill?.subject}
         initialBody={composePrefill?.body}
         initialBodyHtml={composePrefill?.bodyHtml}
+        initialQuotedForward={composePrefill?.quotedForward}
         initialNotice={composePrefill?.notice}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
@@ -2323,6 +2627,13 @@ function MainApp() {
         draftingEnabled={draftingEnabled}
         onGenerateDraft={handleGenerateDraft}
         onCancelDraftRequest={handleCancelDraftRequest}
+        onOpenAiSettings={handleOpenAiSettings}
+        onDraftDiscarded={handleDraftDiscarded}
+        onDiscard={() => {
+          setComposeOpen(false);
+          setComposePrefill(null);
+          setComposeDraftId("");
+        }}
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
         sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
@@ -2362,15 +2673,43 @@ function MainApp() {
             type="button"
             className="btn-undo"
             data-testid="send-delay-toast-undo"
+            title="Undo send (Z)"
             disabled={Boolean(sendDelayToast.undoing)}
-            onClick={() => void handleUndoQueuedById(sendDelayToast.queueId)}
+            onClick={() =>
+              void handleUndoQueuedById(sendDelayToast.queueId, undefined, {
+                reopenComposer: true,
+              })
+            }
           >
             Undo
           </button>
         </div>
       )}
 
-      {!sendDelayToast && (sentNotice || renderedSentNotice) && (
+      {!sendDelayToast && draftUndoToast && (
+        <div
+          className="toast triage-toast sent-notice send-delay-toast draft-undo-toast visible"
+          role="status"
+          aria-live="polite"
+          data-testid="draft-undo-toast"
+        >
+          <span className="toast-message">{draftUndoToast.message}</span>
+          <span className="send-delay-toast-sep" aria-hidden="true">
+            {" · "}
+          </span>
+          <button
+            type="button"
+            className="btn-undo"
+            data-testid="draft-undo-toast-btn"
+            title="Undo (Z)"
+            onClick={() => void handleUndoDraftToast()}
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
+      {!sendDelayToast && !draftUndoToast && (sentNotice || renderedSentNotice) && (
         <div
           className={`toast triage-toast sent-notice${sentNotice ? " visible" : ""}`}
           role="status"

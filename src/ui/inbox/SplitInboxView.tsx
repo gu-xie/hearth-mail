@@ -109,7 +109,13 @@ import {
   VirtualizedThreadList,
 } from "./VirtualizedThreadList";
 import { ThreadView, type ReplySlotContext } from "../thread";
-import { newComposeId, savedComposeDrafts } from "../compose/localDraftStore";
+import {
+  newComposeId,
+  savedComposeDrafts,
+  type DraftConflictChoice,
+  type LocalDraftListEntry,
+} from "../compose/localDraftStore";
+import { DraftsView } from "./DraftsView";
 import { openPopout } from "../popout/popout";
 import { PaneDivider, usePaneLayout } from "./PaneLayout";
 import "./inbox.css";
@@ -210,6 +216,19 @@ export interface SplitInboxViewProps {
   onEditOutboxItem?: (item: OutboxItem) => void;
   onSendOutboxItemNow?: (item: OutboxItem) => void;
   onRetryOutboxItem?: (item: OutboxItem) => void;
+  /** Local drafts count & entries for Drafts sidebar row and DraftsView. */
+  draftsCount?: number;
+  drafts?: LocalDraftListEntry[];
+  draftPrivacyBadge?: PrivacyBadge | null;
+  draftAiOffline?: boolean;
+  onResumeDraft?: (entry: LocalDraftListEntry) => void;
+  onDeleteDraft?: (entry: LocalDraftListEntry) => void;
+  onResolveDraftConflict?: (
+    entry: LocalDraftListEntry,
+    choice: DraftConflictChoice,
+  ) => void;
+  onUndoDeleteDraft?: () => void;
+  canUndoDeleteDraft?: boolean;
 }
 
 function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
@@ -396,6 +415,15 @@ export function SplitInboxView({
   onEditOutboxItem,
   onSendOutboxItemNow,
   onRetryOutboxItem,
+  draftsCount,
+  drafts: localDrafts,
+  draftPrivacyBadge = null,
+  draftAiOffline = false,
+  onResumeDraft,
+  onDeleteDraft,
+  onResolveDraftConflict,
+  onUndoDeleteDraft,
+  canUndoDeleteDraft = false,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const [ctrlHeld, setCtrlHeld] = useState(false);
@@ -1254,40 +1282,45 @@ export function SplitInboxView({
       return;
     }
     lastHandledOpenSeqRef.current = openThreadRequest.seq;
+    const targetFolder: AccountFolder = target.is_archived
+      ? "archived"
+      : isSpamThread(target)
+        ? "spam"
+        : "inbox";
     const needsAccountOrFolderSwitch =
-      state.folder !== "inbox" ||
+      state.folder !== targetFolder ||
       (state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id);
+    const nextAccountId =
+      state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id
+        ? ALL_ACCOUNT_ID
+        : state.accountId;
     if (needsAccountOrFolderSwitch) {
-      const nextAccountId =
-        state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id
-          ? ALL_ACCOUNT_ID
-          : state.accountId;
       dispatch({
         type: "SET_ACCOUNT_FOLDER",
         accountId: nextAccountId,
-        folder: "inbox",
+        folder: targetFolder,
         categories: allCategories,
       });
+      onFolderChange?.(targetFolder, nextAccountId);
     }
-    const visibleInCurrentCategory =
-      state.folder === "inbox" &&
-      filterInboxThreads([target], {
-        accountId:
-          state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id
-            ? ALL_ACCOUNT_ID
-            : state.accountId,
-        categoryId: state.categoryId,
-        subCategoryId: state.subCategoryId,
-        categories: allCategories,
-        folder: "inbox",
-      }).length > 0;
-    if (!visibleInCurrentCategory) {
-      dispatch({
-        type: "SET_CATEGORY",
-        categoryId: target.category_id ?? ALL_CATEGORY_ID,
-        subCategoryId: null,
-        categories: allCategories,
-      });
+    if (targetFolder === "inbox") {
+      const visibleInCurrentCategory =
+        state.folder === "inbox" &&
+        filterInboxThreads([target], {
+          accountId: nextAccountId,
+          categoryId: state.categoryId,
+          subCategoryId: state.subCategoryId,
+          categories: allCategories,
+          folder: "inbox",
+        }).length > 0;
+      if (!visibleInCurrentCategory) {
+        dispatch({
+          type: "SET_CATEGORY",
+          categoryId: target.category_id ?? ALL_CATEGORY_ID,
+          subCategoryId: null,
+          categories: allCategories,
+        });
+      }
     }
     handleSelectThread(target);
   }, [
@@ -2069,6 +2102,7 @@ export function SplitInboxView({
       !movePickerOpen &&
       !shortcutsHudOpen,
     paletteOpen: state.paletteOpen,
+    draftsViewActive: state.folder === "drafts",
     categories: visibleTopLevelCategories,
     accounts,
     selectedThread,
@@ -2122,6 +2156,7 @@ export function SplitInboxView({
     onNextCategory: handleNextCategory,
     onSwitchAccount: handleSwitchAccount,
     onGoInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
+    onGoDrafts: () => handleSelectFolder("drafts"),
     onGoArchived: () => handleSelectFolder("archived"),
     onGoStarred: () => handleSelectFolder("starred"),
     onTogglePalette: () =>
@@ -2171,6 +2206,7 @@ export function SplitInboxView({
         handleBulkToggleNeedsReply([thread], !isThreadNeedsReply(thread));
       },
       onOpenInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
+      onOpenDrafts: () => handleSelectFolder("drafts"),
       onOpenSent: () => handleSelectFolder("sent"),
       onOpenArchived: () => handleSelectFolder("archived"),
       onOpenStarred: () => handleSelectFolder("starred"),
@@ -2296,17 +2332,19 @@ export function SplitInboxView({
             normalizeCategorySlug(state.categoryId)),
     ) ?? null;
   const folderLabel =
-    state.folder === "sent"
-      ? "Sent"
-      : state.folder === "archived"
-        ? "Archived"
-        : state.folder === "starred"
-          ? "Starred"
-          : state.folder === "all_mail"
-            ? "All Mail"
-            : state.folder === "spam"
-              ? "Spam"
-              : null;
+    state.folder === "drafts"
+      ? "Drafts"
+      : state.folder === "sent"
+        ? "Sent"
+        : state.folder === "archived"
+          ? "Archived"
+          : state.folder === "starred"
+            ? "Starred"
+            : state.folder === "all_mail"
+              ? "All Mail"
+              : state.folder === "spam"
+                ? "Spam"
+                : null;
   const activeCategoryName = folderLabel
     ? folderLabel
     : state.categoryId === ALL_CATEGORY_ID
@@ -2528,6 +2566,18 @@ export function SplitInboxView({
   }, [outboxItems, state.accountId]);
   const scopedOutboxCount = scopedOutboxItems.length;
 
+  const scopedDrafts = useMemo(() => {
+    if (!localDrafts) return [];
+    if (state.accountId === ALL_ACCOUNT_ID) return localDrafts;
+    return localDrafts.filter((entry) => entry.accountId === state.accountId);
+  }, [localDrafts, state.accountId]);
+  const effectiveDraftsCount =
+    localDrafts !== undefined
+      ? state.accountId === ALL_ACCOUNT_ID
+        ? (draftsCount ?? localDrafts.length)
+        : scopedDrafts.length
+      : (draftsCount ?? 0);
+
   const visibleThreadById = useMemo(() => {
     const map = new Map<string, Thread>();
     for (const thread of visibleThreads) {
@@ -2677,6 +2727,34 @@ export function SplitInboxView({
             </div>
 
             <div className="nav-mailbox-list">
+              <button
+                type="button"
+                className={`nav-item nav-mailbox-item nav-drafts-item ${state.folder === "drafts" ? "active" : ""}`}
+                aria-current={state.folder === "drafts" ? "page" : undefined}
+                data-testid="sidebar-drafts-nav"
+                title={`Drafts (G D)${effectiveDraftsCount > 0 ? ` · ${effectiveDraftsCount}` : ""}`}
+                onClick={() => handleSelectFolder("drafts")}
+              >
+                <span className="nav-item-left">
+                  <Icon name="fileText" size={14} />
+                  <span className="truncate">Drafts</span>
+                </span>
+                {ctrlHeld ? (
+                  <span className="nav-item-right">
+                    <KeyboardHint subtle>G D</KeyboardHint>
+                  </span>
+                ) : effectiveDraftsCount > 0 ? (
+                  <span className="nav-item-right">
+                    <span
+                      className="count-pill tabular"
+                      data-testid="sidebar-drafts-count"
+                    >
+                      {effectiveDraftsCount}
+                    </span>
+                  </span>
+                ) : null}
+              </button>
+
               <button
                 type="button"
                 className={`nav-item nav-sent-row nav-mailbox-item ${state.folder === "sent" ? "active" : ""}`}
@@ -2884,6 +2962,59 @@ export function SplitInboxView({
       {sidebar === "expanded" && <PaneDivider label="Resize sidebar" controls="inbox-sidebar" value={layout.sidebarWidth} min={180} max={320} reset={224} onChange={(sidebarWidth) => setLayout((prev) => ({ ...prev, sidebarWidth }))} />}
       {/* Main 2-Pane Triage & Reader Area */}
       <main className="main-area">
+        {state.folder === "drafts" ? (
+          <DraftsView
+            drafts={scopedDrafts}
+            accounts={accounts}
+            privacyBadge={draftPrivacyBadge}
+            aiOffline={draftAiOffline}
+            onOpenAiSettings={onOpenAiSettings ?? onOpenSettings}
+            onCompose={handleCompose}
+            onResumeDraft={(entry) => onResumeDraft?.(entry)}
+            onDeleteDraft={(entry) => onDeleteDraft?.(entry)}
+            onResolveConflict={(entry, choice) => onResolveDraftConflict?.(entry, choice)}
+            onUndoDelete={onUndoDeleteDraft}
+            canUndoDelete={canUndoDeleteDraft}
+            shortcutsEnabled={
+              shortcutsEnabled &&
+              !state.paletteOpen &&
+              !searchOpen &&
+              !contextMenuOpen &&
+              !movePickerOpen &&
+              !shortcutsHudOpen
+            }
+            leadingToolbar={
+              <button
+                type="button"
+                className="pane-control pane-control-icon"
+                title={
+                  sidebar === "expanded"
+                    ? `Collapse sidebar (${formatShortcut({ mod: true, alt: true, key: "S" })})`
+                    : `Expand sidebar (${formatShortcut({ mod: true, alt: true, key: "S" })})`
+                }
+                aria-label={sidebar === "expanded" ? "Collapse sidebar" : "Expand sidebar"}
+                aria-expanded={sidebar === "expanded"}
+                aria-controls="inbox-sidebar"
+                onKeyDown={handlePaneButtonKeyDown}
+                onClick={toggleSidebar}
+              >
+                <Icon name="sidebar" />
+              </button>
+            }
+            trailingToolbar={
+              <button
+                type="button"
+                className="cmd-trigger"
+                onClick={() => dispatch({ type: "SET_PALETTE_OPEN", open: true })}
+                aria-label={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
+                title={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
+              >
+                <KeyboardHint>{formatShortcut({ mod: true, key: "K" })}</KeyboardHint>
+              </button>
+            }
+          />
+        ) : (
+        <>
         <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={narrow && (reading || layout.listHidden)} inert={layout.listHidden}>
           <div className="list-topbar" data-tauri-drag-region onMouseDown={handleTopbarMouseDown}>
             <div className="list-title-group">
@@ -3462,6 +3593,8 @@ export function SplitInboxView({
           renderReplySlot={renderReplySlot}
         />
         </div>
+        </>
+        )}
       </main>
 
       <CommandPalette

@@ -984,4 +984,101 @@ describe("Account folders and unarchive switching", () => {
     expect(state.folder).toBe("inbox");
     expect(state.selectedThreadId).toBe("i1");
   });
+
+  it("supports drafts folder in AccountFolder without altering AccountFolderCounts, plus G D chord and Go to Drafts command (AC 28)", () => {
+    const threads: Thread[] = [
+      makeThread({ id: "i1", account_id: "acc-work", is_archived: false }),
+      makeThread({ id: "a1", account_id: "acc-work", is_archived: true }),
+    ];
+
+    expect(
+      filterInboxThreads(threads, {
+        accountId: ALL_ACCOUNT_ID,
+        categoryId: ALL_CATEGORY_ID,
+        categories: CATEGORIES,
+        folder: "drafts",
+      }),
+    ).toEqual([]);
+
+    expect(computeAccountFolderCounts(threads, ALL_ACCOUNT_ID)).toEqual({
+      inbox: 1,
+      sent: 0,
+      archived: 1,
+      starred: 0,
+      all_mail: 2,
+      spam: 0,
+    });
+
+    let state = createInitialInboxState({
+      threads,
+      categories: CATEGORIES,
+      initialCategoryId: ALL_CATEGORY_ID,
+    });
+    state = inboxReducer(state, {
+      type: "SET_ACCOUNT_FOLDER",
+      accountId: ALL_ACCOUNT_ID,
+      folder: "drafts",
+      categories: CATEGORIES,
+    });
+    expect(state.folder).toBe("drafts");
+    expect(state.selectedThreadId).toBeNull();
+
+    const ctx = {
+      paletteOpen: false,
+      categories: CATEGORIES,
+      accounts: ACCOUNTS,
+    };
+
+    const started = resolveInboxShortcutWithChord({ key: "g" }, ctx, null);
+    expect(started).toEqual({ action: null, nextPendingChord: "g", consumed: true });
+
+    const goDrafts = resolveInboxShortcutWithChord({ key: "d" }, ctx, "g");
+    expect(goDrafts).toEqual({
+      action: { type: "go_drafts" },
+      nextPendingChord: null,
+      consumed: true,
+    });
+
+    // Standalone D remains trash; G I / G A / G S / G T remain intact
+    expect(resolveInboxShortcut({ key: "d" }, ctx)).toEqual({ type: "trash" });
+    expect(resolveInboxShortcutWithChord({ key: "i" }, ctx, "g").action).toEqual({
+      type: "go_inbox",
+    });
+    expect(resolveInboxShortcutWithChord({ key: "a" }, ctx, "g").action).toEqual({
+      type: "go_archived",
+    });
+    expect(resolveInboxShortcutWithChord({ key: "s" }, ctx, "g").action).toEqual({
+      type: "go_starred",
+    });
+    expect(resolveInboxShortcutWithChord({ key: "t" }, ctx, "g")).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: true,
+    });
+
+    const onOpenDrafts = vi.fn();
+    const paletteItems = buildCommandPaletteItems({
+      selectedThread: null,
+      categories: CATEGORIES,
+      accounts: ACCOUNTS,
+      canUndo: false,
+      onArchive: vi.fn(),
+      onReply: vi.fn(),
+      onCompose: vi.fn(),
+      onToggleStar: vi.fn(),
+      onToggleUnread: vi.fn(),
+      onUndo: vi.fn(),
+      onOpenInbox: vi.fn(),
+      onOpenDrafts,
+      onSwitchCategory: vi.fn(),
+      onSwitchAccount: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onToggleTheme: vi.fn(),
+    });
+    const draftsCmd = paletteItems.find((item) => item.id === "folder-drafts");
+    expect(draftsCmd?.label).toBe("Go to Drafts");
+    expect(draftsCmd?.hint).toBe("G D");
+    draftsCmd?.run();
+    expect(onOpenDrafts).toHaveBeenCalledTimes(1);
+  });
 });

@@ -33,7 +33,7 @@ import {
   buildCommandPaletteItems,
 } from "../ui/inbox";
 import { ComposeModal } from "../ui/compose";
-import { FormatToolbar } from "../ui/compose/FormatToolbar";
+import { SelectionToolbar } from "../ui/compose/SelectionToolbar";
 import {
   NetworkLogView,
   PrivacyBadge,
@@ -537,8 +537,6 @@ describe("Windows platform support", () => {
     expect(modal.textContent).not.toContain("⌘");
 
     await dispatchKey("Enter", { ctrlKey: true }, modal);
-    expect(document.querySelector(".ai-draft-confirm")).not.toBeNull();
-    await dispatchKey("Enter", { ctrlKey: true }, modal);
     expect(sendSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -593,15 +591,17 @@ describe("Windows platform support", () => {
     expect(winPaletteItems.some((i) => /[⌘⌥⌃⇧]/.test(`${i.label} ${i.hint ?? ""}`))).toBe(false);
 
     const winToolbar = renderToStaticMarkup(
-      <FormatToolbar
+      <SelectionToolbar
         editor={null}
-        linkEditorOpen={false}
+        visible={true}
         onOpenLinkEditor={() => {}}
-        onCloseLinkEditor={() => {}}
+        onRunAiRewrite={() => {}}
+        onOpenCustomAsk={() => {}}
       />,
     );
     expect(winToolbar).toContain("Bold (Ctrl+B)");
     expect(winToolbar).toContain("Strikethrough (Ctrl+Shift+S)");
+    expect(winToolbar).toContain("Ask AI to rewrite selection (Ctrl+J)");
     expect(winToolbar).not.toContain("⌘");
 
     const winInbox = renderToStaticMarkup(

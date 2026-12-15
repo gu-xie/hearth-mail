@@ -401,5 +401,48 @@ describe("Phase B send-delay queueing in ComposeModal, ReplyDraftCard, and local
       bodyHtml: "<p><em>FYI</em> see below</p>",
       to: "casey@example.com",
     });
+
+    // HTML forward with quoted-forward wrapper splits note from quotedForwardHeader/quotedForwardHtml
+    const htmlFwdDraftId = localDraftId(false, "acc-1", "thr-fwd-html-10");
+    const htmlFwdKey = loadOrCreateIdempotencyKey(htmlFwdDraftId);
+    const undoneHtmlForward: UndoQueuedSendResult = {
+      id: "q-fwd-html",
+      account_id: "acc-1",
+      draft_id: htmlFwdDraftId,
+      kind: "forward",
+      request: {
+        account_id: "acc-1",
+        to: [{ email: "casey@example.com" }],
+        cc: [],
+        bcc: [],
+        subject: "Fwd: Design review",
+        body_text:
+          "See attached\n\n---------- Forwarded message ----------\nFrom: Jordan Reed <jordan@example.com>\nSubject: Design review\n\nPlease review the attached notes.",
+        body_html:
+          "<p>See attached</p><div><p>---------- Forwarded message ----------<br>From: Jordan Reed &lt;jordan@example.com&gt;<br>Subject: Design review</p><div><p>Please review the <strong>attached</strong> notes.</p></div></div>",
+        thread_id: null,
+        user_confirmed_send: true,
+      },
+    };
+    const restoredHtmlForward = await restoreQueuedSendToLocalDraft(undoneHtmlForward, {
+      previousIdempotencyKey: htmlFwdKey,
+    });
+    expect(restoredHtmlForward.idempotencyKey).not.toBe(htmlFwdKey);
+    const storedHtmlForward = await readLocalDraft<ReplyLocalDraft>(restoredHtmlForward.draftId);
+    expect(storedHtmlForward).toMatchObject({
+      mode: "forward",
+      body: "See attached",
+      quotedForwardHeader:
+        "---------- Forwarded message ----------\nFrom: Jordan Reed <jordan@example.com>\nSubject: Design review",
+      quotedForwardHtml: "<p>Please review the <strong>attached</strong> notes.</p>",
+      to: "casey@example.com",
+    });
+    expect(storedHtmlForward?.bodyHtml).toBeUndefined();
+    expect(restoredHtmlForward.composeDraft).toMatchObject({
+      bodyText: "See attached",
+      quotedForwardHeader:
+        "---------- Forwarded message ----------\nFrom: Jordan Reed <jordan@example.com>\nSubject: Design review",
+      quotedForwardHtml: "<p>Please review the <strong>attached</strong> notes.</p>",
+    });
   });
 });

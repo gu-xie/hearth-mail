@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Editor } from "@tiptap/react";
-import { formatShortcut } from "../shared/platform";
 import { closeHistory } from "@tiptap/pm/history";
 import { validateLinkUrl } from "./composeHtml";
 
+/** @deprecated Fixed top formatting toolbar was replaced by SelectionToolbar in Compose v1. */
 export const FORMAT_TOOLBAR_VISIBLE_KEY =
   "hearth-compose-format-toolbar-visible";
 
 const TOOLBAR_VISIBILITY_EVENT = "hearth-format-toolbar-visibility-change";
 
+/** @deprecated Retained for backward import compatibility. */
 export function readFormatToolbarVisible(): boolean {
   try {
     const raw = localStorage.getItem(FORMAT_TOOLBAR_VISIBLE_KEY);
@@ -19,6 +20,7 @@ export function readFormatToolbarVisible(): boolean {
   }
 }
 
+/** @deprecated Retained for backward import compatibility. */
 export function writeFormatToolbarVisible(visible: boolean): void {
   try {
     localStorage.setItem(
@@ -35,105 +37,23 @@ export function writeFormatToolbarVisible(visible: boolean): void {
   }
 }
 
-function FormatIcon({
-  name,
-}: {
-  name:
-    | "bold"
-    | "italic"
-    | "underline"
-    | "strike"
-    | "link"
-    | "bulletList"
-    | "orderedList"
-    | "blockquote"
-    | "clearFormatting"
-    | "toolbarToggle";
-}) {
-  switch (name) {
-    case "bold":
-      return (
-        <span className="format-glyph format-glyph-bold" aria-hidden="true">
-          B
-        </span>
-      );
-    case "italic":
-      return (
-        <span className="format-glyph format-glyph-italic" aria-hidden="true">
-          I
-        </span>
-      );
-    case "underline":
-      return (
-        <span className="format-glyph format-glyph-underline" aria-hidden="true">
-          U
-        </span>
-      );
-    case "strike":
-      return (
-        <span className="format-glyph format-glyph-strike" aria-hidden="true">
-          S
-        </span>
-      );
-    case "link":
-      return <span className="format-glyph-link" aria-hidden="true" />;
-    case "bulletList":
-      return (
-        <span className="format-glyph-list" aria-hidden="true">
-          <span className="format-glyph-list-row" />
-          <span className="format-glyph-list-row" />
-          <span className="format-glyph-list-row" />
-        </span>
-      );
-    case "orderedList":
-      return (
-        <span className="format-glyph format-glyph-ordered" aria-hidden="true">
-          1.
-        </span>
-      );
-    case "blockquote":
-      return (
-        <span className="format-glyph-quote" aria-hidden="true">
-          <span className="format-glyph-quote-line" />
-          <span className="format-glyph-quote-line" />
-          <span className="format-glyph-quote-line" />
-        </span>
-      );
-    case "clearFormatting":
-      return (
-        <span className="format-glyph format-glyph-clear" aria-hidden="true">
-          Tx
-        </span>
-      );
-    case "toolbarToggle":
-      return (
-        <span className="format-glyph format-glyph-toggle" aria-hidden="true">
-          Aa
-        </span>
-      );
-  }
-}
-
-export interface FormatToolbarProps {
+export interface LinkPopoverProps {
   editor: Editor | null;
   disabled?: boolean;
-  linkEditorOpen: boolean;
-  onOpenLinkEditor: () => void;
-  onCloseLinkEditor: () => void;
+  open: boolean;
+  onClose: () => void;
 }
 
-export function FormatToolbar({
+/**
+ * Standalone inline link editor popover mounted directly in `RichTextEditor`,
+ * so `⌘K` and `/link` work whether text is selected or the caret is collapsed.
+ */
+export function LinkPopover({
   editor,
   disabled = false,
-  linkEditorOpen,
-  onOpenLinkEditor,
-  onCloseLinkEditor,
-}: FormatToolbarProps) {
-  const [toolbarVisible, setToolbarVisible] = useState<boolean>(() =>
-    readFormatToolbarVisible(),
-  );
-  const [, setEditorTick] = useState(0);
-
+  open,
+  onClose,
+}: LinkPopoverProps) {
   const [urlValue, setUrlValue] = useState("");
   const [linkTextValue, setLinkTextValue] = useState("");
   const [showTextInput, setShowTextInput] = useState(false);
@@ -141,42 +61,8 @@ export function FormatToolbar({
   const [linkError, setLinkError] = useState<string | null>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync formatting toolbar visibility across compose instances & windows.
   useEffect(() => {
-    const handleCustom = (event: Event) => {
-      const detail = (event as CustomEvent<boolean>).detail;
-      if (typeof detail === "boolean") {
-        setToolbarVisible(detail);
-      }
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === FORMAT_TOOLBAR_VISIBLE_KEY) {
-        setToolbarVisible(event.newValue !== "false");
-      }
-    };
-    window.addEventListener(TOOLBAR_VISIBILITY_EVENT, handleCustom);
-    window.addEventListener("storage", handleStorage);
-    return () => {
-      window.removeEventListener(TOOLBAR_VISIBILITY_EVENT, handleCustom);
-      window.removeEventListener("storage", handleStorage);
-    };
-  }, []);
-
-  // Re-render toolbar button active states when TipTap selection/marks change.
-  useEffect(() => {
-    if (!editor) return;
-    const onTransaction = () => {
-      setEditorTick((tick) => tick + 1);
-    };
-    editor.on("transaction", onTransaction);
-    return () => {
-      editor.off("transaction", onTransaction);
-    };
-  }, [editor]);
-
-  // Populate inline link editor when opened.
-  useEffect(() => {
-    if (!linkEditorOpen) {
+    if (!open) {
       setLinkError(null);
       return;
     }
@@ -191,7 +77,6 @@ export function FormatToolbar({
     setShowTextInput(existingHref.length === 0 && !hasSelection);
     setLinkError(null);
 
-    // Focus the URL field synchronously/on next tick so keyboard users can type right away.
     const focusInput = () => {
       const input = urlInputRef.current;
       if (input) {
@@ -211,42 +96,13 @@ export function FormatToolbar({
         cancelAnimationFrame(raf);
       }
     };
-  }, [linkEditorOpen, editor]);
+  }, [open, editor]);
 
-  const toggleToolbarVisibility = useCallback(() => {
-    setToolbarVisible((prev) => {
-      const next = !prev;
-      writeFormatToolbarVisible(next);
-      return next;
-    });
-  }, []);
-
-  const handleCloseLinkEditor = useCallback(() => {
+  const handleClose = useCallback(() => {
     setLinkError(null);
-    onCloseLinkEditor();
+    onClose();
     editor?.view.dom.focus({ preventScroll: true });
-  }, [editor, onCloseLinkEditor]);
-
-  const runFormatCommand = useCallback(
-    (action: (ed: Editor) => void) => {
-      if (!editor || disabled) return;
-      // Close any open typing history group so formatting is its own undo step.
-      editor.view.dispatch(closeHistory(editor.state.tr));
-      action(editor);
-      editor.view.dom.focus({ preventScroll: true });
-    },
-    [disabled, editor],
-  );
-
-  const handleToggleBlockquote = useCallback(() => {
-    runFormatCommand((ed) => {
-      if (ed.isActive("blockquote") || ed.can().toggleBlockquote()) {
-        ed.chain().toggleBlockquote().run();
-      } else {
-        ed.chain().liftListItem("listItem").toggleBlockquote().run();
-      }
-    });
-  }, [runFormatCommand]);
+  }, [editor, onClose]);
 
   const handleApplyLink = useCallback(() => {
     if (!editor || disabled) return;
@@ -283,13 +139,13 @@ export function FormatToolbar({
     }
 
     setLinkError(null);
-    onCloseLinkEditor();
+    onClose();
   }, [
     disabled,
     editor,
     isEditingExistingLink,
     linkTextValue,
-    onCloseLinkEditor,
+    onClose,
     urlValue,
   ]);
 
@@ -299,15 +155,15 @@ export function FormatToolbar({
     editor.chain().extendMarkRange("link").unsetLink().run();
     editor.view.dom.focus({ preventScroll: true });
     setLinkError(null);
-    onCloseLinkEditor();
-  }, [disabled, editor, onCloseLinkEditor]);
+    onClose();
+  }, [disabled, editor, onClose]);
 
-  const handleLinkPopoverKeyDown = useCallback(
+  const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        handleCloseLinkEditor();
+        handleClose();
         return;
       }
       if (event.key === "Enter") {
@@ -316,272 +172,103 @@ export function FormatToolbar({
         handleApplyLink();
       }
     },
-    [handleApplyLink, handleCloseLinkEditor],
+    [handleApplyLink, handleClose],
   );
 
-  const isBold = Boolean(editor?.isActive("bold"));
-  const isItalic = Boolean(editor?.isActive("italic"));
-  const isUnderline = Boolean(editor?.isActive("underline"));
-  const isStrike = Boolean(editor?.isActive("strike"));
-  const isLink = Boolean(editor?.isActive("link"));
-  const isBulletList = Boolean(editor?.isActive("bulletList"));
-  const isOrderedList = Boolean(editor?.isActive("orderedList"));
-  const isBlockquote = Boolean(editor?.isActive("blockquote"));
-
-  const controlsDisabled = disabled || !editor;
+  if (!open) return null;
 
   return (
-    <div className="format-toolbar-shell">
-      <div
-        className={`format-toolbar-row ${toolbarVisible ? "" : "is-collapsed"}`}
-        role="toolbar"
-        aria-label="Formatting toolbar"
-      >
-        {toolbarVisible ? (
-          <div className="format-toolbar-controls">
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isBold ? "is-active" : ""}`}
-              data-format="bold"
-              aria-label="Bold"
-              title={`Bold (${formatShortcut({ mod: true, key: "B" })})`}
-              aria-pressed={isBold}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) => ed.chain().toggleBold().run())
-              }
-            >
-              <FormatIcon name="bold" />
-            </button>
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isItalic ? "is-active" : ""}`}
-              data-format="italic"
-              aria-label="Italic"
-              title={`Italic (${formatShortcut({ mod: true, key: "I" })})`}
-              aria-pressed={isItalic}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) => ed.chain().toggleItalic().run())
-              }
-            >
-              <FormatIcon name="italic" />
-            </button>
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isUnderline ? "is-active" : ""}`}
-              data-format="underline"
-              aria-label="Underline"
-              title={`Underline (${formatShortcut({ mod: true, key: "U" })})`}
-              aria-pressed={isUnderline}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) => ed.chain().toggleUnderline().run())
-              }
-            >
-              <FormatIcon name="underline" />
-            </button>
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isStrike ? "is-active" : ""}`}
-              data-format="strike"
-              aria-label="Strikethrough"
-              title={`Strikethrough (${formatShortcut({ mod: true, shift: true, key: "S" })})`}
-              aria-pressed={isStrike}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) => ed.chain().toggleStrike().run())
-              }
-            >
-              <FormatIcon name="strike" />
-            </button>
-
-            <span className="format-toolbar-sep" aria-hidden="true" />
-
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isLink || linkEditorOpen ? "is-active" : ""}`}
-              data-format="link"
-              aria-label="Link"
-              title={`Link (${formatShortcut({ mod: true, key: "K" })})`}
-              aria-pressed={isLink || linkEditorOpen}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                if (linkEditorOpen) {
-                  handleCloseLinkEditor();
-                } else {
-                  onOpenLinkEditor();
-                }
-              }}
-            >
-              <FormatIcon name="link" />
-            </button>
-
-            <span className="format-toolbar-sep" aria-hidden="true" />
-
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isBulletList ? "is-active" : ""}`}
-              data-format="bulletList"
-              aria-label="Bulleted list"
-              title={`Bulleted list (${formatShortcut({ mod: true, shift: true, key: "8" })})`}
-              aria-pressed={isBulletList}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) => ed.chain().toggleBulletList().run())
-              }
-            >
-              <FormatIcon name="bulletList" />
-            </button>
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isOrderedList ? "is-active" : ""}`}
-              data-format="orderedList"
-              aria-label="Numbered list"
-              title={`Numbered list (${formatShortcut({ mod: true, shift: true, key: "7" })})`}
-              aria-pressed={isOrderedList}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) => ed.chain().toggleOrderedList().run())
-              }
-            >
-              <FormatIcon name="orderedList" />
-            </button>
-            <button
-              type="button"
-              className={`format-toolbar-btn ${isBlockquote ? "is-active" : ""}`}
-              data-format="blockquote"
-              aria-label="Block quote"
-              title={`Block quote (${formatShortcut({ mod: true, shift: true, key: "9" })})`}
-              aria-pressed={isBlockquote}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleToggleBlockquote}
-            >
-              <FormatIcon name="blockquote" />
-            </button>
-
-            <span className="format-toolbar-sep" aria-hidden="true" />
-
-            <button
-              type="button"
-              className="format-toolbar-btn"
-              data-format="clearFormatting"
-              aria-label="Clear formatting"
-              title="Clear formatting"
-              aria-pressed={false}
-              disabled={controlsDisabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
-                runFormatCommand((ed) =>
-                  ed.chain().unsetAllMarks().clearNodes().run(),
-                )
-              }
-            >
-              <FormatIcon name="clearFormatting" />
-            </button>
-          </div>
-        ) : (
-          <span className="format-toolbar-collapsed-spacer" />
+    <div
+      className="format-link-popover"
+      role="dialog"
+      aria-label="Edit link"
+      onKeyDown={handleKeyDown}
+    >
+      <div className="format-link-fields">
+        <input
+          ref={urlInputRef}
+          type="text"
+          className="format-link-input"
+          aria-label="Link URL"
+          placeholder="https://example.com or mailto:user@example.com"
+          value={urlValue}
+          disabled={disabled}
+          onChange={(e) => {
+            setUrlValue(e.target.value);
+            if (linkError) setLinkError(null);
+          }}
+        />
+        {showTextInput && (
+          <input
+            type="text"
+            className="format-link-input format-link-text-input"
+            aria-label="Link text"
+            placeholder="Link text (optional)"
+            value={linkTextValue}
+            disabled={disabled}
+            onChange={(e) => setLinkTextValue(e.target.value)}
+          />
         )}
-
+      </div>
+      <div className="format-link-actions">
         <button
           type="button"
-          className={`format-toolbar-toggle ${toolbarVisible ? "is-active" : ""}`}
-          aria-label={
-            toolbarVisible
-              ? "Hide formatting toolbar"
-              : "Show formatting toolbar"
-          }
-          title={
-            toolbarVisible
-              ? "Hide formatting toolbar"
-              : "Show formatting toolbar"
-          }
-          aria-expanded={toolbarVisible}
+          className="btn-triage primary format-link-apply"
           disabled={disabled}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={toggleToolbarVisibility}
+          onClick={handleApplyLink}
         >
-          <FormatIcon name="toolbarToggle" />
+          {isEditingExistingLink ? "Update" : "Apply"}
+        </button>
+        {isEditingExistingLink && (
+          <button
+            type="button"
+            className="btn-triage format-link-remove"
+            disabled={disabled}
+            onClick={handleRemoveLink}
+          >
+            Remove link
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn-triage format-link-cancel"
+          disabled={disabled}
+          onClick={handleClose}
+        >
+          Cancel
         </button>
       </div>
-
-      {linkEditorOpen && (
-        <div
-          className="format-link-popover"
-          role="dialog"
-          aria-label="Edit link"
-          onKeyDown={handleLinkPopoverKeyDown}
-        >
-          <div className="format-link-fields">
-            <input
-              ref={urlInputRef}
-              type="text"
-              className="format-link-input"
-              aria-label="Link URL"
-              placeholder="https://example.com or mailto:user@example.com"
-              value={urlValue}
-              disabled={disabled}
-              onChange={(e) => {
-                setUrlValue(e.target.value);
-                if (linkError) setLinkError(null);
-              }}
-            />
-            {showTextInput && (
-              <input
-                type="text"
-                className="format-link-input format-link-text-input"
-                aria-label="Link text"
-                placeholder="Link text (optional)"
-                value={linkTextValue}
-                disabled={disabled}
-                onChange={(e) => setLinkTextValue(e.target.value)}
-              />
-            )}
-          </div>
-          <div className="format-link-actions">
-            <button
-              type="button"
-              className="btn-triage primary format-link-apply"
-              disabled={disabled}
-              onClick={handleApplyLink}
-            >
-              {isEditingExistingLink ? "Update" : "Apply"}
-            </button>
-            {isEditingExistingLink && (
-              <button
-                type="button"
-                className="btn-triage format-link-remove"
-                disabled={disabled}
-                onClick={handleRemoveLink}
-              >
-                Remove link
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn-triage format-link-cancel"
-              disabled={disabled}
-              onClick={handleCloseLinkEditor}
-            >
-              Cancel
-            </button>
-          </div>
-          {linkError && (
-            <div className="format-link-error" role="alert">
-              {linkError}
-            </div>
-          )}
+      {linkError && (
+        <div className="format-link-error" role="alert">
+          {linkError}
         </div>
       )}
     </div>
+  );
+}
+
+/** @deprecated Use `LinkPopover` and `SelectionToolbar` instead. */
+export interface FormatToolbarProps {
+  editor: Editor | null;
+  disabled?: boolean;
+  linkEditorOpen: boolean;
+  onOpenLinkEditor: () => void;
+  onCloseLinkEditor: () => void;
+}
+
+/** @deprecated Retained as a minimal wrapper rendering only `LinkPopover` when open. */
+export function FormatToolbar({
+  editor,
+  disabled = false,
+  linkEditorOpen,
+  onCloseLinkEditor,
+}: FormatToolbarProps) {
+  return (
+    <LinkPopover
+      editor={editor}
+      disabled={disabled}
+      open={linkEditorOpen}
+      onClose={onCloseLinkEditor}
+    />
   );
 }

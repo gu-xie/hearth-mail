@@ -14,6 +14,7 @@ import type {
   DraftTone,
 } from "../../contracts/types";
 import { buildDraftRequest, createDraftRequestId } from "./helpers";
+import { isDraftCancelledError } from "./aiStatus";
 import {
   BoundedGhostCache,
   INITIAL_GHOST_RECIPIENT_DEBOUNCE_MS,
@@ -53,6 +54,8 @@ export interface UseGhostAutocompleteOptions {
   enableInitialGhost: boolean;
   /** Combined feature enable flag (`autoDraftOnOpen && autoDraftOnReply && draftingEnabled`). */
   enabled: boolean;
+  /** When true, suppresses all ghost requests and clears any active ghost. */
+  aiOffline?: boolean;
   /** Fail-closed guard until the privacy badge has resolved. */
   privacyBadgeReady: boolean;
   /** Editor must hold the local draft lease (`ready && owned && !pendingSend`). */
@@ -96,6 +99,10 @@ export interface UseGhostAutocompleteOptions {
     nextCaretPos: number,
     acceptedText: string,
   ) => void;
+  /** Called when a non-cancel ghost generation request fails (e.g. to mark AI offline). */
+  onError?: (err: unknown) => void;
+  /** Called when a ghost generation request succeeds. */
+  onSuccess?: () => void;
 }
 
 export interface UseGhostAutocompleteResult {
@@ -135,6 +142,7 @@ export function useGhostAutocomplete(
   const {
     enableInitialGhost,
     enabled,
+    aiOffline = false,
     privacyBadgeReady,
     leaseOwned,
     suspended,
@@ -161,6 +169,8 @@ export function useGhostAutocomplete(
     onGenerateDraft,
     onCancelDraftRequest,
     onAcceptGhost,
+    onError,
+    onSuccess,
   } = options;
 
   const [ghostText, setGhostText] = useState<string | null>(null);
@@ -195,6 +205,8 @@ export function useGhostAutocomplete(
   enableInitialGhostRef.current = enableInitialGhost;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const aiOfflineRef = useRef(aiOffline);
+  aiOfflineRef.current = aiOffline;
   const privacyBadgeReadyRef = useRef(privacyBadgeReady);
   privacyBadgeReadyRef.current = privacyBadgeReady;
   const leaseOwnedRef = useRef(leaseOwned);
@@ -245,6 +257,10 @@ export function useGhostAutocomplete(
   onCancelDraftRequestRef.current = onCancelDraftRequest;
   const onAcceptGhostRef = useRef(onAcceptGhost);
   onAcceptGhostRef.current = onAcceptGhost;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const onSuccessRef = useRef(onSuccess);
+  onSuccessRef.current = onSuccess;
 
   const isEditorFocused = useCallback((): boolean => {
     const adapter = editorRef?.current;
@@ -357,6 +373,7 @@ export function useGhostAutocomplete(
     ) => {
       if (
         !enabledRef.current ||
+        aiOfflineRef.current ||
         !privacyBadgeReadyRef.current ||
         !leaseOwnedRef.current ||
         suspendedRef.current ||
@@ -451,6 +468,7 @@ export function useGhostAutocomplete(
           if (
             seqRef.current !== seq ||
             !enabledRef.current ||
+            aiOfflineRef.current ||
             !privacyBadgeReadyRef.current ||
             !leaseOwnedRef.current ||
             suspendedRef.current ||
@@ -464,6 +482,7 @@ export function useGhostAutocomplete(
             if (noteRef.current !== targetNote) return;
             if (!isCaretAtEnd(targetNote.length)) return;
           }
+          onSuccessRef.current?.();
           const suggested = resp?.body_text ?? "";
           if (suggested.trim().length > 0) {
             cacheRef.current.set(cacheKey, suggested);
@@ -472,7 +491,7 @@ export function useGhostAutocomplete(
             setGhostState(null, null);
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (inFlightRequestIdRef.current === requestId) {
             inFlightRequestIdRef.current = null;
           }
@@ -483,7 +502,9 @@ export function useGhostAutocomplete(
           ) {
             lastInitialSigRef.current = null;
           }
-          // Auto-ghost failures are strictly silent (no error UI, no modal).
+          if (seqRef.current === seq && !isDraftCancelledError(err)) {
+            onErrorRef.current?.(err);
+          }
         })
         .finally(() => {
           if (seqRef.current === seq) {
@@ -507,6 +528,7 @@ export function useGhostAutocomplete(
       }
       if (
         !enabledRef.current ||
+        aiOfflineRef.current ||
         !privacyBadgeReadyRef.current ||
         !leaseOwnedRef.current ||
         suspendedRef.current ||
@@ -590,13 +612,14 @@ export function useGhostAutocomplete(
   useEffect(() => {
     if (
       !enabled ||
+      aiOffline ||
       !privacyBadgeReady ||
       !leaseOwned ||
       suspended ||
       skippedByContext
     ) {
-      // Allow retry once re-enabled / lease restored / unsuspended (prevents stale sig lockout).
-      if (!enabled || !privacyBadgeReady || !leaseOwned || suspended) {
+      // Allow retry once re-enabled / back online / lease restored / unsuspended (prevents stale sig lockout).
+      if (!enabled || aiOffline || !privacyBadgeReady || !leaseOwned || suspended) {
         lastInitialSigRef.current = null;
       }
       cancelAll(true);
@@ -643,6 +666,7 @@ export function useGhostAutocomplete(
   }, [
     enableInitialGhost,
     enabled,
+    aiOffline,
     privacyBadgeReady,
     leaseOwned,
     suspended,

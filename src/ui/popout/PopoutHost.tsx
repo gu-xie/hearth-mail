@@ -24,7 +24,7 @@ import {
 } from "../../demoFallback";
 import { ComposeModal, ReplyDraftCard } from "../compose";
 import { localDraftId } from "../compose/localDraftStore";
-import { messageHeader, replyEnvelope } from "../compose/helpers";
+import { buildQuotedReplyPayload, messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
 import { renderSafeEmailBody } from "../thread/sanitize";
 import {
@@ -585,6 +585,11 @@ export function PopoutHost({
     [effectiveConfig, thread?.thread.ai_provider_id],
   );
 
+  const handleOpenAiSettings = useCallback(() => {
+    if (browserDemo) return;
+    void hearthApi.openMainSettings().catch(() => {});
+  }, [browserDemo]);
+
   if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
     <div className="popout-body">
@@ -600,6 +605,7 @@ export function PopoutHost({
         draftId={route.id}
         accounts={accounts}
         initialAccountId={route.accountId}
+        onOpenAiSettings={handleOpenAiSettings}
         onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
         onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
         onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
@@ -659,9 +665,11 @@ export function PopoutHost({
             subject={thread.thread.subject}
             to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to}
             message={message}
+            quotedReply={buildQuotedReplyPayload(message)}
             selfEmails={accounts.map((a) => a.email)}
             inReplyToMessageId={messageHeader(message?.headers_json, "message-id")}
             threadContext={message ? renderSafeEmailBody(message) : thread.thread.snippet}
+            onOpenAiSettings={handleOpenAiSettings}
             onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
             onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
             onSend={isDemoFallback ? browserFallbackSendMessage : undefined}

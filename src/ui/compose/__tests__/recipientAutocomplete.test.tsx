@@ -312,6 +312,9 @@ describe("recipient autocomplete & chips (GitHub #102)", () => {
     expect(tabClosed.defaultPrevented).toBe(false);
 
     // 5. Tab when list is open with NO row highlighted does NOT pick row 0 and lets focus move normally
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="toggle-cc"]')!.click();
+    });
     const ccInput = container.querySelector<HTMLInputElement>("#compose-cc")!;
     await typeText(ccInput, "typed-cc@example.com");
     expect(container.querySelector('[role="listbox"]')).not.toBeNull();
@@ -322,6 +325,9 @@ describe("recipient autocomplete & chips (GitHub #102)", () => {
     expect(ccField.dataset.recipientValue).toBe("typed-cc@example.com");
 
     // 6. Esc closes suggestion list, keeps typed text intact, and does NOT close ComposeModal
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="toggle-bcc"]')!.click();
+    });
     const bccInput = container.querySelector<HTMLInputElement>("#compose-bcc")!;
     await typeText(bccInput, "al");
     expect(container.querySelector('[role="listbox"]')).not.toBeNull();
@@ -503,6 +509,9 @@ describe("recipient autocomplete & chips (GitHub #102)", () => {
     );
 
     // Angle-bracket Name <email> + tabs + newlines + invalid entry -> invalid entry stays marked
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="toggle-cc"]')!.click();
+    });
     const ccInput = container.querySelector<HTMLInputElement>("#compose-cc")!;
     await pasteText(
       ccInput,
@@ -617,6 +626,9 @@ describe("recipient autocomplete & chips (GitHub #102)", () => {
     });
 
     // Reply mode pre-populates Sam as a chip and supports autocomplete in Cc & Bcc
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="toggle-cc"]')!.click();
+    });
     const replyCc = container.querySelector<HTMLInputElement>("#reply-Cc")!;
     await typeText(replyCc, "a");
     expect(searchContacts).toHaveBeenCalledWith(
@@ -729,12 +741,12 @@ describe("recipient autocomplete & chips (GitHub #102)", () => {
     await typeText(toInput, "chosen@example.com");
     await pressKey(toInput, "Enter");
 
-    // Generate manual AI draft
+    // Generate manual AI draft via Ask AI (⌘J)
     await act(async () => {
-      getButton("Draft with AI").click();
+      container.querySelector<HTMLButtonElement>('[data-testid="editor-ask-ai-btn"]')!.click();
     });
     await act(async () => {
-      getButton("Generate draft").click();
+      container.querySelector<HTMLButtonElement>('[data-testid="ask-ai-submit"]')!.click();
     });
     await flushMicrotasks();
 

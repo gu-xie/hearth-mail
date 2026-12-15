@@ -39,16 +39,16 @@
   box-shadow: var(--specular-top);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .tone-pill, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item, .attachment-card-main, .attachment-icon-btn, .attachment-lightbox-close, .attachment-fallback-link, .ghost-dismiss-btn, .hearth-filter-btn, .hearth-netlog-refresh, .hearth-net-raw-summary, .popout-undo-btn, .popout-alert-dismiss, .mail-search-pill, .mail-search-clear, .mail-search-close, .move-picker-item, .hearth-settings-tab, .hearth-ai-tab, .hearth-topbar-back, .mail-arrival-controls button):active:not(:disabled) {
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item, .attachment-card-main, .attachment-icon-btn, .attachment-lightbox-close, .attachment-fallback-link, .hearth-filter-btn, .hearth-netlog-refresh, .hearth-net-raw-summary, .popout-undo-btn, .popout-alert-dismiss, .mail-search-pill, .mail-search-clear, .mail-search-close, .move-picker-item, .hearth-settings-tab, .hearth-ai-tab, .hearth-topbar-back, .mail-arrival-controls button):active:not(:disabled) {
   filter: brightness(0.9);
   transform: none;
 }
 
-:is(.nav-item, .tone-pill):not(.active):not(:hover):active:not(:disabled) {
+:is(.nav-item):not(.active):not(:hover):active:not(:disabled) {
   background: var(--bg-surface-hover);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .tone-pill, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
   opacity: 1;
   color: var(--fg-disabled);
   background: var(--bg-disabled);

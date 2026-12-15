@@ -97,6 +97,7 @@ export interface BuildPaletteItemsOptions {
   onUnmarkSpam?: (thread: Thread) => void;
   onToggleNeedsReply?: (thread: Thread) => void;
   onOpenInbox?: () => void;
+  onOpenDrafts?: () => void;
   onOpenSent?: () => void;
   onOpenArchived?: () => void;
   onOpenStarred?: () => void;
@@ -339,6 +340,18 @@ export function buildCommandPaletteItems(
         else opts.onSwitchCategory(ALL_CATEGORY_ID);
       },
     },
+    ...(opts.onOpenDrafts
+      ? [
+          {
+            id: "folder-drafts",
+            label: "Go to Drafts",
+            group: "Navigation" as const,
+            hint: "G D",
+            keywords: "drafts unsent local pending ai replies mailbox folder",
+            run: opts.onOpenDrafts,
+          },
+        ]
+      : []),
     ...(opts.onOpenSent
       ? [
           {
