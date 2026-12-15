@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { noteNavigation } from "./navigationMotion";
 import {
@@ -14,9 +14,15 @@ export interface ShortcutEventLike {
   ctrlKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
   defaultPrevented?: boolean;
   target?: EventTarget | null;
 }
+
+export type PendingShortcutChord = "g" | null;
+
+export const G_CHORD_TIMEOUT_MS = 1200;
 
 export type InboxShortcutAction =
   | { type: "toggle_palette" }
@@ -42,6 +48,9 @@ export type InboxShortcutAction =
   | { type: "toggle_theme" }
   | { type: "toggle_shortcuts_hud" }
   | { type: "sync_now" }
+  | { type: "go_inbox" }
+  | { type: "go_archived" }
+  | { type: "go_starred" }
   | { type: "switch_category"; categoryId: string }
   | { type: "switch_updates_sub_category"; subCategoryId: string }
   | { type: "prev_updates_sub_category" }
@@ -179,18 +188,130 @@ export interface ResolveShortcutContext {
   accounts: Account[];
   updatesSubCategoriesActive?: boolean;
   activeElement?: EventTarget | null;
+  pendingChord?: PendingShortcutChord;
+}
+
+export interface ResolveShortcutChordResult {
+  action: InboxShortcutAction | null;
+  nextPendingChord: PendingShortcutChord;
+  /** True when the key was consumed by chord handling (starting `g`, reserved `g t`, or cancelling `g` on Escape). */
+  consumed: boolean;
+}
+
+function isBlockedForInboxShortcuts(
+  event: ShortcutEventLike,
+  ctx: ResolveShortcutContext,
+): boolean {
+  if (ctx.paletteOpen) return true;
+  if (
+    isEditableEventTarget(event.target) ||
+    isEditableEventTarget(ctx.activeElement)
+  ) {
+    return true;
+  }
+  if (
+    isModalOrPopoverTarget(event.target) ||
+    isModalOrPopoverTarget(ctx.activeElement)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pure two-key chord + single-key shortcut resolver for Hearth Mail inbox triage.
+ * Supports `G` chord jumps (`G I` Inbox, `G A` Archived, `G S` Starred, `G T` reserved no-op)
+ * while cancelling pending `G` and falling through to normal shortcut resolution on any other key.
+ */
+export function resolveInboxShortcutWithChord(
+  event: ShortcutEventLike,
+  ctx: ResolveShortcutContext,
+  pendingChord: PendingShortcutChord = null,
+): ResolveShortcutChordResult {
+  if (event.defaultPrevented || event.isComposing) {
+    return { action: null, nextPendingChord: null, consumed: false };
+  }
+
+  const key = event.key;
+  const lower = key.toLowerCase();
+  const hasCmdOrCtrl = Boolean(event.metaKey || event.ctrlKey);
+  const hasAlt = Boolean(event.altKey);
+  const hasShift = Boolean(event.shiftKey);
+  const blocked = isBlockedForInboxShortcuts(event, ctx);
+
+  if (pendingChord === "g") {
+    if (key === "Escape") {
+      if (ctx.paletteOpen) {
+        return {
+          action: { type: "close_palette" },
+          nextPendingChord: null,
+          consumed: true,
+        };
+      }
+      return { action: null, nextPendingChord: null, consumed: !blocked };
+    }
+
+    if (blocked) {
+      return {
+        action: resolveInboxShortcut(event, { ...ctx, pendingChord: null }),
+        nextPendingChord: null,
+        consumed: false,
+      };
+    }
+
+    if (!hasCmdOrCtrl && !hasAlt && !hasShift) {
+      if (lower === "g" && event.repeat) {
+        return { action: null, nextPendingChord: "g", consumed: true };
+      }
+      if (lower === "i") {
+        return { action: { type: "go_inbox" }, nextPendingChord: null, consumed: true };
+      }
+      if (lower === "a") {
+        return { action: { type: "go_archived" }, nextPendingChord: null, consumed: true };
+      }
+      if (lower === "s") {
+        return { action: { type: "go_starred" }, nextPendingChord: null, consumed: true };
+      }
+      if (lower === "t") {
+        // Reserved for Trash: clear pending G and swallow key without dispatching.
+        return { action: null, nextPendingChord: null, consumed: true };
+      }
+    }
+
+    // Any other key cancels pending G and runs normally.
+    return {
+      action: resolveInboxShortcut(event, { ...ctx, pendingChord: null }),
+      nextPendingChord: null,
+      consumed: false,
+    };
+  }
+
+  // Bare `g` starts a pending G-chord when not blocked by editable/dialog/palette context.
+  if (!blocked && !hasCmdOrCtrl && !hasAlt && !hasShift && lower === "g") {
+    return { action: null, nextPendingChord: "g", consumed: true };
+  }
+
+  return {
+    action: resolveInboxShortcut(event, { ...ctx, pendingChord: null }),
+    nextPendingChord: null,
+    consumed: false,
+  };
 }
 
 /**
  * Pure shortcut resolver for Hearth Mail inbox triage.
  * Separates global shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+,, Escape),
- * Superhuman-style Ctrl+0..9 account switching, and single-key inbox actions.
+ * Superhuman-style Ctrl+0..9 account switching, G-chord jumps, and single-key inbox actions.
  */
 export function resolveInboxShortcut(
   event: ShortcutEventLike,
   ctx: ResolveShortcutContext,
 ): InboxShortcutAction | null {
-  if (event.defaultPrevented) return null;
+  if (event.defaultPrevented || event.isComposing) return null;
+
+  if (ctx.pendingChord === "g") {
+    return resolveInboxShortcutWithChord(event, ctx, "g").action;
+  }
 
   const key = event.key;
   const lower = key.toLowerCase();
@@ -389,6 +510,9 @@ export interface UseInboxShortcutsOptions {
   onToggleUnread: (thread: Thread) => void;
   onScrollReader?: (direction: 1 | -1) => void;
   onSwitchCategory: (categoryId: string) => void;
+  onGoInbox?: () => void;
+  onGoArchived?: () => void;
+  onGoStarred?: () => void;
   onSwitchUpdatesSubCategory?: (subCategoryId: string) => void;
   onPrevUpdatesSubCategory?: () => void;
   onNextUpdatesSubCategory?: () => void;
@@ -430,6 +554,9 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onToggleUnread,
     onScrollReader,
     onSwitchCategory,
+    onGoInbox,
+    onGoArchived,
+    onGoStarred,
     onSwitchUpdatesSubCategory,
     onPrevUpdatesSubCategory,
     onNextUpdatesSubCategory,
@@ -446,19 +573,104 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onEscape,
   } = options;
 
+  const pendingChordRef = useRef<PendingShortcutChord>(null);
+  const chordTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const clearPendingChord = () => {
+      pendingChordRef.current = null;
+      if (chordTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(chordTimerRef.current);
+      }
+      chordTimerRef.current = null;
+    };
+
+    if (!enabled || paletteOpen) {
+      clearPendingChord();
+      return;
+    }
+
+    if (typeof window === "undefined") return;
+
+    const handleBlur = () => clearPendingChord();
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        clearPendingChord();
+      }
+    };
+
+    window.addEventListener("blur", handleBlur);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    return () => {
+      window.removeEventListener("blur", handleBlur);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [enabled, paletteOpen]);
+
+  useEffect(
+    () => () => {
+      pendingChordRef.current = null;
+      if (chordTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(chordTimerRef.current);
+      }
+      chordTimerRef.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!enabled || typeof document === "undefined") return;
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const action = resolveInboxShortcut(event, {
-        paletteOpen,
-        categories,
-        accounts,
-        updatesSubCategoriesActive,
-        activeElement: document.activeElement,
-      });
+    const clearPendingChord = () => {
+      pendingChordRef.current = null;
+      if (chordTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(chordTimerRef.current);
+      }
+      chordTimerRef.current = null;
+    };
 
-      if (!action) return;
+    const startPendingChord = (chord: Exclude<PendingShortcutChord, null>) => {
+      clearPendingChord();
+      pendingChordRef.current = chord;
+      if (typeof window !== "undefined") {
+        chordTimerRef.current = window.setTimeout(() => {
+          pendingChordRef.current = null;
+          chordTimerRef.current = null;
+        }, G_CHORD_TIMEOUT_MS);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const result = resolveInboxShortcutWithChord(
+        event,
+        {
+          paletteOpen,
+          categories,
+          accounts,
+          updatesSubCategoriesActive,
+          activeElement: document.activeElement,
+        },
+        pendingChordRef.current,
+      );
+
+      if (result.nextPendingChord) {
+        startPendingChord(result.nextPendingChord);
+      } else if (pendingChordRef.current !== null) {
+        clearPendingChord();
+      }
+
+      const { action, consumed } = result;
+      if (!action) {
+        if (consumed) {
+          event.preventDefault();
+        }
+        return;
+      }
 
       switch (action.type) {
         case "toggle_palette":
@@ -576,6 +788,18 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onSyncNow?.();
           break;
+        case "go_inbox":
+          event.preventDefault();
+          onGoInbox?.();
+          break;
+        case "go_archived":
+          event.preventDefault();
+          onGoArchived?.();
+          break;
+        case "go_starred":
+          event.preventDefault();
+          onGoStarred?.();
+          break;
         case "switch_category":
           event.preventDefault();
           onSwitchCategory(action.categoryId);
@@ -633,6 +857,9 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onToggleUnread,
     onScrollReader,
     onSwitchCategory,
+    onGoInbox,
+    onGoArchived,
+    onGoStarred,
     onSwitchUpdatesSubCategory,
     onPrevUpdatesSubCategory,
     onNextUpdatesSubCategory,
