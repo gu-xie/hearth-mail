@@ -64,9 +64,9 @@
 .reader-wrapper .reader-pane { height: auto; }
 .list-pane[hidden], .reader-wrapper[hidden] { display: none; }
 .app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
-.reader-layout-controls { display: flex; align-items: center; gap: var(--space-2); height: var(--topbar-height); min-height: var(--topbar-height); padding: 0 var(--space-3); border-bottom: var(--hairline) solid var(--border-hairline); }
-.app-shell[data-sidebar="rail"] .list-topbar,
-.app-shell[data-sidebar="rail"] .reader-layout-controls { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
+.app-shell[data-sidebar="rail"] .list-topbar { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
+.app-shell[data-sidebar="rail"][data-list-hidden] .reader-toolbar,
+.app-shell[data-sidebar="rail"][data-narrow][data-reading] .reader-toolbar { padding-left: max(var(--space-4), calc(var(--titlebar-inset) - var(--rail-width))); }
 @media (max-width: 760px) {
   .list-pane { width: 100%; flex: 1; border-right: 0; }
   .reader-scroll { padding-left: var(--space-3); padding-right: var(--space-3); }

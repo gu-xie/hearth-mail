@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { ColorPalette, ListThreadsRequest } from "../../contracts";
+import type { ColorPalette, ListThreadsRequest, PrivacyBadge } from "../../contracts";
 import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
 import { MoveCategoryPicker } from "./MoveCategoryPicker";
@@ -97,6 +97,9 @@ export interface SplitInboxViewProps {
   onThemeChange?: (theme: InboxTheme) => void;
   onSyncNow?: (accountId: string) => void;
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
+  /** Optional moment-of-action AI classification privacy badge (static or resolved per active thread). */
+  aiPrivacyBadge?: PrivacyBadge | null;
+  resolveAiPrivacyBadge?: (thread: Thread) => PrivacyBadge | null;
   hasOlderThreads?: boolean;
   loadingOlderThreads?: boolean;
   olderThreadsError?: boolean;
@@ -204,6 +207,8 @@ export function SplitInboxView({
   onThemeChange,
   onSyncNow,
   renderReplySlot,
+  aiPrivacyBadge,
+  resolveAiPrivacyBadge,
   hasOlderThreads = false,
   loadingOlderThreads = false,
   olderThreadsError = false,
@@ -216,7 +221,9 @@ export function SplitInboxView({
     () => setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" })),
     [setLayout],
   );
-  const nativeWindow = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const nativeWindow =
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
   const listRef = useRef<HTMLElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1120,6 +1127,12 @@ export function SplitInboxView({
       ) ?? null
     : null;
 
+  const activeAiPrivacyBadge = useMemo(() => {
+    if (!selectedThread) return null;
+    if (resolveAiPrivacyBadge) return resolveAiPrivacyBadge(selectedThread);
+    return aiPrivacyBadge ?? null;
+  }, [selectedThread, resolveAiPrivacyBadge, aiPrivacyBadge]);
+
   const assignableCategories = useMemo(
     () => resolvedCategories.filter((c) => c.id !== OTHER_CATEGORY_ID),
     [resolvedCategories],
@@ -1587,11 +1600,6 @@ export function SplitInboxView({
 
         {!narrow && !layout.listHidden && <PaneDivider label="Resize thread list" controls="inbox-list" value={Math.min(layout.listWidth, listMax)} min={260} max={listMax} reset={Math.min(410, listMax)} onChange={(listWidth) => setLayout((prev) => ({ ...prev, listWidth }))} />}
         <div ref={readerRef} className="reader-wrapper" tabIndex={-1} hidden={narrow && !reading && !layout.listHidden}>
-          {(layout.listHidden || (narrow && reading)) && <div className="reader-layout-controls" data-tauri-drag-region>
-            <button type="button" className="pane-control" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: false })); setReading(false); requestAnimationFrame(() => listRef.current?.focus()); }}>
-              {narrow ? "← Inbox" : "Show thread list"}
-            </button>
-          </div>}
         {!searchOpen && selectedThread && !visibleThreads.includes(selectedThread) && (
           <div className="classification-move" role="status">
             Conversation moved.
@@ -1612,8 +1620,29 @@ export function SplitInboxView({
             (Boolean(selectedThread) && fetchingThreadId === selectedThread?.id) ||
             Boolean(selectedThread && api.getThread && !failedThreadIds[selectedThread.id] && !selectedFetchedThread && !fetchedThreadsById?.[selectedThread.id] && !loadedFetchedMap[selectedThread.id])
           }
+          leadingToolbar={
+            layout.listHidden || (narrow && reading) ? (
+              <button
+                type="button"
+                className="pane-control"
+                onKeyDown={(event) => event.stopPropagation()}
+                onClick={() => {
+                  setLayout((prev) => ({ ...prev, listHidden: false }));
+                  setReading(false);
+                  requestAnimationFrame(() => listRef.current?.focus());
+                }}
+              >
+                {narrow ? "← Inbox" : "Show thread list"}
+              </button>
+            ) : undefined
+          }
+          aiPrivacyBadge={activeAiPrivacyBadge}
           onArchive={handleArchive}
+          onTrash={handleTrash}
           onReply={handleReply}
+          onReplyAll={handleReplyAll}
+          onForward={handleForward}
+          onPopout={onOpenThreadWindow ?? (nativeWindow && enableTauriEvents ? handlePopout : undefined)}
           onToggleStar={handleToggleStar}
           onToggleUnread={handleToggleUnread}
           renderReplySlot={renderReplySlot}

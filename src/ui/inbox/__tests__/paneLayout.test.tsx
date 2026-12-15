@@ -44,7 +44,8 @@ it("resizes with keyboard, resets, and restores saved widths and collapsed panes
   render();
   expect(document.querySelector('[aria-label="Resize sidebar"]')?.getAttribute("aria-valuenow")).toBe("264");
   expect(document.querySelector("#inbox-list")?.hasAttribute("inert")).toBe(true);
-  act(() => (document.querySelector(".reader-layout-controls button") as HTMLButtonElement).click());
+  expect(document.querySelector(".reader-layout-controls")).toBeNull();
+  act(() => (document.querySelector(".reader-toolbar .toolbar-leading button") as HTMLButtonElement).click());
   expect(document.querySelector("#inbox-list")?.hasAttribute("inert")).toBe(false);
 });
 

@@ -170,41 +170,87 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
   },
 ];
 
+const DEMO_BODY_BY_THREAD_ID: Record<string, { text?: string; html?: string | null }> = {
+  "thr-demo-1": {
+    text:
+      "Can you confirm whether the 150ms SQLite target holds for multi-account sync?\n\nWe benchmarked 2 accounts with 12k cached threads on an M3 Air and saw p95 query times around 42ms, though WAL checkpointing spiked briefly during initial backfill. Let me know if we should lock the target for the Q4 review deck.",
+  },
+  "thr-demo-4": {
+    text:
+      "This week: keeping user data on your Mac, deterministic ops queues, and clean keyboard triage.",
+    html:
+      "<h2>Local-First Weekly #112</h2><p>This week: keeping user data on your Mac, deterministic ops queues, and clean keyboard triage.</p><ul><li><strong>Zero-Cloud AI:</strong> Run local classification on loopback or LAN with clear destination badges.</li><li><strong>Deterministic Undo:</strong> Optimistic UI backed by an atomic local operation queue.</li></ul><p>Read the full archive in your local workspace.</p>",
+  },
+};
+
 export const BROWSER_DEMO_FETCHED: Record<string, FetchedThread> =
   Object.fromEntries(
-    BROWSER_DEMO_THREADS.map((thread) => [
-      thread.id,
-      {
-        thread,
-        labels: [],
-        messages: [
-          {
-            id: `msg-${thread.id}`,
-            thread_id: thread.id,
-            account_id: thread.account_id,
-            provider_message_id: `p-msg-${thread.id}`,
-            from_addr: thread.participants[0] ?? {
-              name: "Sender",
-              email: "sender@hearth-demo.example",
-            },
-            to_addrs: thread.participants.slice(1),
-            cc_addrs: [],
-            bcc_addrs: [],
-            subject: thread.subject,
-            snippet: thread.snippet,
-            body_text: thread.snippet,
-            body_html: null,
-            sent_at: thread.last_message_at,
-            is_unread: thread.is_unread,
-            is_draft: false,
-            has_attachments: false,
-            headers_json: null,
-            label_ids: thread.label_ids,
-            created_at: thread.created_at,
-          },
-        ],
-      },
-    ]),
+    BROWSER_DEMO_THREADS.map((thread) => {
+      const rich = DEMO_BODY_BY_THREAD_ID[thread.id];
+      const latestMessage = {
+        id: `msg-${thread.id}`,
+        thread_id: thread.id,
+        account_id: thread.account_id,
+        provider_message_id: `p-msg-${thread.id}`,
+        from_addr: thread.participants[0] ?? {
+          name: "Sender",
+          email: "sender@hearth-demo.example",
+        },
+        to_addrs: thread.participants.slice(1),
+        cc_addrs: [],
+        bcc_addrs: [],
+        subject: thread.subject,
+        snippet: thread.snippet,
+        body_text: rich?.text ?? thread.snippet,
+        body_html: rich?.html ?? null,
+        sent_at: thread.last_message_at,
+        is_unread: thread.is_unread,
+        is_draft: false,
+        has_attachments: false,
+        headers_json: null,
+        label_ids: thread.label_ids,
+        created_at: thread.created_at,
+      };
+      const messages =
+        thread.id === "thr-demo-1"
+          ? [
+              {
+                id: `msg-${thread.id}-0`,
+                thread_id: thread.id,
+                account_id: thread.account_id,
+                provider_message_id: `p-msg-${thread.id}-0`,
+                from_addr: thread.participants[1] ?? {
+                  name: "Alex Morgan",
+                  email: "alex@northstar-demo.example",
+                },
+                to_addrs: thread.participants.slice(0, 1),
+                cc_addrs: [],
+                bcc_addrs: [],
+                subject: thread.subject,
+                snippet: "Sharing the draft Q4 sync latency notes ahead of Thursday's architecture review.",
+                body_text:
+                  "Sharing the draft Q4 sync latency notes ahead of Thursday's architecture review. SQLite WAL mode plus batched upserts keeps cold inbox paint well under our budget.",
+                body_html: null,
+                sent_at: thread.created_at,
+                is_unread: false,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: null,
+                label_ids: ["INBOX"],
+                created_at: thread.created_at,
+              },
+              latestMessage,
+            ]
+          : [latestMessage];
+      return [
+        thread.id,
+        {
+          thread,
+          labels: [],
+          messages,
+        },
+      ];
+    }),
   );
 
 export const BROWSER_DEMO_CATEGORIES = DEFAULT_SPLIT_CATEGORIES;

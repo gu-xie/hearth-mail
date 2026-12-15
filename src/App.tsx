@@ -14,10 +14,12 @@ import {
   type DraftResponse,
   type Message,
   type NetworkLogEntry,
+  type PrivacyBadge,
   type SendMessageRequest,
   type SendResult,
   type Thread,
   type ListThreadsRequest,
+  type UpdateCheckResult,
 } from "./contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
@@ -50,8 +52,10 @@ import {
   type InboxTheme,
 } from "./ui/inbox";
 import {
+  getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
   mergeNetworkLogEntry,
+  offlinePrivacyBadge,
 } from "./ui/privacy";
 import {
   DEFAULT_APP_CONFIG,
@@ -61,7 +65,10 @@ import {
 import { UpdatePill, shouldShowUpdatePill, useUpdater } from "./ui/updates";
 
 function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return (
+    typeof window !== "undefined" &&
+    Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
+  );
 }
 
 const systemLight = typeof window !== "undefined"
@@ -104,6 +111,7 @@ type ReplyTarget = {
 };
 
 type AppView = "inbox" | "settings" | "onboarding";
+type DemoUpdateState = "available" | "installing" | "ready" | "error";
 
 /** Browser preview only: `?onboarding` opens the first-run wizard over the demo data. */
 function initialView(tauri: boolean): AppView {
@@ -111,6 +119,16 @@ function initialView(tauri: boolean): AppView {
   return new URLSearchParams(window.location.search).has("onboarding")
     ? "onboarding"
     : "inbox";
+}
+
+/** Browser preview only: `?demoUpdate=available|installing|ready|error` previews UpdatePill states. */
+function readDemoUpdateParam(tauri: boolean): DemoUpdateState | null {
+  if (tauri || typeof window === "undefined") return null;
+  const raw = new URLSearchParams(window.location.search).get("demoUpdate");
+  if (raw === "available" || raw === "installing" || raw === "ready" || raw === "error") {
+    return raw;
+  }
+  return null;
 }
 
 function ResumeStoredReply({ draftId, onResume, fallback }: { draftId: string; onResume: () => void; fallback: React.ReactNode }) {
@@ -124,8 +142,9 @@ function ResumeStoredReply({ draftId, onResume, fallback }: { draftId: string; o
 }
 
 export function App() {
-  const route = typeof window !== "undefined" && isTauriRuntime() ? parsePopoutRoute(window.location.search) : null;
-  return route ? <PopoutHost route={route} /> : <MainApp />;
+  const tauri = isTauriRuntime();
+  const route = typeof window !== "undefined" ? parsePopoutRoute(window.location.search) : null;
+  return route ? <PopoutHost route={route} browserDemo={!tauri} /> : <MainApp />;
 }
 
 function MainApp() {
@@ -187,16 +206,29 @@ function MainApp() {
   const [config, setConfig] = useState<AppConfig>(() => {
     const initial = tauri ? DEFAULT_APP_CONFIG : BROWSER_DEMO_CONFIG;
     if (typeof window === "undefined") return initial;
+    if (!tauri) {
+      const urlTheme = new URLSearchParams(window.location.search).get("theme");
+      if (urlTheme === "system" || urlTheme === "dark" || urlTheme === "light") {
+        return {
+          ...initial,
+          layout: {
+            ...initial.layout,
+            theme: urlTheme,
+          },
+        };
+      }
+    }
     try {
-      const { palette, theme } = JSON.parse(localStorage.getItem("hearth.appearance") ?? "{}");
-      return {
-        ...initial,
-        layout: {
-          ...initial.layout,
-          palette: ["indigo", "hearth", "pine"].includes(palette) ? palette : "indigo",
-          theme: ["system", "dark", "light"].includes(theme) ? theme : "system",
-        },
-      };
+      const { theme } = JSON.parse(localStorage.getItem("hearth.appearance") ?? "{}");
+      if (theme === "system" || theme === "dark" || theme === "light") {
+        return {
+          ...initial,
+          layout: {
+            ...initial.layout,
+            theme,
+          },
+        };
+      }
     } catch {
       // Demo storage may be unavailable or contain an older preference.
     }
@@ -217,7 +249,6 @@ function MainApp() {
   const theme: InboxTheme = config.layout.theme === "system"
     ? light ? "light" : "dark"
     : config.layout.theme;
-  const palette = config.layout.palette ?? "indigo";
   const [zoomFactor, setZoomFactor] = useState<number>(() =>
     readStoredZoomFactor(),
   );
@@ -241,6 +272,35 @@ function MainApp() {
     return () => window.clearTimeout(timer);
   }, [sentNotice]);
   const updater = useUpdater(tauri);
+  const demoUpdateMode = useMemo(() => readDemoUpdateParam(tauri), [tauri]);
+  const [demoUpdateInstalling, setDemoUpdateInstalling] = useState(
+    () => demoUpdateMode === "installing",
+  );
+  const demoUpdateStatus = useMemo<UpdateCheckResult | null>(() => {
+    if (!demoUpdateMode) return null;
+    return {
+      status: "available",
+      current_version: "0.7.5",
+      available_version: "0.8.0",
+      notes: "Smoked Glass & Cast Iron craft update.",
+      checked_at: "2026-12-14T12:30:00Z",
+      error: demoUpdateMode === "error" ? "Signature check timed out" : null,
+    };
+  }, [demoUpdateMode]);
+  const effectiveUpdateStatus = tauri ? updater.status : (demoUpdateStatus ?? updater.status);
+  const effectiveUpdateInstalling = tauri
+    ? updater.installing
+    : (demoUpdateMode ? demoUpdateInstalling : updater.installing);
+  const effectiveUpdateError = tauri
+    ? updater.installError
+    : (demoUpdateMode === "error" ? "Signature check timed out" : updater.installError);
+  const handleInstallUpdate = useCallback(() => {
+    if (!tauri && demoUpdateMode) {
+      setDemoUpdateInstalling((prev) => !prev);
+      return;
+    }
+    void updater.installAndRestart();
+  }, [tauri, demoUpdateMode, updater]);
 
   const browserInboxApi = useMemo(
     () => (showDemoData ? createBrowserFallbackInboxApi() : defaultInboxApi),
@@ -386,16 +446,16 @@ function MainApp() {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
-    document.documentElement.dataset.palette = palette;
+    delete document.documentElement.dataset.palette;
     // Cache the authoritative config for the next startup, before React loads.
     if (configReady) {
       try {
-        localStorage.setItem("hearth.appearance", JSON.stringify({ palette, theme: config.layout.theme }));
+        localStorage.setItem("hearth.appearance", JSON.stringify({ theme: config.layout.theme }));
       } catch {
         // Appearance still works when storage is unavailable.
       }
     }
-  }, [theme, palette, config.layout.theme, configReady]);
+  }, [theme, config.layout.theme, configReady]);
 
   useWindowMetrics(tauri, zoomFactor);
 
@@ -488,6 +548,19 @@ function MainApp() {
       : null;
   }, [config]);
 
+  const resolveAiPrivacyBadge = useCallback(
+    (thread: Thread): PrivacyBadge | null => {
+      const providerId = thread.ai_provider_id?.trim();
+      if (!providerId) return null;
+      if (providerId === "off" || providerId === "local-rules" || providerId === "rules") {
+        return offlinePrivacyBadge();
+      }
+      const profile = config.classifier.profiles[providerId];
+      return profile ? getClassifierProfilePrivacyBadge(profile) : null;
+    },
+    [config.classifier.profiles],
+  );
+
   const handleSaveConfig = useCallback(
     async (next: AppConfig): Promise<AppConfig> => {
       if (tauri) {
@@ -496,8 +569,7 @@ function MainApp() {
         return saved;
       }
       try {
-        const { palette, theme } = next.layout;
-        localStorage.setItem("hearth.appearance", JSON.stringify({ palette, theme }));
+        localStorage.setItem("hearth.appearance", JSON.stringify({ theme: next.layout.theme }));
       } catch {
         // Keep the demo usable when browser storage is disabled.
       }
@@ -610,12 +682,12 @@ function MainApp() {
         onClose={() => setView("inbox")}
         onAccountsChanged={() => void refreshInboxData()}
         onRerunSetup={handleRerunSetup}
-        updateStatus={updater.status}
+        updateStatus={effectiveUpdateStatus}
         updateChecking={updater.checking}
-        updateInstalling={updater.installing}
-        updateInstallError={updater.installError}
+        updateInstalling={effectiveUpdateInstalling}
+        updateInstallError={effectiveUpdateError}
         onCheckForUpdates={() => void updater.checkNow()}
-        onInstallUpdate={() => void updater.installAndRestart()}
+        onInstallUpdate={handleInstallUpdate}
       />
   ) : null;
 
@@ -633,8 +705,8 @@ function MainApp() {
         accounts={shownAccounts}
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
-        colorPalette={palette}
         dense={config.layout.density === "compact"}
+        resolveAiPrivacyBadge={resolveAiPrivacyBadge}
         isLoadingList={isLoadingList && !demoInbox}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
@@ -658,7 +730,13 @@ function MainApp() {
           setComposeAccountId(sender);
           setComposeOpen(true);
         }}
-        onReply={(thread) => setReplyTarget({ thread, mode: "reply" })}
+        onReply={(thread, mode) =>
+          setReplyTarget(
+            mode
+              ? { thread, mode, actionSeq: ++replyActionSeq.current }
+              : { thread, mode: "reply" },
+          )
+        }
         onThemeChange={(mode) => {
           if (!configReady) return;
           const next = { ...config, layout: { ...config.layout, theme: mode } };
@@ -771,12 +849,12 @@ function MainApp() {
         </div>
       )}
 
-      {updater.status && shouldShowUpdatePill(updater.status, config) && (
+      {effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config) && (
         <UpdatePill
-          result={updater.status}
-          installing={updater.installing}
-          error={updater.installError}
-          onInstall={() => void updater.installAndRestart()}
+          result={effectiveUpdateStatus}
+          installing={effectiveUpdateInstalling}
+          error={effectiveUpdateError}
+          onInstall={handleInstallUpdate}
         />
       )}
       </div>
