@@ -6,6 +6,7 @@ import {
   listenHearthEvent,
   type Account,
   type AppConfig,
+  type Category,
   type FetchedThread,
   type OpKind,
   type PrivacyBadge,
@@ -24,7 +25,13 @@ import { ComposeModal, ReplyDraftCard } from "../compose";
 import { localDraftId } from "../compose/localDraftStore";
 import { messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
-import { GMAIL_SPAM_LABEL, SPAM_CATEGORY_ID, isSpamThread } from "../inbox/inboxState";
+import {
+  GMAIL_SPAM_LABEL,
+  SPAM_CATEGORY_ID,
+  isSpamThread,
+  resolveCategories,
+  resolveThreadCategory,
+} from "../inbox/inboxState";
 import { openTriageChannel, triageId, type TriageMessage } from "../inbox/triageChannel";
 import { isEditableEventTarget } from "../inbox/useInboxShortcuts";
 import {
@@ -104,7 +111,18 @@ export function PopoutHost({
   const [accounts, setAccounts] = useState<Account[]>(() =>
     browserDemo ? BROWSER_DEMO_ACCOUNTS : [],
   );
+  const [categories, setCategories] = useState<Category[]>(() =>
+    browserDemo ? BROWSER_DEMO_CATEGORIES : [],
+  );
+  const resolvedCategories = useMemo(
+    () => resolveCategories(categories),
+    [categories],
+  );
+  const resolvedCategoriesRef = useRef<Category[]>(resolvedCategories);
+  resolvedCategoriesRef.current = resolvedCategories;
   const [isDemoFallback, setIsDemoFallback] = useState(browserDemo);
+  const isDemoFallbackRef = useRef(browserDemo);
+  isDemoFallbackRef.current = isDemoFallback;
   const demoFallbackPromise = useRef<Promise<boolean> | null>(null);
   const [thread, setThread] = useState<FetchedThread | null>(() =>
     browserDemo && route.kind !== "compose" ? (BROWSER_DEMO_FETCHED[route.id] ?? null) : null,
@@ -123,6 +141,8 @@ export function PopoutHost({
   const ownOps = useRef(new Set<string>());
   const triageChannel = useRef<BroadcastChannel | null>(null);
   const refreshGeneration = useRef(0);
+  const categoryRefreshGen = useRef(0);
+  const unknownCategoryIdsRef = useRef(new Set<string>());
   const light = useSyncExternalStore(watchAppearance, () => !!systemLight?.matches, () => false);
   const resolvedTheme = themeMode === "system" ? (light ? "light" : "dark") : themeMode;
 
@@ -152,6 +172,24 @@ export function PopoutHost({
     })).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
   }, [browserDemo]);
+  const refreshCategories = useCallback(() => {
+    if (browserDemo || typeof hearthApi.listCategories !== "function") return;
+    const generation = ++categoryRefreshGen.current;
+    void hearthApi.listCategories().then(async (result) => {
+      if (generation !== categoryRefreshGen.current) return;
+      if (result.length === 0) {
+        const demo = demoFallbackPromise.current
+          ? await demoFallbackPromise.current
+          : isDemoFallbackRef.current;
+        if (generation !== categoryRefreshGen.current) return;
+        setCategories(demo ? BROWSER_DEMO_CATEGORIES : result);
+        return;
+      }
+      setCategories(result);
+    }).catch(() => {
+      // Retain existing or default split categories when category refresh fails.
+    });
+  }, [browserDemo]);
   useEffect(() => {
     if (browserDemo) return;
     let active = true;
@@ -167,10 +205,13 @@ export function PopoutHost({
     }).catch(() => {});
     let dispose: (() => void) | undefined;
     void listenHearthEvent(HEARTH_EVENTS.CONFIG_UPDATED, (payload) => {
-      if (active) applyConfig(payload.config);
+      if (!active) return;
+      applyConfig(payload.config);
+      unknownCategoryIdsRef.current.clear();
+      refreshCategories();
     }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
-  }, [browserDemo]);
+  }, [browserDemo, refreshCategories]);
   const refresh = useCallback(() => {
     if (route.kind === "compose") return;
     if (browserDemo) {
@@ -202,6 +243,7 @@ export function PopoutHost({
   useEffect(() => {
     if (browserDemo) return;
     let active = true;
+    unknownCategoryIdsRef.current.clear();
     const accountsCheck = hearthApi.listAccounts().then((result) => {
       const demo = result.length === 0;
       if (active) {
@@ -214,16 +256,54 @@ export function PopoutHost({
       return false;
     });
     demoFallbackPromise.current = accountsCheck;
+    refreshCategories();
     refresh();
-    return () => { active = false; refreshGeneration.current++; };
-  }, [browserDemo, refresh]);
+    return () => {
+      active = false;
+      refreshGeneration.current++;
+      categoryRefreshGen.current++;
+    };
+  }, [browserDemo, refresh, refreshCategories]);
   useEffect(() => {
     if (browserDemo) return;
     let dispose: (() => void) | undefined;
     let active = true;
-    void listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, (event) => { if (event.thread_id === route.id) refresh(); }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
+    void listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, (event) => {
+      if (event.thread_id !== route.id) return;
+      if (event.category_id !== undefined) {
+        setThread((prev) =>
+          prev && prev.thread.id === event.thread_id
+            ? {
+                ...prev,
+                thread: { ...prev.thread, category_id: event.category_id ?? null },
+              }
+            : prev,
+        );
+        if (
+          event.category_id &&
+          !isSpamThread({ category_id: event.category_id, label_ids: [] }) &&
+          !resolveThreadCategory(event.category_id, resolvedCategoriesRef.current)
+        ) {
+          unknownCategoryIdsRef.current.add(event.category_id);
+          refreshCategories();
+        }
+      }
+      refresh();
+    }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
-  }, [browserDemo, refresh, route.id]);
+  }, [browserDemo, refresh, refreshCategories, route.id]);
+  useEffect(() => {
+    if (browserDemo) return;
+    const categoryId = thread?.thread.category_id;
+    if (!categoryId || (thread && isSpamThread(thread.thread))) return;
+    if (resolveThreadCategory(categoryId, resolvedCategories)) {
+      unknownCategoryIdsRef.current.delete(categoryId);
+      return;
+    }
+    if (unknownCategoryIdsRef.current.has(categoryId)) return;
+    unknownCategoryIdsRef.current.add(categoryId);
+    refreshCategories();
+  }, [browserDemo, refreshCategories, resolvedCategories, thread]);
   useEffect(() => {
     const title = route.kind === "compose" ? "New Message" : thread?.thread.subject || "Thread";
     const fullTitle = route.kind === "reply" ? `Re: ${title}` : title;
@@ -457,15 +537,10 @@ export function PopoutHost({
     ? (privacyBadge ?? demoPrivacyBadge)
     : (configLoaded ? privacyBadge : null);
   const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
-  const threadCategory = useMemo(() => {
-    const categoryId = thread?.thread.category_id;
-    if (!categoryId) return null;
-    return (
-      BROWSER_DEMO_CATEGORIES.find(
-        (c) => c.id === categoryId || c.slug === categoryId,
-      ) ?? null
-    );
-  }, [thread?.thread.category_id]);
+  const threadCategory = useMemo(
+    () => resolveThreadCategory(thread?.thread.category_id, resolvedCategories),
+    [thread?.thread.category_id, resolvedCategories],
+  );
   const threadAiPrivacyBadge = useMemo(
     () => resolveClassifierPrivacyBadge(effectiveConfig, thread?.thread.ai_provider_id),
     [effectiveConfig, thread?.thread.ai_provider_id],

@@ -7,8 +7,8 @@ import { PopoutHost } from "../PopoutHost";
 import { SplitInboxView } from "../../inbox/SplitInboxView";
 import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "../../inbox/inboxState";
 import { acquireDraft, newComposeId } from "../../compose/localDraftStore";
-import { BROWSER_DEMO_ACCOUNTS, BROWSER_DEMO_FETCHED, BROWSER_DEMO_THREADS } from "../../../demoFallback";
-import { HEARTH_EVENTS, hearthApi, listenHearthEvent } from "../../../contracts";
+import { BROWSER_DEMO_ACCOUNTS, BROWSER_DEMO_CONFIG, BROWSER_DEMO_FETCHED, BROWSER_DEMO_THREADS } from "../../../demoFallback";
+import { HEARTH_EVENTS, hearthApi, listenHearthEvent, type Category, type FetchedThread } from "../../../contracts";
 
 type CloseHandler = (event: { preventDefault: () => void }) => Promise<void> | void;
 
@@ -33,6 +33,7 @@ vi.mock("../../../contracts", async (importOriginal) => {
       ...actual.hearthApi,
       getThread: vi.fn(),
       listAccounts: vi.fn(),
+      listCategories: vi.fn(),
       getConfig: vi.fn(),
       setZoom: vi.fn().mockResolvedValue(undefined),
       sendMessage: vi.fn(),
@@ -66,6 +67,7 @@ beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("BroadcastChannel", MockChannel);
   vi.mocked(hearthApi.listAccounts).mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+  vi.mocked(hearthApi.listCategories).mockResolvedValue([]);
   vi.mocked(hearthApi.getConfig).mockRejectedValue(new Error("no config"));
 });
 
@@ -252,5 +254,208 @@ it("coordinates multiple open popouts without duplicate syncs, op-queue races, o
       pop2Root.unmount();
       compRoot.unmount();
     });
+  }
+});
+
+it("resolves real SQLite cat-* category pills without Uncategorized flash and syncs live via THREAD_UPDATED, CONFIG_UPDATED, and triageChannel", async () => {
+  const baseFetched = BROWSER_DEMO_FETCHED[BROWSER_DEMO_THREADS[3].id];
+  const baseCategories: Category[] = [
+    {
+      id: "cat-important",
+      slug: "important",
+      name: "Important",
+      description: "High-priority messages",
+      sort_order: 1,
+      is_system: true,
+      color: "#f43f5e",
+      icon: null,
+    },
+    {
+      id: "cat-needs-reply",
+      slug: "needs-reply",
+      name: "Needs Reply",
+      description: "Needs a reply",
+      sort_order: 2,
+      is_system: true,
+      color: "#6366f1",
+      icon: null,
+    },
+    {
+      id: "cat-newsletters",
+      slug: "newsletters",
+      name: "Newsletters",
+      description: "Subscriptions and recurring digests",
+      sort_order: 3,
+      is_system: true,
+      color: "#38bdf8",
+      icon: null,
+    },
+    {
+      id: "cat-spam",
+      slug: "spam",
+      name: "Spam",
+      description: "Junk",
+      sort_order: 99,
+      is_system: true,
+      color: null,
+      icon: null,
+    },
+  ];
+  const readingCategory: Category = {
+    id: "cat-custom-reading",
+    slug: "custom-reading",
+    name: "Reading List",
+    description: "Long-form saved reading",
+    sort_order: 6,
+    is_system: false,
+    color: "#8b5cf6",
+    icon: null,
+  };
+
+  let activeCategories: Category[] = baseCategories;
+  let resolveInitialCategories!: (cats: Category[]) => void;
+  const initialCategoriesPromise = new Promise<Category[]>((resolve) => {
+    resolveInitialCategories = resolve;
+  });
+  vi.mocked(hearthApi.listCategories)
+    .mockImplementationOnce(() => initialCategoriesPromise)
+    .mockImplementation(async () => activeCategories);
+
+  let currentFetched: FetchedThread = {
+    ...baseFetched,
+    thread: { ...baseFetched.thread, category_id: "cat-newsletters" },
+  };
+  vi.mocked(hearthApi.getThread).mockImplementation(async () => currentFetched);
+
+  const threadUpdatedListeners: Array<(event: {
+    account_id: string;
+    thread_id: string;
+    category_id?: string | null;
+    reason: string;
+  }) => void> = [];
+  const configUpdatedListeners: Array<(event: { config: typeof BROWSER_DEMO_CONFIG }) => void> = [];
+  vi.mocked(listenHearthEvent).mockImplementation(((name: unknown, cb: (event: never) => void) => {
+    if (name === HEARTH_EVENTS.THREAD_UPDATED) {
+      threadUpdatedListeners.push(cb as (typeof threadUpdatedListeners)[number]);
+    } else if (name === HEARTH_EVENTS.CONFIG_UPDATED) {
+      configUpdatedListeners.push(cb as (typeof configUpdatedListeners)[number]);
+    }
+    return Promise.resolve(() => {});
+  }) as typeof listenHearthEvent);
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const peerChannel = new MockChannel("hearth-triage-v1");
+
+  try {
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "thread", id: currentFetched.thread.id }} />);
+    });
+    // Even before listCategories() resolves, cat-newsletters resolves immediately without an Uncategorized flash.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const earlyPill = host.querySelector(".thread-ai-pill");
+    expect(earlyPill?.textContent).toBe("Newsletters");
+    expect(host.textContent).not.toContain("Uncategorized");
+
+    // Hydrate real SQLite categories.
+    await act(async () => {
+      resolveInitialCategories(baseCategories);
+    });
+    await settle();
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Newsletters");
+    expect(host.textContent).not.toContain("Uncategorized");
+
+    // (a) THREAD_UPDATED moves thread to "cat-important" -> immediately renders "Important".
+    currentFetched = {
+      ...currentFetched,
+      thread: { ...currentFetched.thread, category_id: "cat-important" },
+    };
+    await act(async () => {
+      for (const listener of threadUpdatedListeners) {
+        listener({
+          account_id: currentFetched.thread.account_id,
+          thread_id: currentFetched.thread.id,
+          category_id: "cat-important",
+          reason: "moved",
+        });
+      }
+    });
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Important");
+    await settle();
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Important");
+
+    // (b) THREAD_UPDATED assigns a newly added custom category -> refreshes categories and shows "Reading List".
+    activeCategories = [...baseCategories, readingCategory];
+    currentFetched = {
+      ...currentFetched,
+      thread: { ...currentFetched.thread, category_id: "cat-custom-reading" },
+    };
+    const categoryCallsBeforeCustom = vi.mocked(hearthApi.listCategories).mock.calls.length;
+    await act(async () => {
+      for (const listener of threadUpdatedListeners) {
+        listener({
+          account_id: currentFetched.thread.account_id,
+          thread_id: currentFetched.thread.id,
+          category_id: "cat-custom-reading",
+          reason: "classified",
+        });
+      }
+    });
+    await settle();
+    expect(vi.mocked(hearthApi.listCategories).mock.calls.length).toBeGreaterThan(
+      categoryCallsBeforeCustom,
+    );
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Reading List");
+    expect(host.textContent).not.toContain("Uncategorized");
+
+    // CONFIG_UPDATED refreshes renamed/updated category metadata in place.
+    activeCategories = [
+      ...baseCategories,
+      { ...readingCategory, name: "Weekend Reading" },
+    ];
+    await act(async () => {
+      for (const listener of configUpdatedListeners) {
+        listener({ config: BROWSER_DEMO_CONFIG });
+      }
+    });
+    await settle();
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Weekend Reading");
+
+    // (c) triageChannel "settled" refresh moves thread back to "cat-newsletters" -> shows "Newsletters".
+    currentFetched = {
+      ...currentFetched,
+      thread: { ...currentFetched.thread, category_id: "cat-newsletters" },
+    };
+    await act(async () => {
+      peerChannel.postMessage({
+        type: "settled",
+        id: "op-move-back",
+        threadId: currentFetched.thread.id,
+      });
+    });
+    await settle();
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Newsletters");
+
+    // Unknown missing category triggers a single bounded listCategories() refresh without looping.
+    currentFetched = {
+      ...currentFetched,
+      thread: { ...currentFetched.thread, category_id: "cat-missing-forever" },
+    };
+    const callsBeforeUnknown = vi.mocked(hearthApi.listCategories).mock.calls.length;
+    await act(async () => {
+      peerChannel.postMessage({
+        type: "settled",
+        id: "op-move-missing",
+        threadId: currentFetched.thread.id,
+      });
+    });
+    await settle();
+    expect(vi.mocked(hearthApi.listCategories).mock.calls.length).toBe(callsBeforeUnknown + 1);
+  } finally {
+    peerChannel.close();
+    await act(async () => root.unmount());
   }
 });

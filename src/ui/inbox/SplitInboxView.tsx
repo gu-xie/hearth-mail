@@ -52,6 +52,7 @@ import {
   inboxReducer,
   matchesCategory,
   resolveCategories,
+  resolveThreadCategory,
   type InboxApiAdapter,
   type InboxTheme,
 } from "./inboxState";
@@ -1597,13 +1598,10 @@ export function SplitInboxView({
     ? accounts.find((a) => a.id === selectedThread.account_id) ?? null
     : null;
 
-  const selectedThreadCategory = selectedThread?.category_id
-    ? resolvedCategories.find(
-        (c) =>
-          c.id === selectedThread.category_id ||
-          c.slug === selectedThread.category_id,
-      ) ?? null
-    : null;
+  const selectedThreadCategory = resolveThreadCategory(
+    selectedThread?.category_id,
+    resolvedCategories,
+  );
 
   const activeAiPrivacyBadge = useMemo(() => {
     if (!selectedThread) return null;
