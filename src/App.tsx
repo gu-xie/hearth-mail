@@ -296,10 +296,19 @@ function MainApp() {
         .catch(() => {});
     };
 
+    // Progressive sync announces threads in bursts (one event per thread per batch); coalesce
+    // them into one inbox reload per burst instead of one per thread.
+    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    unlisteners.push(() => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+    });
     register(
       listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, () => {
-        if (!active) return;
-        void loadInboxPages().catch(() => {});
+        if (!active || reloadTimer) return;
+        reloadTimer = setTimeout(() => {
+          reloadTimer = null;
+          if (active) void loadInboxPages().catch(() => {});
+        }, 120);
       }),
     );
 

@@ -1364,7 +1364,8 @@ function CheckStep({
   const syncCheck = checks.find((c) => c.id === "sync");
   const accountReady = accountCheck?.status === "ok";
   const syncRetryingInBg = !running && accountReady && syncCheck?.status === "fail";
-  const canOpenInbox = !running && !busy && (passed || accountReady);
+  // Mail sync runs in the background, so the inbox can open as soon as an account is connected.
+  const canOpenInbox = !busy && (passed || accountReady);
   const mailDetail =
     accounts.length > 0
       ? accounts.map((a) => a.email).join(", ")
@@ -1457,8 +1458,8 @@ function CheckStep({
         </ul>
         {syncRetryingInBg && (
           <div role="status" className="hearth-alert-banner hearth-gmail-banner">
-            Your mailbox is connected. You can open Hearth Mail now — background sync will retry
-            automatically.
+            Gmail didn&apos;t answer just now. You can still open Hearth Mail — sync keeps retrying
+            in the background.
           </div>
         )}
       </div>

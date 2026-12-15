@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
+  AccountConnectionCheck,
   AiDiscoveryResult,
   AppConfig,
   AttachmentInfo,
@@ -36,6 +37,7 @@ export const HEARTH_COMMANDS = {
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
+  CHECK_ACCOUNT_CONNECTION: "check_account_connection",
   LIST_CATEGORIES: "list_categories",
   LIST_THREADS: "list_threads",
   GET_THREAD: "get_thread",
@@ -83,6 +85,9 @@ export const hearthApi = {
 
   triggerSync: (accountId: string): Promise<SyncResult> =>
     invoke(HEARTH_COMMANDS.TRIGGER_SYNC, { accountId }),
+
+  checkAccountConnection: (accountId: string): Promise<AccountConnectionCheck> =>
+    invoke(HEARTH_COMMANDS.CHECK_ACCOUNT_CONNECTION, { accountId }),
 
   listCategories: (): Promise<Category[]> =>
     invoke(HEARTH_COMMANDS.LIST_CATEGORIES),

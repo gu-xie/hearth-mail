@@ -271,17 +271,40 @@ async fn sync_account(
     } else {
         match account.provider {
             MailProviderKind::Gmail => {
+                // Persist and announce each batch as it lands so the inbox fills within a
+                // second; the cursor is saved only after the whole sync succeeds, so an
+                // interrupted first sync simply resumes (upserts are idempotent).
+                let mut processed = 0usize;
+                let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
+                    storage::upsert_fetched_threads(&state.db, &batch, &[])?;
+                    processed += batch.len();
+                    for ft in &batch {
+                        sink.on_thread_updated(OpsThreadUpdatedEvent {
+                            account_id: account.id.clone(),
+                            thread_id: ft.thread.id.clone(),
+                            category_id: ft.thread.category_id.clone(),
+                            reason: "sync_upserted".to_string(),
+                        });
+                    }
+                    sink.emit_sync_progress(SyncProgressEvent {
+                        account_id: account.id.clone(),
+                        phase: "syncing".to_string(),
+                        processed,
+                        total: None,
+                        done: false,
+                        updated_at: Utc::now(),
+                    });
+                    Ok(())
+                };
                 let details = state
                     .gmail_provider
-                    .sync_detailed(account)
+                    .sync_progressive(account, &mut on_batch)
                     .await
                     .map_err(err_str)?;
-                storage::upsert_fetched_threads(
-                    &state.db,
-                    &details.fetched_threads,
-                    &details.deleted_thread_ids,
-                )
-                .map_err(err_str)?;
+                if !details.deleted_thread_ids.is_empty() {
+                    storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)
+                        .map_err(err_str)?;
+                }
                 storage::update_account_sync(
                     &state.db,
                     &account.id,
@@ -289,15 +312,6 @@ async fn sync_account(
                     details.result.synced_at,
                 )
                 .map_err(err_str)?;
-
-                for ft in &details.fetched_threads {
-                    sink.on_thread_updated(OpsThreadUpdatedEvent {
-                        account_id: account.id.clone(),
-                        thread_id: ft.thread.id.clone(),
-                        category_id: ft.thread.category_id.clone(),
-                        reason: "sync_upserted".to_string(),
-                    });
-                }
                 details.result
             }
             MailProviderKind::Outlook => {
@@ -767,6 +781,49 @@ pub async fn trigger_sync(
 ) -> Result<SyncResult, String> {
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     trigger_sync_with_sink(&state, sink, account_id).await
+}
+
+/// Lightweight mailbox reachability check for the onboarding Ready screen: one
+/// `users/me/profile` request (1 Gmail quota unit) instead of a full sync, so the preflight
+/// settles in about a second while the real sync keeps running in the background.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountConnectionCheck {
+    pub account_id: String,
+    pub email: Option<String>,
+    pub latency_ms: u64,
+}
+
+pub async fn check_account_connection_with_state(
+    state: &AppState,
+    account_id: String,
+) -> Result<AccountConnectionCheck, String> {
+    let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
+    let started = std::time::Instant::now();
+    let email = if state.demo_mode {
+        Some(account.email.clone())
+    } else {
+        match account.provider {
+            MailProviderKind::Gmail => state
+                .gmail_provider
+                .fetch_account_email(&account)
+                .await
+                .map_err(err_str)?,
+            MailProviderKind::Outlook => Some(account.email.clone()),
+        }
+    };
+    Ok(AccountConnectionCheck {
+        account_id: account.id,
+        email,
+        latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
+}
+
+#[tauri::command]
+pub async fn check_account_connection(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<AccountConnectionCheck, String> {
+    check_account_connection_with_state(&state, account_id).await
 }
 
 #[tauri::command]
