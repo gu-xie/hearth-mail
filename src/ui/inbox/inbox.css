@@ -1216,8 +1216,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .thread-row.mail-arrival::after {
-    animation-duration: var(--dur-fast);
+  .thread-row.mail-arrival::after,
+  .thread-row.mail-arrival .row-sender-wrap,
+  .thread-row.mail-arrival .row-line-2,
+  .thread-row.mail-arrival .row-line-3 {
+    animation: none;
   }
 }
 

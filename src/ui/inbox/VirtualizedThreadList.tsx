@@ -203,6 +203,54 @@ function getAccountColorById(accountId: string): string {
   return ACCOUNT_PALETTE[hashAccountKey(key) % ACCOUNT_PALETTE.length];
 }
 
+function itemHasArrival(item: ThreadListItem, arrivals: ReadonlySet<string>): boolean {
+  if (arrivals.size === 0) return false;
+  if (item.kind === "thread") return arrivals.has(item.thread.id);
+  return item.bundle.threads.some((thread) => arrivals.has(thread.id));
+}
+
+function collectThreadIds(
+  threads: readonly Thread[],
+  items: readonly ThreadListItem[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const thread of threads) ids.add(thread.id);
+  for (const item of items) {
+    if (item.kind === "thread") ids.add(item.thread.id);
+    else for (const thread of item.bundle.threads) ids.add(thread.id);
+  }
+  return ids;
+}
+
+function computeIncomingDelivered(
+  baseThreads: readonly Thread[],
+  nextThreads: readonly Thread[],
+  nextThreadIds: ReadonlySet<string>,
+  arrivalsProp: ReadonlySet<string> | undefined,
+  lastArrivalsProp: ReadonlySet<string> | undefined,
+): Set<string> {
+  const delivered = new Set<string>();
+  if (baseThreads !== nextThreads) {
+    for (const id of mailArrivals(baseThreads as Thread[], nextThreads as Thread[])) {
+      if (nextThreadIds.has(id)) delivered.add(id);
+    }
+  }
+  if (arrivalsProp && arrivalsProp !== lastArrivalsProp) {
+    for (const id of arrivalsProp) {
+      if (nextThreadIds.has(id)) delivered.add(id);
+    }
+  }
+  return delivered;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 export function VirtualizedThreadList({
   threads,
   items,
@@ -253,7 +301,7 @@ export function VirtualizedThreadList({
   onContextMenuOpenChange,
   onVisibleThreadsChange,
 }: VirtualizedThreadListProps) {
-  const listItems: ThreadListItem[] = useMemo(
+  const incomingListItems: ThreadListItem[] = useMemo(
     () =>
       items ??
       threads.map((thread) => ({
@@ -268,7 +316,12 @@ export function VirtualizedThreadList({
   const markerRef = useRef<HTMLSpanElement | null>(null);
   const previousSelection = useRef<{ index: number; items: ThreadListItem[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
   const [context, setContext] = useState<{ thread: Thread; x: number; y: number } | null>(null);
-  const closeContext = useCallback(() => setContext(null), []);
+  const closeContext = useCallback(() => {
+    pointerDown.current = false;
+    setContext(null);
+  }, []);
+  const contextOpenRef = useRef(false);
+  contextOpenRef.current = Boolean(context);
 
   useEffect(() => {
     onContextMenuOpenChange?.(Boolean(context));
@@ -278,62 +331,197 @@ export function VirtualizedThreadList({
     onContextMenuOpenChange?.(false);
   }, [onContextMenuOpenChange]);
 
-  useEffect(() => {
-    if (!context) return;
-    if (isLoading || !threads.some((t) => t.id === context.thread.id)) {
-      setContext(null);
-    }
-  }, [context, threads, isLoading]);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
   const resolvedViewKey = listViewKey ?? activeCategoryName;
   const rowHeight = dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
   const prevViewKeyRef = useRef(resolvedViewKey);
   const viewChanged = prevViewKeyRef.current !== resolvedViewKey;
-  const previousList = useRef<{ threads: Thread[]; viewKey: string; selected: string | null; rowHeight: number } | null>(null);
+  const displayedRef = useRef<{
+    threads: Thread[];
+    items: ThreadListItem[] | undefined;
+    listItems: ThreadListItem[];
+    viewKey: string;
+    rowHeight: number;
+  } | null>(null);
+  const isHeldRef = useRef(false);
+  const heldArrivalsRef = useRef(new Set<string>());
+  const lastSeenArrivalsPropRef = useRef<ReadonlySet<string> | undefined>(undefined);
   const pendingIds = useRef(new Set<string>());
-  const returnAnchor = useRef<{ id: string; offset: number } | null>(null);
   const pointerDown = useRef(false);
-  const pointerThread = useRef<string | null>(null);
-  const keyboardUntil = useRef(0);
+  const pointerHover = useRef(false);
   const lastLoadRequestKeyRef = useRef<string | null>(null);
   const lastScrolledSelection = useRef<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
-  const [canReturn, setCanReturn] = useState(false);
+  const [releaseTick, setReleaseTick] = useState(0);
+
+  const incomingThreadIds = useMemo(
+    () => collectThreadIds(threads, incomingListItems),
+    [threads, incomingListItems],
+  );
+
+  const displayedSnapshot = displayedRef.current;
+  const canHoldSnapshot =
+    !isLoading &&
+    !viewChanged &&
+    displayedSnapshot !== null &&
+    displayedSnapshot.viewKey === resolvedViewKey &&
+    displayedSnapshot.threads.length > 0;
+
+  const incomingDelivered = canHoldSnapshot
+    ? computeIncomingDelivered(
+        displayedSnapshot.threads,
+        threads,
+        incomingThreadIds,
+        arrivals,
+        lastSeenArrivalsPropRef.current,
+      )
+    : new Set<string>();
+
+  const contextHold = Boolean(context);
+  const pointerHold = pointerHover.current || pointerDown.current;
+  const isHoldingThisRender =
+    canHoldSnapshot &&
+    ((contextHold &&
+      (isHeldRef.current ||
+        threads !== displayedSnapshot.threads ||
+        items !== displayedSnapshot.items)) ||
+      (pointerHold && (isHeldRef.current || incomingDelivered.size > 0)));
+
+  const renderedThreads = isHoldingThisRender ? displayedSnapshot.threads : threads;
+  const renderedItems = isHoldingThisRender ? displayedSnapshot.items : items;
+  const listItems = isHoldingThisRender ? displayedSnapshot.listItems : incomingListItems;
+
+  useEffect(() => {
+    if (!context) return;
+    if (isLoading || !renderedThreads.some((t) => t.id === context.thread.id)) {
+      setContext(null);
+    }
+  }, [context, renderedThreads, isLoading]);
+
   const previousEmptyState = useRef<{ count: number; viewKey: string; loading: boolean } | null>(null);
-  const celebrateZero = inboxEmpty && threads.length === 0 && !!previousEmptyState.current &&
+  const celebrateZero = inboxEmpty && renderedThreads.length === 0 && !!previousEmptyState.current &&
     previousEmptyState.current.count > 0 && !previousEmptyState.current.loading &&
     previousEmptyState.current.viewKey === resolvedViewKey;
   useLayoutEffect(() => {
-    previousEmptyState.current = { count: threads.length, viewKey: resolvedViewKey, loading: isLoading };
+    previousEmptyState.current = { count: renderedThreads.length, viewKey: resolvedViewKey, loading: isLoading };
   });
 
+  const hasThreads = listItems.length > 0;
+
   useEffect(() => {
-    const down = (event: PointerEvent) => {
-      pointerDown.current = true;
-      pointerThread.current = event.target instanceof Element
-        ? event.target.closest<HTMLElement>("[data-thread-id]")?.dataset.threadId ?? null : null;
-    };
-    const up = () => { pointerDown.current = false; pointerThread.current = null; };
-    const key = (event: KeyboardEvent) => {
-      const lower = event.key.toLowerCase();
-      if (lower === "j" || lower === "k" || event.key === "ArrowDown" || event.key === "ArrowUp") {
-        keyboardUntil.current = Date.now() + 500;
+    const list = containerRef.current;
+    const maybeReleaseHold = () => {
+      if (
+        isHeldRef.current &&
+        !contextOpenRef.current &&
+        !pointerHover.current &&
+        !pointerDown.current
+      ) {
+        setReleaseTick((n) => n + 1);
       }
     };
-    window.addEventListener("pointerdown", down);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-    window.addEventListener("blur", up);
-    window.addEventListener("keydown", key);
-    return () => {
-      window.removeEventListener("pointerdown", down);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      window.removeEventListener("blur", up);
-      window.removeEventListener("keydown", key);
+    const isInsideRow = (target: EventTarget | null): boolean =>
+      Boolean(
+        list &&
+        target instanceof Element &&
+        list.contains(target) &&
+        target.closest(".thread-row"),
+      );
+
+    const onListPointerEnter = (event: Event) => {
+      if (isInsideRow(event.target)) {
+        pointerHover.current = true;
+      }
     };
-  }, []);
+    const onListPointerOver = (event: Event) => {
+      const overRow = isInsideRow(event.target);
+      if (pointerHover.current !== overRow) {
+        pointerHover.current = overRow;
+        if (!overRow) maybeReleaseHold();
+      }
+    };
+    const onListPointerMove = (event: Event) => {
+      const overRow = isInsideRow(event.target);
+      if (pointerHover.current !== overRow) {
+        pointerHover.current = overRow;
+        if (!overRow) maybeReleaseHold();
+      }
+    };
+    const onListPointerLeave = (event: Event) => {
+      if (event.target === list) {
+        if (pointerHover.current) {
+          pointerHover.current = false;
+          maybeReleaseHold();
+        }
+        return;
+      }
+      if (isInsideRow(event.target)) {
+        const related = (event as PointerEvent).relatedTarget ?? null;
+        if (!isInsideRow(related) && pointerHover.current) {
+          pointerHover.current = false;
+          maybeReleaseHold();
+        }
+      }
+    };
+    const onListPointerOut = (event: Event) => {
+      if (isInsideRow(event.target)) {
+        const related = (event as PointerEvent).relatedTarget ?? null;
+        if (!isInsideRow(related) && pointerHover.current) {
+          pointerHover.current = false;
+          maybeReleaseHold();
+        }
+      }
+    };
+    const onPointerDown = (event: Event) => {
+      const button = (event as PointerEvent).button;
+      if (button !== undefined && button !== 0) return;
+      if (list && event.target instanceof Node && list.contains(event.target)) {
+        pointerDown.current = true;
+      }
+    };
+    const onPointerUp = () => {
+      if (pointerDown.current) {
+        pointerDown.current = false;
+        maybeReleaseHold();
+      }
+    };
+    const onCancelOrBlur = () => {
+      const hadHold = pointerHover.current || pointerDown.current;
+      pointerHover.current = false;
+      pointerDown.current = false;
+      if (hadHold) maybeReleaseHold();
+    };
+
+    if (list) {
+      list.addEventListener("pointerenter", onListPointerEnter, true);
+      list.addEventListener("pointerover", onListPointerOver);
+      list.addEventListener("pointermove", onListPointerMove);
+      list.addEventListener("pointerleave", onListPointerLeave, true);
+      list.addEventListener("pointerout", onListPointerOut);
+      list.addEventListener("pointercancel", onCancelOrBlur);
+    }
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onCancelOrBlur);
+    window.addEventListener("blur", onCancelOrBlur);
+    return () => {
+      if (list) {
+        list.removeEventListener("pointerenter", onListPointerEnter, true);
+        list.removeEventListener("pointerover", onListPointerOver);
+        list.removeEventListener("pointermove", onListPointerMove);
+        list.removeEventListener("pointerleave", onListPointerLeave, true);
+        list.removeEventListener("pointerout", onListPointerOut);
+        list.removeEventListener("pointercancel", onCancelOrBlur);
+      }
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onCancelOrBlur);
+      window.removeEventListener("blur", onCancelOrBlur);
+      pointerHover.current = false;
+      pointerDown.current = false;
+    };
+  }, [isLoading, hasThreads]);
 
   useLayoutEffect(() => {
     if (prevViewKeyRef.current === resolvedViewKey) return;
@@ -345,47 +533,228 @@ export function VirtualizedThreadList({
     setScrollTop(0);
     lastScrolledSelection.current = null;
     pendingIds.current.clear();
-    returnAnchor.current = null;
+    isHeldRef.current = false;
+    heldArrivalsRef.current.clear();
     setPendingCount(0);
-    setCanReturn(false);
+    setContext(null);
     clearTriageMotion(list);
   }, [resolvedViewKey]);
 
-  // Preserve the visible row's pixel position before the browser paints a sync.
+  // Stream arrivals in at the top, or preserve the visible row's pixel position
+  // when scrolled down, before the browser paints.
   useLayoutEffect(() => {
     const list = containerRef.current;
-    const previous = previousList.current;
-    previousList.current = { threads, viewKey: resolvedViewKey, selected: selectedThreadId, rowHeight };
-    if (!list || !previous || previous.viewKey !== resolvedViewKey || isLoading) {
-      pendingIds.current.clear();
-      returnAnchor.current = null;
-      setPendingCount(0);
-      setCanReturn(false);
+    const previous = displayedRef.current;
+
+    if (isHoldingThisRender) {
+      isHeldRef.current = true;
+      for (const id of incomingDelivered) heldArrivalsRef.current.add(id);
+      lastSeenArrivalsPropRef.current = arrivals;
       return;
     }
-    if (previous.threads === threads || previous.rowHeight !== rowHeight) return;
-    const delivered = mailArrivals(previous.threads, threads);
-    for (const id of arrivals ?? []) delivered.add(id);
-    const oldIndex = previous.threads.findIndex((thread) => thread.id === (pointerThread.current ?? previous.selected));
-    const firstVisible = Math.min(previous.threads.length - 1, Math.floor(list.scrollTop / rowHeight));
-    const index = oldIndex >= 0 && oldIndex * rowHeight >= list.scrollTop && oldIndex * rowHeight < list.scrollTop + (list.clientHeight || viewportHeight)
-      ? oldIndex : firstVisible;
-    const anchor = previous.threads[index];
-    const nextIndex = anchor ? threads.findIndex((thread) => thread.id === anchor.id) : -1;
-    const reading = list.scrollTop > 0 || previous.selected !== null || pointerDown.current || Date.now() < keyboardUntil.current;
-    if (!reading || !anchor || nextIndex < 0) return;
-    const oldIndices = new Map(previous.threads.map((thread, oldIndex) => [thread.id, oldIndex]));
-    const newAbove = threads.slice(0, nextIndex).filter((thread) => {
-      const oldPosition = oldIndices.get(thread.id);
-      return delivered.has(thread.id) && (oldPosition === undefined || oldPosition >= index);
-    });
-    if (!newAbove.length) return;
-    const offset = index * rowHeight - list.scrollTop;
-    list.scrollTop = Math.max(0, nextIndex * rowHeight - offset);
-    setScrollTop(list.scrollTop);
-    for (const thread of newAbove) pendingIds.current.add(thread.id);
+
+    const hadHeldArrivals = isHeldRef.current;
+    const effectiveArrivals = new Set<string>();
+    for (const id of heldArrivalsRef.current) {
+      if (incomingThreadIds.has(id)) effectiveArrivals.add(id);
+    }
+    for (const id of incomingDelivered) {
+      effectiveArrivals.add(id);
+    }
+    isHeldRef.current = false;
+    heldArrivalsRef.current.clear();
+    lastSeenArrivalsPropRef.current = arrivals;
+
+    const nextSnapshot = isLoading
+      ? null
+      : {
+          threads: renderedThreads,
+          items: renderedItems,
+          listItems,
+          viewKey: resolvedViewKey,
+          rowHeight,
+        };
+    displayedRef.current = nextSnapshot;
+
+    if (!previous || previous.viewKey !== resolvedViewKey || isLoading) {
+      pendingIds.current.clear();
+      setPendingCount(0);
+      return;
+    }
+
+    if (!list) return;
+
+    if (
+      !hadHeldArrivals &&
+      previous.threads === renderedThreads &&
+      previous.items === renderedItems
+    ) {
+      return;
+    }
+    if (previous.rowHeight !== rowHeight) return;
+
+    // Prune any pending IDs that are no longer in the list.
+    let pendingChanged = false;
+    for (const id of pendingIds.current) {
+      if (!incomingThreadIds.has(id)) {
+        pendingIds.current.delete(id);
+        pendingChanged = true;
+      }
+    }
+
+    const playArrivalAnimation = () => {
+      if (prefersReducedMotion() || document.hidden || effectiveArrivals.size === 0) return;
+      const arrivedBundleIds = new Set<string>();
+      const rowIndexById = new Map<string, number>();
+      for (let i = 0; i < listItems.length; i++) {
+        const item = listItems[i];
+        rowIndexById.set(item.id, i);
+        if (item.kind === "bundle" && itemHasArrival(item, effectiveArrivals)) {
+          arrivedBundleIds.add(item.bundle.id);
+        }
+      }
+      const bounds = list.getBoundingClientRect();
+      const hasLayoutBounds = bounds.height > 0;
+      const viewTop = list.scrollTop;
+      const viewBottom = viewTop + (list.clientHeight || viewportHeight);
+      let remaining = 3;
+      for (const row of list.querySelectorAll<HTMLElement>("[data-thread-id], [data-bundle-id]")) {
+        const threadId = row.dataset.threadId;
+        const bundleId = row.dataset.bundleId;
+        const isArrived =
+          (threadId ? effectiveArrivals.has(threadId) : false) ||
+          (bundleId ? arrivedBundleIds.has(bundleId) : false);
+        if (!isArrived) continue;
+        if (hasLayoutBounds) {
+          const rect = row.getBoundingClientRect();
+          if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
+        } else {
+          const rowId = threadId ?? bundleId ?? "";
+          const rowIndex = rowIndexById.get(rowId);
+          if (rowIndex === undefined) continue;
+          const rowTop = rowIndex * rowHeight;
+          if (rowTop + rowHeight <= viewTop || rowTop >= viewBottom) continue;
+        }
+        row.classList.add("mail-arrival");
+        if (--remaining === 0) break;
+      }
+    };
+
+    const atTop = list.scrollTop <= rowHeight;
+    if (atTop) {
+      const hasArrivedItem = listItems.some((item) => itemHasArrival(item, effectiveArrivals));
+      if (hasArrivedItem) {
+        if (list.scrollTop !== 0) {
+          list.scrollTop = 0;
+          setScrollTop(0);
+        }
+        if (pendingIds.current.size > 0) {
+          pendingIds.current.clear();
+          pendingChanged = true;
+        }
+        playArrivalAnimation();
+      }
+      if (pendingChanged) setPendingCount(pendingIds.current.size);
+      return;
+    }
+
+    // Scrolled down more than one row: anchor on a visible row that did not
+    // itself receive an arrival, and count newly arrived threads above.
+    const previousItems = previous.listItems;
+    if (previousItems.length === 0 || effectiveArrivals.size === 0) {
+      if (pendingChanged) setPendingCount(pendingIds.current.size);
+      return;
+    }
+
+    const firstVisible = Math.max(
+      0,
+      Math.min(previousItems.length - 1, Math.floor(list.scrollTop / rowHeight)),
+    );
+    const height = list.clientHeight || viewportHeight;
+    const lastVisible = Math.min(
+      previousItems.length - 1,
+      Math.floor((list.scrollTop + Math.max(rowHeight, height) - 1) / rowHeight),
+    );
+
+    const nextIndexById = new Map<string, number>();
+    for (let i = 0; i < listItems.length; i++) {
+      nextIndexById.set(listItems[i].id, i);
+    }
+
+    let anchorOldIndex = -1;
+    let anchorNextIndex = -1;
+    for (let i = firstVisible; i <= lastVisible; i++) {
+      const candidate = previousItems[i];
+      if (!candidate || itemHasArrival(candidate, effectiveArrivals)) continue;
+      const nextIdx = nextIndexById.get(candidate.id);
+      if (nextIdx !== undefined) {
+        anchorOldIndex = i;
+        anchorNextIndex = nextIdx;
+        break;
+      }
+    }
+    if (anchorOldIndex < 0) {
+      for (let i = firstVisible; i <= lastVisible; i++) {
+        const candidate = previousItems[i];
+        if (!candidate) continue;
+        const nextIdx = nextIndexById.get(candidate.id);
+        if (nextIdx !== undefined && nextIdx >= i) {
+          anchorOldIndex = i;
+          anchorNextIndex = nextIdx;
+          break;
+        }
+      }
+    }
+
+    if (anchorOldIndex < 0 || anchorNextIndex < 0) {
+      if (pendingChanged) setPendingCount(pendingIds.current.size);
+      return;
+    }
+
+    const offset = anchorOldIndex * rowHeight - list.scrollTop;
+    const nextScrollTop = Math.max(0, anchorNextIndex * rowHeight - offset);
+
+    const newAboveThreadIds = new Set<string>();
+    for (let i = 0; i < listItems.length; i++) {
+      if (i * rowHeight >= nextScrollTop) break;
+      const item = listItems[i];
+      if (item.kind === "thread") {
+        if (effectiveArrivals.has(item.thread.id)) {
+          newAboveThreadIds.add(item.thread.id);
+        }
+      } else {
+        for (const thread of item.bundle.threads) {
+          if (effectiveArrivals.has(thread.id)) {
+            newAboveThreadIds.add(thread.id);
+          }
+        }
+      }
+    }
+
+    if (newAboveThreadIds.size === 0) {
+      if (pendingChanged) setPendingCount(pendingIds.current.size);
+      return;
+    }
+
+    list.scrollTop = nextScrollTop;
+    setScrollTop(nextScrollTop);
+    for (const id of newAboveThreadIds) pendingIds.current.add(id);
     setPendingCount(pendingIds.current.size);
-  }, [threads, arrivals, selectedThreadId, resolvedViewKey, rowHeight, viewportHeight, isLoading]);
+  }, [
+    threads,
+    items,
+    renderedThreads,
+    renderedItems,
+    listItems,
+    incomingThreadIds,
+    isHoldingThisRender,
+    arrivals,
+    resolvedViewKey,
+    rowHeight,
+    viewportHeight,
+    isLoading,
+    releaseTick,
+  ]);
 
   useLayoutEffect(() => {
     const list = containerRef.current;
@@ -395,22 +764,6 @@ export function VirtualizedThreadList({
     }
     setScrollTop((prev) => (prev > max ? max : prev));
   }, [listItems.length, rowHeight, viewportHeight]);
-
-  // Play once on mounted rows only. Scrolling, switching splits and recycling
-  // virtual rows must not replay an old delivery.
-  useLayoutEffect(() => {
-    const list = containerRef.current;
-    if (!list || !arrivals?.size || document.hidden) return;
-    const bounds = list.getBoundingClientRect();
-    let remaining = 3;
-    for (const row of list.querySelectorAll<HTMLElement>("[data-thread-id]")) {
-      if (!arrivals.has(row.dataset.threadId ?? "")) continue;
-      const rect = row.getBoundingClientRect();
-      if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
-      row.classList.add("mail-arrival");
-      if (--remaining === 0) break;
-    }
-  }, [arrivals]);
 
   const categoryById = useMemo(() => {
     const map = new Map<string, Category>();
@@ -455,7 +808,6 @@ export function VirtualizedThreadList({
     return listItems.findIndex((item) => item.id === activeFocusedId);
   }, [listItems, activeFocusedId]);
 
-  const hasThreads = listItems.length > 0;
   useLayoutEffect(() => {
     const marker = markerRef.current;
     if (marker) {
@@ -547,7 +899,7 @@ export function VirtualizedThreadList({
     onVisibleThreadsChange(isLoading ? [] : visibleSlice);
   }, [onVisibleThreadsChange, isLoading, visibleSlice]);
 
-  const tailKey = `${threads.length}:${threads[threads.length - 1]?.id ?? ""}`;
+  const tailKey = `${renderedThreads.length}:${renderedThreads[renderedThreads.length - 1]?.id ?? ""}`;
 
   useEffect(() => {
     if (!hasOlderThreads || olderThreadsError) {
@@ -558,13 +910,13 @@ export function VirtualizedThreadList({
   const hasMultiSelection = Boolean(selectedThreadIds && selectedThreadIds.size > 0);
   const contextTargetThreads = useMemo(() => {
     if (!context) return [];
-    const liveThread = threads.find((t) => t.id === context.thread.id) ?? context.thread;
+    const liveThread = renderedThreads.find((t) => t.id === context.thread.id) ?? context.thread;
     if (selectedThreadIds && selectedThreadIds.has(liveThread.id) && selectedThreadIds.size > 1) {
-      const matched = threads.filter((t) => selectedThreadIds.has(t.id));
+      const matched = renderedThreads.filter((t) => selectedThreadIds.has(t.id));
       if (matched.length > 1) return matched;
     }
     return [liveThread];
-  }, [context, threads, selectedThreadIds]);
+  }, [context, renderedThreads, selectedThreadIds]);
 
   if (isLoading) {
     return (
@@ -580,7 +932,7 @@ export function VirtualizedThreadList({
     );
   }
 
-  if (threads.length === 0) {
+  if (renderedThreads.length === 0) {
     return (
       <div className="thread-list" data-testid="thread-list-empty">
         <div className="empty-state">
@@ -614,28 +966,10 @@ export function VirtualizedThreadList({
   const reveal = () => {
     const list = containerRef.current;
     if (!list) return;
-    const selected = threads.findIndex((thread) => thread.id === selectedThreadId);
-    const first = Math.min(threads.length - 1, Math.floor(list.scrollTop / rowHeight));
-    const index = selected >= 0 && selected * rowHeight >= list.scrollTop && selected * rowHeight < list.scrollTop + (list.clientHeight || viewportHeight) ? selected : first;
-    if (threads[index]) {
-      returnAnchor.current = { id: threads[index].id, offset: index * rowHeight - list.scrollTop };
-      setCanReturn(true);
-    }
     pendingIds.current.clear();
     setPendingCount(0);
     list.scrollTop = 0;
     setScrollTop(0);
-  };
-  const goBack = () => {
-    const list = containerRef.current;
-    const anchor = returnAnchor.current;
-    const index = anchor ? threads.findIndex((thread) => thread.id === anchor.id) : -1;
-    if (list && anchor && index >= 0) {
-      list.scrollTop = Math.max(0, index * rowHeight - anchor.offset);
-      setScrollTop(list.scrollTop);
-    }
-    returnAnchor.current = null;
-    setCanReturn(false);
   };
 
   return (
@@ -689,8 +1023,7 @@ export function VirtualizedThreadList({
     )}
     <div className="mail-arrival-controls">
       <span className="mail-arrival-announcement" role="status" aria-live="polite">{pendingCount > 0 ? `${pendingCount} new ${pendingCount === 1 ? "mail" : "mails"} above` : ""}</span>
-      {pendingCount > 0 && <button type="button" onClick={reveal}>Show {pendingCount} new above</button>}
-      {canReturn && <button type="button" onClick={goBack}>Back to where I was</button>}
+      {pendingCount > 0 && <button type="button" onClick={reveal}>{pendingCount} new</button>}
     </div>
     <div
       ref={containerRef}
@@ -704,6 +1037,10 @@ export function VirtualizedThreadList({
         if (markerRef.current) markerRef.current.style.transition = "none";
         const nextScrollTop = el.scrollTop;
         setScrollTop(nextScrollTop);
+        if (nextScrollTop <= 1 && pendingIds.current.size > 0) {
+          pendingIds.current.clear();
+          setPendingCount(0);
+        }
         if (
           hasOlderThreads &&
           !loadingOlderThreads &&
@@ -763,6 +1100,11 @@ export function VirtualizedThreadList({
                   data-bundle-id={bundle.id}
                   data-sender-key={bundle.senderKey}
                   title={bundleAcctEmail}
+                  onAnimationEnd={(event) => {
+                    if (event.animationName === "mail-arrival-glow") {
+                      event.currentTarget.classList.remove("mail-arrival");
+                    }
+                  }}
                   style={{ height: `${rowHeight}px` }}
                   className={`thread-row bundle-row ${hasUnread ? "unread" : ""} ${
                     isSelected ? "selected" : ""
