@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReplyDraftCard } from "../ReplyDraftCard";
 import { PrivacyBadgePill } from "../PrivacyBadgePill";
 import {
+  dispatchKey,
+  focusEditor,
+  getEditorSelection,
+  getEditorText,
+} from "./editorTestUtils";
+import {
   areAllNoReplyRecipients,
   isNonConversationalCategory,
   isNoReplyAddress,
@@ -368,10 +374,10 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     await selectValue(modeSelect, "reply");
     expect(pending).toHaveLength(5);
     expect(pending[4].req.reply_mode).toBe("reply");
-    expect(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!.value).toBe("");
+    expect(getEditorText(container.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("");
   });
 
-  it("renders non-hijacking mirror ghost overlay and accepts via pill button or Tab (including prepending before Forward quote)", async () => {
+  it("renders non-hijacking inline ghost decoration and accepts via pill button or Tab (including prepending before Forward quote)", async () => {
     const generate = vi.fn(async (req: DraftRequest) =>
       makeResponse(
         req.reply_mode === "forward"
@@ -380,7 +386,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       ),
     );
 
-    // 1. Mirror overlay renders without click-hijacking role="button", and pill button accepts
+    // 1. Inline ghost decoration renders without click-hijacking role="button", and pill button accepts
     await act(async () =>
       root.render(
         <ReplyDraftCard
@@ -403,17 +409,22 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       "Sounds great, let's meet tomorrow morning.",
     );
     expect(ghostOverlay.getAttribute("role")).toBeNull();
-    expect(container.querySelector(".ghost-editor-mirror")).not.toBeNull();
+    expect(ghostOverlay.getAttribute("contenteditable")).toBe("false");
+    expect(container.querySelector(".ProseMirror .ghost-editor-text")).toBe(
+      ghostOverlay,
+    );
 
     const acceptBtn = container.querySelector<HTMLButtonElement>(".ghost-accept-btn")!;
     await act(async () => {
       acceptBtn.click();
     });
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    expect(editor.value).toBe("Sounds great, let's meet tomorrow morning.");
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    expect(getEditorText(editor)).toBe("Sounds great, let's meet tomorrow morning.");
     expect(document.activeElement).toBe(editor);
-    expect(editor.selectionStart).toBe(editor.value.length);
+    expect(getEditorSelection(editor).start).toBe(
+      "Sounds great, let's meet tomorrow morning.".length,
+    );
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(container.querySelector(".ghost-hint-pill")).toBeNull();
 
@@ -441,28 +452,24 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       await Promise.resolve();
     });
 
-    const fwdEditor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    expect(fwdEditor.value).toContain("---------- Forwarded message ----------");
+    const fwdEditor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    expect(getEditorText(fwdEditor)).toContain("---------- Forwarded message ----------");
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe(
       "Hi Dana, see the notes below.",
     );
 
-    fwdEditor.focus();
-    await act(async () => {
-      fwdEditor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await focusEditor(fwdEditor, 0);
+    await dispatchKey(fwdEditor, { key: "Tab" });
 
-    expect(fwdEditor.value.startsWith("Hi Dana, see the notes below.\n\n---------- Forwarded message ----------")).toBe(
-      true,
-    );
+    expect(
+      getEditorText(fwdEditor).startsWith(
+        "Hi Dana, see the notes below.\n\n---------- Forwarded message ----------",
+      ),
+    ).toBe(true);
     expect(document.activeElement).toBe(fwdEditor);
-    expect(fwdEditor.selectionStart).toBe("Hi Dana, see the notes below.".length);
+    expect(getEditorSelection(fwdEditor).start).toBe(
+      "Hi Dana, see the notes below.".length,
+    );
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
   });
 
@@ -508,28 +515,12 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     });
     expect(container.querySelector(".ghost-editor-text")).not.toBeNull();
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    await act(async () => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await dispatchKey(editor, { key: "Escape" });
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(onCollapse).not.toHaveBeenCalled();
 
-    await act(async () => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await dispatchKey(editor, { key: "Escape" });
     expect(onCollapse).toHaveBeenCalledTimes(1);
   });
 

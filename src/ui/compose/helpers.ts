@@ -12,6 +12,8 @@ import type {
   SendResult,
 } from "../../contracts/types";
 import { renderSafeEmailBody } from "../thread/sanitize";
+import { hasRenderableHtml } from "../thread/htmlEmail";
+import { sanitizeForwardHtml, type QuotedForwardPayload } from "./composeHtml";
 import { readSelfAliases } from "./selfAliases";
 
 export const AI_DRAFT_REVIEW_BANNER =
@@ -506,8 +508,33 @@ export function mergeSelfEmails(
   return merged;
 }
 
+export function formatForwardedHeader(message: Message): string {
+  return `---------- Forwarded message ----------\nFrom: ${formatEmailAddresses([message.from_addr])}\nSubject: ${message.subject}`;
+}
+
 export function formatForwardedBody(message: Message): string {
-  return `\n\n---------- Forwarded message ----------\nFrom: ${formatEmailAddresses([message.from_addr])}\nSubject: ${message.subject}\n\n${renderSafeEmailBody(message)}`;
+  return `\n\n${formatForwardedHeader(message)}\n\n${renderSafeEmailBody(message)}`;
+}
+
+/**
+ * Extracts sanitized forward HTML when the original message has renderable HTML.
+ * Returns `null` for plain-text originals so they remain plain text when forwarded.
+ */
+export function extractForwardedHtml(message: Message): string | null {
+  if (!hasRenderableHtml(message.body_html)) {
+    return null;
+  }
+  const clean = sanitizeForwardHtml(message.body_html).trim();
+  return clean || null;
+}
+
+export function buildForwardedHtmlPayload(message: Message): QuotedForwardPayload | null {
+  const bodyHtml = extractForwardedHtml(message);
+  if (!bodyHtml) return null;
+  return {
+    headerText: formatForwardedHeader(message),
+    bodyHtml,
+  };
 }
 
 function buildSelfPredicate(selfEmails: string[], declaredAliases: string[]) {

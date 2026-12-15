@@ -763,7 +763,7 @@ pub fn build_outbound_rfc822(
     }
 
     let plain_body = normalize_crlf(&req.body_text);
-    if let Some(html) = req.body_html.as_deref() {
+    if let Some(html) = req.body_html.as_deref().filter(|s| !s.trim().is_empty()) {
         let boundary = format!("hearth-boundary-{}", Uuid::new_v4().simple());
         push_header(
             &mut msg,
@@ -1003,5 +1003,175 @@ mod tests {
 
         let parsed = parse_raw_mime_message(raw.as_bytes());
         assert_eq!(parsed.snippet, "");
+    }
+
+    fn test_imap_account() -> Account {
+        let now = Utc::now();
+        Account {
+            id: "acc-imap-mime".to_string(),
+            provider: hearth_core::MailProviderKind::Imap,
+            email: "alex@example.com".to_string(),
+            display_name: Some("Alex".to_string()),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn make_outbound_send(body_text: &str, body_html: Option<&str>) -> UserInitiatedSend {
+        UserInitiatedSend::from_explicit_user_action(
+            "acc-imap-mime".to_string(),
+            vec![EmailAddress {
+                name: Some("Jordan".to_string()),
+                email: "jordan@example.com".to_string(),
+            }],
+            vec![EmailAddress {
+                name: None,
+                email: "cc@example.com".to_string(),
+            }],
+            vec![EmailAddress {
+                name: None,
+                email: "bcc@example.com".to_string(),
+            }],
+            "SMTP rich text check".to_string(),
+            body_text.to_string(),
+            body_html.map(ToString::to_string),
+            None,
+            None,
+            true,
+        )
+        .expect("explicitly confirmed send should construct")
+    }
+
+    fn extract_multipart_boundary(raw: &str) -> String {
+        let header_line = raw
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .find(|l| l.starts_with("Content-Type: multipart/alternative;"))
+            .expect("missing Content-Type: multipart/alternative header");
+        let after = header_line
+            .split("boundary=\"")
+            .nth(1)
+            .expect("boundary parameter should be quoted");
+        after
+            .split('"')
+            .next()
+            .expect("closing quote for boundary")
+            .to_string()
+    }
+
+    #[test]
+    fn build_outbound_rfc822_with_body_html_produces_multipart_alternative() {
+        let account = test_imap_account();
+        let html = "<p>Hello <strong>Jordan</strong>,</p>\n<blockquote><p>Quoted note</p></blockquote>";
+        let req = make_outbound_send("Hello Jordan,\n> Quoted note", Some(html));
+
+        let built = build_outbound_rfc822(&account, &req, Some("idem-html-1"))
+            .expect("should build multipart RFC 822");
+        let raw = String::from_utf8(built.raw_bytes.clone()).expect("RFC 822 must be UTF-8");
+
+        let (headers, body) = raw
+            .split_once("\r\n\r\n")
+            .expect("RFC 822 message must have header/body separator");
+        assert!(headers.contains("MIME-Version: 1.0\r\n"));
+        assert!(headers.contains("Content-Type: multipart/alternative; boundary=\"hearth-boundary-"));
+        assert!(!headers.contains("bcc@example.com"));
+        assert!(built
+            .envelope_recipients
+            .contains(&"bcc@example.com".to_string()));
+
+        let boundary = extract_multipart_boundary(&raw);
+        let delimiter = format!("--{boundary}\r\n");
+        let closing = format!("--{boundary}--\r\n");
+        assert!(body.ends_with(&closing));
+
+        let without_closing = body.strip_suffix(&closing).unwrap();
+        let parts: Vec<&str> = without_closing
+            .split(&delimiter)
+            .filter(|p| !p.is_empty())
+            .collect();
+        assert_eq!(parts.len(), 2, "multipart/alternative must have exactly 2 parts");
+        assert!(parts[0].starts_with("Content-Type: text/plain; charset=\"UTF-8\"\r\n"));
+        assert!(parts[1].starts_with("Content-Type: text/html; charset=\"UTF-8\"\r\n"));
+
+        let parsed = parse_raw_mime_message(&built.raw_bytes);
+        assert_eq!(
+            parsed.body_text.as_deref(),
+            Some("Hello Jordan,\r\n> Quoted note")
+        );
+        assert_eq!(
+            parsed.body_html.as_deref(),
+            Some("<p>Hello <strong>Jordan</strong>,</p>\r\n<blockquote><p>Quoted note</p></blockquote>")
+        );
+    }
+
+    #[test]
+    fn build_outbound_rfc822_without_body_html_produces_text_plain_only() {
+        let account = test_imap_account();
+        let req = make_outbound_send("Plain line one\nPlain line two", None);
+
+        let built = build_outbound_rfc822(&account, &req, Some("idem-plain-1"))
+            .expect("should build plain RFC 822");
+        let raw = String::from_utf8(built.raw_bytes.clone()).expect("RFC 822 must be UTF-8");
+
+        let (headers, body) = raw
+            .split_once("\r\n\r\n")
+            .expect("RFC 822 message must have header/body separator");
+        assert!(headers.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+        assert!(headers.contains("Content-Transfer-Encoding: 8bit"));
+        assert!(!raw.contains("multipart/alternative"));
+        assert!(!raw.contains("text/html"));
+        assert_eq!(body, "Plain line one\r\nPlain line two\r\n");
+
+        let parsed = parse_raw_mime_message(&built.raw_bytes);
+        assert_eq!(
+            parsed.body_text.as_deref(),
+            Some("Plain line one\r\nPlain line two\r\n")
+        );
+        assert!(parsed.body_html.is_none());
+    }
+
+    #[test]
+    fn build_outbound_rfc822_with_empty_or_whitespace_body_html_falls_back_to_text_plain() {
+        let account = test_imap_account();
+        for empty_html in ["", "   \n\t  "] {
+            let req = make_outbound_send("Fallback plain body", Some(empty_html));
+            let built = build_outbound_rfc822(&account, &req, None)
+                .expect("should fall back to plain RFC 822");
+            let raw = String::from_utf8(built.raw_bytes.clone()).expect("RFC 822 must be UTF-8");
+
+            assert!(raw.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+            assert!(!raw.contains("multipart/alternative"));
+            assert!(!raw.contains("text/html"));
+
+            let parsed = parse_raw_mime_message(&built.raw_bytes);
+            assert!(parsed.body_html.is_none());
+            assert_eq!(parsed.body_text.as_deref(), Some("Fallback plain body\r\n"));
+        }
+    }
+
+    #[test]
+    fn build_outbound_rfc822_preserves_utf8_in_multipart_alternative() {
+        let account = test_imap_account();
+        let plain = "Café résumé — 日本語 ✓";
+        let html = "<p>Café <em>résumé</em> — 日本語 ✓</p>";
+        let req = make_outbound_send(plain, Some(html));
+
+        let built =
+            build_outbound_rfc822(&account, &req, None).expect("should build UTF-8 multipart");
+        let raw = String::from_utf8(built.raw_bytes.clone()).expect("RFC 822 must be UTF-8");
+
+        assert!(raw.contains("Content-Type: multipart/alternative;"));
+        assert!(raw.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+        assert!(raw.contains("Content-Type: text/html; charset=\"UTF-8\""));
+
+        let parsed = parse_raw_mime_message(&built.raw_bytes);
+        assert_eq!(parsed.body_text.as_deref(), Some(plain));
+        assert_eq!(parsed.body_html.as_deref(), Some(html));
     }
 }
