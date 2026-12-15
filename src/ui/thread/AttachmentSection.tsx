@@ -11,6 +11,7 @@ import {
   type Message,
 } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { isWindows } from "../shared/platform";
 import "./attachments.css";
 
 type ListState =
@@ -297,7 +298,7 @@ function AttachmentPreviewLightbox({
           <div className="attachment-lightbox-actions">
             {quickLookFeedback && (
               <span className="attachment-badge quick-look" role="status">
-                Opened in Quick Look
+                {isWindows() ? "Opened in default app" : "Opened in Quick Look"}
               </span>
             )}
             <button
@@ -307,7 +308,13 @@ function AttachmentPreviewLightbox({
               onClick={onOpenNative}
             >
               <Icon name="popout" size={14} />
-              <span>{quickLookPending ? "Opening…" : "Quick Look"}</span>
+              <span>
+                {quickLookPending
+                  ? "Opening…"
+                  : isWindows()
+                    ? "Open"
+                    : "Quick Look"}
+              </span>
             </button>
             <button
               type="button"
@@ -359,7 +366,7 @@ function AttachmentPreviewLightbox({
                     : "Preparing PDF preview…"}
                 </p>
                 <button type="button" className="btn-triage" onClick={onOpenNative}>
-                  Open in Quick Look
+                  {isWindows() ? "Open in default app" : "Open in Quick Look"}
                 </button>
               </div>
             ))}
@@ -606,7 +613,11 @@ export function AttachmentSection({
             });
           });
         }
-        setLiveStatus(`Opened ${result.filename} in Quick Look.`);
+        setLiveStatus(
+          isWindows()
+            ? `Opened ${result.filename} in default app.`
+            : `Opened ${result.filename} in Quick Look.`,
+        );
       }
     } catch (err) {
       if (!mountedRef.current || messageKeyRef.current !== activeMessageKey) return;
@@ -886,7 +897,7 @@ export function AttachmentSection({
                         )}
                         {pv?.status === "quick_look_opened" && (
                           <span className="attachment-badge quick-look">
-                            Opened in Quick Look
+                            {isWindows() ? "Opened in default app" : "Opened in Quick Look"}
                           </span>
                         )}
                         {dl?.status === "saved" && (

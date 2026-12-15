@@ -1,5 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { formatShortcut } from "../shared/platform";
 import {
   useCallback,
   useEffect,
@@ -1252,7 +1253,7 @@ export function ReplyDraftCard({
             <Icon name="send" size={14} />
             <span>
               Confirm sending reply to <span className="type-mono">{toRaw}</span>? Press{" "}
-              <KeyboardHint>⌘↵</KeyboardHint> again or click Send.
+              <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint> again or click Send.
             </span>
           </span>
           <div className="ai-draft-actions">
@@ -1310,7 +1311,7 @@ export function ReplyDraftCard({
           >
             <Icon name="send" size={14} />
             <span>{isSending ? "Sending..." : "Send"}</span>
-            <KeyboardHint>⌘↵</KeyboardHint>
+            <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>
           </button>
         </div>
       </div>

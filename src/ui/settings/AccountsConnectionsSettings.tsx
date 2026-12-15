@@ -15,6 +15,11 @@ import {
 import { clearAccountLocalDrafts } from "../compose/localDraftStore";
 import { Icon } from "../shared/Icon";
 import {
+  deviceNoun,
+  secretStoreName,
+  secretStoreShortName,
+} from "../shared/platform";
+import {
   DefaultMailAppRow,
   type DefaultMailAppApi,
 } from "./DefaultMailAppRow";
@@ -287,7 +292,7 @@ export function AccountsConnectionsSettings({
   const oauthLabel = clientReady
     ? clientStatus?.source === "env"
       ? "From environment"
-      : "Stored in Keychain"
+      : `Stored in ${secretStoreShortName()}`
     : "Not set up";
   const oauthTone: HealthTone = clientReady
     ? clientStatus?.source === "env"
@@ -453,7 +458,7 @@ export function AccountsConnectionsSettings({
       <h1 className="hearth-page-h1">Accounts &amp; Connections</h1>
       <p className="hearth-page-sub">
         Mail accounts (IMAP + app password or Google OAuth), credentials, and local AI discovery.
-        Passwords and tokens stay in macOS Keychain, never in{" "}
+        Passwords and tokens stay in {secretStoreName()}, never in{" "}
         <code className="hearth-mono">config.toml</code>.
       </p>
 
@@ -847,7 +852,7 @@ export function AccountsConnectionsSettings({
                       </div>
                       <p className="hearth-toggle-desc">
                         Paste a new app password for {a.email}. Spaces are stripped automatically
-                        and the password is stored only in macOS Keychain.
+                        and the password is stored only in {secretStoreName()}.
                       </p>
                       <div className="hearth-password-input-wrap">
                         <input
@@ -1150,7 +1155,7 @@ export function AccountsConnectionsSettings({
           <summary className="hearth-disclosure-summary">
             <span className="hearth-disclosure-main">
               <span className="hearth-disclosure-title">
-                AI servers on this Mac &amp; your network
+                AI servers on this {deviceNoun()} &amp; your network
               </span>
               <span className="hearth-disclosure-meta">
                 Local &amp; LAN discovery

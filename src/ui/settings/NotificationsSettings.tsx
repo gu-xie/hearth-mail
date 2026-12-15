@@ -7,6 +7,7 @@ import {
   resolveUpdatesSubCategories,
 } from "../inbox/inboxState";
 import { DEFAULT_CATEGORIES } from "./configUtils";
+import { osName } from "../shared/platform";
 
 export interface NotificationsSettingsProps {
   config: AppConfig;
@@ -96,7 +97,7 @@ export function NotificationsSettings({
               Enable desktop notifications
             </div>
             <div className="hearth-toggle-desc">
-              Deliver quiet native macOS notifications for high-signal threads.
+              Deliver quiet native {osName()} notifications for high-signal threads.
             </div>
           </div>
           <button

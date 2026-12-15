@@ -15,6 +15,7 @@ import {
   getDraftProfilePrivacyBadge,
 } from "../privacy/privacyBadge";
 import { EMPTY_GMAIL_CLIENT_STATUS, isTauriRuntime } from "./gmailSetup";
+import { secretStoreShortName } from "../shared/platform";
 
 export type HealthTone = "ok" | "warn" | "error" | "neutral";
 
@@ -140,7 +141,7 @@ export function summarizeHealth(health: ConnectionsHealth): HealthChip[] {
   const client: HealthChip = c.configured
     ? c.source === "env"
       ? { id: "client", label: "OAuth client", value: "From environment", tone: "warn" }
-      : { id: "client", label: "OAuth client", value: "In Keychain", tone: "ok" }
+      : { id: "client", label: "OAuth client", value: `In ${secretStoreShortName()}`, tone: "ok" }
     : c.hearth_oauth_available && !hasByoGmailAccount
       ? { id: "client", label: "OAuth client", value: "Built-in Google sign-in", tone: "ok" }
       : {

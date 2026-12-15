@@ -1,5 +1,10 @@
 import type { Account, Category, Thread } from "../../contracts";
 import {
+  formatAccountShortcut,
+  formatShortcut,
+  formatUpdatesSubShortcut,
+} from "../shared/platform";
+import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
   getCategoryShortcutDigit,
@@ -264,7 +269,7 @@ export function buildCommandPaletteItems(
       id: "select-all",
       label: "Select all in view",
       group: "Triage",
-      hint: "⌘A",
+      hint: formatShortcut({ mod: true, key: "A" }),
       keywords: "select all threads bulk multi selection view",
       disabled: !selectedThread,
       run: () => opts.onSelectAll?.(),
@@ -318,7 +323,7 @@ export function buildCommandPaletteItems(
           id: `subcat-${sub.id}`,
           label: `Updates › ${sub.name}`,
           group: "Navigation" as const,
-          hint: `⌥${idx + 1}`,
+          hint: formatUpdatesSubShortcut(idx + 1),
           keywords: `updates sub-label ${sub.slug} ${sub.name}`,
           run: () => opts.onSwitchUpdatesSubCategory?.(sub.id),
         }))
@@ -404,7 +409,7 @@ export function buildCommandPaletteItems(
       id: "acct-all",
       label: "Switch Account: All Accounts (Unified)",
       group: "Accounts",
-      hint: "⌃0",
+      hint: formatAccountShortcut(0),
       keywords: "unified accounts all",
       run: () => opts.onSwitchAccount(ALL_ACCOUNT_ID),
     },
@@ -412,15 +417,15 @@ export function buildCommandPaletteItems(
       id: `acct-${acct.id}`,
       label: `Switch Account: ${acct.display_name ?? acct.email}`,
       group: "Accounts" as const,
-      hint: idx < 9 ? `⌃${idx + 1}` : undefined,
+      hint: idx < 9 ? formatAccountShortcut(idx + 1) : undefined,
       keywords: `${acct.email} ${acct.provider}`,
       run: () => opts.onSwitchAccount(acct.id),
     })),
     {
       id: "sync-now",
-      label: "Sync now (⌘R)",
+      label: `Sync now (${formatShortcut({ mod: true, key: "R" })})`,
       group: "App",
-      hint: "⌘R",
+      hint: formatShortcut({ mod: true, key: "R" }),
       keywords: "refresh sync fetch mail",
       run: () => opts.onSyncNow?.(),
     },
@@ -428,8 +433,8 @@ export function buildCommandPaletteItems(
       id: "open-settings",
       label: "Open Settings (AI, Privacy & Network Log)",
       group: "App",
-      hint: "⌘,",
-      keywords: "preferences config privacy what left my mac",
+      hint: formatShortcut({ mod: true, key: "," }),
+      keywords: "preferences config privacy what left my mac what left my pc",
       run: opts.onOpenSettings,
     },
     {

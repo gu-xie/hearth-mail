@@ -20,7 +20,7 @@
   height: var(--topbar-height);
   min-height: var(--topbar-height);
   flex-shrink: 0;
-  padding: 0 var(--space-4) 0 var(--titlebar-inset);
+  padding: 0 var(--space-4) 0 max(var(--space-4), var(--titlebar-inset));
   border-bottom: var(--hairline) solid var(--border-hairline);
   background: var(--bg-sidebar);
   backdrop-filter: blur(var(--glass-blur));

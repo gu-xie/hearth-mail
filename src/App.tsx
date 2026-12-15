@@ -2,6 +2,11 @@ import { PopoutHost } from "./ui/popout/PopoutHost";
 import { openPopout, parsePopoutRoute } from "./ui/popout/popout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useWindowMetrics } from "./windowMetrics";
+import {
+  applyPlatformAttribute,
+  isPlatformModOnly,
+  isWindows,
+} from "./ui/shared/platform";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   HEARTH_EVENTS,
@@ -218,6 +223,7 @@ export function App() {
   const tauri = isTauriRuntime();
   useLayoutEffect(() => {
     if (typeof document === "undefined") return;
+    applyPlatformAttribute();
     if (tauri) {
       document.documentElement.dataset.tauri = "true";
     } else {
@@ -516,7 +522,7 @@ function MainApp() {
     return () => window.clearTimeout(timer);
   }, [classifyNotice]);
   const updater = useUpdater(tauri);
-  const installLocation = useInstallLocation(tauri);
+  const installLocation = useInstallLocation(tauri && !isWindows());
   const [updateSheetOpen, setUpdateSheetOpen] = useState(false);
   const whatsNew = useWhatsNew({
     enabled: tauri,
@@ -1320,6 +1326,13 @@ function MainApp() {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      const win = isWindows();
+      // On Windows, Ctrl+0..9 are reserved for account switching and must never trigger
+      // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
+      if (win && e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        return;
+      }
       if (!tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
         if (e.repeat) return;
@@ -1327,13 +1340,13 @@ function MainApp() {
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
-      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "=" || e.key === "+")) {
+      } else if (!tauri && isPlatformModOnly(e) && !e.altKey && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
-      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "-") {
+      } else if (!tauri && isPlatformModOnly(e) && !e.altKey && e.key === "-") {
         e.preventDefault();
         setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
-      } else if (!tauri && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
+      } else if (!tauri && !win && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
         e.preventDefault();
         setZoomFactor(1);
       }

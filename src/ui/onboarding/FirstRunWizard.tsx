@@ -14,6 +14,12 @@ import {
 } from "../privacy/privacyBadge";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
+import {
+  deviceNoun,
+  onThisDeviceLabel,
+  secretStoreName,
+  secretStoreShortName,
+} from "../shared/platform";
 import { startWindowDragOnMouseDown } from "../shared/windowDrag";
 import { AiServerDiscovery } from "./AiServerDiscovery";
 import { defaultAiDiscoveryApi, type AiDiscoveryApi } from "./aiDiscovery";
@@ -468,7 +474,7 @@ export function FirstRunWizard({
             </div>
           </div>
           <footer className="hearth-wizard-footer">
-            <span>Local-first on this Mac. No Hearth servers or telemetry.</span>
+            <span>Local-first on this {deviceNoun()}. No Hearth servers or telemetry.</span>
             <a
               href={PRIVACY_POLICY_URL}
               target="_blank"
@@ -555,7 +561,7 @@ function MailAccountStep({
           </h1>
           <p className="hearth-page-sub">
             Choose how to connect your {meta.label} account. Both options sync directly from Google
-            to this Mac — no Google Cloud Console setup needed.
+            to this {deviceNoun()} — no Google Cloud Console setup needed.
           </p>
         </div>
 
@@ -575,7 +581,7 @@ function MailAccountStep({
             </div>
             <p className="hearth-google-choice-desc">
               Authorize in your browser with Hearth Mail&apos;s official Google sign-in. OAuth
-              tokens stay only in your macOS Keychain.
+              tokens stay only in your {secretStoreName()}.
             </p>
             <button
               type="button"
@@ -816,8 +822,8 @@ function MailAccountStep({
         </h1>
         <p className="hearth-page-sub hearth-hero-sub">
           {hearthOAuthAvailable
-            ? "Choose your mail provider to connect directly from this Mac. Credentials stay only in your macOS Keychain."
-            : "Choose your mail provider to connect directly from this Mac over TLS. App passwords stay only in your macOS Keychain."}
+            ? `Choose your mail provider to connect directly from this ${deviceNoun()}. Credentials stay only in your ${secretStoreName()}.`
+            : `Choose your mail provider to connect directly from this ${deviceNoun()} over TLS. App passwords stay only in your ${secretStoreName()}.`}
         </p>
       </div>
 
@@ -951,7 +957,7 @@ function OAuthStep({
         </h1>
         <p className="hearth-page-sub hearth-hero-sub">
           Hearth Mail signs in with your own Google OAuth client, so mail travels straight from
-          Google to this Mac. Credentials stay in your macOS Keychain.
+          Google to this {deviceNoun()}. Credentials stay in your {secretStoreName()}.
         </p>
       </div>
 
@@ -964,7 +970,7 @@ function OAuthStep({
           <div role="status" className="hearth-alert-banner green">
             {clientStatus?.source === "env"
               ? "Google OAuth client ready from environment."
-              : "Google OAuth client ready in Keychain."}
+              : `Google OAuth client ready in ${secretStoreShortName()}.`}
           </div>
         )}
         <GmailClientSetup
@@ -1049,7 +1055,7 @@ function GmailStep({
         </h1>
         <p className="hearth-page-sub">
           Authorize one or more Gmail accounts in your browser. Mail syncs straight from Google to
-          this Mac, and your OAuth tokens stay in macOS Keychain.
+          this {deviceNoun()}, and your OAuth tokens stay in {secretStoreName()}.
         </p>
       </div>
 
@@ -1063,7 +1069,7 @@ function GmailStep({
               <span>
                 {clientStatus?.source === "env"
                   ? "Google OAuth client from environment"
-                  : "Google OAuth client in Keychain"}
+                  : `Google OAuth client in ${secretStoreShortName()}`}
               </span>
             </>
           ) : (
@@ -1239,7 +1245,7 @@ function ClassifierStep({
       await secretApi.setProviderSecret(jevInfo.keychainItem, trimmed);
       setJevApiKey("");
       setJevHasSecret(true);
-      setSecretNotice("API key saved to macOS Keychain.");
+      setSecretNotice(`API key saved to ${secretStoreName()}.`);
       return true;
     } catch (err) {
       onError(errorMessage(err));
@@ -1284,7 +1290,7 @@ function ClassifierStep({
           Choose your AI Classifier
         </h1>
         <p className="hearth-page-sub">
-          Hearth hosts no classifier. Split Inbox sorting defaults to a local model on this Mac or
+          Hearth hosts no classifier. Split Inbox sorting defaults to a local model on this {deviceNoun()} or
           your own LAN server. Optional cloud AI activates only after you enter your own API key.
         </p>
       </div>
@@ -1306,7 +1312,7 @@ function ClassifierStep({
           >
             <span className="hearth-first-run-option-head">
               <span className="hearth-first-run-option-title">
-                On this Mac / Local Network
+                {onThisDeviceLabel()} / Local Network
               </span>
               <span
                 className={`hearth-badge ${
@@ -1319,7 +1325,7 @@ function ClassifierStep({
               </span>
             </span>
             <span className="hearth-first-run-option-detail">
-              Run Ollama, LM Studio, llama.cpp, or vLLM locally on this Mac or on your LAN. Mail
+              Run Ollama, LM Studio, llama.cpp, or vLLM locally on this {deviceNoun()} or on your LAN. Mail
               text never leaves your device or local network.
             </span>
             <span className="hearth-first-run-option-host hearth-mono">
@@ -1426,7 +1432,7 @@ function ClassifierStep({
               >
                 <strong>Cloud AI opt-in ({cloudProviderName}):</strong> Hearth hosts no classifier.
                 Cloud AI stays inactive until you enter your own API key. Once activated, mail goes
-                straight from your Mac to {cloudProviderName} (
+                straight from your {deviceNoun()} to {cloudProviderName} (
                 <span className="hearth-mono">{jevInfo.badge.host}</span>). What{" "}
                 {cloudProviderName} receives per classified message: subject plus up to 1,200 body
                 characters, sender domain, and bulk flag.
@@ -1435,10 +1441,10 @@ function ClassifierStep({
                 <span
                   className={`hearth-badge ${jevHasSecret ? "badge-mac" : "hearth-badge-neutral"}`}
                 >
-                  {jevHasSecret ? "Stored in Keychain" : "API key required"}
+                  {jevHasSecret ? `Stored in ${secretStoreShortName()}` : "API key required"}
                 </span>
                 <span className="hearth-first-run-option-host hearth-mono">
-                  Keychain item: {jevInfo.keychainItem}
+                  {secretStoreShortName()} item: {jevInfo.keychainItem}
                 </span>
               </div>
               <div className="hearth-wizard-inline-form">
@@ -1449,8 +1455,8 @@ function ClassifierStep({
                   autoComplete="off"
                   placeholder={
                     jevHasSecret
-                      ? "Replace Jev API key in Keychain…"
-                      : "Enter your own Jev API key (Keychain only)…"
+                      ? `Replace Jev API key in ${secretStoreShortName()}…`
+                      : `Enter your own Jev API key (${secretStoreShortName()} only)…`
                   }
                   value={jevApiKey}
                   disabled={busy || savingSecret}
@@ -1462,13 +1468,13 @@ function ClassifierStep({
                   disabled={busy || savingSecret || !jevApiKey.trim()}
                   onClick={() => void saveJevKey()}
                 >
-                  {savingSecret ? "Saving…" : "Save to Keychain"}
+                  {savingSecret ? "Saving…" : `Save to ${secretStoreShortName()}`}
                 </button>
               </div>
               {cloudMissingKey && (
                 <div role="status" className="hearth-wizard-inline-note">
-                  Enter your own {cloudProviderName} API key above to activate Cloud AI, or select
-                  On this Mac / Local Network.
+                  Enter your own {cloudProviderName} API key above to activate Cloud AI, or select{" "}
+                  {onThisDeviceLabel()} / Local Network.
                 </div>
               )}
               {secretNotice && (
@@ -1516,7 +1522,7 @@ function ClassifierStep({
           <div>
             <div className="hearth-toggle-title">Local-only mode</div>
             <div className="hearth-toggle-desc">
-              Block every cloud AI call. Only this Mac and your local network are allowed, and
+              Block every cloud AI call. Only this {deviceNoun()} and your local network are allowed, and
               automatic update checks are paused.
             </div>
           </div>
@@ -1620,7 +1626,7 @@ function GeneralStep({
       await secretApi.setProviderSecret(defaults.cloudKeychainItem, trimmed);
       setCloudApiKey("");
       setCloudHasSecret(true);
-      setSecretNotice("API key saved to macOS Keychain.");
+      setSecretNotice(`API key saved to ${secretStoreName()}.`);
       return true;
     } catch (err) {
       onError(errorMessage(err));
@@ -1701,7 +1707,7 @@ function GeneralStep({
               </span>
             </span>
             <span className="hearth-first-run-option-detail">
-              Point drafting at Ollama, LM Studio, or an OpenAI-compatible server on this Mac or
+              Point drafting at Ollama, LM Studio, or an OpenAI-compatible server on this {deviceNoun()} or
               your local network.
             </span>
             <span className="hearth-first-run-option-host hearth-mono">
@@ -1795,7 +1801,7 @@ function GeneralStep({
             <span className="hearth-first-run-option-detail">
               {localOnly
                 ? "Blocked by local-only mode. Turn off local-only mode in AI Classifier to use a cloud endpoint."
-                : "Use OpenAI or any OpenAI-compatible API endpoint. Your API key is stored only in macOS Keychain."}
+                : `Use OpenAI or any OpenAI-compatible API endpoint. Your API key is stored only in ${secretStoreName()}.`}
             </span>
             <span className="hearth-first-run-option-host hearth-mono">
               {defaults.cloudProfileId} · {cloudModel || "model"} ·{" "}
@@ -1811,7 +1817,7 @@ function GeneralStep({
               >
                 <strong>Cloud AI opt-in ({cloudProviderName}):</strong> Hearth hosts no AI model.
                 Optional cloud drafting activates only once you enter your own API key. Mail context
-                then goes straight from your Mac to {cloudProviderName} (
+                then goes straight from your {deviceNoun()} to {cloudProviderName} (
                 <span className="hearth-mono">{cloudBadge?.host ?? cloudBaseUrl}</span>). Auto-suggest
                 remains off by default until you turn it on in Settings.
               </div>
@@ -1850,10 +1856,10 @@ function GeneralStep({
                 <span
                   className={`hearth-badge ${cloudHasSecret ? "badge-mac" : "hearth-badge-neutral"}`}
                 >
-                  {cloudHasSecret ? "Stored in Keychain" : "Keychain only"}
+                  {cloudHasSecret ? `Stored in ${secretStoreShortName()}` : `${secretStoreShortName()} only`}
                 </span>
                 <span className="hearth-first-run-option-host hearth-mono">
-                  Keychain item: {defaults.cloudKeychainItem}
+                  {secretStoreShortName()} item: {defaults.cloudKeychainItem}
                 </span>
               </div>
               <div className="hearth-wizard-inline-form">
@@ -1864,8 +1870,8 @@ function GeneralStep({
                   autoComplete="off"
                   placeholder={
                     cloudHasSecret
-                      ? "Replace API key in Keychain…"
-                      : "Enter API key (Keychain only)…"
+                      ? `Replace API key in ${secretStoreShortName()}…`
+                      : `Enter API key (${secretStoreShortName()} only)…`
                   }
                   value={cloudApiKey}
                   disabled={busy || savingSecret}
@@ -1877,7 +1883,7 @@ function GeneralStep({
                   disabled={busy || savingSecret || !cloudApiKey.trim()}
                   onClick={() => void saveCloudKey()}
                 >
-                  {savingSecret ? "Saving…" : "Save to Keychain"}
+                  {savingSecret ? "Saving…" : `Save to ${secretStoreShortName()}`}
                 </button>
               </div>
               {cloudDraftMissingKey && (

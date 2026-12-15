@@ -11,6 +11,7 @@ import {
   type MacOsContactsPermission,
 } from "../../contracts";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { deviceNoun, staysOnDeviceLabel } from "../shared/platform";
 
 export interface ContactsSettingsApi {
   listForgottenContacts: () => Promise<ForgottenContact[]>;
@@ -585,14 +586,14 @@ export function ContactsSettings({
       <h1 className="hearth-page-h1">Contacts</h1>
       <p className="hearth-page-sub">
         Control recipient autocomplete sources and manage forgotten addresses.
-        Suggestions stay local on this Mac, make no network requests while you
+        Suggestions stay local on this {deviceNoun()}, make no network requests while you
         type, and are never shared with AI providers.
       </p>
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Local Mail Index</span>
-          <span className="hearth-badge badge-mac">On · Stays on this Mac</span>
+          <span className="hearth-badge badge-mac">On · {staysOnDeviceLabel()}</span>
         </div>
         <p className="hearth-section-copy-tight">
           Hearth automatically builds a local recipient index from mail already

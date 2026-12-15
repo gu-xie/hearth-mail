@@ -6,6 +6,7 @@ import {
   type PrivacyBadge,
   type PrivacyScope,
 } from "../../contracts";
+import { onThisDeviceLabel, staysOnDeviceLabel } from "../shared/platform";
 
 export const DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai";
 export const PRIVACY_POLICY_URL = "https://hearthmail.app/privacy.html";
@@ -89,7 +90,7 @@ export function offlinePrivacyBadge(): PrivacyBadge {
   return {
     scope: "on_this_mac",
     host: "local-rules",
-    label: "Stays on this Mac",
+    label: staysOnDeviceLabel(),
     leaves_device: false,
     is_cloud: false,
   };
@@ -259,7 +260,7 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
     return {
       scope: "on_this_mac",
       host: hostLower,
-      label: "Stays on this Mac",
+      label: staysOnDeviceLabel(),
       leaves_device: false,
       is_cloud: false,
     };
@@ -400,7 +401,7 @@ export function classifyNetworkEntryPrivacy(
 export function privacyScopeShortLabel(scope: PrivacyScope): string {
   switch (scope) {
     case "on_this_mac":
-      return "On this Mac";
+      return onThisDeviceLabel();
     case "on_your_network":
       return "LAN";
     case "external_host":

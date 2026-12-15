@@ -287,7 +287,7 @@
 .hearth-first-run-topbar {
   height: var(--topbar-height);
   min-height: var(--topbar-height);
-  padding: 0 var(--space-4) 0 var(--titlebar-inset);
+  padding: 0 var(--space-4) 0 max(var(--space-4), var(--titlebar-inset));
   background: var(--bg-sidebar);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));

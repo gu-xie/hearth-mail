@@ -32,6 +32,13 @@ import {
 import { FallbackChainEditor } from "./FallbackChainEditor";
 import { KeychainSecretControl } from "./KeychainSecretControl";
 import {
+  deviceNoun,
+  secretStoreName,
+  secretStoreShortName,
+  staysOnDeviceLabel,
+  whatLeftMyDeviceTitle,
+} from "../shared/platform";
+import {
   defaultKeychainItemForProfile,
   deleteClassifierProfile,
   duplicateClassifierProfile,
@@ -471,7 +478,7 @@ export function AiClassifierSettings({
           <h2 className="hearth-section-title">Classifier</h2>
           <p className="hearth-toggle-desc">
             Hearth hosts no classifier. Fast email triage defaults to a local
-            model on this Mac or your LAN. Optional cloud AI activates only once
+            model on this {deviceNoun()} or your LAN. Optional cloud AI activates only once
             you enter your own API key. Privacy badges are computed strictly
             from each endpoint URL—never user-selected. Mirrors{" "}
             <code className="hearth-mono">[classifier]</code> in{" "}
@@ -483,7 +490,7 @@ export function AiClassifierSettings({
           <h1 className="hearth-page-h1">AI Classification</h1>
           <p className="hearth-page-sub">
             Hearth hosts no classifier. Classification defaults to a local model
-            on this Mac or your LAN; optional cloud AI activates only after you
+            on this {deviceNoun()} or your LAN; optional cloud AI activates only after you
             enter your own API key. Privacy badges are computed strictly from
             each endpoint URL—never user-selected. Mirrors{" "}
             <code className="hearth-mono">[classifier]</code> in{" "}
@@ -498,7 +505,7 @@ export function AiClassifierSettings({
             <span className="hearth-section-title">Active Provider &amp; Parameters</span>
           </div>
           <span className="hearth-badge hearth-badge-neutral">
-            Keychain: com.hearthmail.app
+            {secretStoreShortName()}: com.hearthmail.app
           </span>
         </div>
 
@@ -715,7 +722,7 @@ export function AiClassifierSettings({
           Inbox tabs and Updates sub-labels update cleanly (undecided Updates
           mail falls back to <code className="hearth-mono">Notifications</code>). 3)
           Inspect every <code className="hearth-mono">classify</code> request in{" "}
-          <em>What Left My Mac</em> (Gmail-tabbed mail outside Updates and
+          <em>{whatLeftMyDeviceTitle()}</em> (Gmail-tabbed mail outside Updates and
           rule-decided mail make zero network calls)
           {effectiveOpenNetworkLog && (
             <>
@@ -744,7 +751,7 @@ export function AiClassifierSettings({
           Gmail accounts with inbox categories enabled inherit Gmail&apos;s top-level
           tabs locally without writing back to Gmail; Hearth only splits{" "}
           <strong>Updates</strong> into four sub-labels and flags{" "}
-          <strong>Needs Reply</strong> on your Mac. Non-Gmail accounts (or Gmail
+          <strong>Needs Reply</strong> on your {deviceNoun()}. Non-Gmail accounts (or Gmail
           with categories turned off) have their tabs sorted locally by Hearth.
         </p>
 
@@ -1060,7 +1067,7 @@ export function AiClassifierSettings({
                 >
                   <strong>Cloud AI opt-in ({providerName}):</strong> Hearth hosts
                   no classifier. Cloud AI activates only once you enter your own
-                  API key below. Mail then goes straight from your Mac to{" "}
+                  API key below. Mail then goes straight from your {deviceNoun()} to{" "}
                   {providerName} (<code className="hearth-mono">{badge.host}</code>).
                   What {providerName} receives per classified message: subject
                   plus up to 1,200 body characters, sender domain, and bulk flag.
@@ -1159,7 +1166,7 @@ export function AiClassifierSettings({
                 }
                 fallbackLabel={
                   editor.kind === "off"
-                    ? "Stays on this Mac"
+                    ? staysOnDeviceLabel()
                     : "Enter endpoint URL to compute badge"
                 }
               />
@@ -1260,7 +1267,7 @@ export function AiClassifierSettings({
                       htmlFor="clf-edit-keychain"
                       className="hearth-config-field-label"
                     >
-                      keychain_item (macOS Keychain reference only — never an API key)
+                      keychain_item ({secretStoreName()} reference only — never an API key)
                     </label>
                     <input
                       id="clf-edit-keychain"
@@ -1302,8 +1309,8 @@ export function AiClassifierSettings({
                 >
                   <strong>Cloud AI opt-in ({editorProvider}):</strong> Hearth
                   hosts no classifier. This cloud profile activates only once you
-                  save your own API key in Keychain. Mail then goes straight from
-                  your Mac to {editorProvider} (
+                  save your own API key in {secretStoreShortName()}. Mail then goes straight from
+                  your {deviceNoun()} to {editorProvider} (
                   <code className="hearth-mono">{editorBadge.host}</code>): subject
                   plus up to 1,200 body characters, sender domain, and bulk flag.
                 </div>
