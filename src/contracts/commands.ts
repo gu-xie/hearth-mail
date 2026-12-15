@@ -69,6 +69,7 @@ export const HEARTH_COMMANDS = {
   SET_GMAIL_OAUTH_CLIENT: "set_gmail_oauth_client",
   CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
   OPEN_EXTERNAL_URL: "open_external_url",
+  OPEN_EMAIL_LINK: "open_email_link",
   DISCOVER_AI_SERVERS: "discover_ai_servers",
   GET_CONNECTIONS_HEALTH: "get_connections_health",
 } as const;
@@ -231,6 +232,10 @@ export const hearthApi = {
   /** Opens Google sign-in or a Google Cloud Console page in the browser (allow-listed). */
   openExternalUrl: (url: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.OPEN_EXTERNAL_URL, { url }),
+
+  /** Opens an http(s)/mailto link clicked inside an email body in the default browser. */
+  openEmailLink: (url: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_EMAIL_LINK, { url }),
 
   /**
    * Scans this Mac (no host) or one LAN host for Ollama / LM Studio / llama.cpp / vLLM and lists
