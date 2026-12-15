@@ -340,8 +340,7 @@
   padding: var(--space-4) var(--space-5);
   box-shadow: var(--specular-top), var(--shadow-card);
   transition: border-color var(--dur-fast) var(--ease-snappy),
-    background var(--dur-fast) var(--ease-snappy),
-    box-shadow var(--dur-fast) var(--ease-snappy);
+    background var(--dur-fast) var(--ease-snappy);
 }
 
 .message-card:focus-within {
@@ -466,7 +465,16 @@
   display: inline-flex;
   align-items: center;
   color: var(--text-faint);
-  transition: color var(--dur-fast) var(--ease-snappy);
+  transition: color var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-travel) var(--ease-spring);
+}
+
+.message-card.expanded .msg-chevron {
+  transform: rotate(90deg);
+}
+
+.msg-content {
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .msg-head:hover .msg-chevron,
@@ -530,6 +538,7 @@
   flex-direction: column;
   align-items: center;
   gap: var(--space-2);
+  animation: hearthSubtleReveal var(--dur-enter) var(--ease-out) both;
 }
 
 .reader-empty h3 {
@@ -576,7 +585,6 @@
   border: 0;
   background: var(--email-canvas);
   color-scheme: light;
-  transition: height var(--dur-fast) var(--ease-out);
 }
 
 .msg-images-banner {
@@ -592,6 +600,17 @@
   color: var(--text-secondary);
   font-size: var(--text-md);
   line-height: var(--leading-normal);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-triage,
+  .message-card,
+  .msg-chevron,
+  .msg-content,
+  .reader-empty {
+    animation: none;
+    transition: none;
+  }
 }
 
 .msg-images-copy {

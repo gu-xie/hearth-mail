@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, FetchedThread, ListThreadsRequest, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -7,6 +7,7 @@ import { decodeHtmlEntities } from "./VirtualizedThreadList";
 import "./mailSearch.css";
 
 interface Props {
+  open?: boolean;
   accounts: Account[];
   threads: Thread[];
   fetched?: Record<string, FetchedThread>;
@@ -92,6 +93,7 @@ function getInitials(label: string): string {
 }
 
 export function MailSearch({
+  open = true,
   accounts,
   threads,
   fetched,
@@ -102,6 +104,7 @@ export function MailSearch({
   onPopout,
   onClose,
 }: Props) {
+  const [present, setPresent] = useState(open);
   const [rawQuery, setRawQuery] = useState("");
   const [account, setAccount] = useState("");
   const [files, setFiles] = useState(false);
@@ -109,6 +112,8 @@ export function MailSearch({
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [rawResults, setRawResults] = useState<Thread[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [repeating, setRepeating] = useState(false);
+  const [indicator, setIndicator] = useState<{ top: number; height: number } | null>(null);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -119,8 +124,37 @@ export function MailSearch({
   const demoThreads = search ? undefined : threads;
   const demoFetched = search ? undefined : fetched;
   const demoResults = useRef<Thread[]>([]);
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const restoreFocus = () => {
+    const focused = document.activeElement;
+    const prev = previousFocus.current;
+    previousFocus.current = null;
+    if (
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
+      (focused === document.body || backdropRef.current?.contains(focused))
+    ) {
+      prev.focus();
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      backdropRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
+  };
 
   const parsed = useMemo(() => parseSpotlightQuery(rawQuery), [rawQuery]);
   const effectiveHasAttachments = files || parsed.hasAttachments;
@@ -141,16 +175,50 @@ export function MailSearch({
     [rawResults, effectiveArchived, effectiveUnread, effectiveStarred],
   );
 
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) {
+      previousFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setRawQuery("");
+      setAccount("");
+      setFiles(false);
+      setArchivedOnly(false);
+      setUnreadOnly(false);
+      setRawResults([]);
+      setActiveIndex(0);
+      setRepeating(false);
+      setMore(false);
+      setError(false);
+      setPresent(true);
+      input.current?.focus();
+    } else if (!open && wasOpen.current) {
+      restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
+    }
+    wasOpen.current = open;
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (open && present) input.current?.focus();
+  }, [open, present]);
+
   useEffect(() => {
-    input.current?.focus();
+    if (open || !present) return;
+    const timer = window.setTimeout(() => setPresent(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [open, present]);
+
+  useEffect(() => () => {
+    if (wasOpen.current) restoreFocus();
   }, []);
 
   useEffect(() => {
+    if (!open) return;
     const current = ++request.current;
     setLoading(true);
     setError(false);
-    setRawResults([]);
-    setActiveIndex(0);
     setMore(false);
     const timer = window.setTimeout(() => {
       const query: ListThreadsRequest = {
@@ -217,6 +285,7 @@ export function MailSearch({
       request.current++;
     };
   }, [
+    open,
     parsed.text,
     parsed.sender,
     account,
@@ -234,6 +303,17 @@ export function MailSearch({
       results.length === 0 ? 0 : Math.max(0, Math.min(idx, results.length - 1)),
     );
   }, [results.length]);
+
+  useLayoutEffect(() => {
+    const row = resultRefs.current[activeIndex];
+    if (!open || !row || results.length === 0) {
+      setIndicator(null);
+      return;
+    }
+    setIndicator({ top: row.offsetTop, height: row.offsetHeight });
+  }, [open, activeIndex, results]);
+
+  if (!open && !present) return null;
 
   const loadMore = async () => {
     const last = rawResults[rawResults.length - 1];
@@ -290,6 +370,7 @@ export function MailSearch({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (tag === "select" || results.length === 0) return;
       event.preventDefault();
+      if (event.repeat) setRepeating(true);
       const delta = event.key === "ArrowDown" ? 1 : -1;
       const next = Math.max(0, Math.min(results.length - 1, activeIndex + delta));
       setActiveIndex(next);
@@ -310,9 +391,23 @@ export function MailSearch({
 
   return (
     <div
-      className="mail-search-backdrop"
+      ref={backdropRef}
+      className={`mail-search-backdrop ${open ? "is-open" : "is-exiting"}`}
+      aria-hidden={!open || undefined}
+      inert={!open || undefined}
+      onAnimationEnd={(event) => {
+        if (!open && event.target === event.currentTarget) {
+          setPresent(false);
+        }
+      }}
       onKeyDown={handleKeyDown}
+      onKeyUp={(event) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          setRepeating(false);
+        }
+      }}
       onMouseDown={(event) => {
+        if (!open) return;
         if (event.target === event.currentTarget) {
           dismissedOnMouseDown.current = true;
           onClose();
@@ -321,6 +416,7 @@ export function MailSearch({
         }
       }}
       onClick={(event) => {
+        if (!open) return;
         if (dismissedOnMouseDown.current) {
           dismissedOnMouseDown.current = false;
           return;
@@ -427,7 +523,11 @@ export function MailSearch({
           </button>
         </div>
 
-        <div className="mail-search-results" aria-label="Mail search results">
+        <div
+          ref={resultsRef}
+          className={`mail-search-results${repeating ? " is-repeating" : ""}${loading && results.length > 0 ? " is-refreshing" : ""}`}
+          aria-label="Mail search results"
+        >
           <div className="mail-search-status-row">
             <p className="mail-search-status tabular" role="status">
               {loading
@@ -444,8 +544,28 @@ export function MailSearch({
               </span>
             )}
           </div>
+          {loading && results.length === 0 && (
+            <div className="mail-search-skeletons" aria-hidden="true">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="mail-search-skeleton-row">
+                  <span className="mail-search-skeleton-avatar hearth-skeleton-bar" />
+                  <div className="mail-search-skeleton-body">
+                    <span className="mail-search-skeleton-line hearth-skeleton-bar" />
+                    <span className="mail-search-skeleton-line short hearth-skeleton-bar" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           {!loading && !error && results.length === 0 && (
             <p className="mail-search-empty">No matching local mail.</p>
+          )}
+          {indicator && results.length > 0 && (
+            <span
+              aria-hidden="true"
+              className="mail-search-indicator"
+              style={{ transform: `translateY(${indicator.top}px)`, height: indicator.height }}
+            />
           )}
           {results.map((thread, idx) => {
             const isActive = idx === activeIndex;

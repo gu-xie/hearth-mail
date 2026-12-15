@@ -1,14 +1,13 @@
 .triage-ghost-clip { position: fixed; overflow: hidden; pointer-events: none; z-index: 20; }
-.triage-ghost { pointer-events: none; animation: triage-exit var(--dur-travel, 140ms) ease-in both; }
-.triage-shift { animation: triage-shift var(--dur-travel, 140ms) ease-out both; }
-.triage-return { box-shadow: inset 3px 0 var(--accent-soft); animation: triage-return var(--dur-context, 200ms) ease-out both; }
+.triage-ghost { pointer-events: none; will-change: transform, opacity; animation: triage-exit var(--dur-travel, 140ms) var(--ease-in, ease-in) both; }
+.triage-shift { will-change: transform; animation: triage-shift var(--dur-enter, 180ms) var(--ease-out, ease-out) both; }
+.triage-return { box-shadow: inset 3px 0 var(--accent-soft); will-change: transform, opacity; animation: triage-return var(--dur-context, 200ms) var(--ease-spring, ease-out) both; }
 @keyframes triage-shift { from { transform: translateY(var(--triage-offset)); } to { transform: translateY(0); } }
-@keyframes triage-exit { to { transform: translateX(-24px); opacity: 0; } }
-@keyframes triage-return { from { transform: var(--return-transform, translateX(-24px)); opacity: var(--return-opacity, 0); } to { transform: translateX(0); opacity: 1; } }
-.triage-toast.visible { animation: triage-toast-in var(--dur-context, 200ms) var(--ease-spring, ease-out) both; }
-@keyframes triage-toast-in { from { opacity: 0; transform: translateX(-50%) translateY(8px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+@keyframes triage-exit { to { transform: translateX(-20px) scale(0.99); opacity: 0; } }
+@keyframes triage-return { from { transform: var(--return-transform, translateX(-20px)); opacity: var(--return-opacity, 0); } to { transform: translateX(0); opacity: 1; } }
+@keyframes toast-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 @media (prefers-reduced-motion: reduce) {
-  .triage-ghost, .triage-shift, .triage-return, .triage-toast.visible {
+  .triage-ghost, .triage-shift, .triage-return, .toast-countdown {
     animation: none;
   }
 }

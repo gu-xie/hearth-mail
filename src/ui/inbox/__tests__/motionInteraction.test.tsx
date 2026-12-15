@@ -3,8 +3,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CommandPalette } from "../CommandPalette";
+import { MailSearch } from "../MailSearch";
 import { UndoToast } from "../UndoToast";
 import { animateUndo } from "../triageMotion";
+import { ComposeModal } from "../../compose/ComposeModal";
 
 import { SplitInboxView } from "../SplitInboxView";
 import { DEFAULT_SPLIT_CATEGORIES } from "../inboxState";
@@ -103,4 +105,73 @@ it("applies only the latest arrival snapshot after keyboard movement settles", (
   expect(document.querySelector('[data-thread-id="latest"]')).not.toBeNull();
   expect(document.querySelector('[data-thread-id="stale"]')).toBeNull();
   expect(document.querySelector('[data-thread-id="second"]')?.getAttribute("aria-selected")).toBe("true");
+});
+
+it("keeps UndoToast message mounted during exit and pauses auto-hide on hover", () => {
+  vi.useFakeTimers();
+  const toast = { localId: "1", message: "Archived", canUndo: true };
+  const dismiss = vi.fn();
+  const render = (next: typeof toast | null) => act(() => {
+    root.render(<UndoToast toast={next} onUndo={vi.fn()} onDismiss={dismiss} autoHideMs={2000} />);
+  });
+  render(toast);
+  const el = document.querySelector<HTMLElement>(".triage-toast")!;
+  vi.advanceTimersByTime(1000);
+  act(() => { el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+  vi.advanceTimersByTime(5000);
+  expect(dismiss).not.toHaveBeenCalled();
+  act(() => { el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })); });
+  vi.advanceTimersByTime(1000);
+  expect(dismiss).toHaveBeenCalledOnce();
+
+  render(null);
+  expect(el.classList.contains("visible")).toBe(false);
+  expect(el.hasAttribute("inert")).toBe(true);
+  expect(el.querySelector(".toast-message")?.textContent).toBe("Archived");
+  act(() => { el.dispatchEvent(new Event("transitionend", { bubbles: true })); });
+  expect(el.querySelector(".toast-message")?.textContent).toBe("");
+});
+
+it("restores focus and makes exiting MailSearch and ComposeModal inert immediately", () => {
+  const opener = document.getElementById("opener")!;
+  opener.focus();
+  const close = vi.fn();
+  const renderSearch = (open: boolean) => act(() => {
+    root.render(
+      <MailSearch
+        open={open}
+        accounts={[]}
+        threads={[first]}
+        incomplete={false}
+        selectedId={null}
+        onSelect={vi.fn()}
+        onClose={close}
+      />,
+    );
+  });
+  renderSearch(false);
+  expect(document.querySelector(".mail-search")).toBeNull();
+  renderSearch(true);
+  expect(document.querySelector(".mail-search-backdrop.is-open")).not.toBeNull();
+  renderSearch(false);
+  expect(document.activeElement).toBe(opener);
+  const exitingSearch = document.querySelector<HTMLElement>(".mail-search-backdrop.is-exiting")!;
+  expect(exitingSearch.hasAttribute("inert")).toBe(true);
+  act(() => { exitingSearch.dispatchEvent(new Event("animationend", { bubbles: true })); });
+  expect(document.querySelector(".mail-search")).toBeNull();
+
+  opener.focus();
+  const renderCompose = (open: boolean) => act(() => {
+    root.render(<ComposeModal isOpen={open} accounts={[]} onClose={close} />);
+  });
+  renderCompose(false);
+  expect(document.querySelector(".compose-modal")).toBeNull();
+  renderCompose(true);
+  expect(document.querySelector(".hearth-compose-root.is-open")).not.toBeNull();
+  renderCompose(false);
+  expect(document.activeElement).toBe(opener);
+  const exitingCompose = document.querySelector<HTMLElement>(".hearth-compose-root.is-exiting")!;
+  expect(exitingCompose.hasAttribute("inert")).toBe(true);
+  act(() => { exitingCompose.dispatchEvent(new Event("animationend", { bubbles: true })); });
+  expect(document.querySelector(".compose-modal")).toBeNull();
 });

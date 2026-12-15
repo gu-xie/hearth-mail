@@ -65,15 +65,18 @@
   --radius-round: 50%;
   --radius-pill: 999px;
 
-  /* Motion */
+  /* Motion (GPU-friendly 120–250ms native macOS curves) */
   --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-out: cubic-bezier(0, 0, 0.2, 1);
-  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
   --dur-fast: 90ms;
   --dur-mid: 120ms;
   --dur-travel: 140ms;
+  --dur-enter: 180ms;
+  --dur-exit: 120ms;
   --dur-context: 200ms;
+  --dur-toast: 200ms;
 
   /* HTML email is authored for a white page in every theme. */
   --email-canvas: #ffffff;
@@ -159,6 +162,8 @@
   --kbd-border: rgba(235, 240, 248, 0.14);
   --scrollbar-thumb: rgba(235, 240, 248, 0.14);
   --scrollbar-thumb-hover: rgba(235, 240, 248, 0.26);
+  --skeleton-base: rgba(235, 240, 248, 0.06);
+  --skeleton-sheen: linear-gradient(90deg, transparent, rgba(235, 240, 248, 0.08), transparent);
 }
 
 /* Light Theme: Frosted Glass & Mist Grey */
@@ -231,6 +236,8 @@
   --kbd-border: rgba(22, 26, 34, 0.14);
   --scrollbar-thumb: rgba(22, 26, 34, 0.16);
   --scrollbar-thumb-hover: rgba(22, 26, 34, 0.28);
+  --skeleton-base: rgba(22, 26, 34, 0.065);
+  --skeleton-sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
 }
 
 :root,

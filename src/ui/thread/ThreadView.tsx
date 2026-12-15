@@ -380,6 +380,10 @@ export function ThreadView({
               <div className="skeleton-header">
                 <div className="skeleton-line title" />
                 <div className="skeleton-line meta" />
+                <div className="skeleton-chips">
+                  <div className="skeleton-chip" />
+                  <div className="skeleton-chip" />
+                </div>
               </div>
               <div className="skeleton-card">
                 <div className="skeleton-card-head">
@@ -620,8 +624,8 @@ export function ThreadView({
         )}
       </div>
 
-      <div className="reader-scroll" key={threadId}>
-        <div className="reader-measure">
+      <div className="reader-scroll">
+        <div className="reader-measure reader-thread-enter" key={threadId}>
           {isSpam && (
             <div className="reader-preview-notice" role="status" data-testid="spam-quarantine-banner">
               <span className="reader-preview-copy">
@@ -768,7 +772,7 @@ export function ThreadView({
                           {formatTimestamp(message.sent_at)}
                         </span>
                         <span className="msg-chevron" aria-hidden="true">
-                          <Icon name={isExpanded ? "chevronDown" : "chevronRight"} />
+                          <Icon name="chevronRight" />
                         </span>
                       </div>
                     </button>

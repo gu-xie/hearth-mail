@@ -1,20 +1,21 @@
 .command-palette-overlay.is-open {
-  animation: palette-backdrop-in var(--dur-context, 200ms) ease-out both;
+  animation: palette-backdrop-in var(--dur-enter, 180ms) var(--ease-out, ease-out) both;
 }
 .command-palette-overlay.is-exiting {
   pointer-events: none;
-  animation: palette-backdrop-out var(--dur-context, 200ms) ease-in both;
+  animation: palette-backdrop-out var(--dur-exit, 120ms) var(--ease-in, ease-in) both;
 }
 .command-palette-overlay .command-palette {
   background: var(--bg-glass);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--specular-top), var(--shadow-popover);
-  animation: palette-enter var(--dur-travel, 140ms) ease-out both;
+  will-change: transform, opacity;
+  animation: palette-enter var(--dur-enter, 180ms) var(--ease-spring, ease-out) both;
 }
 .command-palette-overlay.is-exiting .command-palette {
-  animation: palette-exit var(--dur-travel, 140ms) ease-in both;
+  animation: palette-exit var(--dur-exit, 120ms) var(--ease-in, ease-in) both;
 }
 .command-palette .palette-list {
   position: relative;
@@ -36,8 +37,8 @@
   border: var(--hairline) solid var(--accent-outline);
   box-shadow: var(--specular-top);
   pointer-events: none;
-  transition: transform var(--dur-travel, 140ms) ease-out,
-    height var(--dur-travel, 140ms) ease-out;
+  will-change: transform;
+  transition: transform var(--dur-travel, 140ms) var(--ease-out, ease-out);
 }
 .command-palette .palette-list.is-repeating .palette-indicator {
   transition: none;
@@ -56,7 +57,10 @@
 }
 @keyframes palette-backdrop-in {
   from {
-    background-color: transparent;
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 @keyframes palette-backdrop-out {
@@ -70,7 +74,7 @@
 @keyframes palette-enter {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.99);
+    transform: translateY(-6px) scale(0.975);
   }
   to {
     opacity: 1;
@@ -84,7 +88,7 @@
   }
   to {
     opacity: 0;
-    transform: translateY(-4px) scale(0.99);
+    transform: translateY(-4px) scale(0.98);
   }
 }
 @media (prefers-reduced-motion: reduce) {

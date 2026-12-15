@@ -9,6 +9,54 @@ function rowFor(id: string): HTMLElement | undefined {
     .find((row) => row.dataset.threadId === id);
 }
 
+let pendingFlipList: HTMLElement | null = null;
+let pendingFlipBefore: Map<string | undefined, number> | null = null;
+let pendingFlipFrame: number | null = null;
+
+function scheduleRowShift(list: HTMLElement) {
+  if (!pendingFlipBefore || pendingFlipList !== list) {
+    pendingFlipList = list;
+    pendingFlipBefore = new Map(
+      Array.from(list.querySelectorAll<HTMLElement>("[data-thread-id]"), (el) => [
+        el.dataset.threadId,
+        el.getBoundingClientRect().top,
+      ]),
+    );
+  }
+  if (pendingFlipFrame !== null) return;
+  pendingFlipFrame = requestAnimationFrame(() => {
+    const targetList = pendingFlipList;
+    const before = pendingFlipBefore;
+    pendingFlipList = null;
+    pendingFlipBefore = null;
+    pendingFlipFrame = null;
+    if (!targetList || !before) return;
+    for (const el of targetList.querySelectorAll<HTMLElement>("[data-thread-id]")) {
+      const oldTop = before.get(el.dataset.threadId);
+      const delta = oldTop === undefined ? 0 : oldTop - el.getBoundingClientRect().top;
+      if (delta) {
+        el.style.setProperty("--triage-offset", `${delta}px`);
+        el.classList.remove("triage-shift");
+        void el.offsetWidth;
+        el.classList.add("triage-shift");
+        let done = false;
+        const finish = (event?: AnimationEvent) => {
+          if (done) return;
+          if (event && event.animationName !== "triage-shift") return;
+          done = true;
+          el.classList.remove("triage-shift");
+          el.style.removeProperty("--triage-offset");
+          el.removeEventListener("animationend", finish);
+          el.removeEventListener("animationcancel", finish);
+        };
+        el.addEventListener("animationend", finish);
+        el.addEventListener("animationcancel", finish);
+        window.setTimeout(() => finish(), 260);
+      }
+    }
+  });
+}
+
 /** Capture before dispatch: the virtualized row itself disappears immediately. */
 export function animateArchive(id: string) {
   const row = rowFor(id);
@@ -17,6 +65,7 @@ export function animateArchive(id: string) {
   const bounds = list.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
   if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) return;
+  scheduleRowShift(list);
   const clip = document.createElement("div");
   clip.className = "triage-ghost-clip";
   clip.dataset.archiveId = id;
@@ -32,24 +81,8 @@ export function animateArchive(id: string) {
   document.body.appendChild(clip);
   const cleanup = () => clip.remove();
   ghost.addEventListener("animationend", cleanup, { once: true });
+  ghost.addEventListener("animationcancel", cleanup, { once: true });
   window.setTimeout(cleanup, 300);
-  const before = new Map(Array.from(list.querySelectorAll<HTMLElement>("[data-thread-id]"), (el) => [el.dataset.threadId, el.getBoundingClientRect().top]));
-  requestAnimationFrame(() => {
-    for (const el of list.querySelectorAll<HTMLElement>("[data-thread-id]")) {
-      const oldTop = before.get(el.dataset.threadId);
-      const delta = oldTop === undefined ? 0 : oldTop - el.getBoundingClientRect().top;
-      if (delta) {
-        el.style.setProperty("--triage-offset", `${delta}px`);
-        el.classList.remove("triage-shift");
-        void el.offsetWidth;
-        el.classList.add("triage-shift");
-        el.addEventListener("animationend", () => {
-          el.classList.remove("triage-shift");
-          el.style.removeProperty("--triage-offset");
-        }, { once: true });
-      }
-    }
-  });
 }
 
 export function animateUndo(id: string) {

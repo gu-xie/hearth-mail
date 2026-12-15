@@ -1,6 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import "./triageMotion.css";
 import type { UndoToastState } from "./inboxState";
 
@@ -11,6 +11,8 @@ export interface UndoToastProps {
   autoHideMs?: number;
 }
 
+const EXIT_FALLBACK_MS = 220;
+
 export function UndoToast({
   toast,
   onUndo,
@@ -20,32 +22,83 @@ export function UndoToast({
   const dismiss = useRef(onDismiss);
   useEffect(() => { dismiss.current = onDismiss; }, [onDismiss]);
 
+  const [renderedToast, setRenderedToast] = useState<UndoToastState | null>(toast);
+  const [paused, setPaused] = useState(false);
+  const remainingRef = useRef<number>(autoHideMs);
+  const startedAtRef = useRef<number>(0);
+
+  if (toast && toast !== renderedToast) {
+    setRenderedToast(toast);
+  }
+
+  const persistent = Boolean(toast && toast.message === "Undo failed. Try again.");
+  const toastKey = toast ? `${toast.localId}:${toast.message}:${toast.archiveCount ?? 0}` : null;
+
+  // Clear rendered content only after the exit transition finishes so the pill
+  // never collapses to an empty rectangle mid-fade.
   useEffect(() => {
-    if (!toast || autoHideMs <= 0 || toast.message === "Undo failed. Try again.") return;
-    const timer = setTimeout(() => dismiss.current(), autoHideMs);
-    return () => clearTimeout(timer);
-  }, [toast, autoHideMs]);
+    if (toast) return;
+    setPaused(false);
+    if (!renderedToast) return;
+    const timer = window.setTimeout(() => setRenderedToast(null), EXIT_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [toast, renderedToast]);
+
+  // Reset the countdown budget only when a new toast arrives (not on unrelated rerenders).
+  useEffect(() => {
+    remainingRef.current = autoHideMs;
+  }, [toastKey, autoHideMs]);
+
+  useEffect(() => {
+    if (!toastKey || autoHideMs <= 0 || persistent) return;
+    if (paused) return;
+    startedAtRef.current = Date.now();
+    const delay = Math.max(0, remainingRef.current);
+    const timer = setTimeout(() => dismiss.current(), delay);
+    return () => {
+      clearTimeout(timer);
+      const elapsed = Math.max(0, Date.now() - startedAtRef.current);
+      remainingRef.current = Math.max(250, remainingRef.current - elapsed);
+    };
+  }, [toastKey, autoHideMs, persistent, paused]);
+
+  const activeToast = toast ?? renderedToast;
+  const showCountdown = Boolean(toast && autoHideMs > 0 && !persistent);
 
   return (
     <div
-      className={`toast triage-toast ${toast ? "visible" : ""}`}
+      className={`toast triage-toast ${toast ? "visible" : ""}${paused ? " is-paused" : ""}`}
       role="status"
       aria-live="polite"
       aria-hidden={!toast}
+      inert={!toast || undefined}
+      onMouseEnter={() => { if (toast) setPaused(true); }}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => { if (toast) setPaused(true); }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setPaused(false);
+        }
+      }}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && !toast) {
+          setRenderedToast(null);
+        }
+      }}
     >
-      <span className="toast-message">{toast?.message ?? ""}</span>
-      {toast?.canUndo && (
+      <span className="toast-message">{activeToast?.message ?? ""}</span>
+      {activeToast?.canUndo && (
         <button
           type="button"
           className="btn-undo"
           onClick={onUndo}
           title="Undo last action (Z)"
         >
-          <span>{toast.message === "Undo failed. Try again." ? "Retry" : (toast.archiveCount ?? 0) > 1 ? "Undo last" : "Undo"}</span>
+          <span>{activeToast.message === "Undo failed. Try again." ? "Retry" : (activeToast.archiveCount ?? 0) > 1 ? "Undo last" : "Undo"}</span>
           <KeyboardHint>Z</KeyboardHint>
         </button>
       )}
-      {toast && (
+      {activeToast && (
         <button
           type="button"
           className="toast-close"
@@ -54,6 +107,14 @@ export function UndoToast({
         >
           <Icon name="close" />
         </button>
+      )}
+      {showCountdown && (
+        <span
+          key={toastKey}
+          className="toast-countdown"
+          aria-hidden="true"
+          style={{ "--toast-duration": `${autoHideMs}ms` } as CSSProperties}
+        />
       )}
     </div>
   );

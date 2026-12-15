@@ -12,6 +12,7 @@
   letter-spacing: var(--tracking-ui);
   line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
+  animation: hearthSubtleReveal var(--dur-enter) var(--ease-out) both;
 }
 
 .hearth-settings-topbar {
@@ -514,8 +515,7 @@
   padding: 0 var(--space-2-5);
   font-family: inherit;
   font-size: var(--text-md);
-  transition: border-color var(--dur-fast) var(--ease-snappy),
-    box-shadow var(--dur-fast) var(--ease-snappy);
+  transition: border-color var(--dur-fast) var(--ease-snappy);
 }
 
 .hearth-input:focus,
@@ -686,11 +686,19 @@
   border-radius: var(--radius-round);
   background: var(--switch-thumb);
   box-shadow: var(--specular-top);
-  transition: transform var(--dur-fast) var(--ease-snappy);
+  transition: transform var(--dur-travel) var(--ease-spring);
 }
 
 .hearth-switch.on::after {
   transform: translateX(15px);
+}
+
+.hearth-switch:active:not(:disabled)::after {
+  transform: scaleX(1.12);
+}
+
+.hearth-switch.on:active:not(:disabled)::after {
+  transform: translateX(15px) scaleX(1.12);
 }
 
 .hearth-test-box {
@@ -1189,7 +1197,7 @@
   border-right: 1.5px solid var(--text-muted);
   border-bottom: 1.5px solid var(--text-muted);
   transform: rotate(-45deg);
-  transition: transform var(--dur-fast) var(--ease-snappy);
+  transition: transform var(--dur-travel) var(--ease-spring);
   flex-shrink: 0;
 }
 
@@ -1200,6 +1208,24 @@ details[open] > .hearth-disclosure-summary .hearth-chevron {
 .hearth-disclosure-body {
   padding: var(--space-3) var(--space-4) var(--space-4);
   border-top: var(--hairline) solid var(--border-hairline);
+}
+
+details[open] > .hearth-disclosure-body {
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
+}
+
+.hearth-settings-content-inner,
+.hearth-ai-tabpanel {
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
+}
+
+.hearth-chain-item.is-dragging {
+  opacity: 0.52;
+}
+
+.hearth-chain-item.is-drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .hearth-embedded-disclosure > .hearth-disclosure-body {
@@ -1348,12 +1374,27 @@ details[open] > .hearth-disclosure-summary .hearth-chevron {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hearth-settings-root,
+  .hearth-settings-content-inner,
+  .hearth-ai-tabpanel,
+  details[open] > .hearth-disclosure-body {
+    animation: none;
+  }
   .hearth-chevron,
   .hearth-disclosure-summary,
   .hearth-settings-tab,
   .hearth-settings-tab .hearth-icon,
   .hearth-theme-choice,
-  .hearth-checkbox-item {
+  .hearth-checkbox-item,
+  .hearth-switch,
+  .hearth-switch::after,
+  .hearth-btn,
+  .hearth-topbar-back,
+  .hearth-profile-row,
+  .hearth-chain-item,
+  .hearth-ai-tab,
+  .hearth-input,
+  .hearth-select {
     transition: none;
   }
 }

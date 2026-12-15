@@ -59,7 +59,12 @@ export function ThreadContextMenu({
   onClearSelection,
 }: ThreadContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState<{ left: number; top: number }>({ left: x, top: y });
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const [position, setPosition] = useState<{ left: number; top: number; origin: string }>({
+    left: x,
+    top: y,
+    origin: "top left",
+  });
 
   const targets = targetThreads.length > 0 ? targetThreads : [thread];
   const targetCount = targets.length;
@@ -75,13 +80,16 @@ export function ThreadContextMenu({
     const rect = el.getBoundingClientRect();
     const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.width - VIEWPORT_MARGIN);
     const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.height - VIEWPORT_MARGIN);
-    setPosition({
-      left: Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft),
-      top: Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop),
-    });
+    const left = Math.min(Math.max(VIEWPORT_MARGIN, x), maxLeft);
+    const top = Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop);
+    const originX = left < x ? "right" : "left";
+    const originY = top < y ? "bottom" : "top";
+    setPosition({ left, top, origin: `${originY} ${originX}` });
   }, [x, y, targetCount, assignableCategories.length, selectedCount]);
 
   useLayoutEffect(() => {
+    previousFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const el = menuRef.current;
     if (!el) return;
     const first = el.querySelector<HTMLElement>('[role="menuitem"]');
@@ -90,6 +98,16 @@ export function ThreadContextMenu({
     } else {
       el.focus({ preventScroll: true });
     }
+    return () => {
+      const focused = document.activeElement;
+      if (
+        previousFocus.current?.isConnected &&
+        (focused === document.body || el.contains(focused))
+      ) {
+        previousFocus.current.focus({ preventScroll: true });
+      }
+      previousFocus.current = null;
+    };
   }, [thread.id, x, y]);
 
   useEffect(() => {
@@ -175,7 +193,7 @@ export function ThreadContextMenu({
       aria-label="Thread actions"
       tabIndex={-1}
       className="thread-context-menu"
-      style={{ left: `${position.left}px`, top: `${position.top}px` }}
+      style={{ left: `${position.left}px`, top: `${position.top}px`, transformOrigin: position.origin }}
       onKeyDown={handleMenuKeyDown}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => {

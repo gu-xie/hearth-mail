@@ -259,7 +259,11 @@ export function NetworkLogView({
       )}
 
       {/* 1. KPI Summary Cards Grid */}
-      <div className="hearth-net-kpi-grid" aria-label="Network activity summary">
+      <div
+        className="hearth-net-kpi-grid"
+        aria-label="Network activity summary"
+        aria-busy={loading || undefined}
+      >
         <div className="hearth-kpi-card">
           <div className="hearth-kpi-label">Total Requests</div>
           <div className="hearth-kpi-value hearth-mono hearth-tabular">

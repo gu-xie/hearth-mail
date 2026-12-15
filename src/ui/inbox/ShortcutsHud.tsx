@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import "./shortcutsHud.css";
@@ -69,31 +69,63 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
 ];
 
 export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
+  const [present, setPresent] = useState(open);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
 
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   const restoreFocus = () => {
     const focused = document.activeElement;
-    if (
-      previousFocus.current?.isConnected &&
-      (focused === document.body || dialogRef.current?.contains(focused))
-    ) {
-      previousFocus.current.focus();
-    }
+    const prev = previousFocus.current;
     previousFocus.current = null;
+    if (
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
+      (focused === document.body || overlayRef.current?.contains(focused))
+    ) {
+      prev.focus();
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      overlayRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
   };
 
   useLayoutEffect(() => {
     if (open && !wasOpen.current) {
       previousFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setPresent(true);
       dialogRef.current?.focus({ preventScroll: true });
     } else if (!open && wasOpen.current) {
       restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
     }
     wasOpen.current = open;
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (open && present) {
+      dialogRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, present]);
+
+  useEffect(() => {
+    if (open || !present) return;
+    const timer = window.setTimeout(() => setPresent(false), 220);
+    return () => window.clearTimeout(timer);
+  }, [open, present]);
 
   useEffect(
     () => () => {
@@ -115,13 +147,21 @@ export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
     return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open && !present) return null;
 
   return (
     <div
-      className="overlay open shortcuts-hud-overlay"
+      ref={overlayRef}
+      className={`overlay open shortcuts-hud-overlay ${open ? "is-open" : "is-exiting"}`}
+      aria-hidden={!open || undefined}
+      inert={!open || undefined}
+      onAnimationEnd={(event) => {
+        if (!open && event.target === event.currentTarget) {
+          setPresent(false);
+        }
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (open && event.target === event.currentTarget) onClose();
       }}
     >
       <div

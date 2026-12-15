@@ -113,8 +113,9 @@ Exports `IconName` and supports `size?: 14 | 16 | 20`:
 
 ---
 
-## 5. Micro-Interactions, Keyboard Feel & Hard Rule #1
+## 5. Micro-Interactions, Motion Language & Hard Rule #1
 
-- **Timing:** Hover, focus, and state switches use `--dur-fast` (`90ms`) with `--ease-snappy`; panels, toasts, and draft reveals use `--dur-mid` (`120ms`). All animations collapse to `0.01ms` under `@media (prefers-reduced-motion: reduce)`.
+- **Timing & Curves:** Hover, focus, and state switches use `--dur-fast` (`90ms`) with `--ease-snappy`; exits use `--dur-exit` (`120ms`) with `--ease-in`; list shifts and panel reveals use `--dur-travel` (`140ms`) and `--dur-enter` (`180ms`) with `--ease-out` / `--ease-spring` (`cubic-bezier(0.22, 1.12, 0.36, 1)`); toasts and context motions cap at `--dur-toast` / `--dur-context` (`200ms`).
+- **GPU-Only & Reduced Motion:** Animations animate only `transform` and `opacity` (including `::after` skeleton sheens, update sweep bars, and stepper fills) and avoid layout-thrashing width/height/background-position transitions. Exiting overlays mark themselves `inert` immediately and restore focus so animations never delay keyboard or pointer actions. All animations collapse under `@media (prefers-reduced-motion: reduce)`.
 - **Focus & Tactile Press:** Every interactive element uses `:focus-visible` with `var(--focus-ring)` (never `outline: none` without replacement) and unified `filter: brightness(0.9)` press feedback without layout-shifting scale transforms.
 - **Explicit Send Only (Hard Rule #1):** Compose and inline AI Reply Draft surfaces show a clear `REVIEW ONLY` / `Manual Send Only` indicator and style the explicit human-confirmed Send button with `--send-bg` / `--send-fg` (emerald, visually separated from monochrome graphite navigation chrome).

@@ -307,6 +307,10 @@ function MainApp() {
   }, []);
   const collapsedReplies = useRef(new Map<string, ReplyDraftState>());
   const [sentNotice, setSentNotice] = useState<{ message: string } | null>(null);
+  const [renderedSentNotice, setRenderedSentNotice] = useState<{ message: string } | null>(null);
+  if (sentNotice && sentNotice !== renderedSentNotice) {
+    setRenderedSentNotice(sentNotice);
+  }
   const showSentNotice = () => {
     setSentNotice({ message: showDemoData ? "Demo only · No email sent" : "Message sent" });
   };
@@ -315,6 +319,11 @@ function MainApp() {
     const timer = window.setTimeout(() => setSentNotice(null), 3500);
     return () => window.clearTimeout(timer);
   }, [sentNotice]);
+  useEffect(() => {
+    if (sentNotice || !renderedSentNotice) return;
+    const timer = window.setTimeout(() => setRenderedSentNotice(null), 200);
+    return () => window.clearTimeout(timer);
+  }, [sentNotice, renderedSentNotice]);
 
   useEffect(() => {
     if (!classifyNotice) return;
@@ -1083,7 +1092,7 @@ function MainApp() {
       {demoInbox && <DemoInboxBanner onSetUp={() => setView("onboarding")} />}
       </div>
 
-      {composeOpen && <ComposeModal
+      {composeDraftId && <ComposeModal
         key={composeDraftId}
         draftId={composeDraftId}
         onPopout={!tauri ? undefined : async (id, accountId) => {
@@ -1106,9 +1115,18 @@ function MainApp() {
         }}
       />}
 
-      {sentNotice && (
-        <div className="toast visible triage-toast sent-notice" role="status">
-          {sentNotice.message}
+      {(sentNotice || renderedSentNotice) && (
+        <div
+          className={`toast triage-toast sent-notice${sentNotice ? " visible" : ""}`}
+          role="status"
+          aria-hidden={!sentNotice}
+          onTransitionEnd={(e) => {
+            if (e.target === e.currentTarget && !sentNotice) {
+              setRenderedSentNotice(null);
+            }
+          }}
+        >
+          {(sentNotice ?? renderedSentNotice)?.message}
         </div>
       )}
 

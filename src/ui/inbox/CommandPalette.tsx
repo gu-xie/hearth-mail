@@ -26,13 +26,29 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
   const enabled = useMemo(() => filtered.filter((item) => !item.disabled), [filtered]);
   const active = enabled[Math.min(activeIndex, enabled.length - 1)];
 
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   const restoreFocus = () => {
     const focused = document.activeElement;
-    if (previousFocus.current?.isConnected &&
-        (focused === document.body || overlayRef.current?.contains(focused))) {
-      previousFocus.current.focus();
-    }
+    const prev = previousFocus.current;
     previousFocus.current = null;
+    if (
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
+      (focused === document.body || overlayRef.current?.contains(focused))
+    ) {
+      prev.focus();
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      overlayRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
   };
 
   useLayoutEffect(() => {
@@ -45,6 +61,9 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
       inputRef.current?.focus();
     } else if (!open && wasOpen.current) {
       restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
     }
     wasOpen.current = open;
   }, [open]);
