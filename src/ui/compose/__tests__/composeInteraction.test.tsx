@@ -145,7 +145,26 @@ describe("compose interactions", () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({to: [{email:"new@example.com"}], cc: [{email:"copy@example.com"}], user_confirmed_send: true}));
   });
 
-async function settle() { await act(async () => { await new Promise((r) => setTimeout(r, 40)); }); }
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 4000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  if (await predicate()) return;
+  throw new Error("Timed out waiting for condition");
+}
+
+async function flushAsync() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 40));
+  });
+}
 
   it("preserves idempotencyKey across definitive failure and clears draft only after confirmed send", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory());
@@ -169,11 +188,20 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onSent={onSent}
       />,
     ));
-    await settle();
+    await waitFor(
+      async () =>
+        isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")) &&
+        (await readLocalDraft(draftId)) !== undefined,
+    );
 
     const initialKey = loadOrCreateIdempotencyKey(draftId);
     await click("Send");
-    await settle();
+    await waitFor(
+      () =>
+        send.mock.calls.length === 1 &&
+        Boolean(container.textContent?.includes("HTTP 400: Invalid recipient")) &&
+        Array.from(container.querySelectorAll("button")).some((b) => b.textContent?.includes("Retry send")),
+    );
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][1]).toBe(initialKey);
     expect(container.textContent).toContain("HTTP 400: Invalid recipient");
@@ -182,7 +210,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(onSent).not.toHaveBeenCalled();
 
     await click("Retry send");
-    await settle();
+    await waitFor(
+      async () =>
+        onSent.mock.calls.length === 1 &&
+        (await readLocalDraft(draftId)) === undefined,
+    );
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1][1]).toBe(initialKey);
     expect(onSent).toHaveBeenCalledWith(sentResult);
@@ -217,11 +249,20 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onSent={onSent}
       />,
     ));
-    await settle();
+    await waitFor(
+      async () =>
+        isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")) &&
+        (await readLocalDraft(draftId)) !== undefined,
+    );
 
     const key = loadOrCreateIdempotencyKey(draftId);
     await click("Send");
-    await settle();
+    await waitFor(
+      () =>
+        send.mock.calls.length === 1 &&
+        Boolean(container.textContent?.includes("Check Sent before retrying")) &&
+        button("Send").disabled,
+    );
     expect(send).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Check Sent before retrying");
     expect(getEditorText(container.querySelector<HTMLElement>("#compose-body")!)).toBe("Important message");
@@ -229,7 +270,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(button("Send").disabled).toBe(true);
 
     await click("Check Sent");
-    await settle();
+    await waitFor(
+      async () =>
+        onSent.mock.calls.length === 1 &&
+        (await readLocalDraft(draftId)) === undefined,
+    );
     expect(checkSent).toHaveBeenCalledWith(key);
     expect(send).toHaveBeenCalledTimes(1);
     expect(onSent).toHaveBeenCalledWith(expect.objectContaining({ provider_message_id: "gmail-msg-77" }));
@@ -263,26 +308,34 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onCheckSent={checkSent}
       />,
     ));
-    await settle();
+    await waitFor(
+      async () =>
+        isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")) &&
+        (await readLocalDraft(draftId)) !== undefined,
+    );
 
     const key = loadOrCreateIdempotencyKey(draftId);
     await click("Send");
-    await settle();
+    await waitFor(() => container.querySelector("fieldset")?.disabled === true);
     expect(container.querySelector("fieldset")!.disabled).toBe(true);
 
     // Keep editing unlocks the editor while keeping duplicate Send blocked until Check Sent.
     await click("Keep editing");
-    await settle();
+    await waitFor(() => container.querySelector("fieldset")?.disabled === false);
     expect(container.querySelector("fieldset")!.disabled).toBe(false);
     expect(button("Send").disabled).toBe(true);
 
     await click("Check Sent");
-    await settle();
+    await waitFor(() => Boolean(container.textContent?.includes("Not found in Sent. Safe to retry.")));
     expect(checkSent).toHaveBeenCalledWith(key);
     expect(container.textContent).toContain("Not found in Sent. Safe to retry.");
 
     await click("Retry send");
-    await settle();
+    await waitFor(
+      async () =>
+        send.mock.calls.length === 2 &&
+        (await readLocalDraft(draftId)) === undefined,
+    );
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1][1]).toBe(key);
   });
@@ -291,8 +344,10 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     vi.stubGlobal("indexedDB", new IDBFactory());
     const { acquireDraft } = await import("../localDraftStore");
     const draftId = localDraftId(true, "acc-demo-work", "thr-demo-1");
+    let popoutDone = false;
     const onPopout = vi.fn(async (key: string, _accountId: string) => {
       await acquireDraft(key, "popout-window");
+      popoutDone = true;
     });
 
     await act(async () => root.render(
@@ -305,7 +360,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onPopout={onPopout}
       />,
     ));
-    await settle();
+    await waitFor(
+      () =>
+        container.querySelector(".reply-draft-header") !== null &&
+        isEditorEnabled(container.querySelector<HTMLElement>(".ai-draft-editor")),
+    );
 
     const header = container.querySelector(".reply-draft-header");
     expect(header).not.toBeNull();
@@ -326,7 +385,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
 
     await edit(container.querySelector<HTMLElement>(".ai-draft-editor")!, "Hand off reply text");
     await act(async () => { popoutBtn!.click(); });
-    await settle();
+    await waitFor(() => popoutDone);
 
     expect(onPopout).toHaveBeenCalledWith(draftId, "acc-demo-work");
     const handoffRead = await acquireDraft<{ body: string; mode: string }>(draftId, "third-window");
@@ -368,7 +427,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     );
 
     await act(async () => root.render(renderCard("reply", 1)));
-    await settle();
+    await waitFor(
+      () =>
+        generate.mock.calls.length === 1 &&
+        container.querySelector(".ghost-editor-loading") !== null,
+    );
 
     expect(generate).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".ghost-editor-loading")?.textContent).toContain("Drafting context-aware reply…");
@@ -392,7 +455,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
 
     // Switching via actionSeq to replyAll while still empty triggers once for replyAll
     await act(async () => root.render(renderCard("replyAll", 2)));
-    await settle();
+    await waitFor(() => generate.mock.calls.length === 2);
     expect(generate).toHaveBeenCalledTimes(2);
     await act(async () => resolveSecond({
       ...response,
@@ -403,7 +466,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     // Tab accepts ghost text into bodyText with caret at end and persists locally without sending
     await focusEditor(editor);
     await dispatchKey(editor, { key: "Tab" });
-    await settle();
+    await waitFor(
+      async () =>
+        (await readLocalDraft<{ body: string }>(draftId))?.body ===
+        "Copying everyone — Tuesday at 10am works.",
+    );
 
     expect(getEditorText(editor)).toBe("Copying everyone — Tuesday at 10am works.");
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
@@ -458,7 +525,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onGenerateDraft={generateReady}
       />,
     ));
-    await settle();
+    await waitFor(() => container.querySelector(".ghost-editor-text")?.textContent === "Suggested ghost");
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Suggested ghost");
 
     const editor2 = container.querySelector<HTMLElement>(".ai-draft-editor")!;
@@ -489,7 +556,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onCollapse={onCollapse}
       />,
     ));
-    await settle();
+    await waitFor(() => container.querySelector(".ghost-editor-text")?.textContent === "Ghost suggestion");
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Ghost suggestion");
 
     const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
@@ -526,7 +593,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onSend={send}
       />,
     ));
-    await settle();
+    await waitFor(() => container.querySelector(".ghost-editor-text")?.textContent === "Cloud ghost draft");
 
     // Cloud profiles auto-draft by default without the redundant banner row and never auto-send
     expect(generate).toHaveBeenCalledTimes(1);
@@ -562,7 +629,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onSend={send}
       />,
     ));
-    await settle();
+    await flushAsync();
 
     expect(generate).not.toHaveBeenCalled();
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
@@ -623,7 +690,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onGenerateDraft={generate}
       />,
     ));
-    await settle();
+    await waitFor(
+      () =>
+        container.querySelector(".ghost-editor-text")?.textContent ===
+        "Sharing the quarterly notes below for your review.",
+    );
     expect(generate).toHaveBeenCalledTimes(1);
     expect(generate.mock.calls[0][0]).toMatchObject({
       reply_mode: "forward",
@@ -649,7 +720,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onGenerateDraft={generate}
       />,
     ));
-    await settle();
+    await flushAsync();
     expect(generate).not.toHaveBeenCalled();
   });
 
@@ -673,7 +744,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onGenerateDraft={generate}
       />,
     ));
-    await settle();
+    await flushAsync();
     expect(generate).not.toHaveBeenCalled();
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
@@ -687,7 +758,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         onGenerateDraft={generate}
       />,
     ));
-    await settle();
+    await waitFor(() => container.querySelector(".ghost-editor-text")?.textContent === "Deferred local ghost");
     expect(generate).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Deferred local ghost");
   });
