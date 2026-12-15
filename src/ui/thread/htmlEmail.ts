@@ -24,16 +24,117 @@ export interface PreparedEmailHtml {
   document: string;
   /** Remote `<img>` sources held back because remote images are not allowed yet. */
   blockedRemoteImages: number;
+  /** Normalized `cid:` Content-IDs referenced by this email that had no inline part match. */
+  unresolvedCids: string[];
+}
+
+export interface PrepareEmailHtmlOptions {
+  allowRemoteImages: boolean;
+  /** Map from MIME `Content-ID` (with or without `<...>`) to safe `data:image/...;base64,...` URL. */
+  inlineImages?: Record<string, string>;
 }
 
 /**
- * Inline (`data:`) sources are the only ones loaded without asking. Browsers drop ASCII
- * whitespace and control characters inside URLs (`ht&#9;tps:`), so strip them before checking,
- * and treat every other value (remote, protocol-relative, relative, `cid:`) as remote.
+ * Inline (`data:`) sources are loaded without asking. Browsers drop ASCII
+ * whitespace and control characters inside URLs (`ht&#9;tps:`), so strip them before checking.
  */
 function isInlineUrl(value: string): boolean {
   // eslint-disable-next-line no-control-regex
   return /^data:/i.test(value.replace(/[\u0000-\u0020\u007f]/g, ""));
+}
+
+function isCidUrl(value: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /^cid:/i.test(value.replace(/[\u0000-\u0020\u007f]/g, ""));
+}
+
+/** Normalizes a `cid:` URL or MIME `Content-ID` header value for lookup. */
+export function normalizeCid(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  let cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (/^cid:/i.test(cleaned)) {
+    cleaned = cleaned.slice(4).trim();
+    // RFC 2392 allows percent-encoding inside cid: URLs (e.g. `%40` for `@`).
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      // Keep raw value if percent-encoding is malformed.
+    }
+  }
+  cleaned = cleaned.trim();
+  if (cleaned.startsWith("<") && cleaned.endsWith(">") && cleaned.length >= 2) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+function isSafeInlineImageDataUrl(value: string): boolean {
+  return /^data:image\/(png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif);base64,[A-Za-z0-9+/=\s]+$/i.test(
+    value.trim(),
+  );
+}
+
+function buildNormalizedInlineImageMap(
+  inlineImages?: Record<string, string>,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!inlineImages) return map;
+  for (const [rawKey, rawVal] of Object.entries(inlineImages)) {
+    if (typeof rawVal !== "string" || !isSafeInlineImageDataUrl(rawVal)) continue;
+    const normalized = normalizeCid(rawKey).toLowerCase();
+    if (normalized && !map.has(normalized)) {
+      map.set(normalized, rawVal.trim());
+    }
+  }
+  return map;
+}
+
+function hideBlockedImg(node: Element): void {
+  node.setAttribute("hidden", "");
+  // Replace inline style while blocked so sender `display:block` / `display:inline`
+  // (even with `!important`) or `<style>` rules cannot render an empty box.
+  // Original styles are restored from `rawHtml` when the user allows remote images.
+  node.setAttribute("style", "display: none !important;");
+}
+
+/** Extracts deduplicated, normalized `cid:` Content-IDs referenced by an HTML email. */
+export function extractCidReferences(rawHtml: string): string[] {
+  if (!rawHtml || !/cid:/i.test(rawHtml)) return [];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const record = (value: string | null) => {
+    if (!value || !isCidUrl(value)) return;
+    const cid = normalizeCid(value);
+    if (!cid) return;
+    const key = cid.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      found.push(cid);
+    }
+  };
+  const collectCids = (node: Element) => {
+    const tag = node.nodeName.toLowerCase();
+    if (tag === "img") {
+      record(node.getAttribute("src"));
+    } else if (tag === "image") {
+      record(node.getAttribute("href"));
+      record(node.getAttribute("xlink:href"));
+    }
+    record(node.getAttribute("background"));
+  };
+  DOMPurify.addHook("afterSanitizeAttributes", collectCids);
+  try {
+    DOMPurify.sanitize(rawHtml, {
+      WHOLE_DOCUMENT: true,
+      RETURN_DOM: true,
+      FORBID_TAGS,
+      FORBID_ATTR: ["ping", "formaction", "action", "srcdoc"],
+      ALLOW_DATA_ATTR: false,
+    });
+  } finally {
+    DOMPurify.removeHook("afterSanitizeAttributes");
+  }
+  return found;
 }
 
 const FORBID_TAGS = [
@@ -79,7 +180,7 @@ const BASE_STYLE = `
     overflow-y: hidden !important;
   }
   img { max-width: 100%; height: auto; }
-  img[data-hearth-src] { display: none; }
+  img[data-hearth-src], img[data-hearth-cid] { display: none !important; }
   table { max-width: 100%; }
   pre, code { white-space: pre-wrap; }
   a { color: #4f46e5; }
@@ -102,10 +203,21 @@ function escapeAttr(value: string): string {
 /** Sanitizes an HTML email body and wraps it in a locked-down `srcdoc` document. */
 export function prepareEmailHtml(
   rawHtml: string,
-  options: { allowRemoteImages: boolean },
+  options: PrepareEmailHtmlOptions,
 ): PreparedEmailHtml {
   const { allowRemoteImages } = options;
+  const inlineImageMap = buildNormalizedInlineImageMap(options.inlineImages);
   let blockedRemoteImages = 0;
+  const unresolvedCids: string[] = [];
+  const seenUnresolvedCids = new Set<string>();
+
+  const recordUnresolvedCid = (cid: string) => {
+    const key = cid.toLowerCase();
+    if (cid && !seenUnresolvedCids.has(key)) {
+      seenUnresolvedCids.add(key);
+      unresolvedCids.push(cid);
+    }
+  };
 
   const holdBackRemote = (node: Element) => {
     const tag = node.nodeName.toLowerCase();
@@ -113,19 +225,55 @@ export function prepareEmailHtml(
       const srcset = node.getAttribute("srcset");
       if (srcset && !allowRemoteImages) node.removeAttribute("srcset");
       const src = node.getAttribute("src");
-      if (src && !allowRemoteImages && !isInlineUrl(src)) {
+      if (src && isCidUrl(src)) {
+        const cid = normalizeCid(src);
+        const resolved = cid ? inlineImageMap.get(cid.toLowerCase()) : undefined;
+        if (resolved) {
+          node.setAttribute("src", resolved);
+          if (!node.hasAttribute("decoding")) {
+            node.setAttribute("decoding", "async");
+          }
+        } else {
+          if (cid) {
+            recordUnresolvedCid(cid);
+            node.setAttribute("data-hearth-cid", cid);
+          }
+          node.removeAttribute("src");
+          hideBlockedImg(node);
+        }
+      } else if (src && !allowRemoteImages && !isInlineUrl(src)) {
         node.setAttribute("data-hearth-src", src);
         node.removeAttribute("src");
+        hideBlockedImg(node);
         blockedRemoteImages += 1;
-      } else if ((src || (allowRemoteImages && srcset)) && !node.hasAttribute("decoding")) {
-        node.setAttribute("decoding", "async");
+      } else if (!src && srcset && !allowRemoteImages) {
+        node.setAttribute("data-hearth-src", srcset);
+        hideBlockedImg(node);
+        blockedRemoteImages += 1;
+      } else if (src || (allowRemoteImages && srcset)) {
+        if (!node.hasAttribute("decoding")) {
+          node.setAttribute("decoding", "async");
+        }
+        if ((src && !isInlineUrl(src)) || (allowRemoteImages && srcset)) {
+          node.setAttribute("referrerpolicy", "no-referrer");
+        }
       }
     }
     // SVG `<image href|xlink:href>` is another image source.
-    if (tag === "image" && !allowRemoteImages) {
+    if (tag === "image") {
       for (const attr of ["href", "xlink:href"]) {
         const value = node.getAttribute(attr);
-        if (value && !isInlineUrl(value)) {
+        if (!value) continue;
+        if (isCidUrl(value)) {
+          const cid = normalizeCid(value);
+          const resolved = cid ? inlineImageMap.get(cid.toLowerCase()) : undefined;
+          if (resolved) {
+            node.setAttribute(attr, resolved);
+          } else {
+            if (cid) recordUnresolvedCid(cid);
+            node.removeAttribute(attr);
+          }
+        } else if (!allowRemoteImages && !isInlineUrl(value)) {
           node.removeAttribute(attr);
           blockedRemoteImages += 1;
         }
@@ -133,8 +281,19 @@ export function prepareEmailHtml(
     }
     // Legacy table/body `background="https://…"` attributes are another remote-load vector.
     const background = node.getAttribute("background");
-    if (background && !allowRemoteImages && !isInlineUrl(background)) {
-      node.removeAttribute("background");
+    if (background) {
+      if (isCidUrl(background)) {
+        const cid = normalizeCid(background);
+        const resolved = cid ? inlineImageMap.get(cid.toLowerCase()) : undefined;
+        if (resolved) {
+          node.setAttribute("background", resolved);
+        } else {
+          if (cid) recordUnresolvedCid(cid);
+          node.removeAttribute("background");
+        }
+      } else if (!allowRemoteImages && !isInlineUrl(background)) {
+        node.removeAttribute("background");
+      }
     }
     // Nothing inside the email may navigate the frame, whether or not the click handler runs:
     // a link's target moves to `data-hearth-href` (opened by HtmlEmailBody through the
@@ -186,11 +345,12 @@ export function prepareEmailHtml(
   const document =
     '<!doctype html><html data-hearth-frame="1"><head><meta charset="utf-8">' +
     `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(contentSecurityPolicy(allowRemoteImages))}">` +
+    '<meta name="referrer" content="no-referrer">' +
     // CSP does not cover DNS prefetch of link hostnames, which could signal an open.
     '<meta http-equiv="x-dns-prefetch-control" content="off">' +
     `<style>${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
 
-  return { document, blockedRemoteImages };
+  return { document, blockedRemoteImages, unresolvedCids };
 }
 
 /** True when the message has HTML worth rendering instead of plain text. */

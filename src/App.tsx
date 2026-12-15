@@ -14,6 +14,7 @@ import {
   type ClassifyBacklogResult,
   type DraftRequest,
   type DraftResponse,
+  type MenuAction,
   type Message,
   type NetworkLogEntry,
   type PrivacyBadge,
@@ -184,6 +185,12 @@ function MainApp() {
 
   const [view, setView] = useState<AppView>(() => initialView(tauri));
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("accounts");
+  const [settingsOpenSeq, setSettingsOpenSeq] = useState(0);
+  const openSettings = useCallback((tab: SettingsTabId) => {
+    setSettingsInitialTab(tab);
+    setSettingsOpenSeq((seq) => seq + 1);
+    setView("settings");
+  }, []);
   const notificationOpenSeq = useRef(0);
   const [openThreadRequest, setOpenThreadRequest] = useState<{
     threadId: string;
@@ -731,6 +738,32 @@ function MainApp() {
     };
   }, [tauri, refreshInboxData]);
 
+  const checkForUpdatesNow = updater.checkNow;
+  useEffect(() => {
+    if (!tauri) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void getCurrentWindow()
+      .listen<MenuAction>(HEARTH_EVENTS.MENU, ({ payload: action }) => {
+        if (!active) return;
+        if (action === "settings") {
+          openSettings("accounts");
+        } else if (action === "check_updates") {
+          openSettings("updates");
+          void checkForUpdatesNow();
+        }
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [tauri, openSettings, checkForUpdatesNow]);
+
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     delete document.documentElement.dataset.palette;
@@ -800,17 +833,23 @@ function MainApp() {
     [showDemoData, accounts, refreshInboxData],
   );
 
-  // Global Cmd+, opens Settings and Cmd+R triggers sync. Cmd+=/-/0 zoom is handled here only in the
-  // browser: inside Tauri the native View menu accelerators own it (emitting hearth://zoom), so
-  // handling it here too would step the zoom twice per keypress. Ctrl+0 stays All Accounts.
+  // Global Cmd+, opens Settings and Cmd+R triggers sync. Cmd+, and Cmd+=/-/0 zoom are handled here
+  // only in the browser: inside Tauri the native app/Help/View menu accelerators own them (emitting
+  // hearth://menu and hearth://zoom), so handling them in the webview too would trigger twice per
+  // keypress. Inside Tauri we also suppress Cmd+, in capture phase so inbox shortcuts on document
+  // cannot fire a second Settings open if the keydown reaches the webview. Ctrl+0 stays All Accounts.
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const blockNativeSettingsShortcut = (e: KeyboardEvent) => {
+      if (tauri && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
+        e.preventDefault();
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
+      if (!tauri && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
-        setSettingsInitialTab("accounts");
-        setView("settings");
+        openSettings("accounts");
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
@@ -825,9 +864,17 @@ function MainApp() {
         setZoomFactor(1);
       }
     };
+    if (tauri) {
+      window.addEventListener("keydown", blockNativeSettingsShortcut, true);
+    }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [tauri, handleSyncNow]);
+    return () => {
+      if (tauri) {
+        window.removeEventListener("keydown", blockNativeSettingsShortcut, true);
+      }
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [tauri, handleSyncNow, openSettings]);
 
   const activeDraftProfile = config.drafting.profiles[config.drafting.active];
   const draftPrivacyBadge = useMemo(() => {
@@ -1145,6 +1192,7 @@ function MainApp() {
       />
   ) : view === "settings" ? (
       <SettingsPanel
+        key={settingsOpenSeq}
         initialTab={settingsInitialTab}
         config={config}
         accounts={shownAccounts}
@@ -1171,7 +1219,6 @@ function MainApp() {
         unclassifiedInboxCount={unclassifiedInboxCount}
         onClassifyBacklog={handleClassifyBacklog}
         senderRules={shownSenderRules}
-        onUpsertSenderRule={handleUpsertSenderRule}
         onDeleteSenderRule={handleDeleteSenderRule}
       />
   ) : null;
@@ -1222,14 +1269,8 @@ function MainApp() {
         senderBundlePrefs={shownBundlePrefs}
         onSetSenderBundleEnabled={handleSetSenderBundleEnabled}
         onSenderRulesChanged={refreshSenderRules}
-        onOpenAiSettings={() => {
-          setSettingsInitialTab("ai");
-          setView("settings");
-        }}
-        onOpenSettings={() => {
-          setSettingsInitialTab("accounts");
-          setView("settings");
-        }}
+        onOpenAiSettings={() => openSettings("ai")}
+        onOpenSettings={() => openSettings("accounts")}
         onCompose={(accountId) => {
           const sender = accountId ?? shownAccounts[0]?.id ?? "";
           // Native drafts can be resumed independently from the command palette.

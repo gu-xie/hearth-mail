@@ -1,10 +1,8 @@
 //! Centralized configuration tables for the deterministic classifier rule engine.
 //!
-//! Keeping sender domains, no-reply patterns, relay allowlist defaults, and category
+//! Keeping sender domains, no-reply patterns, and category
 //! keyword lists in one module prevents rule drift and makes tuning or auditing easy.
 //! Contains ZERO real personal sender addresses or real mail content.
-
-use crate::rules::SenderRuleSpec;
 
 pub const CAT_PRIMARY: &str = "primary";
 pub const CAT_NEEDS_REPLY: &str = "needs-reply";
@@ -192,7 +190,8 @@ pub const NO_REPLY_LOCAL_TOKENS: &[&str] = &[
 /// Values of the `Precedence` header that indicate bulk/automated mail.
 pub const BULK_PRECEDENCE_VALUES: &[&str] = &["bulk", "list", "junk"];
 
-/// Known e-signature sender domains for the default relay allowlist and completion-notice guard.
+/// Known e-signature sender domains (excluded from automated Needs Reply detection
+/// and routed into Updates › Notifications).
 pub const ESIGNATURE_DOMAINS: &[&str] = &[
     "docusign.net",
     "docusign.com",
@@ -207,53 +206,6 @@ pub const ESIGNATURE_DOMAINS: &[&str] = &[
     "boldsign.com",
     "zohosign.com",
 ];
-
-/// Subject phrases indicating an e-signature completion/cancellation notice (NEVER Needs Reply).
-pub const ESIGNATURE_NON_REQUEST_PHRASES: &[&str] = &[
-    "completed",
-    "everyone has signed",
-    "all parties have signed",
-    "has been signed",
-    "was signed",
-    "signed copy",
-    "fully signed",
-    "declined",
-    "voided",
-    "canceled",
-    "cancelled",
-    "expired",
-    "signed document",
-    "certificate of completion",
-];
-
-/// Default relay allowlist entries: narrow sender + subject-pattern exceptions to the bulk guard.
-/// Matches the seeds stored in `sender_rules` by migration 4.
-pub fn default_relay_allowlist() -> Vec<SenderRuleSpec> {
-    let swappa_pattern = "new comment|buyer comment|comment on|new offer|offer on|question about|buyer question|new message on|replied to your listing|commented on your listing|listing comment|!listing expired|!price drop|!weekly|!newsletter|!digest|!promoted|!receipt|!shipped|!payment received|!sold confirmation";
-    let esig_pattern = "please sign|signature request|signature requested|sent you a document to sign|needs your signature|review and sign|waiting for your signature|please docusign|requested your signature|document to sign|sign this document|action required: sign|ready for your signature|!completed|!everyone has signed|!all parties have signed|!has been signed|!was signed|!signed copy|!fully signed|!declined|!voided|!canceled|!cancelled|!expired";
-
-    let mut rules = vec![SenderRuleSpec {
-        id: "default-allowlist-swappa".to_string(),
-        account_id: None,
-        sender_key: "swappa.com".to_string(),
-        subject_pattern: Some(swappa_pattern.to_string()),
-        category_id: category_id_for_slug(CAT_NEEDS_REPLY),
-        source: "allowlist".to_string(),
-    }];
-
-    for domain in ESIGNATURE_DOMAINS {
-        rules.push(SenderRuleSpec {
-            id: format!("default-allowlist-esig-{domain}"),
-            account_id: None,
-            sender_key: (*domain).to_string(),
-            subject_pattern: Some(esig_pattern.to_string()),
-            category_id: category_id_for_slug(CAT_NEEDS_REPLY),
-            source: "allowlist".to_string(),
-        });
-    }
-
-    rules
-}
 
 // ---------------------------------------------------------------------------
 // 4a. Security & Account
