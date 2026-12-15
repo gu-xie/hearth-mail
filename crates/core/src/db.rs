@@ -31,6 +31,13 @@ pub const METADATA_NEEDS_V6_RECLASSIFY: &str = "needs_v6_reclassify";
 pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
 /// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v2).
 pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
+/// `app_metadata` key prefix recording per-account completion of the one-time 30-day Sent backfill.
+pub const METADATA_SENT_BACKFILL_DONE_PREFIX: &str = "sent_backfill_done:";
+
+/// Returns the canonical `app_metadata` key recording Sent backfill completion for `account_id`.
+pub fn sent_backfill_metadata_key(account_id: &str) -> String {
+    format!("{METADATA_SENT_BACKFILL_DONE_PREFIX}{account_id}")
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -355,6 +362,31 @@ pub const MIGRATIONS: &[Migration] = &[
         ALTER TABLE network_log ADD COLUMN retry_attempt INTEGER;
         ALTER TABLE network_log ADD COLUMN repair_count INTEGER;",
     },
+    Migration {
+        version: 10,
+        name: "0010_send_queue_and_sent_backfill",
+        sql: "CREATE TABLE IF NOT EXISTS send_queue (
+            id TEXT PRIMARY KEY,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            draft_id TEXT,
+            kind TEXT NOT NULL CHECK (kind IN ('new', 'reply', 'forward')),
+            request_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'unknown', 'undone')),
+            status_detail TEXT CHECK (status_detail IS NULL OR status_detail IN ('waiting_connection', 'waiting_quota')),
+            send_at TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_send_queue_status_send_at
+            ON send_queue (status, send_at ASC);
+
+        CREATE INDEX IF NOT EXISTS idx_send_queue_account_status
+            ON send_queue (account_id, status, send_at ASC);",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -450,7 +482,11 @@ impl Database {
                     let _ = conn.pragma_update(None, "foreign_keys", "ON");
                 }
                 step_res?;
-                if rebuilds_fk_parent || migration.version == 7 || migration.version == 8 {
+                if rebuilds_fk_parent
+                    || migration.version == 7
+                    || migration.version == 8
+                    || migration.version == 10
+                {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
                         .query_map([], |row| row.get::<_, String>(0))?
@@ -956,6 +992,10 @@ impl Database {
         };
 
         let spam_expr = "(COALESCE(t.category_id, '') = 'cat-spam' OR EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND l.provider_label_id = 'SPAM'))";
+        let has_sent_expr = "(EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND upper(l.provider_label_id) = 'SENT') OR EXISTS (SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id JOIN labels l ON l.id = ml.label_id WHERE m.thread_id = t.id AND upper(l.provider_label_id) = 'SENT'))";
+        let has_non_sent_label_expr = "EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND upper(l.provider_label_id) NOT IN ('SENT', 'UNREAD', 'STARRED', 'IMPORTANT'))";
+        let has_received_msg_expr = "EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.is_draft = 0 AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = m.id AND upper(l.provider_label_id) = 'SENT'))";
+        let sent_only_expr = format!("({has_sent_expr} AND NOT {has_non_sent_label_expr} AND NOT {has_received_msg_expr})");
         let (folder_clause, category_param): (String, Option<String>) = match folder_norm.as_deref()
         {
             Some("spam") => (
@@ -974,8 +1014,12 @@ impl Database {
                     effective_category_param
                 },
             ),
+            Some("sent") => (
+                format!("AND {has_sent_expr} AND NOT {spam_expr}"),
+                effective_category_param,
+            ),
             Some("archived") => (
-                format!("AND t.is_archived = 1 AND NOT {spam_expr}"),
+                format!("AND t.is_archived = 1 AND NOT {spam_expr} AND NOT {sent_only_expr}"),
                 effective_category_param,
             ),
             Some("starred") => (
@@ -1100,11 +1144,19 @@ impl Database {
 
         if !out.is_empty() {
             let mut label_stmt = conn.prepare(
-                "SELECT l.provider_label_id
-                 FROM thread_labels tl
-                 JOIN labels l ON l.id = tl.label_id
-                 WHERE tl.thread_id = ?1
-                 ORDER BY l.provider_label_id ASC",
+                "SELECT DISTINCT provider_label_id FROM (
+                    SELECT l.provider_label_id
+                    FROM thread_labels tl
+                    JOIN labels l ON l.id = tl.label_id
+                    WHERE tl.thread_id = ?1
+                    UNION ALL
+                    SELECT l.provider_label_id
+                    FROM message_labels ml
+                    JOIN messages m ON m.id = ml.message_id
+                    JOIN labels l ON l.id = ml.label_id
+                    WHERE m.thread_id = ?1 AND upper(l.provider_label_id) = 'SENT'
+                 )
+                 ORDER BY provider_label_id ASC",
             )?;
             for thread in &mut out {
                 let label_rows =
@@ -1464,6 +1516,26 @@ impl Database {
     /// Clears the pending one-time v6 reclassification metadata flag.
     pub fn clear_v6_reclassify_flag(&self) -> Result<()> {
         self.set_metadata(METADATA_NEEDS_V6_RECLASSIFY, "0")
+    }
+
+    /// Returns `true` when the one-time 30-day Sent backfill has already completed for `account_id`.
+    pub fn is_sent_backfill_done(&self, account_id: &str) -> Result<bool> {
+        let key = sent_backfill_metadata_key(account_id);
+        Ok(self
+            .get_metadata(&key)?
+            .is_some_and(|v| !v.trim().is_empty() && v.trim() != "0"))
+    }
+
+    /// Marks the one-time 30-day Sent backfill as completed for `account_id` in `app_metadata`.
+    pub fn mark_sent_backfill_done(&self, account_id: &str) -> Result<()> {
+        let key = sent_backfill_metadata_key(account_id);
+        self.set_metadata(&key, "1")
+    }
+
+    /// Clears the Sent backfill completion flag for `account_id` (e.g., on reset or in tests).
+    pub fn clear_sent_backfill_done(&self, account_id: &str) -> Result<()> {
+        let key = sent_backfill_metadata_key(account_id);
+        self.delete_metadata(&key)
     }
 
     /// Updates any combination of top-level tab (`category_id`), Updates sub-label
@@ -3105,7 +3177,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3126,6 +3198,7 @@ mod tests {
             "op_queue",
             "schema_migrations",
             "send_intents",
+            "send_queue",
             "sender_bundle_prefs",
             "sender_rules",
             "thread_labels",
@@ -3144,7 +3217,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3599,7 +3672,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -3907,7 +3980,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4177,7 +4250,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4669,7 +4742,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
 
         let allowlist_count: i64 = db
@@ -4808,7 +4881,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -4878,7 +4951,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -5114,5 +5187,366 @@ mod tests {
             0,
             "second v2 regeneration pass must update zero rows"
         );
+    }
+
+    #[test]
+    fn migration_10_upgrades_v0_11_17_database_without_data_loss_and_passes_fk_check() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hearth-migration-10-upgrade-{}",
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("hearth.db");
+        let now = "2026-04-10T12:00:00Z";
+
+        // Build a realistic v0.11.17-shaped DB stopped at migration 9.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+
+            for migration in MIGRATIONS.iter().filter(|m| m.version <= 9) {
+                let rebuilds_fk_parent = migration.version == 5;
+                if rebuilds_fk_parent {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute_batch(migration.sql).unwrap();
+                if migration.version == 4 {
+                    run_v4_data_migration(&tx).unwrap();
+                } else if migration.version == 7 {
+                    run_v6_data_migration(&tx).unwrap();
+                }
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    params![migration.version, migration.name, now],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                if rebuilds_fk_parent {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+            }
+
+            // Seed synthetic v0.11.17 data across accounts, labels, threads, messages, send_intents, app_metadata.
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, sync_cursor, created_at, updated_at)
+                 VALUES
+                    ('acc-gmail', 'gmail', 'alex@example.com', 'Alex Example', 'hist-4200', ?1, ?1),
+                    ('acc-imap', 'imap', 'work@example.com', 'Work Example', '1:99', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES
+                    ('acc-gmail:INBOX', 'acc-gmail', 'INBOX', 'INBOX', 'system', ?1),
+                    ('acc-gmail:SENT', 'acc-gmail', 'SENT', 'SENT', 'system', ?1)",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed,
+                    last_message_at, message_count, created_at, updated_at
+                 ) VALUES (
+                    'thr-existing', 'acc-gmail', 'pt-1', 'Existing Thread', 'Hello there',
+                    '[{\"name\":\"Sam\",\"email\":\"sam@example.com\"}]',
+                    'cat-primary', 0, 1, 0, 0, ?1, 1, ?1, ?1
+                 )",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-existing', 'acc-gmail:INBOX')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, to_json,
+                    subject, snippet, body_text, sent_at, is_unread, is_draft, has_attachments, created_at
+                 ) VALUES (
+                    'msg-existing', 'thr-existing', 'acc-gmail', 'pm-1',
+                    '{\"name\":\"Sam\",\"email\":\"sam@example.com\"}',
+                    '[{\"name\":\"Alex\",\"email\":\"alex@example.com\"}]',
+                    'Existing Thread', 'Hello there', 'Hello there from Sam.', ?1, 0, 0, 0, ?1
+                 )",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO send_intents (
+                    idempotency_key, account_id, thread_id, to_json, cc_json,
+                    subject, body_hash, status, provider_message_id, error_message, created_at, updated_at
+                 ) VALUES (
+                    'idem-legacy-1', 'acc-gmail', 'thr-existing',
+                    '[{\"email\":\"sam@example.com\"}]', '[]',
+                    'Re: Existing Thread', 'abc123', 'sent', 'pm-sent-1', NULL, ?1, ?1
+                 )",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO app_metadata (key, value, updated_at) VALUES ('custom_v9_key', 'preserved', ?1)",
+                params![now],
+            )
+            .unwrap();
+        }
+
+        // Open with Database::open_file -> applies migration 10 cleanly.
+        let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        );
+        assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
+
+        // Existing rows preserved with zero data loss.
+        assert_eq!(db.list_accounts().unwrap().len(), 2);
+        let threads = db
+            .query_threads(ThreadQuery {
+                account_id: Some("acc-gmail"),
+                folder: Some("inbox"),
+                limit: 20,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id, "thr-existing");
+        assert_eq!(threads[0].subject, "Existing Thread");
+        assert!(threads[0].is_starred);
+        assert_eq!(
+            db.get_metadata("custom_v9_key").unwrap().as_deref(),
+            Some("preserved")
+        );
+
+        let intent = crate::outbox::get_send_intent(&db, "idem-legacy-1")
+            .unwrap()
+            .expect("existing send_intent preserved");
+        assert_eq!(intent.provider_message_id.as_deref(), Some("pm-sent-1"));
+
+        // Sent backfill metadata helpers work per account.
+        assert!(!db.is_sent_backfill_done("acc-gmail").unwrap());
+        assert!(!db.is_sent_backfill_done("acc-imap").unwrap());
+        db.mark_sent_backfill_done("acc-gmail").unwrap();
+        assert!(db.is_sent_backfill_done("acc-gmail").unwrap());
+        assert!(!db.is_sent_backfill_done("acc-imap").unwrap());
+        assert_eq!(
+            db.get_metadata("sent_backfill_done:acc-gmail")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        db.clear_sent_backfill_done("acc-gmail").unwrap();
+        assert!(!db.is_sent_backfill_done("acc-gmail").unwrap());
+
+        // PRAGMA foreign_key_check returns 0 rows.
+        let fk_violations: Vec<String> = db
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .filter_map(std::result::Result::ok)
+                    .collect();
+                Ok(rows)
+            })
+            .unwrap();
+        assert!(
+            fk_violations.is_empty(),
+            "expected zero FK violations after migration 10, found {fk_violations:?}"
+        );
+
+        // Reopen is idempotent.
+        drop(db);
+        let reopened = Database::open_file(&db_path).expect("reopen v10 DB cleanly");
+        reopened.run_migrations().expect("idempotent migrations");
+        assert_eq!(
+            reopened.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn sent_folder_and_archived_folder_exclude_sent_only_threads() {
+        let db = Database::open_in_memory().unwrap();
+        let now = "2026-04-10T00:00:00Z";
+
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES
+                    ('acc-1', 'gmail', 'me@example.com', ?1, ?1),
+                    ('acc-2', 'gmail', 'other@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES
+                    ('acc-1:INBOX', 'acc-1', 'INBOX', 'INBOX', 'system', ?1),
+                    ('acc-1:SENT', 'acc-1', 'SENT', 'SENT', 'system', ?1),
+                    ('acc-1:SPAM', 'acc-1', 'SPAM', 'SPAM', 'system', ?1),
+                    ('acc-2:SENT', 'acc-2', 'SENT', 'SENT', 'system', ?1)",
+                params![now],
+            )?;
+
+            // 1. Sent-only thread (single outbound SENT message, is_archived=1 because no INBOX).
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, participants_json, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-sent-only', 'acc-1', 'p-so', 'Outbound Note', '[{\"email\":\"me@example.com\"},{\"name\":\"Bob\",\"email\":\"bob@example.com\"}]', 1, 0, '2026-04-10T05:00:00Z', 1, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-sent-only', 'acc-1:SENT')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, subject, sent_at, created_at)
+                 VALUES ('msg-so-1', 'thr-sent-only', 'acc-1', 'pm-so-1', '{\"email\":\"me@example.com\"}', '[{\"email\":\"bob@example.com\"}]', 'Outbound Note', '2026-04-10T05:00:00Z', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO message_labels (message_id, label_id) VALUES ('msg-so-1', 'acc-1:SENT')",
+                [],
+            )?;
+
+            // 2. Archived inbox thread (received only, archived, no SENT).
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-archived-inbox', 'acc-1', 'p-ai', 'Archived Invoice', 1, 0, '2026-04-10T04:00:00Z', 1, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, subject, sent_at, created_at)
+                 VALUES ('msg-ai-1', 'thr-archived-inbox', 'acc-1', 'pm-ai-1', '{\"email\":\"billing@example.com\"}', '[{\"email\":\"me@example.com\"}]', 'Archived Invoice', '2026-04-10T04:00:00Z', ?1)",
+                params![now],
+            )?;
+
+            // 3. Thread with BOTH INBOX and SENT (active inbox conversation where user replied).
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-inbox-and-sent', 'acc-1', 'p-is', 'Active Convo', 0, 0, '2026-04-10T03:00:00Z', 2, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-inbox-and-sent', 'acc-1:INBOX'), ('thr-inbox-and-sent', 'acc-1:SENT')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, subject, sent_at, created_at)
+                 VALUES
+                    ('msg-is-1', 'thr-inbox-and-sent', 'acc-1', 'pm-is-1', '{\"email\":\"alice@example.com\"}', '[{\"email\":\"me@example.com\"}]', 'Active Convo', '2026-04-10T02:00:00Z', ?1),
+                    ('msg-is-2', 'thr-inbox-and-sent', 'acc-1', 'pm-is-2', '{\"email\":\"me@example.com\"}', '[{\"email\":\"alice@example.com\"}]', 'Re: Active Convo', '2026-04-10T03:00:00Z', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO message_labels (message_id, label_id) VALUES ('msg-is-1', 'acc-1:INBOX'), ('msg-is-2', 'acc-1:SENT')",
+                [],
+            )?;
+
+            // 4. Archived conversation with BOTH a received message AND a sent reply (NOT sent-only!).
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-archived-replied', 'acc-1', 'p-ar', 'Finished Convo', 1, 0, '2026-04-10T02:00:00Z', 2, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-archived-replied', 'acc-1:SENT')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, to_json, subject, sent_at, created_at)
+                 VALUES
+                    ('msg-ar-1', 'thr-archived-replied', 'acc-1', 'pm-ar-1', '{\"email\":\"carol@example.com\"}', '[{\"email\":\"me@example.com\"}]', 'Finished Convo', '2026-04-10T01:00:00Z', ?1),
+                    ('msg-ar-2', 'thr-archived-replied', 'acc-1', 'pm-ar-2', '{\"email\":\"me@example.com\"}', '[{\"email\":\"carol@example.com\"}]', 'Re: Finished Convo', '2026-04-10T02:00:00Z', ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO message_labels (message_id, label_id) VALUES ('msg-ar-2', 'acc-1:SENT')",
+                [],
+            )?;
+
+            // 5. Spam & trashed sent threads must be excluded from Sent.
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES
+                    ('thr-sent-spam', 'acc-1', 'p-ss', 'Spam Sent', 1, 0, '2026-04-10T06:00:00Z', 1, ?1, ?1),
+                    ('thr-sent-trash', 'acc-1', 'p-st', 'Trashed Sent', 1, 1, '2026-04-10T06:00:00Z', 1, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES
+                    ('thr-sent-spam', 'acc-1:SENT'),
+                    ('thr-sent-spam', 'acc-1:SPAM'),
+                    ('thr-sent-trash', 'acc-1:SENT')",
+                [],
+            )?;
+
+            // 6. Sent thread in acc-2 to verify account scoping.
+            conn.execute(
+                "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                 VALUES ('thr-acc2-sent', 'acc-2', 'p-a2s', 'Other Account Sent', 1, 0, '2026-04-10T07:00:00Z', 1, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-acc2-sent', 'acc-2:SENT')",
+                [],
+            )?;
+
+            Ok(())
+        })
+        .unwrap();
+
+        let ids = |account_id: Option<&str>, folder: &str| -> Vec<String> {
+            db.query_threads(ThreadQuery {
+                account_id,
+                folder: Some(folder),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+        };
+
+        // Sent folder (acc-1): newest first, includes sent-only, inbox+sent, and archived+replied; excludes spam, trash, archived-inbox, and acc-2.
+        assert_eq!(
+            ids(Some("acc-1"), "sent"),
+            vec!["thr-sent-only", "thr-inbox-and-sent", "thr-archived-replied"]
+        );
+
+        // Sent folder (all accounts): includes acc-2 newest first too.
+        assert_eq!(
+            ids(None, "sent"),
+            vec![
+                "thr-acc2-sent",
+                "thr-sent-only",
+                "thr-inbox-and-sent",
+                "thr-archived-replied"
+            ]
+        );
+
+        // Archived folder (acc-1): excludes sent-only! Includes archived-inbox and archived-replied.
+        assert_eq!(
+            ids(Some("acc-1"), "archived"),
+            vec!["thr-archived-inbox", "thr-archived-replied"]
+        );
+
+        // Archived folder (acc-2): excludes sent-only thread in acc-2 (even with 0 message rows).
+        assert!(ids(Some("acc-2"), "archived").is_empty());
+
+        // Inbox folder (acc-1): includes inbox+sent, excludes sent-only and archived.
+        assert_eq!(ids(Some("acc-1"), "inbox"), vec!["thr-inbox-and-sent"]);
     }
 }

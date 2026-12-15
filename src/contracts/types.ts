@@ -595,6 +595,11 @@ export interface OnboardingConfig {
   completed: boolean;
 }
 
+export interface SendingConfig {
+  /** Delay in seconds before sending queued mail (0 = Off, 5, 10, 30, 60, 300). Default: 10. */
+  delay_seconds: number;
+}
+
 export interface AppConfig {
   classifier: ClassifierConfig;
   drafting: DraftingConfig;
@@ -603,6 +608,7 @@ export interface AppConfig {
   privacy: PrivacyConfig;
   updates: UpdatesConfig;
   onboarding: OnboardingConfig;
+  sending?: SendingConfig;
 }
 
 export type UpdateCheckStatus =
@@ -782,7 +788,7 @@ export interface ListThreadsRequest {
   category_id?: string | null;
   sub_category_id?: string | null;
   needs_reply?: boolean | null;
-  folder?: "inbox" | "archived" | "starred" | "all" | "all_mail" | "spam" | null;
+  folder?: "inbox" | "sent" | "archived" | "starred" | "all" | "all_mail" | "spam" | null;
   limit?: number | null;
   before?: [string, string] | null;
   text?: string | null;
@@ -879,6 +885,79 @@ export interface SendIntentCheckResult {
   found_in_sent: boolean;
   provider_message_id?: string | null;
   error_message?: string | null;
+}
+
+export type SendQueueKind = "new" | "reply" | "forward";
+
+export type OutboxItemStatus = "queued" | "sending" | "failed" | "unknown";
+
+export type OutboxStatusDetail = "waiting_connection" | "waiting_quota";
+
+export interface QueuedSendRequest extends SendMessageRequest {
+  idempotency_key?: string | null;
+  draft_id?: string | null;
+  kind?: SendQueueKind | null;
+}
+
+export interface QueueSendResult {
+  id?: string | null;
+  idempotency_key: string;
+  status: "queued" | "sent";
+  delay_seconds: number;
+  send_at?: string | null;
+  send_result?: SendResult | null;
+}
+
+export interface OutboxItem {
+  id: string;
+  idempotency_key: string;
+  account_id: string;
+  draft_id?: string | null;
+  kind: SendQueueKind;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  thread_id?: string | null;
+  status: OutboxItemStatus;
+  status_detail?: OutboxStatusDetail | string | null;
+  send_at: string;
+  attempts: number;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UndoQueuedSendResult {
+  id: string;
+  account_id: string;
+  draft_id?: string | null;
+  kind: SendQueueKind;
+  request: SendMessageRequest;
+}
+
+export interface SendQueuedNowResult {
+  id: string;
+  idempotency_key: string;
+  status: "sent" | "failed" | "unknown" | "queued";
+  send_result?: SendResult | null;
+  error?: string | null;
+}
+
+export interface SendAllQueuedResult {
+  attempted: number;
+  sent: number;
+  failed: number;
+  unknown: number;
+  requeued: number;
+}
+
+export type QuitWithQueuedChoice = "send_now" | "keep_queued" | "cancel";
+
+export interface ConfirmQuitResult {
+  choice: QuitWithQueuedChoice;
+  exiting: boolean;
+  send_summary?: SendAllQueuedResult | null;
 }
 
 export type ContactSource = "mail" | "contacts" | "people" | "carddav";

@@ -11,6 +11,7 @@ pub mod notifications;
 pub mod onboarding;
 pub mod popout;
 pub mod repair;
+pub mod send_dispatcher;
 pub mod smoke;
 pub mod state;
 pub mod storage;
@@ -55,6 +56,14 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "send_message",
     "check_send_intent",
     "list_pending_send_intents",
+    "queue_send",
+    "list_outbox",
+    "undo_queued_send",
+    "edit_queued_send",
+    "send_queued_now",
+    "retry_queued_send",
+    "send_all_queued_now",
+    "confirm_quit_with_queued",
     "classify_thread",
     "classify_backlog",
     "check_classifier_health",
@@ -420,14 +429,34 @@ pub fn run() {
                     }
                 });
             }
-            let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
+            let scheduler =
+                sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), Arc::clone(&sink));
+            scheduler_state.set_sync_scheduler_sender(scheduler.sender());
             app.manage(scheduler);
+            send_dispatcher::install_system_wake_observer(Arc::clone(
+                &scheduler_state.send_dispatcher_notify,
+            ));
+            let dispatcher = send_dispatcher::SendDispatcher::spawn(
+                scheduler_state.clone(),
+                Arc::clone(&sink),
+            );
+            app.manage(dispatcher);
             {
                 let backfill_state = scheduler_state.clone();
                 tauri::async_runtime::spawn(async move {
                     // Wait briefly so first paint completes without SQLite contention.
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     commands::run_contact_backfill_background(&backfill_state).await;
+                });
+            }
+            if !scheduler_state.demo_mode {
+                let sent_backfill_state = scheduler_state.clone();
+                let sent_backfill_sink = Arc::clone(&sink);
+                tauri::async_runtime::spawn(async move {
+                    // Start after initial Inbox sync gets going so Sent backfill never blocks Inbox.
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    commands::run_sent_backfill_background(&sent_backfill_state, sent_backfill_sink)
+                        .await;
                 });
             }
             updater::spawn_auto_checker(app.handle().clone());
@@ -516,6 +545,14 @@ pub fn run() {
             commands::send_message,
             commands::check_send_intent,
             commands::list_pending_send_intents,
+            commands::queue_send,
+            commands::list_outbox,
+            commands::undo_queued_send,
+            commands::edit_queued_send,
+            commands::send_queued_now,
+            commands::retry_queued_send,
+            commands::send_all_queued_now,
+            commands::confirm_quit_with_queued,
             commands::classify_thread,
             commands::classify_backlog,
             commands::check_classifier_health,
@@ -586,16 +623,46 @@ pub fn run() {
             }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
-                    let in_flight = app_handle
+                    let (in_flight, queued, allow_quit_with_queued) = app_handle
                         .try_state::<AppState>()
-                        .and_then(|s| hearth_core::count_in_flight_send_intents(&s.db).ok())
-                        .unwrap_or(0);
-                    if lifecycle::quit_guard_for_pending_sends(in_flight).should_prevent_quit() {
-                        api.prevent_exit();
-                        if let Some(main) = app_handle.get_webview_window("main") {
-                            let _ = main.unminimize();
-                            let _ = main.show();
-                            let _ = main.set_focus();
+                        .map(|s| {
+                            let intents_in_flight =
+                                hearth_core::count_in_flight_send_intents(&s.db).unwrap_or(0);
+                            let queue_sending =
+                                hearth_core::count_sending_sends(&s.db).unwrap_or(0);
+                            let queue_queued = hearth_core::count_queued_sends(&s.db).unwrap_or(0);
+                            (
+                                intents_in_flight + queue_sending,
+                                queue_queued,
+                                s.allow_quit_with_queued(),
+                            )
+                        })
+                        .unwrap_or((0, 0, false));
+                    match lifecycle::quit_guard_for_sends(
+                        in_flight,
+                        queued,
+                        allow_quit_with_queued,
+                    ) {
+                        lifecycle::QuitDecision::AllowQuit => {}
+                        lifecycle::QuitDecision::WarnPendingSends { .. } => {
+                            api.prevent_exit();
+                            if let Some(main) = app_handle.get_webview_window("main") {
+                                let _ = main.unminimize();
+                                let _ = main.show();
+                                let _ = main.set_focus();
+                            }
+                        }
+                        lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
+                            api.prevent_exit();
+                            if let Some(main) = app_handle.get_webview_window("main") {
+                                let _ = main.unminimize();
+                                let _ = main.show();
+                                let _ = main.set_focus();
+                            }
+                            let _ = app_handle.emit(
+                                events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+                                events::QuitRequestedWithQueuedEvent { queued_count },
+                            );
                         }
                     }
                 }
@@ -698,6 +765,8 @@ mod tests {
             events::EVENT_ACCOUNT_AUTH_CHANGED,
             events::EVENT_NOTIFICATION_OPEN_THREAD,
             events::EVENT_CONTACT_SOURCES_UPDATED,
+            events::EVENT_SEND_QUEUE_CHANGED,
+            events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
             EVENT_MENU,
         ];
         for e in events {

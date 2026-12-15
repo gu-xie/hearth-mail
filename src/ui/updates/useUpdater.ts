@@ -13,7 +13,7 @@ export interface UpdaterController {
   installError: string | null;
   checkNow: () => Promise<void>;
   /** Only call from an explicit user click ("Download & Restart"). */
-  installAndRestart: () => Promise<void>;
+  installAndRestart: (options?: { allowQueued?: boolean }) => Promise<void>;
 }
 
 /**
@@ -72,19 +72,26 @@ export function useUpdater(enabled: boolean): UpdaterController {
     }
   }, [enabled]);
 
-  const installAndRestart = useCallback(async () => {
-    if (!enabled) return;
-    setInstalling(true);
-    setInstallError(null);
-    try {
-      await hearthApi.installUpdate();
-      await hearthApi.relaunchApp();
-    } catch (err) {
-      setInstallError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInstalling(false);
-    }
-  }, [enabled]);
+  const installAndRestart = useCallback(
+    async (options?: { allowQueued?: boolean }) => {
+      if (!enabled) return;
+      setInstalling(true);
+      setInstallError(null);
+      try {
+        await hearthApi.installUpdate();
+        if (options?.allowQueued !== undefined) {
+          await hearthApi.relaunchApp(options.allowQueued);
+        } else {
+          await hearthApi.relaunchApp();
+        }
+      } catch (err) {
+        setInstallError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setInstalling(false);
+      }
+    },
+    [enabled],
+  );
 
   return { status, checking, installing, installError, checkNow, installAndRestart };
 }

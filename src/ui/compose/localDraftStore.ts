@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { DraftTone } from "../../contracts/types";
-import type { ReplyMode } from "./helpers";
+import type { DraftTone, UndoQueuedSendResult } from "../../contracts/types";
+import {
+  DEFAULT_DRAFT_TONE,
+  formatEmailAddresses,
+  type ReplyMode,
+} from "./helpers";
+import {
+  clearIdempotencyKey,
+  generateIdempotencyKey,
+  persistIdempotencyKey,
+} from "./sendSafety";
 
 /** Persisted compose modal draft record (backward-compatible; no IDB schema bump). */
 export interface ComposeLocalDraft {
@@ -578,4 +587,118 @@ export function savedComposeDrafts(accountIds: string[]) {
       item.continue();
     };
   });
+}
+
+function extractReplyThreadIdFromDraftId(draftId?: string | null): string | null {
+  if (!draftId) return null;
+  try {
+    const parsed: unknown = JSON.parse(draftId);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 4 &&
+      parsed[2] === "reply" &&
+      typeof parsed[3] === "string" &&
+      parsed[3].trim().length > 0
+    ) {
+      return parsed[3];
+    }
+  } catch {
+    // Ignore non-JSON or malformed draft IDs.
+  }
+  return null;
+}
+
+export interface RestoredQueuedDraft {
+  draftId: string;
+  threadId: string | null;
+  idempotencyKey: string;
+  mode: ReplyMode;
+  composeDraft: ComposeLocalDraft;
+  replyDraft: ReplyLocalDraft;
+}
+
+/**
+ * Restores an undone or edited queued send back into `localDraftStore`, preserving
+ * both plain text and rich `body_html` while issuing a brand-new `idempotency_key`
+ * so a subsequent Send can never collide with the cancelled queue row.
+ */
+export async function restoreQueuedSendToLocalDraft(
+  undone: UndoQueuedSendResult,
+  options?: { demo?: boolean; previousIdempotencyKey?: string | null },
+): Promise<RestoredQueuedDraft> {
+  const demo = Boolean(options?.demo);
+  const resolvedThreadId =
+    undone.request.thread_id?.trim() ||
+    extractReplyThreadIdFromDraftId(undone.draft_id) ||
+    null;
+  const isReplyOrForward = undone.kind === "reply" || undone.kind === "forward";
+  const targetDraftId =
+    isReplyOrForward && resolvedThreadId
+      ? localDraftId(demo, undone.account_id, resolvedThreadId)
+      : demo
+        ? localDraftId(true, undone.account_id)
+        : newComposeId(undone.account_id);
+
+  // Clear any prior idempotency key associated with either the original or target draft ID,
+  // then persist a strictly fresh key for the restored draft.
+  clearIdempotencyKey(undone.draft_id);
+  clearIdempotencyKey(targetDraftId);
+  let freshKey = generateIdempotencyKey();
+  if (options?.previousIdempotencyKey && freshKey === options.previousIdempotencyKey) {
+    freshKey = generateIdempotencyKey();
+  }
+  persistIdempotencyKey(targetDraftId, freshKey);
+
+  const toRaw = formatEmailAddresses(undone.request.to);
+  const ccRaw = formatEmailAddresses(undone.request.cc);
+  const bccRaw = formatEmailAddresses(undone.request.bcc);
+  const bodyHtml =
+    typeof undone.request.body_html === "string" &&
+    undone.request.body_html.trim().length > 0
+      ? undone.request.body_html
+      : undefined;
+  const mode: ReplyMode =
+    undone.kind === "forward"
+      ? "forward"
+      : undone.request.cc.length > 0
+        ? "replyAll"
+        : "reply";
+
+  const composeDraft: ComposeLocalDraft = {
+    accountId: undone.account_id,
+    toRaw,
+    ccRaw,
+    bccRaw,
+    subject: undone.request.subject,
+    bodyText: undone.request.body_text,
+    ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+    tone: DEFAULT_DRAFT_TONE,
+    instruction: "",
+  };
+
+  const replyDraft: ReplyLocalDraft = {
+    body: undone.request.body_text,
+    ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+    to: toRaw,
+    cc: ccRaw,
+    bcc: bccRaw,
+    mode,
+    tone: DEFAULT_DRAFT_TONE,
+    instruction: "",
+    accountId: undone.account_id,
+  };
+
+  if (globalThis.indexedDB) {
+    const payload = isReplyOrForward && resolvedThreadId ? replyDraft : composeDraft;
+    await writeLocalDraft(targetDraftId, payload).catch(() => {});
+  }
+
+  return {
+    draftId: targetDraftId,
+    threadId: resolvedThreadId,
+    idempotencyKey: freshKey,
+    mode,
+    composeDraft,
+    replyDraft,
+  };
 }

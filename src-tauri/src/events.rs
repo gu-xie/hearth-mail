@@ -22,6 +22,10 @@ pub const EVENT_ACCOUNT_AUTH_CHANGED: &str = "hearth://account-auth-changed";
 pub const EVENT_NOTIFICATION_OPEN_THREAD: &str = "hearth://notification-open-thread";
 /// Payload: [`crate::contact_sources::ContactSourcesStatus`], emitted when background contact-source imports finish or update status.
 pub const EVENT_CONTACT_SOURCES_UPDATED: &str = "hearth://contact-sources-updated";
+/// Payload: [`SendQueueChangedEvent`], emitted whenever any send_queue row is added, claimed, sent, failed, unknown, undone, or retried.
+pub const EVENT_SEND_QUEUE_CHANGED: &str = "hearth://send-queue-changed";
+/// Payload: [`QuitRequestedWithQueuedEvent`], emitted when the user requests Quit while delayed sends are queued.
+pub const EVENT_QUIT_REQUESTED_WITH_QUEUED: &str = "hearth://quit-requested-with-queued";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -116,4 +120,25 @@ pub struct NotificationOpenThreadEvent {
     pub thread_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+}
+
+/// Emitted whenever the durable `send_queue` changes state (enqueue, claim, send, undo, retry, reconcile, backoff).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendQueueChangedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<String>,
+    pub reason: String,
+    pub active_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<DateTime<Utc>>,
+}
+
+/// Emitted when the user requests Quit while delayed sends remain `queued` (and none are actively in flight).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuitRequestedWithQueuedEvent {
+    pub queued_count: usize,
 }

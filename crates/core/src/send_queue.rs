@@ -1,0 +1,1314 @@
+//! Durable delayed-send Outbox queue (`send_queue`) with atomic claim/undo guards
+//! and crash-safe launch reconciliation against `send_intents`.
+//!
+//! HARD RULE #1: Only the user's own explicit Send creates a queued message, and nothing
+//! is ever sent without one; a user-confirmed send may wait out the undo delay before it
+//! goes out. `enqueue_send` and `QueuedSendPayload::to_user_initiated_send` enforce
+//! `user_confirmed_send == true` in Rust code.
+
+use std::collections::HashSet;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::db::Database;
+use crate::error::{HearthError, Result};
+use crate::outbox::{mark_pending_intent_unknown_in_conn, query_intent_in_conn, SendIntentStatus};
+use crate::types::{EmailAddress, UserInitiatedSend};
+
+const LAUNCH_RECONCILE_UNKNOWN_ERR: &str =
+    "App restarted while sending; checking Sent before retrying.";
+const LAUNCH_RECONCILE_FAILED_ERR: &str = "Previous send attempt failed.";
+
+/// Origin kind of a queued outgoing message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendQueueKind {
+    #[default]
+    New,
+    Reply,
+    Forward,
+}
+
+impl SendQueueKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Reply => "reply",
+            Self::Forward => "forward",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "new" => Some(Self::New),
+            "reply" => Some(Self::Reply),
+            "forward" => Some(Self::Forward),
+            _ => None,
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> std::result::Result<Self, rusqlite::Error> {
+        Self::parse(value).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Text,
+                format!("unknown send_queue kind '{value}'").into(),
+            )
+        })
+    }
+}
+
+/// Lifecycle state of a `send_queue` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendQueueStatus {
+    Queued,
+    Sending,
+    Sent,
+    Failed,
+    Unknown,
+    Undone,
+}
+
+impl SendQueueStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Sending => "sending",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+            Self::Undone => "undone",
+        }
+    }
+
+    pub fn is_active_outbox(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::Sending | Self::Failed | Self::Unknown
+        )
+    }
+
+    pub fn from_db_str(value: &str) -> std::result::Result<Self, rusqlite::Error> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "sending" => Ok(Self::Sending),
+            "sent" => Ok(Self::Sent),
+            "failed" => Ok(Self::Failed),
+            "unknown" => Ok(Self::Unknown),
+            "undone" => Ok(Self::Undone),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                6,
+                rusqlite::types::Type::Text,
+                format!("unknown send_queue status '{other}'").into(),
+            )),
+        }
+    }
+}
+
+/// Optional waiting sub-state while a queued message backs off for connectivity or quota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendQueueStatusDetail {
+    WaitingConnection,
+    WaitingQuota,
+}
+
+impl SendQueueStatusDetail {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WaitingConnection => "waiting_connection",
+            Self::WaitingQuota => "waiting_quota",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> std::result::Result<Self, rusqlite::Error> {
+        match value {
+            "waiting_connection" => Ok(Self::WaitingConnection),
+            "waiting_quota" => Ok(Self::WaitingQuota),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(
+                7,
+                rusqlite::types::Type::Text,
+                format!("unknown send_queue status_detail '{other}'").into(),
+            )),
+        }
+    }
+}
+
+/// Full outgoing message request stored in `send_queue.request_json`.
+///
+/// Preserves both `body_text` and `body_html` so delayed dispatch and Undo/Edit draft
+/// restoration remain lossless.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedSendPayload {
+    pub account_id: String,
+    pub to: Vec<EmailAddress>,
+    #[serde(default)]
+    pub cc: Vec<EmailAddress>,
+    #[serde(default)]
+    pub bcc: Vec<EmailAddress>,
+    pub subject: String,
+    pub body_text: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub in_reply_to_message_id: Option<String>,
+    /// HARD RULE #1: Must be `true` from an explicit user Send action.
+    pub user_confirmed_send: bool,
+}
+
+impl QueuedSendPayload {
+    /// Converts this queued payload into a validated [`UserInitiatedSend`], enforcing HARD RULE #1.
+    pub fn to_user_initiated_send(&self) -> Result<UserInitiatedSend> {
+        UserInitiatedSend::from_explicit_user_action(
+            self.account_id.clone(),
+            self.to.clone(),
+            self.cc.clone(),
+            self.bcc.clone(),
+            self.subject.clone(),
+            self.body_text.clone(),
+            self.body_html.clone(),
+            self.in_reply_to_message_id.clone(),
+            self.thread_id.clone(),
+            self.user_confirmed_send,
+        )
+    }
+}
+
+/// Input payload for inserting a new user-confirmed row into `send_queue`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewQueuedSend {
+    pub id: Option<String>,
+    pub idempotency_key: String,
+    pub account_id: String,
+    pub draft_id: Option<String>,
+    pub kind: SendQueueKind,
+    pub payload: QueuedSendPayload,
+    pub send_at: DateTime<Utc>,
+}
+
+/// Persisted row in `send_queue`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendQueueRow {
+    pub id: String,
+    pub idempotency_key: String,
+    pub account_id: String,
+    pub draft_id: Option<String>,
+    pub kind: SendQueueKind,
+    pub request_json: String,
+    pub status: SendQueueStatus,
+    pub status_detail: Option<SendQueueStatusDetail>,
+    pub send_at: DateTime<Utc>,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl SendQueueRow {
+    /// Deserializes `request_json` into [`QueuedSendPayload`].
+    pub fn parse_payload(&self) -> Result<QueuedSendPayload> {
+        serde_json::from_str(&self.request_json)
+            .map_err(|e| HearthError::Serialization(format!("invalid send_queue request_json: {e}")))
+    }
+}
+
+/// Outcome of an atomic [`undo_queued_send`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoQueuedSendOutcome {
+    /// Row was atomically transitioned from `queued` to `undone` and will never be sent.
+    Undone(SendQueueRow),
+    /// Row had already been claimed (`sending`) or otherwise left `queued` (`sent`, `failed`, `unknown`, `undone`).
+    AlreadySending(SendQueueRow),
+    /// No `send_queue` row with this ID exists.
+    NotFound,
+}
+
+/// Summary of rows reconciled by [`reconcile_sending_on_launch`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchReconcileSummary {
+    pub marked_sent: Vec<String>,
+    pub marked_unknown: Vec<String>,
+    pub marked_failed: Vec<String>,
+    pub requeued: Vec<String>,
+}
+
+/// Inserts a user-confirmed outgoing message into `send_queue` with status `queued`.
+///
+/// HARD RULE #1: Rejects any input where `payload.user_confirmed_send` is `false` with
+/// [`HearthError::ExplicitSendConfirmationRequired`].
+pub fn enqueue_send(db: &Database, input: NewQueuedSend) -> Result<SendQueueRow> {
+    if !input.payload.user_confirmed_send {
+        return Err(HearthError::ExplicitSendConfirmationRequired);
+    }
+    let key = input.idempotency_key.trim().to_string();
+    if key.is_empty() {
+        return Err(HearthError::Config(
+            "send_queue idempotency_key cannot be empty".to_string(),
+        ));
+    }
+    let account_id = input.account_id.trim().to_string();
+    if account_id.is_empty() {
+        return Err(HearthError::Config(
+            "send_queue account_id cannot be empty".to_string(),
+        ));
+    }
+    if input.payload.account_id.trim() != account_id {
+        return Err(HearthError::Config(
+            "send_queue account_id must match payload.account_id".to_string(),
+        ));
+    }
+    let id = input
+        .id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let request_json = serde_json::to_string(&input.payload)
+        .map_err(|e| HearthError::Serialization(e.to_string()))?;
+    let now_str = format_utc_ts(Utc::now());
+    let send_at_str = format_utc_ts(input.send_at);
+
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO send_queue (
+                id, idempotency_key, account_id, draft_id, kind, request_json,
+                status, status_detail, send_at, attempts, last_error, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', NULL, ?7, 0, NULL, ?8, ?8)",
+            params![
+                id,
+                key,
+                account_id,
+                input.draft_id,
+                input.kind.as_str(),
+                request_json,
+                send_at_str,
+                now_str,
+            ],
+        )?;
+        let row = query_row_by_id_in_conn(&tx, &id)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{id}' missing after insert"))
+        })?;
+        tx.commit()?;
+        Ok(row)
+    })
+}
+
+/// Fetches a single `send_queue` row by primary key `id`.
+pub fn get_queued_send(db: &Database, id: &str) -> Result<Option<SendQueueRow>> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    db.with_connection(|conn| query_row_by_id_in_conn(conn, trimmed))
+}
+
+/// Fetches a single `send_queue` row by its unique `idempotency_key`.
+pub fn get_queued_send_by_idempotency_key(
+    db: &Database,
+    idempotency_key: &str,
+) -> Result<Option<SendQueueRow>> {
+    let trimmed = idempotency_key.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    db.with_connection(|conn| {
+        conn.query_row(
+            "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
+                    status, status_detail, send_at, attempts, last_error, created_at, updated_at
+             FROM send_queue
+             WHERE idempotency_key = ?1",
+            params![trimmed],
+            map_send_queue_row,
+        )
+        .optional()
+        .map_err(HearthError::from)
+    })
+}
+
+/// Lists all `queued` rows whose `send_at <= now`, ordered oldest first.
+pub fn list_due_queued(db: &Database, now: DateTime<Utc>) -> Result<Vec<SendQueueRow>> {
+    db.with_connection(|conn| {
+        let mut rows = query_rows_by_status_in_conn(conn, SendQueueStatus::Queued)?;
+        rows.retain(|row| row.send_at <= now);
+        sort_chronological(&mut rows);
+        Ok(rows)
+    })
+}
+
+/// Lists at most one oldest due `queued` row per `account_id`, skipping any account that
+/// already has a row in `sending`, so at most one message dispatches at a time per account.
+pub fn list_due_queued_one_per_account(
+    db: &Database,
+    now: DateTime<Utc>,
+) -> Result<Vec<SendQueueRow>> {
+    db.with_connection(|conn| {
+        let mut busy_accounts: HashSet<String> = {
+            let mut stmt =
+                conn.prepare("SELECT DISTINCT account_id FROM send_queue WHERE status = 'sending'")?;
+            let iter = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut set = HashSet::new();
+            for acc in iter {
+                set.insert(acc?);
+            }
+            set
+        };
+
+        let mut rows = query_rows_by_status_in_conn(conn, SendQueueStatus::Queued)?;
+        rows.retain(|row| row.send_at <= now);
+        sort_chronological(&mut rows);
+
+        let mut picked = Vec::new();
+        for row in rows {
+            if busy_accounts.insert(row.account_id.clone()) {
+                picked.push(row);
+            }
+        }
+        Ok(picked)
+    })
+}
+
+/// Lists all currently `queued` rows regardless of `send_at`, ordered oldest first.
+pub fn list_queued_sends(db: &Database) -> Result<Vec<SendQueueRow>> {
+    db.with_connection(|conn| {
+        let mut rows = query_rows_by_status_in_conn(conn, SendQueueStatus::Queued)?;
+        sort_chronological(&mut rows);
+        Ok(rows)
+    })
+}
+
+/// Lists all rows currently in `unknown` state, ordered oldest first, for Sent lookup reconciliation.
+pub fn list_unknown_sends(db: &Database) -> Result<Vec<SendQueueRow>> {
+    db.with_connection(|conn| {
+        let mut rows = query_rows_by_status_in_conn(conn, SendQueueStatus::Unknown)?;
+        rows.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(rows)
+    })
+}
+
+/// Lists all active Outbox rows (`queued`, `sending`, `failed`, `unknown`), optionally
+/// scoped to `account_id`, ordered by `send_at ASC, created_at ASC`.
+pub fn list_active_outbox(db: &Database, account_id: Option<&str>) -> Result<Vec<SendQueueRow>> {
+    let scoped = account_id.map(str::trim).filter(|s| !s.is_empty());
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
+                    status, status_detail, send_at, attempts, last_error, created_at, updated_at
+             FROM send_queue
+             WHERE status IN ('queued', 'sending', 'failed', 'unknown')
+               AND (?1 IS NULL OR account_id = ?1)
+             ORDER BY send_at ASC, created_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![scoped], map_send_queue_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        sort_chronological(&mut out);
+        Ok(out)
+    })
+}
+
+/// Counts active Outbox rows (`queued`, `sending`, `failed`, `unknown`), optionally scoped to `account_id`.
+pub fn count_active_outbox(db: &Database, account_id: Option<&str>) -> Result<usize> {
+    let scoped = account_id.map(str::trim).filter(|s| !s.is_empty());
+    db.with_connection(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM send_queue
+             WHERE status IN ('queued', 'sending', 'failed', 'unknown')
+               AND (?1 IS NULL OR account_id = ?1)",
+            params![scoped],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    })
+}
+
+/// Counts rows currently waiting in `queued` state across all accounts (for Quit dialog guard).
+pub fn count_queued_sends(db: &Database) -> Result<usize> {
+    count_by_status(db, SendQueueStatus::Queued)
+}
+
+/// Counts rows currently in `sending` state across all accounts (for Quit interlock guard).
+pub fn count_sending_sends(db: &Database) -> Result<usize> {
+    count_by_status(db, SendQueueStatus::Sending)
+}
+
+/// Atomically claims a due `queued` row (`send_at <= now`) by transitioning it to `sending`.
+///
+/// Returns `Ok(Some(row))` ONLY if `rows_changed == 1` (the caller won the claim race).
+/// Returns `Ok(None)` if the row does not exist, is not due yet, or was already claimed/undone.
+pub fn claim_due_send(
+    db: &Database,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<SendQueueRow>> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let now_str = format_utc_ts(now);
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let Some(existing) = query_row_by_id_in_conn(&tx, trimmed)? else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        if existing.status != SendQueueStatus::Queued || existing.send_at > now {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'sending',
+                 status_detail = NULL,
+                 updated_at = ?2
+             WHERE id = ?1 AND status = 'queued'",
+            params![trimmed, now_str],
+        )?;
+        if affected != 1 {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let claimed = query_row_by_id_in_conn(&tx, trimmed)?;
+        tx.commit()?;
+        Ok(claimed)
+    })
+}
+
+/// Atomically claims a `queued` row regardless of `send_at` (used by "Send now" and Quit "Send now").
+///
+/// Uses the exact same atomic `WHERE id = ?1 AND status = 'queued'` transition as
+/// [`claim_due_send`] so Send-now racing the background timer sends at most once.
+pub fn claim_send_by_id(db: &Database, id: &str) -> Result<Option<SendQueueRow>> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'sending',
+                 status_detail = NULL,
+                 updated_at = ?2
+             WHERE id = ?1 AND status = 'queued'",
+            params![trimmed, now_str],
+        )?;
+        if affected != 1 {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let claimed = query_row_by_id_in_conn(&tx, trimmed)?;
+        tx.commit()?;
+        Ok(claimed)
+    })
+}
+
+/// Atomically cancels a `queued` row by transitioning it to `undone`.
+///
+/// If the dispatcher already claimed the row (`sending` or later), returns
+/// [`UndoQueuedSendOutcome::AlreadySending`] without modifying the row so Undo racing
+/// the dispatcher never allows a send after Undo succeeds.
+pub fn undo_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Ok(UndoQueuedSendOutcome::NotFound);
+    }
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'undone',
+                 status_detail = NULL,
+                 updated_at = ?2
+             WHERE id = ?1 AND status = 'queued'",
+            params![trimmed, now_str],
+        )?;
+        if affected == 1 {
+            let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+                HearthError::NotFound(format!("send_queue row '{trimmed}' missing after undo"))
+            })?;
+            tx.commit()?;
+            return Ok(UndoQueuedSendOutcome::Undone(row));
+        }
+        let existing = query_row_by_id_in_conn(&tx, trimmed)?;
+        tx.commit()?;
+        match existing {
+            Some(row) => Ok(UndoQueuedSendOutcome::AlreadySending(row)),
+            None => Ok(UndoQueuedSendOutcome::NotFound),
+        }
+    })
+}
+
+/// Marks a `send_queue` row as `sent`.
+pub fn mark_sent(db: &Database, id: &str) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'sent',
+                 status_detail = NULL,
+                 last_error = NULL,
+                 updated_at = ?2
+             WHERE id = ?1",
+            params![trimmed, now_str],
+        )?;
+        if affected == 0 {
+            return Err(HearthError::NotFound(format!(
+                "send_queue row '{trimmed}' not found"
+            )));
+        }
+        let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' missing after update"))
+        })?;
+        tx.commit()?;
+        Ok(row)
+    })
+}
+
+/// Marks a `send_queue` row as definitively `failed`, incrementing `attempts` and recording `last_error`.
+pub fn mark_failed(db: &Database, id: &str, error_message: &str) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'failed',
+                 status_detail = NULL,
+                 attempts = attempts + 1,
+                 last_error = ?2,
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![trimmed, error_message, now_str],
+        )?;
+        if affected == 0 {
+            return Err(HearthError::NotFound(format!(
+                "send_queue row '{trimmed}' not found"
+            )));
+        }
+        let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' missing after update"))
+        })?;
+        tx.commit()?;
+        Ok(row)
+    })
+}
+
+/// Marks a `send_queue` row as `unknown` pending Sent verification by Message-ID.
+pub fn mark_unknown(db: &Database, id: &str, error_message: Option<&str>) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'unknown',
+                 status_detail = NULL,
+                 last_error = ?2,
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![trimmed, error_message, now_str],
+        )?;
+        if affected == 0 {
+            return Err(HearthError::NotFound(format!(
+                "send_queue row '{trimmed}' not found"
+            )));
+        }
+        let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' missing after update"))
+        })?;
+        tx.commit()?;
+        Ok(row)
+    })
+}
+
+/// Requeues a row with backoff (`status = 'queued'`, `send_at = next_send_at`, `attempts + 1`)
+/// and records why it is waiting (`waiting_connection` or `waiting_quota`).
+pub fn requeue_with_backoff(
+    db: &Database,
+    id: &str,
+    next_send_at: DateTime<Utc>,
+    detail: SendQueueStatusDetail,
+    last_error: Option<&str>,
+) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    let now_str = format_utc_ts(Utc::now());
+    let next_str = format_utc_ts(next_send_at);
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'queued',
+                 status_detail = ?2,
+                 send_at = ?3,
+                 attempts = attempts + 1,
+                 last_error = ?4,
+                 updated_at = ?5
+             WHERE id = ?1",
+            params![trimmed, detail.as_str(), next_str, last_error, now_str],
+        )?;
+        if affected == 0 {
+            return Err(HearthError::NotFound(format!(
+                "send_queue row '{trimmed}' not found"
+            )));
+        }
+        let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' missing after update"))
+        })?;
+        tx.commit()?;
+        Ok(row)
+    })
+}
+
+/// Resets a definitively `failed` row back to `queued` with `send_at` (typically `Utc::now()`),
+/// preserving the exact same `idempotency_key`.
+///
+/// Rejects rows that are not in `failed` state (including `unknown` rows, which must never be
+/// blindly retried without Sent verification).
+pub fn retry_failed(db: &Database, id: &str, send_at: DateTime<Utc>) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    let now_str = format_utc_ts(Utc::now());
+    let send_at_str = format_utc_ts(send_at);
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'queued',
+                 status_detail = NULL,
+                 send_at = ?2,
+                 last_error = NULL,
+                 updated_at = ?3
+             WHERE id = ?1 AND status = 'failed'",
+            params![trimmed, send_at_str, now_str],
+        )?;
+        if affected == 1 {
+            let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+                HearthError::NotFound(format!("send_queue row '{trimmed}' missing after retry"))
+            })?;
+            tx.commit()?;
+            return Ok(row);
+        }
+        let existing = query_row_by_id_in_conn(&tx, trimmed)?;
+        tx.commit()?;
+        match existing {
+            None => Err(HearthError::NotFound(format!(
+                "send_queue row '{trimmed}' not found"
+            ))),
+            Some(row) => Err(HearthError::Unsupported(format!(
+                "cannot retry send_queue row '{}' in status '{}'",
+                row.id,
+                row.status.as_str()
+            ))),
+        }
+    })
+}
+
+/// Reconciles any `send_queue` rows left stuck in `sending` from a previous run / crash
+/// against their corresponding `send_intents` rows before the dispatcher starts ticking.
+///
+/// Never blindly re-sends a message whose dispatch may already have reached the network:
+/// - `send_intents.status == sent` -> mark `send_queue` row `sent`
+/// - `send_intents.status == pending` -> mark `send_intents` row `unknown` AND mark `send_queue` row `unknown`
+/// - `send_intents.status == unknown` -> mark `send_queue` row `unknown`
+/// - `send_intents.status == failed` -> mark `send_queue` row `failed` (user can Retry)
+/// - `send_intents` missing -> dispatch never began (`begin_send_intent` was never written), so move back to `queued`
+pub fn reconcile_sending_on_launch(db: &Database) -> Result<LaunchReconcileSummary> {
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let sending_rows = query_rows_by_status_in_conn(&tx, SendQueueStatus::Sending)?;
+        let mut summary = LaunchReconcileSummary::default();
+
+        for row in sending_rows {
+            let intent = query_intent_in_conn(&tx, &row.idempotency_key)?;
+            match intent {
+                Some(intent) => match intent.status {
+                    SendIntentStatus::Sent => {
+                        tx.execute(
+                            "UPDATE send_queue
+                             SET status = 'sent',
+                                 status_detail = NULL,
+                                 last_error = NULL,
+                                 updated_at = ?2
+                             WHERE id = ?1 AND status = 'sending'",
+                            params![row.id, now_str],
+                        )?;
+                        summary.marked_sent.push(row.id);
+                    }
+                    SendIntentStatus::Pending => {
+                        mark_pending_intent_unknown_in_conn(
+                            &tx,
+                            &row.idempotency_key,
+                            LAUNCH_RECONCILE_UNKNOWN_ERR,
+                            &now_str,
+                        )?;
+                        let err_msg = intent
+                            .error_message
+                            .as_deref()
+                            .unwrap_or(LAUNCH_RECONCILE_UNKNOWN_ERR);
+                        tx.execute(
+                            "UPDATE send_queue
+                             SET status = 'unknown',
+                                 status_detail = NULL,
+                                 last_error = ?2,
+                                 updated_at = ?3
+                             WHERE id = ?1 AND status = 'sending'",
+                            params![row.id, err_msg, now_str],
+                        )?;
+                        summary.marked_unknown.push(row.id);
+                    }
+                    SendIntentStatus::Unknown => {
+                        let err_msg = intent
+                            .error_message
+                            .as_deref()
+                            .unwrap_or(LAUNCH_RECONCILE_UNKNOWN_ERR);
+                        tx.execute(
+                            "UPDATE send_queue
+                             SET status = 'unknown',
+                                 status_detail = NULL,
+                                 last_error = ?2,
+                                 updated_at = ?3
+                             WHERE id = ?1 AND status = 'sending'",
+                            params![row.id, err_msg, now_str],
+                        )?;
+                        summary.marked_unknown.push(row.id);
+                    }
+                    SendIntentStatus::Failed => {
+                        let err_msg = intent
+                            .error_message
+                            .as_deref()
+                            .unwrap_or(LAUNCH_RECONCILE_FAILED_ERR);
+                        tx.execute(
+                            "UPDATE send_queue
+                             SET status = 'failed',
+                                 status_detail = NULL,
+                                 last_error = ?2,
+                                 updated_at = ?3
+                             WHERE id = ?1 AND status = 'sending'",
+                            params![row.id, err_msg, now_str],
+                        )?;
+                        summary.marked_failed.push(row.id);
+                    }
+                },
+                None => {
+                    // Crashed between `claim_*` and `begin_send_intent`: no network dispatch began.
+                    tx.execute(
+                        "UPDATE send_queue
+                         SET status = 'queued',
+                             status_detail = NULL,
+                             updated_at = ?2
+                         WHERE id = ?1 AND status = 'sending'",
+                        params![row.id, now_str],
+                    )?;
+                    summary.requeued.push(row.id);
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(summary)
+    })
+}
+
+fn count_by_status(db: &Database, status: SendQueueStatus) -> Result<usize> {
+    db.with_connection(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM send_queue WHERE status = ?1",
+            params![status.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    })
+}
+
+fn query_row_by_id_in_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<Option<SendQueueRow>> {
+    conn.query_row(
+        "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
+                status, status_detail, send_at, attempts, last_error, created_at, updated_at
+         FROM send_queue
+         WHERE id = ?1",
+        params![id],
+        map_send_queue_row,
+    )
+    .optional()
+    .map_err(HearthError::from)
+}
+
+fn query_rows_by_status_in_conn(
+    conn: &rusqlite::Connection,
+    status: SendQueueStatus,
+) -> Result<Vec<SendQueueRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
+                status, status_detail, send_at, attempts, last_error, created_at, updated_at
+         FROM send_queue
+         WHERE status = ?1
+         ORDER BY send_at ASC, created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![status.as_str()], map_send_queue_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn sort_chronological(rows: &mut [SendQueueRow]) {
+    rows.sort_by(|a, b| {
+        a.send_at
+            .cmp(&b.send_at)
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+fn format_utc_ts(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+fn map_send_queue_row(row: &Row<'_>) -> rusqlite::Result<SendQueueRow> {
+    let kind_raw: String = row.get(4)?;
+    let status_raw: String = row.get(6)?;
+    let detail_raw: Option<String> = row.get(7)?;
+    let send_at_raw: String = row.get(8)?;
+    let attempts_raw: i64 = row.get(9)?;
+    let created_raw: String = row.get(11)?;
+    let updated_raw: String = row.get(12)?;
+
+    let status_detail = match detail_raw {
+        Some(raw) => Some(SendQueueStatusDetail::from_db_str(&raw)?),
+        None => None,
+    };
+
+    Ok(SendQueueRow {
+        id: row.get(0)?,
+        idempotency_key: row.get(1)?,
+        account_id: row.get(2)?,
+        draft_id: row.get(3)?,
+        kind: SendQueueKind::from_db_str(&kind_raw)?,
+        request_json: row.get(5)?,
+        status: SendQueueStatus::from_db_str(&status_raw)?,
+        status_detail,
+        send_at: parse_rfc3339(&send_at_raw)?,
+        attempts: attempts_raw.max(0) as u32,
+        last_error: row.get(10)?,
+        created_at: parse_rfc3339(&created_raw)?,
+        updated_at: parse_rfc3339(&updated_raw)?,
+    })
+}
+
+fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Error> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    use chrono::Duration;
+
+    use super::*;
+    use crate::outbox::{
+        begin_send_intent, compute_body_hash, get_send_intent, mark_send_intent_failed,
+        mark_send_intent_sent, mark_send_intent_unknown, NewSendIntent,
+    };
+
+    fn seed_account(db: &Database, account_id: &str, email: &str) {
+        let now = Utc::now().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES (?1, 'gmail', ?2, ?3, ?3)",
+                params![account_id, email, now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn sample_payload(account_id: &str, confirmed: bool) -> QueuedSendPayload {
+        QueuedSendPayload {
+            account_id: account_id.to_string(),
+            to: vec![EmailAddress {
+                name: Some("Alex".to_string()),
+                email: "alex@example.com".to_string(),
+            }],
+            cc: vec![EmailAddress {
+                name: None,
+                email: "team@example.com".to_string(),
+            }],
+            bcc: vec![],
+            subject: "Project status".to_string(),
+            body_text: "Everything is on track.".to_string(),
+            body_html: Some("<p>Everything is <b>on track</b>.</p>".to_string()),
+            thread_id: Some("thr-1".to_string()),
+            in_reply_to_message_id: Some("<msg-0@example.com>".to_string()),
+            user_confirmed_send: confirmed,
+        }
+    }
+
+    fn sample_new_queued(
+        id: &str,
+        key: &str,
+        account_id: &str,
+        send_at: DateTime<Utc>,
+    ) -> NewQueuedSend {
+        NewQueuedSend {
+            id: Some(id.to_string()),
+            idempotency_key: key.to_string(),
+            account_id: account_id.to_string(),
+            draft_id: Some(format!("draft-{id}")),
+            kind: SendQueueKind::Reply,
+            payload: sample_payload(account_id, true),
+            send_at,
+        }
+    }
+
+    #[test]
+    fn enqueue_enforces_hard_rule_1_and_preserves_full_payload() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+
+        let unconfirmed = NewQueuedSend {
+            id: Some("q-bad".to_string()),
+            idempotency_key: "key-bad".to_string(),
+            account_id: "acc-1".to_string(),
+            draft_id: None,
+            kind: SendQueueKind::New,
+            payload: sample_payload("acc-1", false),
+            send_at: Utc::now() + Duration::seconds(10),
+        };
+        let err = enqueue_send(&db, unconfirmed).expect_err("unconfirmed send must be rejected");
+        assert!(matches!(err, HearthError::ExplicitSendConfirmationRequired));
+        assert_eq!(count_active_outbox(&db, None).unwrap(), 0);
+
+        let send_at = Utc::now() + Duration::seconds(10);
+        let row = enqueue_send(&db, sample_new_queued("q-1", "key-1", "acc-1", send_at)).unwrap();
+        assert_eq!(row.status, SendQueueStatus::Queued);
+        assert_eq!(row.kind, SendQueueKind::Reply);
+        assert_eq!(row.draft_id.as_deref(), Some("draft-q-1"));
+        assert_eq!(row.attempts, 0);
+
+        let decoded = row.parse_payload().unwrap();
+        assert_eq!(decoded.body_text, "Everything is on track.");
+        assert_eq!(
+            decoded.body_html.as_deref(),
+            Some("<p>Everything is <b>on track</b>.</p>")
+        );
+        let confirmed = decoded.to_user_initiated_send().unwrap();
+        assert!(confirmed.is_user_confirmed());
+    }
+
+    #[test]
+    fn due_queries_respect_send_at_and_one_at_a_time_per_account() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "one@example.com");
+        seed_account(&db, "acc-2", "two@example.com");
+
+        let base = Utc::now();
+        enqueue_send(
+            &db,
+            sample_new_queued("q-1b", "key-1b", "acc-1", base - Duration::seconds(5)),
+        )
+        .unwrap();
+        enqueue_send(
+            &db,
+            sample_new_queued("q-1a", "key-1a", "acc-1", base - Duration::seconds(15)),
+        )
+        .unwrap();
+        enqueue_send(
+            &db,
+            sample_new_queued("q-future", "key-fut", "acc-1", base + Duration::seconds(30)),
+        )
+        .unwrap();
+        enqueue_send(
+            &db,
+            sample_new_queued("q-2a", "key-2a", "acc-2", base - Duration::seconds(10)),
+        )
+        .unwrap();
+
+        // Future row is not due yet and cannot be claimed via claim_due_send.
+        let due_all = list_due_queued(&db, base).unwrap();
+        let due_ids: Vec<&str> = due_all.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(due_ids, vec!["q-1a", "q-2a", "q-1b"]);
+        assert!(claim_due_send(&db, "q-future", base).unwrap().is_none());
+
+        // One-per-account returns oldest due per account (q-1a for acc-1, q-2a for acc-2).
+        let per_acc = list_due_queued_one_per_account(&db, base).unwrap();
+        let per_acc_ids: Vec<&str> = per_acc.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(per_acc_ids, vec!["q-1a", "q-2a"]);
+
+        // Once q-1a is claimed (sending), acc-1 is skipped by list_due_queued_one_per_account.
+        let claimed = claim_due_send(&db, "q-1a", base).unwrap().unwrap();
+        assert_eq!(claimed.status, SendQueueStatus::Sending);
+
+        let per_acc_after = list_due_queued_one_per_account(&db, base).unwrap();
+        let per_acc_after_ids: Vec<&str> = per_acc_after.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(per_acc_after_ids, vec!["q-2a"]);
+    }
+
+    #[test]
+    fn atomic_claim_and_undo_race_prevents_send_after_undo() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+        let now = Utc::now();
+
+        // Case 1: Undo wins -> row becomes undone, subsequent claims fail.
+        enqueue_send(
+            &db,
+            sample_new_queued("q-undo-wins", "key-uw", "acc-1", now - Duration::seconds(1)),
+        )
+        .unwrap();
+        let undo_res = undo_queued_send(&db, "q-undo-wins").unwrap();
+        assert!(matches!(
+            undo_res,
+            UndoQueuedSendOutcome::Undone(ref r) if r.status == SendQueueStatus::Undone
+        ));
+        assert!(claim_due_send(&db, "q-undo-wins", now).unwrap().is_none());
+        assert!(claim_send_by_id(&db, "q-undo-wins").unwrap().is_none());
+        assert_eq!(count_active_outbox(&db, None).unwrap(), 0);
+
+        // Case 2: Claim wins -> Undo returns AlreadySending and leaves status as sending.
+        enqueue_send(
+            &db,
+            sample_new_queued("q-claim-wins", "key-cw", "acc-1", now - Duration::seconds(1)),
+        )
+        .unwrap();
+        let claimed = claim_due_send(&db, "q-claim-wins", now).unwrap().unwrap();
+        assert_eq!(claimed.status, SendQueueStatus::Sending);
+
+        let late_undo = undo_queued_send(&db, "q-claim-wins").unwrap();
+        assert!(matches!(
+            late_undo,
+            UndoQueuedSendOutcome::AlreadySending(ref r) if r.status == SendQueueStatus::Sending
+        ));
+        assert_eq!(
+            get_queued_send(&db, "q-claim-wins").unwrap().unwrap().status,
+            SendQueueStatus::Sending
+        );
+
+        // Case 3: Missing ID returns NotFound.
+        assert_eq!(
+            undo_queued_send(&db, "q-missing").unwrap(),
+            UndoQueuedSendOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn send_now_vs_timer_claim_race_succeeds_at_most_once() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+        let now = Utc::now();
+
+        for round in 0..20 {
+            let id = format!("q-race-{round}");
+            let key = format!("key-race-{round}");
+            enqueue_send(&db, sample_new_queued(&id, &key, "acc-1", now - Duration::seconds(1)))
+                .unwrap();
+
+            let barrier = Arc::new(Barrier::new(2));
+            let db1 = db.clone();
+            let id1 = id.clone();
+            let b1 = Arc::clone(&barrier);
+            let t1 = thread::spawn(move || {
+                b1.wait();
+                claim_send_by_id(&db1, &id1).unwrap().is_some()
+            });
+
+            let db2 = db.clone();
+            let id2 = id.clone();
+            let b2 = Arc::clone(&barrier);
+            let t2 = thread::spawn(move || {
+                b2.wait();
+                claim_due_send(&db2, &id2, now).unwrap().is_some()
+            });
+
+            let won1 = t1.join().unwrap();
+            let won2 = t2.join().unwrap();
+            assert_eq!(
+                usize::from(won1) + usize::from(won2),
+                1,
+                "exactly one racer must claim {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn backoff_and_retry_failed_preserve_idempotency_key_and_reject_unknown() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+        let now = Utc::now();
+
+        enqueue_send(&db, sample_new_queued("q-1", "idem-stable", "acc-1", now)).unwrap();
+        claim_send_by_id(&db, "q-1").unwrap().unwrap();
+
+        let later = now + Duration::seconds(20);
+        let backed_off = requeue_with_backoff(
+            &db,
+            "q-1",
+            later,
+            SendQueueStatusDetail::WaitingConnection,
+            Some("network unreachable"),
+        )
+        .unwrap();
+        assert_eq!(backed_off.status, SendQueueStatus::Queued);
+        assert_eq!(
+            backed_off.status_detail,
+            Some(SendQueueStatusDetail::WaitingConnection)
+        );
+        assert_eq!(backed_off.attempts, 1);
+        assert_eq!(backed_off.idempotency_key, "idem-stable");
+
+        // Mark failed -> retry_failed resets to queued with the exact same idempotency_key.
+        let failed = mark_failed(&db, "q-1", "SMTP 550 rejected").unwrap();
+        assert_eq!(failed.status, SendQueueStatus::Failed);
+        assert_eq!(failed.attempts, 2);
+
+        let retried = retry_failed(&db, "q-1", now).unwrap();
+        assert_eq!(retried.status, SendQueueStatus::Queued);
+        assert_eq!(retried.status_detail, None);
+        assert_eq!(retried.last_error, None);
+        assert_eq!(retried.idempotency_key, "idem-stable");
+
+        // Unknown rows must NOT be retried via retry_failed.
+        mark_unknown(&db, "q-1", Some("timed out awaiting response")).unwrap();
+        let err = retry_failed(&db, "q-1", now).expect_err("unknown row must reject retry");
+        assert!(matches!(err, HearthError::Unsupported(_)));
+    }
+
+    #[test]
+    fn persists_across_db_reopen_and_reconciles_all_sending_states_on_launch() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hearth-send-queue-reopen-{}",
+            Uuid::new_v4()
+        ));
+        let db_path = tmp_dir.join("hearth.db");
+        let now = Utc::now();
+
+        {
+            let db = Database::open_file(&db_path).unwrap();
+            seed_account(&db, "acc-1", "sender@example.com");
+
+            let mk_intent = |key: &str| NewSendIntent {
+                idempotency_key: key.to_string(),
+                account_id: "acc-1".to_string(),
+                thread_id: Some("thr-1".to_string()),
+                to: vec![EmailAddress {
+                    name: Some("Alex".to_string()),
+                    email: "alex@example.com".to_string(),
+                }],
+                cc: vec![],
+                subject: "Project status".to_string(),
+                body_hash: compute_body_hash("Project status", "Body", None),
+            };
+
+            // 1. Queued row (should survive reopen unchanged).
+            enqueue_send(
+                &db,
+                sample_new_queued("q-queued", "k-queued", "acc-1", now + Duration::seconds(60)),
+            )
+            .unwrap();
+
+            // 2. Sending + intent Sent -> reconcile marks sent.
+            enqueue_send(&db, sample_new_queued("q-sent", "k-sent", "acc-1", now)).unwrap();
+            claim_send_by_id(&db, "q-sent").unwrap().unwrap();
+            begin_send_intent(&db, mk_intent("k-sent")).unwrap();
+            mark_send_intent_sent(&db, "k-sent", "provider-msg-99").unwrap();
+
+            // 3. Sending + intent Pending -> reconcile marks BOTH intent and queue row unknown.
+            enqueue_send(&db, sample_new_queued("q-pend", "k-pend", "acc-1", now)).unwrap();
+            claim_send_by_id(&db, "q-pend").unwrap().unwrap();
+            begin_send_intent(&db, mk_intent("k-pend")).unwrap();
+
+            // 4. Sending + intent Unknown -> reconcile marks queue row unknown.
+            enqueue_send(&db, sample_new_queued("q-unk", "k-unk", "acc-1", now)).unwrap();
+            claim_send_by_id(&db, "q-unk").unwrap().unwrap();
+            begin_send_intent(&db, mk_intent("k-unk")).unwrap();
+            mark_send_intent_unknown(&db, "k-unk", "socket reset mid-send").unwrap();
+
+            // 5. Sending + intent Failed -> reconcile marks queue row failed.
+            enqueue_send(&db, sample_new_queued("q-fail", "k-fail", "acc-1", now)).unwrap();
+            claim_send_by_id(&db, "q-fail").unwrap().unwrap();
+            begin_send_intent(&db, mk_intent("k-fail")).unwrap();
+            mark_send_intent_failed(&db, "k-fail", "HTTP 400 invalid address").unwrap();
+
+            // 6. Sending + NO intent (crashed before begin_send_intent) -> reconcile requeues.
+            enqueue_send(&db, sample_new_queued("q-miss", "k-miss", "acc-1", now)).unwrap();
+            claim_send_by_id(&db, "q-miss").unwrap().unwrap();
+        }
+
+        // Reopen DB from disk (simulating app restart) and run launch reconciliation.
+        let reopened = Database::open_file(&db_path).unwrap();
+        assert_eq!(count_queued_sends(&reopened).unwrap(), 1);
+        assert_eq!(count_sending_sends(&reopened).unwrap(), 5);
+
+        let summary = reconcile_sending_on_launch(&reopened).unwrap();
+        assert_eq!(summary.marked_sent, vec!["q-sent"]);
+        assert_eq!(summary.marked_unknown.len(), 2);
+        assert!(summary.marked_unknown.contains(&"q-pend".to_string()));
+        assert!(summary.marked_unknown.contains(&"q-unk".to_string()));
+        assert_eq!(summary.marked_failed, vec!["q-fail"]);
+        assert_eq!(summary.requeued, vec!["q-miss"]);
+
+        // Verify persisted states on every row.
+        assert_eq!(
+            get_queued_send(&reopened, "q-queued").unwrap().unwrap().status,
+            SendQueueStatus::Queued
+        );
+        assert_eq!(
+            get_queued_send(&reopened, "q-sent").unwrap().unwrap().status,
+            SendQueueStatus::Sent
+        );
+        assert_eq!(
+            get_queued_send(&reopened, "q-pend").unwrap().unwrap().status,
+            SendQueueStatus::Unknown
+        );
+        assert_eq!(
+            get_send_intent(&reopened, "k-pend").unwrap().unwrap().status,
+            SendIntentStatus::Unknown,
+            "crashed pending intent must also be transitioned to unknown"
+        );
+        let unk_row = get_queued_send(&reopened, "q-unk").unwrap().unwrap();
+        assert_eq!(unk_row.status, SendQueueStatus::Unknown);
+        assert_eq!(unk_row.last_error.as_deref(), Some("socket reset mid-send"));
+
+        let fail_row = get_queued_send(&reopened, "q-fail").unwrap().unwrap();
+        assert_eq!(fail_row.status, SendQueueStatus::Failed);
+        assert_eq!(
+            fail_row.last_error.as_deref(),
+            Some("HTTP 400 invalid address")
+        );
+
+        assert_eq!(
+            get_queued_send(&reopened, "q-miss").unwrap().unwrap().status,
+            SendQueueStatus::Queued
+        );
+
+        // Zero rows remain in `sending`; active outbox = queued(2) + unknown(2) + failed(1) = 5.
+        assert_eq!(count_sending_sends(&reopened).unwrap(), 0);
+        assert_eq!(count_queued_sends(&reopened).unwrap(), 2);
+        assert_eq!(count_active_outbox(&reopened, None).unwrap(), 5);
+        assert_eq!(list_unknown_sends(&reopened).unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

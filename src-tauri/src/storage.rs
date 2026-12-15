@@ -1835,3 +1835,330 @@ pub fn list_locally_archived_for_repair(
         Ok(out)
     })
 }
+
+/// Persists a batch of Sent backfill threads without ever firing desktop notifications.
+///
+/// When `merge_existing_labels` is `false` (Gmail, where each fetched thread carries the
+/// complete thread state), delegates to [`upsert_fetched_threads_with_new_messages`].
+/// When `merge_existing_labels` is `true` (IMAP Sent folder backfill), preserves existing
+/// `INBOX` labels and thread flags on threads already synced from Inbox while merging
+/// `SENT` labels, participants, and messages.
+pub fn upsert_sent_backfill_threads(
+    db: &Database,
+    account_id: &str,
+    fetched_threads: &[FetchedThread],
+    merge_existing_labels: bool,
+) -> Result<usize> {
+    if fetched_threads.is_empty() {
+        return Ok(0);
+    }
+
+    if !merge_existing_labels {
+        let new_msgs = upsert_fetched_threads_with_new_messages(db, fetched_threads, &[])?;
+        let ids: Vec<String> = new_msgs.into_iter().map(|m| m.message_id).collect();
+        if !ids.is_empty() {
+            let _ = mark_messages_notification_seen(
+                db,
+                account_id,
+                &ids,
+                &HashSet::new(),
+                Utc::now(),
+            );
+        }
+        return Ok(fetched_threads.len());
+    }
+
+    let mut seen_msg_ids: Vec<String> = Vec::new();
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        for ft in fetched_threads {
+            let t = &ft.thread;
+
+            let existing_participants: Vec<EmailAddress> = tx
+                .query_row(
+                    "SELECT participants_json FROM threads WHERE id = ?1",
+                    params![t.id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str::<Vec<EmailAddress>>(&raw).ok())
+                .unwrap_or_default();
+
+            let mut merged_participants = existing_participants;
+            let mut seen_emails: HashSet<String> = merged_participants
+                .iter()
+                .map(|p| p.email.trim().to_ascii_lowercase())
+                .collect();
+            for p in &t.participants {
+                let norm = p.email.trim().to_ascii_lowercase();
+                if !norm.is_empty() && seen_emails.insert(norm) {
+                    merged_participants.push(p.clone());
+                }
+            }
+            let participants_json = serde_json::to_string(&merged_participants)
+                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+            let snoozed_until = t.snoozed_until.map(|dt| dt.to_rfc3339());
+            let last_message_at = t.last_message_at.to_rfc3339();
+            let created_at = t.created_at.to_rfc3339();
+            let updated_at = t.updated_at.to_rfc3339();
+
+            tx.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, sub_category_id, sub_classification_source,
+                    needs_reply, needs_reply_source,
+                    is_unread, is_starred, is_archived, is_trashed, snoozed_until,
+                    last_message_at, message_count, ai_confidence, ai_provider_id,
+                    classification_source, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+                 ON CONFLICT(id) DO UPDATE SET
+                    participants_json = excluded.participants_json,
+                    last_message_at = CASE
+                        WHEN excluded.last_message_at > threads.last_message_at THEN excluded.last_message_at
+                        ELSE threads.last_message_at
+                    END,
+                    updated_at = excluded.updated_at",
+                params![
+                    t.id,
+                    t.account_id,
+                    t.provider_thread_id,
+                    t.subject,
+                    t.snippet,
+                    participants_json,
+                    t.category_id,
+                    t.sub_category_id,
+                    t.sub_classification_source,
+                    if t.needs_reply { 1 } else { 0 },
+                    t.needs_reply_source,
+                    if t.is_unread { 1 } else { 0 },
+                    if t.is_starred { 1 } else { 0 },
+                    if t.is_archived { 1 } else { 0 },
+                    if t.is_trashed { 1 } else { 0 },
+                    snoozed_until,
+                    last_message_at,
+                    t.message_count as i64,
+                    t.ai_confidence,
+                    t.ai_provider_id,
+                    t.classification_source,
+                    created_at,
+                    updated_at,
+                ],
+            )?;
+
+            for lbl in &ft.labels {
+                let kind_str = match lbl.kind {
+                    LabelKind::System => "system",
+                    LabelKind::User => "user",
+                    LabelKind::Category => "category",
+                };
+                tx.execute(
+                    "INSERT INTO labels (id, account_id, provider_label_id, name, kind, color, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(account_id, provider_label_id) DO UPDATE SET
+                        name = excluded.name,
+                        kind = excluded.kind,
+                        color = COALESCE(excluded.color, labels.color)",
+                    params![
+                        lbl.id,
+                        lbl.account_id,
+                        lbl.provider_label_id,
+                        lbl.name,
+                        kind_str,
+                        lbl.color,
+                        lbl.created_at.to_rfc3339(),
+                    ],
+                )?;
+            }
+
+            let mut merged_label_ids: Vec<String> = Vec::new();
+            let mut seen_labels: HashSet<String> = HashSet::new();
+            for lbl in &ft.labels {
+                if seen_labels.insert(lbl.provider_label_id.clone()) {
+                    merged_label_ids.push(lbl.provider_label_id.clone());
+                }
+            }
+            for provider_label_id in &t.label_ids {
+                if seen_labels.insert(provider_label_id.clone()) {
+                    merged_label_ids.push(provider_label_id.clone());
+                }
+            }
+            for msg in &ft.messages {
+                for provider_label_id in &msg.label_ids {
+                    if seen_labels.insert(provider_label_id.clone()) {
+                        merged_label_ids.push(provider_label_id.clone());
+                    }
+                }
+            }
+            if seen_labels.insert("SENT".to_string()) {
+                merged_label_ids.push("SENT".to_string());
+            }
+
+            for provider_label_id in &merged_label_ids {
+                let kind_str = if provider_label_id.starts_with("CATEGORY_") {
+                    "category"
+                } else if matches!(
+                    provider_label_id.as_str(),
+                    "INBOX"
+                        | "SENT"
+                        | "TRASH"
+                        | "SPAM"
+                        | "DRAFT"
+                        | "UNREAD"
+                        | "STARRED"
+                        | "IMPORTANT"
+                        | "CHAT"
+                ) {
+                    "system"
+                } else {
+                    "user"
+                };
+                let fallback_label_id = format!("{}:{provider_label_id}", t.account_id);
+                tx.execute(
+                    "INSERT OR IGNORE INTO labels (id, account_id, provider_label_id, name, kind, color, created_at)
+                     VALUES (?1, ?2, ?3, ?3, ?4, NULL, ?5)",
+                    params![
+                        fallback_label_id,
+                        t.account_id,
+                        provider_label_id,
+                        kind_str,
+                        updated_at,
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO thread_labels (thread_id, label_id)
+                     SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = ?3",
+                    params![t.id, t.account_id, provider_label_id],
+                )?;
+            }
+
+            for msg in &ft.messages {
+                let from_json = serde_json::to_string(&msg.from_addr)
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                let to_json = serde_json::to_string(&msg.to_addrs)
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                let cc_json = serde_json::to_string(&msg.cc_addrs)
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                let bcc_json = serde_json::to_string(&msg.bcc_addrs)
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                let headers_json = msg
+                    .headers_json
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+                tx.execute(
+                    "INSERT INTO messages (
+                        id, thread_id, account_id, provider_message_id,
+                        from_json, to_json, cc_json, bcc_json,
+                        subject, snippet, body_text, body_html,
+                        sent_at, is_unread, is_draft, has_attachments, headers_json, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                     ON CONFLICT(id) DO UPDATE SET
+                        subject = excluded.subject,
+                        snippet = excluded.snippet,
+                        body_text = COALESCE(excluded.body_text, messages.body_text),
+                        body_html = COALESCE(excluded.body_html, messages.body_html),
+                        has_attachments = excluded.has_attachments,
+                        headers_json = COALESCE(excluded.headers_json, messages.headers_json)",
+                    params![
+                        msg.id,
+                        msg.thread_id,
+                        msg.account_id,
+                        msg.provider_message_id,
+                        from_json,
+                        to_json,
+                        cc_json,
+                        bcc_json,
+                        msg.subject,
+                        msg.snippet,
+                        msg.body_text,
+                        msg.body_html,
+                        msg.sent_at.to_rfc3339(),
+                        if msg.is_unread { 1 } else { 0 },
+                        if msg.is_draft { 1 } else { 0 },
+                        if msg.has_attachments { 1 } else { 0 },
+                        headers_json,
+                        msg.created_at.to_rfc3339(),
+                    ],
+                )?;
+
+                let mut msg_labels = msg.label_ids.clone();
+                if !msg_labels.iter().any(|l| l.eq_ignore_ascii_case("SENT")) {
+                    msg_labels.push("SENT".to_string());
+                }
+                for provider_label_id in &msg_labels {
+                    let trimmed = provider_label_id.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let kind_str = if trimmed.starts_with("CATEGORY_") {
+                        "category"
+                    } else if matches!(
+                        trimmed,
+                        "INBOX"
+                            | "SENT"
+                            | "TRASH"
+                            | "SPAM"
+                            | "DRAFT"
+                            | "UNREAD"
+                            | "STARRED"
+                            | "IMPORTANT"
+                            | "CHAT"
+                    ) {
+                        "system"
+                    } else {
+                        "user"
+                    };
+                    let fallback_label_id = format!("{}:{trimmed}", msg.account_id);
+                    tx.execute(
+                        "INSERT OR IGNORE INTO labels (id, account_id, provider_label_id, name, kind, color, created_at)
+                         VALUES (?1, ?2, ?3, ?3, ?4, NULL, ?5)",
+                        params![
+                            fallback_label_id,
+                            msg.account_id,
+                            trimmed,
+                            kind_str,
+                            updated_at,
+                        ],
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO message_labels (message_id, label_id)
+                         SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = ?3",
+                        params![msg.id, msg.account_id, trimmed],
+                    )?;
+                }
+                seen_msg_ids.push(msg.id.clone());
+            }
+
+            tx.execute(
+                "UPDATE threads
+                 SET message_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1)
+                 WHERE id = ?1",
+                params![t.id],
+            )?;
+        }
+
+        let upserted_thread_ids: Vec<String> = fetched_threads
+            .iter()
+            .map(|ft| ft.thread.id.clone())
+            .collect();
+        hearth_core::index_threads_conn(&tx, &upserted_thread_ids)?;
+
+        tx.commit()?;
+        Ok(())
+    })?;
+
+    if !seen_msg_ids.is_empty() {
+        let _ = mark_messages_notification_seen(
+            db,
+            account_id,
+            &seen_msg_ids,
+            &HashSet::new(),
+            Utc::now(),
+        );
+    }
+
+    Ok(fetched_threads.len())
+}

@@ -11,18 +11,21 @@ use hearth_classify::{
     ThreadClassificationResult,
 };
 use hearth_core::{
-    begin_send_intent, classify_endpoint_privacy, compute_body_hash, get_send_intent,
-    imap_password_secret_key, imap_preset_defaults, list_unresolved_send_intents,
-    mark_send_intent_failed, mark_send_intent_sent, mark_send_intent_unknown,
-    normalize_app_password, redact_secret, Account, AccountTabSource, AppConfig,
+    begin_send_intent, claim_send_by_id, classify_endpoint_privacy, compute_body_hash,
+    count_in_flight_send_intents, count_sending_sends, enqueue_send, get_send_intent,
+    imap_password_secret_key, imap_preset_defaults, list_active_outbox, list_queued_sends,
+    list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
+    mark_send_intent_unknown, normalize_app_password, redact_secret, retry_failed,
+    undo_queued_send as core_undo_queued_send, Account, AccountTabSource, AppConfig,
     BeginSendIntentOutcome, Category, ClassifierProfileKind, ContactIndexState,
     ContactSearchRequest, ContactSuggestion, DecisionResponse, DraftProvider, DraftRequest,
     DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus, HearthError,
     ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode,
-    MailProvider, MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation,
-    PrivacyBadge, ProviderErrorKind, ProviderHealth, SendIntent, SendIntentStatus, SendResult,
-    SenderBundlePref, SenderRule, SenderRuleSource, SyncResult, Thread,
-    ThreadClassificationUpdate, UpsertSenderRule, UserInitiatedSend,
+    MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent, OpKind,
+    Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload, SendIntent,
+    SendIntentStatus, SendQueueKind, SendQueueRow, SendQueueStatus, SendResult, SenderBundlePref,
+    SenderRule, SenderRuleSource, SyncResult, Thread, ThreadClassificationUpdate,
+    UndoQueuedSendOutcome, UpsertSenderRule, UserInitiatedSend,
     DEFAULT_CONTACT_BACKFILL_BATCH_SIZE,
 };
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailProvider};
@@ -35,9 +38,10 @@ use hearth_ops::{
 
 use crate::events::{
     AccountAuthChangedEvent, ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent,
-    OpStatusEvent, ProviderHealthEvent, SyncProgressEvent, ThreadUpdatedEvent,
-    EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED, EVENT_CONTACT_SOURCES_UPDATED,
-    EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH,
+    OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent, SendQueueChangedEvent,
+    SyncProgressEvent, ThreadUpdatedEvent, EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED,
+    EVENT_CONTACT_SOURCES_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS,
+    EVENT_PROVIDER_HEALTH, EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED,
     EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 use crate::state::AppState;
@@ -97,6 +101,105 @@ pub struct SendMessageRequest {
     pub thread_id: Option<String>,
     /// HARD RULE #1: Must be `true` from an explicit UI Send button action.
     pub user_confirmed_send: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSendRequest {
+    #[serde(flatten)]
+    pub message: SendMessageRequest,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSendResult {
+    pub id: Option<String>,
+    pub idempotency_key: String,
+    pub status: String,
+    pub delay_seconds: u32,
+    pub send_at: Option<DateTime<Utc>>,
+    pub send_result: Option<SendResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxItem {
+    pub id: String,
+    pub idempotency_key: String,
+    pub account_id: String,
+    pub draft_id: Option<String>,
+    pub kind: String,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub subject: String,
+    pub thread_id: Option<String>,
+    pub status: String,
+    pub status_detail: Option<String>,
+    pub send_at: DateTime<Utc>,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoQueuedSendResult {
+    pub id: String,
+    pub account_id: String,
+    pub draft_id: Option<String>,
+    pub kind: String,
+    pub request: SendMessageRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendQueuedNowResult {
+    pub id: String,
+    pub idempotency_key: String,
+    pub status: String,
+    pub send_result: Option<SendResult>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendAllQueuedResult {
+    pub attempted: usize,
+    pub sent: usize,
+    pub failed: usize,
+    pub unknown: usize,
+    pub requeued: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmQuitResult {
+    pub choice: String,
+    pub exiting: bool,
+    pub send_summary: Option<SendAllQueuedResult>,
+}
+
+/// Structured result of an underlying send attempt for the background send dispatcher.
+#[derive(Debug, Clone)]
+pub enum SendExecutionOutcome {
+    Sent(SendResult),
+    RateLimited {
+        message: String,
+        retry_after_secs: Option<u64>,
+    },
+    Offline {
+        message: String,
+    },
+    Unknown {
+        message: String,
+    },
+    AlreadyInFlightOrUnknown {
+        message: String,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +317,8 @@ pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_config_updated(&self, event: ConfigUpdatedEvent);
     fn emit_account_auth_changed(&self, _event: AccountAuthChangedEvent) {}
     fn emit_contact_sources_updated(&self, _status: crate::contact_sources::ContactSourcesStatus) {}
+    fn emit_send_queue_changed(&self, _event: SendQueueChangedEvent) {}
+    fn emit_quit_requested_with_queued(&self, _event: QuitRequestedWithQueuedEvent) {}
     fn deliver_notification(&self, _notification: crate::notifications::LocalNotification) {}
 }
 
@@ -298,6 +403,14 @@ impl HearthEventSink for TauriEventSink {
 
     fn emit_contact_sources_updated(&self, status: crate::contact_sources::ContactSourcesStatus) {
         let _ = self.app.emit(EVENT_CONTACT_SOURCES_UPDATED, status);
+    }
+
+    fn emit_send_queue_changed(&self, event: SendQueueChangedEvent) {
+        let _ = self.app.emit(EVENT_SEND_QUEUE_CHANGED, event);
+    }
+
+    fn emit_quit_requested_with_queued(&self, event: QuitRequestedWithQueuedEvent) {
+        let _ = self.app.emit(EVENT_QUIT_REQUESTED_WITH_QUEUED, event);
     }
 
     fn deliver_notification(&self, notification: crate::notifications::LocalNotification) {
@@ -1137,18 +1250,55 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
     }
 }
 
-pub async fn send_message_with_sink(
+/// Returns `true` when a network error occurred strictly before a connection could be
+/// established (DNS lookup failure, connection refused, unreachable network / offline),
+/// meaning the server definitely never accepted the message.
+pub fn is_pre_connect_offline_error(err: &HearthError) -> bool {
+    let HearthError::Network { message, .. } = err else {
+        return false;
+    };
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("response read error") || lower.contains("timed out") {
+        return false;
+    }
+    lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("nodename nor servname")
+        || lower.contains("connection refused")
+        || lower.contains("network is unreachable")
+        || lower.contains("no route to host")
+        || lower.contains("host is down")
+        || lower.contains("error trying to connect")
+        || lower.contains("offline")
+        || lower.contains("not connected to the internet")
+}
+
+pub async fn send_message_with_sink_detailed(
     state: &AppState,
     sink: &dyn HearthEventSink,
     req: SendMessageRequest,
     idempotency_key: Option<String>,
-) -> Result<SendResult, String> {
-    let confirmed = validate_send_request(req).map_err(err_str)?;
+) -> SendExecutionOutcome {
+    let confirmed = match validate_send_request(req) {
+        Ok(c) => c,
+        Err(err) => {
+            return SendExecutionOutcome::Failed {
+                message: err.to_string(),
+            };
+        }
+    };
     let key = idempotency_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let account = storage::get_account(&state.db, &confirmed.account_id).map_err(err_str)?;
+    let account = match storage::get_account(&state.db, &confirmed.account_id) {
+        Ok(acc) => acc,
+        Err(err) => {
+            return SendExecutionOutcome::Failed {
+                message: err.to_string(),
+            };
+        }
+    };
 
     let body_hash = compute_body_hash(
         &confirmed.subject,
@@ -1166,11 +1316,9 @@ pub async fn send_message_with_sink(
             subject: confirmed.subject.clone(),
             body_hash,
         },
-    )
-    .map_err(err_str)?
-    {
-        BeginSendIntentOutcome::AlreadySent(intent) => {
-            return Ok(SendResult {
+    ) {
+        Ok(BeginSendIntentOutcome::AlreadySent(intent)) => {
+            return SendExecutionOutcome::Sent(SendResult {
                 provider_message_id: intent
                     .provider_message_id
                     .unwrap_or_else(|| format!("already-sent:{key}")),
@@ -1178,16 +1326,23 @@ pub async fn send_message_with_sink(
                 sent_at: intent.updated_at,
             });
         }
-        BeginSendIntentOutcome::InFlightOrUnknown(intent) => {
+        Ok(BeginSendIntentOutcome::InFlightOrUnknown(intent)) => {
             let msg = match intent.status {
                 SendIntentStatus::Pending => {
                     "This message is already sending. Check Sent before retrying to avoid duplicate delivery."
                 }
                 _ => "Previous send outcome is unknown. Check Sent before retrying.",
             };
-            return Err(msg.to_string());
+            return SendExecutionOutcome::AlreadyInFlightOrUnknown {
+                message: msg.to_string(),
+            };
         }
-        BeginSendIntentOutcome::Proceed(_) => {}
+        Ok(BeginSendIntentOutcome::Proceed(_)) => {}
+        Err(err) => {
+            return SendExecutionOutcome::Failed {
+                message: err.to_string(),
+            };
+        }
     }
 
     let started_at = Utc::now();
@@ -1197,7 +1352,10 @@ pub async fn send_message_with_sink(
             .send_message_with_idempotency(&account, &confirmed, Some(&key))
             .await
     } else if !state.demo_mode && account.provider == MailProviderKind::Imap {
-        ensure_imap_auth_allowed(state, sink, &account.id)?;
+        if let Err(msg) = ensure_imap_auth_allowed(state, sink, &account.id) {
+            let _ = mark_send_intent_failed(&state.db, &key, &msg);
+            return SendExecutionOutcome::Failed { message: msg };
+        }
         state
             .imap_provider
             .send_message_with_idempotency(&account, &confirmed, Some(&key))
@@ -1210,7 +1368,11 @@ pub async fn send_message_with_sink(
 
     match send_res {
         Ok(result) => {
-            mark_send_intent_sent(&state.db, &key, &result.provider_message_id).map_err(err_str)?;
+            if let Err(err) = mark_send_intent_sent(&state.db, &key, &result.provider_message_id) {
+                return SendExecutionOutcome::Failed {
+                    message: err.to_string(),
+                };
+            }
             let _ = state.db.index_sent_message_contacts(
                 &confirmed.account_id,
                 &result.provider_message_id,
@@ -1220,7 +1382,7 @@ pub async fn send_message_with_sink(
                 &confirmed.bcc,
                 result.sent_at,
             );
-            Ok(result)
+            SendExecutionOutcome::Sent(result)
         }
         Err(err) => {
             if err.is_auth_dead_token() {
@@ -1236,16 +1398,51 @@ pub async fn send_message_with_sink(
                 }
             }
             let msg = err.to_string();
+            if let HearthError::RateLimited {
+                retry_after_secs, ..
+            } = &err
+            {
+                let secs = (*retry_after_secs).max(1) as i64;
+                state.record_account_rate_limit(
+                    &account.id,
+                    Utc::now() + chrono::Duration::seconds(secs),
+                );
+                let _ = mark_send_intent_failed(&state.db, &key, &msg);
+                return SendExecutionOutcome::RateLimited {
+                    message: msg,
+                    retry_after_secs: Some(*retry_after_secs),
+                };
+            }
+            if is_pre_connect_offline_error(&err) {
+                let _ = mark_send_intent_failed(&state.db, &key, &msg);
+                return SendExecutionOutcome::Offline { message: msg };
+            }
             if is_definitive_pre_accept_send_error(&err) {
                 let _ = mark_send_intent_failed(&state.db, &key, &msg);
-                Err(msg)
+                SendExecutionOutcome::Failed { message: msg }
             } else {
                 let _ = mark_send_intent_unknown(&state.db, &key, &msg);
-                Err(format!(
-                    "Send outcome is unknown. Check Sent before retrying. ({msg})"
-                ))
+                SendExecutionOutcome::Unknown { message: msg }
             }
         }
+    }
+}
+
+pub async fn send_message_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: SendMessageRequest,
+    idempotency_key: Option<String>,
+) -> Result<SendResult, String> {
+    match send_message_with_sink_detailed(state, sink, req, idempotency_key).await {
+        SendExecutionOutcome::Sent(result) => Ok(result),
+        SendExecutionOutcome::RateLimited { message, .. }
+        | SendExecutionOutcome::Offline { message }
+        | SendExecutionOutcome::AlreadyInFlightOrUnknown { message }
+        | SendExecutionOutcome::Failed { message } => Err(message),
+        SendExecutionOutcome::Unknown { message } => Err(format!(
+            "Send outcome is unknown. Check Sent before retrying. ({message})"
+        )),
     }
 }
 
@@ -3262,6 +3459,377 @@ pub async fn list_pending_send_intents(
     list_unresolved_send_intents(&state.db).map_err(err_str)
 }
 
+fn parse_send_queue_kind(raw: Option<&str>, req: &SendMessageRequest) -> SendQueueKind {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("reply") => SendQueueKind::Reply,
+        Some("forward") => SendQueueKind::Forward,
+        Some("new") => SendQueueKind::New,
+        _ => {
+            if req.in_reply_to_message_id.is_some() || req.thread_id.is_some() {
+                SendQueueKind::Reply
+            } else {
+                SendQueueKind::New
+            }
+        }
+    }
+}
+
+fn send_queue_row_to_outbox_item(row: SendQueueRow) -> Result<OutboxItem, String> {
+    let payload = row.parse_payload().map_err(err_str)?;
+    Ok(OutboxItem {
+        id: row.id,
+        idempotency_key: row.idempotency_key,
+        account_id: row.account_id,
+        draft_id: row.draft_id,
+        kind: row.kind.as_str().to_string(),
+        to: payload.to,
+        cc: payload.cc,
+        bcc: payload.bcc,
+        subject: payload.subject,
+        thread_id: payload.thread_id,
+        status: row.status.as_str().to_string(),
+        status_detail: row.status_detail.map(|d| d.as_str().to_string()),
+        send_at: row.send_at,
+        attempts: row.attempts,
+        last_error: row.last_error,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
+}
+
+fn send_queue_row_to_undo_result(row: SendQueueRow) -> Result<UndoQueuedSendResult, String> {
+    let payload = row.parse_payload().map_err(err_str)?;
+    Ok(UndoQueuedSendResult {
+        id: row.id,
+        account_id: row.account_id,
+        draft_id: row.draft_id,
+        kind: row.kind.as_str().to_string(),
+        request: SendMessageRequest {
+            account_id: payload.account_id,
+            to: payload.to,
+            cc: payload.cc,
+            bcc: payload.bcc,
+            subject: payload.subject,
+            body_text: payload.body_text,
+            body_html: payload.body_html,
+            in_reply_to_message_id: payload.in_reply_to_message_id,
+            thread_id: payload.thread_id,
+            user_confirmed_send: payload.user_confirmed_send,
+        },
+    })
+}
+
+pub async fn queue_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: QueueSendRequest,
+) -> Result<QueueSendResult, String> {
+    // HARD RULE #1: Must be created by explicit user Send confirmation.
+    let _confirmed = validate_send_request(req.message.clone()).map_err(err_str)?;
+    let key = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    let delay_seconds = state.read_config()?.sending.delay_seconds;
+    if delay_seconds == 0 {
+        let send_result =
+            send_message_with_sink(state, sink, req.message.clone(), Some(key.clone())).await?;
+        state.trigger_account_sync_nonblocking(&req.message.account_id);
+        return Ok(QueueSendResult {
+            id: None,
+            idempotency_key: key,
+            status: SendQueueStatus::Sent.as_str().to_string(),
+            delay_seconds: 0,
+            send_at: None,
+            send_result: Some(send_result),
+        });
+    }
+
+    let kind = parse_send_queue_kind(req.kind.as_deref(), &req.message);
+    let send_at = Utc::now() + chrono::Duration::seconds(delay_seconds as i64);
+    let payload = QueuedSendPayload {
+        account_id: req.message.account_id.clone(),
+        to: req.message.to,
+        cc: req.message.cc,
+        bcc: req.message.bcc,
+        subject: req.message.subject,
+        body_text: req.message.body_text,
+        body_html: req.message.body_html,
+        thread_id: req.message.thread_id,
+        in_reply_to_message_id: req.message.in_reply_to_message_id,
+        user_confirmed_send: req.message.user_confirmed_send,
+    };
+
+    let row = enqueue_send(
+        &state.db,
+        NewQueuedSend {
+            id: None,
+            idempotency_key: key,
+            account_id: req.message.account_id.clone(),
+            draft_id: req.draft_id,
+            kind,
+            payload,
+            send_at,
+        },
+    )
+    .map_err(err_str)?;
+
+    crate::send_dispatcher::emit_send_queue_changed_with_schedule(
+        state,
+        sink,
+        Some(&row.account_id),
+        Some(&row.id),
+        "queued",
+        Some(delay_seconds),
+        Some(row.send_at),
+    );
+    state.wake_send_dispatcher();
+
+    Ok(QueueSendResult {
+        id: Some(row.id),
+        idempotency_key: row.idempotency_key,
+        status: row.status.as_str().to_string(),
+        delay_seconds,
+        send_at: Some(row.send_at),
+        send_result: None,
+    })
+}
+
+pub fn list_outbox_with_state(
+    state: &AppState,
+    account_id: Option<String>,
+) -> Result<Vec<OutboxItem>, String> {
+    let rows = list_active_outbox(&state.db, account_id.as_deref()).map_err(err_str)?;
+    rows.into_iter().map(send_queue_row_to_outbox_item).collect()
+}
+
+pub fn undo_queued_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+) -> Result<UndoQueuedSendResult, String> {
+    match core_undo_queued_send(&state.db, &id).map_err(err_str)? {
+        UndoQueuedSendOutcome::Undone(row) => {
+            crate::send_dispatcher::emit_send_queue_changed(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "undone",
+            );
+            send_queue_row_to_undo_result(row)
+        }
+        UndoQueuedSendOutcome::AlreadySending(_) => Err("Already sending".to_string()),
+        UndoQueuedSendOutcome::NotFound => Err(format!("Queued send '{id}' not found")),
+    }
+}
+
+pub fn edit_queued_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+) -> Result<UndoQueuedSendResult, String> {
+    undo_queued_send_with_sink(state, sink, id)
+}
+
+pub async fn send_queued_now_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+) -> Result<SendQueuedNowResult, String> {
+    let Some(claimed) = claim_send_by_id(&state.db, &id).map_err(err_str)? else {
+        return Err("Already sending".to_string());
+    };
+    crate::send_dispatcher::emit_send_queue_changed(
+        state,
+        sink,
+        Some(&claimed.account_id),
+        Some(&claimed.id),
+        "sending",
+    );
+    Ok(crate::send_dispatcher::dispatch_claimed_row(state, sink, claimed).await)
+}
+
+pub fn retry_queued_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+) -> Result<OutboxItem, String> {
+    let row = retry_failed(&state.db, &id, Utc::now()).map_err(err_str)?;
+    crate::send_dispatcher::emit_send_queue_changed(
+        state,
+        sink,
+        Some(&row.account_id),
+        Some(&row.id),
+        "retrying",
+    );
+    state.wake_send_dispatcher();
+    send_queue_row_to_outbox_item(row)
+}
+
+pub async fn send_all_queued_now_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+) -> Result<SendAllQueuedResult, String> {
+    let rows = list_queued_sends(&state.db).map_err(err_str)?;
+    let mut summary = SendAllQueuedResult {
+        attempted: 0,
+        sent: 0,
+        failed: 0,
+        unknown: 0,
+        requeued: 0,
+    };
+
+    for row in rows {
+        let Some(claimed) = claim_send_by_id(&state.db, &row.id).map_err(err_str)? else {
+            continue;
+        };
+        summary.attempted += 1;
+        crate::send_dispatcher::emit_send_queue_changed(
+            state,
+            sink,
+            Some(&claimed.account_id),
+            Some(&claimed.id),
+            "sending",
+        );
+        let res = crate::send_dispatcher::dispatch_claimed_row(state, sink, claimed).await;
+        match res.status.as_str() {
+            "sent" => summary.sent += 1,
+            "failed" => summary.failed += 1,
+            "unknown" => summary.unknown += 1,
+            _ => summary.requeued += 1,
+        }
+    }
+
+    Ok(summary)
+}
+
+pub async fn confirm_quit_with_queued_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    choice: String,
+) -> Result<ConfirmQuitResult, String> {
+    let normalized = choice.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "send_now" => {
+            let summary = send_all_queued_now_with_sink(state, sink).await?;
+            let in_flight = count_in_flight_send_intents(&state.db).unwrap_or(0)
+                + count_sending_sends(&state.db).unwrap_or(0);
+            let exiting = in_flight == 0;
+            if exiting {
+                state.set_allow_quit_with_queued(true);
+            }
+            Ok(ConfirmQuitResult {
+                choice: "send_now".to_string(),
+                exiting,
+                send_summary: Some(summary),
+            })
+        }
+        "keep_queued" => {
+            state.set_allow_quit_with_queued(true);
+            Ok(ConfirmQuitResult {
+                choice: "keep_queued".to_string(),
+                exiting: true,
+                send_summary: None,
+            })
+        }
+        "cancel" => {
+            state.set_allow_quit_with_queued(false);
+            Ok(ConfirmQuitResult {
+                choice: "cancel".to_string(),
+                exiting: false,
+                send_summary: None,
+            })
+        }
+        other => Err(format!("invalid quit choice '{other}'")),
+    }
+}
+
+#[tauri::command]
+pub async fn queue_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: QueueSendRequest,
+) -> Result<QueueSendResult, String> {
+    let sink = TauriEventSink::new(app);
+    queue_send_with_sink(&state, &sink, req).await
+}
+
+#[tauri::command]
+pub async fn list_outbox(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<Vec<OutboxItem>, String> {
+    list_outbox_with_state(&state, account_id)
+}
+
+#[tauri::command]
+pub async fn undo_queued_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<UndoQueuedSendResult, String> {
+    let sink = TauriEventSink::new(app);
+    undo_queued_send_with_sink(&state, &sink, id)
+}
+
+#[tauri::command]
+pub async fn edit_queued_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<UndoQueuedSendResult, String> {
+    let sink = TauriEventSink::new(app);
+    edit_queued_send_with_sink(&state, &sink, id)
+}
+
+#[tauri::command]
+pub async fn send_queued_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<SendQueuedNowResult, String> {
+    let sink = TauriEventSink::new(app);
+    send_queued_now_with_sink(&state, &sink, id).await
+}
+
+#[tauri::command]
+pub async fn retry_queued_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<OutboxItem, String> {
+    let sink = TauriEventSink::new(app);
+    retry_queued_send_with_sink(&state, &sink, id)
+}
+
+#[tauri::command]
+pub async fn send_all_queued_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SendAllQueuedResult, String> {
+    let sink = TauriEventSink::new(app);
+    send_all_queued_now_with_sink(&state, &sink).await
+}
+
+#[tauri::command]
+pub async fn confirm_quit_with_queued(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    choice: String,
+) -> Result<ConfirmQuitResult, String> {
+    let sink = TauriEventSink::new(app.clone());
+    let result = confirm_quit_with_queued_with_sink(&state, &sink, choice).await?;
+    if result.exiting {
+        app.exit(0);
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn classify_thread(
     app: AppHandle,
@@ -3615,6 +4183,143 @@ pub async fn run_contact_backfill_background(state: &AppState) {
         indexed_messages = total_indexed,
         "contact index background backfill pass complete"
     );
+}
+
+/// Runs the one-time per-account 30-day Sent backfill (Gmail or IMAP) in the background
+/// without holding `account_sync_lock` so Inbox sync is never blocked.
+///
+/// Runs even when the account already has a sync/Sent cursor. Records completion in
+/// `app_metadata` (`sent_backfill_done:<account_id>`) ONLY after backfill succeeds; on
+/// error, logs and leaves the flag unset so the next launch retries.
+pub async fn run_sent_backfill_for_account(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account: &Account,
+) -> Result<bool, String> {
+    if state.demo_mode {
+        return Ok(false);
+    }
+    if state
+        .db
+        .is_sent_backfill_done(&account.id)
+        .map_err(err_str)?
+    {
+        return Ok(false);
+    }
+    if crate::sync_scheduler::should_skip_background_sync(state, account) {
+        return Ok(false);
+    }
+    if !state.try_begin_sent_backfill(&account.id) {
+        return Ok(false);
+    }
+
+    let started_at = Utc::now();
+    let backfill_res: hearth_core::Result<()> = match account.provider {
+        MailProviderKind::Gmail => {
+            let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
+                storage::upsert_sent_backfill_threads(&state.db, &account.id, &batch, false)?;
+                for ft in &batch {
+                    sink.on_thread_updated(OpsThreadUpdatedEvent {
+                        account_id: account.id.clone(),
+                        thread_id: ft.thread.id.clone(),
+                        category_id: ft.thread.category_id.clone(),
+                        reason: "sent_backfill".to_string(),
+                    });
+                }
+                Ok(())
+            };
+            state
+                .gmail_provider
+                .backfill_sent_threads_progressive(account, &mut on_batch)
+                .await
+                .map(|_| ())
+        }
+        MailProviderKind::Imap => {
+            let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
+                storage::upsert_sent_backfill_threads(&state.db, &account.id, &batch, true)?;
+                for ft in &batch {
+                    sink.on_thread_updated(OpsThreadUpdatedEvent {
+                        account_id: account.id.clone(),
+                        thread_id: ft.thread.id.clone(),
+                        category_id: ft.thread.category_id.clone(),
+                        reason: "sent_backfill".to_string(),
+                    });
+                }
+                Ok(())
+            };
+            state
+                .imap_provider
+                .backfill_sent_threads_progressive(account, &mut on_batch)
+                .await
+                .map(|_| ())
+        }
+        MailProviderKind::Outlook => {
+            state.finish_sent_backfill(&account.id);
+            return Ok(false);
+        }
+    };
+    state.finish_sent_backfill(&account.id);
+    emit_new_network_logs(state, sink, started_at);
+
+    match backfill_res {
+        Ok(()) => {
+            state
+                .db
+                .mark_sent_backfill_done(&account.id)
+                .map_err(err_str)?;
+            tracing::info!(
+                account_id = %account.id,
+                provider = account.provider.as_str(),
+                "one-time 30-day Sent backfill completed"
+            );
+            Ok(true)
+        }
+        Err(err) => {
+            if let HearthError::RateLimited {
+                retry_after_secs, ..
+            } = &err
+            {
+                let secs = (*retry_after_secs).max(1) as i64;
+                state.record_account_rate_limit(
+                    &account.id,
+                    Utc::now() + chrono::Duration::seconds(secs),
+                );
+            }
+            if err.is_auth_dead_token() {
+                let reason = err.to_string();
+                match account.provider {
+                    MailProviderKind::Gmail => {
+                        handle_gmail_auth_dead_token(state, sink, &account.id, &reason);
+                    }
+                    MailProviderKind::Imap => {
+                        handle_imap_auth_failure(state, sink, &account.id, &reason);
+                    }
+                    MailProviderKind::Outlook => {}
+                }
+            }
+            let msg = err.to_string();
+            tracing::warn!(
+                account_id = %account.id,
+                provider = account.provider.as_str(),
+                error = %msg,
+                "one-time Sent backfill failed; will retry on next launch"
+            );
+            Err(msg)
+        }
+    }
+}
+
+/// Runs the one-time Sent backfill across all connected accounts in the background.
+pub async fn run_sent_backfill_background(state: &AppState, sink: Arc<dyn HearthEventSink>) {
+    if state.demo_mode {
+        return;
+    }
+    let Ok(accounts) = state.db.list_accounts() else {
+        return;
+    };
+    for account in accounts {
+        let _ = run_sent_backfill_for_account(state, sink.as_ref(), &account).await;
+    }
 }
 
 #[tauri::command]

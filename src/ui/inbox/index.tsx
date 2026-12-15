@@ -17,6 +17,18 @@ export {
 
 export { CommandPalette, type CommandPaletteProps } from "./CommandPalette";
 export { MoveCategoryPicker, type MoveCategoryPickerProps } from "./MoveCategoryPicker";
+export {
+  OutboxSection,
+  formatOutboxRecipients,
+  formatQueuedStatusText,
+  formatSendCountdown,
+  type OutboxSectionProps,
+} from "./OutboxSection";
+export {
+  QuitWithQueuedDialog,
+  type QuitWithQueuedDialogProps,
+  type QuitWithQueuedMode,
+} from "./QuitWithQueuedDialog";
 export { ShortcutsHud, type ShortcutsHudProps } from "./ShortcutsHud";
 export {
   buildCommandPaletteItems,
@@ -47,6 +59,8 @@ export {
   DEFAULT_UPDATES_SUB_CATEGORIES,
   FORUMS_CATEGORY_ID,
   FORUMS_CATEGORY_SLUG,
+  GMAIL_INBOX_LABEL,
+  GMAIL_SENT_LABEL,
   GMAIL_SPAM_LABEL,
   NEEDS_REPLY_CATEGORY_ID,
   NEEDS_REPLY_CATEGORY_SLUG,
@@ -65,6 +79,7 @@ export {
   UPDATES_CATEGORY_SLUG,
   UPDATES_SUB_CATEGORY_SLUGS,
   applyOptimisticOpToThread,
+  computeAccountFolderCounts,
   computeAccountUnreadCounts,
   computeCategoryCounts,
   computeForumsInboxCount,
@@ -77,12 +92,15 @@ export {
   filterInboxThreads,
   formatMoveRuleToastMessage,
   formatOpToastLabel,
+  formatSentRecipientsLabel,
   getCategoryShortcutDigit,
   inboxReducer,
   isForumsCategory,
   isHiddenCategory,
   isMixedTypeSender,
   isNeedsReplyCategory,
+  isSentOnlyThread,
+  isSentThread,
   isSpamCategory,
   isSpamThread,
   isThreadNeedsReply,
@@ -103,6 +121,7 @@ export {
   resolveUpdatesSubCategoryByShortcutDigit,
   resolveVisibleTopLevelCategories,
   type AccountFolder,
+  type AccountFolderCounts,
   type InboxAction,
   type InboxApiAdapter,
   type InboxState,

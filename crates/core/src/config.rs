@@ -16,6 +16,12 @@ pub const DEFAULT_JEV_MODEL: &str = "jev-latest";
 const LEGACY_JEV_MODELS: &[&str] = &["jev-1.14"];
 pub const APP_SUPPORT_DIR_NAME: &str = "Hearth Mail";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
+/// Default send-delay undo window in seconds (fresh install and legacy configs without `[sending]`).
+pub const DEFAULT_SEND_DELAY_SECONDS: u32 = 10;
+/// Supported UI send-delay presets in seconds: Off, 5 s, 10 s, 30 s, 1 min, 5 min.
+pub const ALLOWED_SEND_DELAY_SECONDS: &[u32] = &[0, 5, 10, 30, 60, 300];
+/// Maximum permitted send delay in seconds (5 minutes).
+pub const MAX_SEND_DELAY_SECONDS: u32 = 300;
 
 /// Resolves the effective base URL for a `kind = "jev"` profile, upgrading unset or legacy
 /// placeholder `api.jev.ai` URLs to TypeSafe's live `https://api.typesafe.ai` endpoint.
@@ -61,6 +67,8 @@ pub struct AppConfig {
     pub updates: UpdatesConfig,
     #[serde(default)]
     pub onboarding: OnboardingConfig,
+    #[serde(default, deserialize_with = "deserialize_sending_compat")]
+    pub sending: SendingConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -270,6 +278,38 @@ pub struct UpdatesConfig {
 pub struct OnboardingConfig {
     #[serde(default)]
     pub completed: bool,
+}
+
+/// Outgoing mail send-delay preferences (`[sending]`).
+///
+/// Defaults to `10` seconds on fresh installs and legacy configs that omit `[sending]`.
+/// Supported UI presets are `0` (Off), `5`, `10`, `30`, `60`, and `300`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendingConfig {
+    #[serde(default = "default_send_delay_seconds")]
+    pub delay_seconds: u32,
+}
+
+impl Default for SendingConfig {
+    fn default() -> Self {
+        Self {
+            delay_seconds: default_send_delay_seconds(),
+        }
+    }
+}
+
+fn default_send_delay_seconds() -> u32 {
+    DEFAULT_SEND_DELAY_SECONDS
+}
+
+fn deserialize_sending_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<SendingConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<SendingConfig>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Default for UpdatesConfig {
@@ -614,6 +654,11 @@ pub fn validate_config(config: &AppConfig) -> Result<()> {
                 "drafting profile '{name}' requires base_url"
             )));
         }
+    }
+    if config.sending.delay_seconds > MAX_SEND_DELAY_SECONDS {
+        return Err(HearthError::Config(format!(
+            "sending.delay_seconds must be at most {MAX_SEND_DELAY_SECONDS} seconds"
+        )));
     }
     Ok(())
 }
@@ -1028,5 +1073,52 @@ categories = ["important", "needs-reply", "newsletters", "promotions", "cat-secu
                 "notifications",
             ]
         );
+    }
+
+    #[test]
+    fn sending_delay_defaults_to_10s_on_fresh_and_legacy_configs() {
+        assert_eq!(SendingConfig::default().delay_seconds, 10);
+        assert_eq!(AppConfig::default().sending.delay_seconds, 10);
+        assert_eq!(ALLOWED_SEND_DELAY_SECONDS, &[0, 5, 10, 30, 60, 300]);
+
+        // Empty TOML and legacy SPEC_TOML without a [sending] section both default to 10s.
+        let empty = parse_config("").expect("empty config parses");
+        assert_eq!(empty.sending.delay_seconds, 10);
+
+        let legacy = parse_config(SPEC_TOML).expect("legacy config without [sending] parses");
+        assert_eq!(legacy.sending.delay_seconds, 10);
+
+        // Empty [sending] table also defaults to 10s.
+        let empty_section = parse_config("[sending]\n").expect("empty [sending] section parses");
+        assert_eq!(empty_section.sending.delay_seconds, 10);
+
+        // Legacy JSON IPC payload without `sending` or with `sending: null` defaults to 10s.
+        let legacy_json: AppConfig =
+            serde_json::from_str("{}").expect("legacy empty JSON AppConfig parses");
+        assert_eq!(legacy_json.sending.delay_seconds, 10);
+
+        let null_json: AppConfig = serde_json::from_str(r#"{"sending":null}"#)
+            .expect("JSON AppConfig with null sending parses");
+        assert_eq!(null_json.sending.delay_seconds, 10);
+
+        // Every allowed UI preset parses, validates, and round-trips through TOML.
+        for &preset in ALLOWED_SEND_DELAY_SECONDS {
+            let parsed = parse_config(&format!("[sending]\ndelay_seconds = {preset}\n"))
+                .expect("preset delay_seconds parses");
+            assert_eq!(parsed.sending.delay_seconds, preset);
+            let serialized = serialize_config(&parsed).expect("serialize config");
+            let reparsed = parse_config(&serialized).expect("reparse serialized config");
+            assert_eq!(reparsed.sending.delay_seconds, preset);
+        }
+
+        // Unknown fields in [sending] are strictly rejected.
+        let unknown_err = parse_config("[sending]\nauto_send = true\n")
+            .expect_err("unknown field in [sending] must be rejected");
+        assert!(unknown_err.to_string().contains("failed to parse config.toml"));
+
+        // Values above MAX_SEND_DELAY_SECONDS fail validation.
+        let over_max = parse_config("[sending]\ndelay_seconds = 301\n")
+            .expect_err("delay_seconds > 300 must be rejected");
+        assert!(over_max.to_string().contains("sending.delay_seconds"));
     }
 }

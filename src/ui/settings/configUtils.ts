@@ -99,7 +99,39 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   onboarding: {
     completed: false,
   },
+  sending: {
+    delay_seconds: 10,
+  },
 };
+
+export const DEFAULT_SEND_DELAY_SECONDS = 10;
+
+export const SEND_DELAY_OPTIONS = [
+  { value: 0, label: "Off" },
+  { value: 5, label: "5 s" },
+  { value: 10, label: "10 s" },
+  { value: 30, label: "30 s" },
+  { value: 60, label: "1 min" },
+  { value: 300, label: "5 min" },
+] as const;
+
+export function resolveSendingDelaySeconds(
+  config: Pick<AppConfig, "sending"> | null | undefined,
+): number {
+  const raw = config?.sending?.delay_seconds;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_SEND_DELAY_SECONDS;
+}
+
+export function formatSendDelayLabel(seconds: number): string {
+  const preset = SEND_DELAY_OPTIONS.find((opt) => opt.value === seconds);
+  if (preset) return preset.label;
+  if (seconds <= 0) return "Off";
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return `${seconds} s`;
+}
 
 export const DEFAULT_CATEGORIES = [
   { slug: "primary", name: "Primary" },
@@ -252,6 +284,10 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     onboarding: {
       // Configs from older builds have no [onboarding] table.
       completed: config.onboarding?.completed ?? false,
+    },
+    sending: {
+      // Fresh installs and legacy configs without [sending] default to 10 seconds.
+      delay_seconds: resolveSendingDelaySeconds(config),
     },
   };
 }
@@ -667,6 +703,14 @@ export function validateAppConfig(config: AppConfig): string[] {
         errors.push(`drafting profile '${id}' has invalid base_url`);
       }
     }
+  }
+
+  if (
+    config.sending !== undefined &&
+    (!Number.isFinite(config.sending.delay_seconds) ||
+      config.sending.delay_seconds < 0)
+  ) {
+    errors.push("sending.delay_seconds must be 0 or greater");
   }
 
   return errors;

@@ -12,6 +12,7 @@ import type {
   ClassifyBacklogRequest,
   ClassifyBacklogResult,
   ClassifyThreadRequest,
+  ConfirmQuitResult,
   ConnectImapAccountResult,
   ConnectionsHealth,
   ContactIndexState,
@@ -37,22 +38,29 @@ import type {
   OAuthLoginStart,
   Operation,
   OpQueueItem,
+  OutboxItem,
   PrivacyBadge,
   ProviderHealth,
+  QueuedSendRequest,
+  QueueSendResult,
+  QuitWithQueuedChoice,
   ReconnectImapAccountRequest,
   ReconnectImapAccountResult,
   ReleaseNotesResult,
+  SendAllQueuedResult,
   SenderBundlePref,
   SenderRule,
   SenderRuleSource,
   SendIntentCheckResult,
   SendIntentRecord,
   SendMessageRequest,
+  SendQueuedNowResult,
   SendResult,
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   SyncResult,
   Thread,
+  UndoQueuedSendResult,
   UpdateCheckResult,
   UpsertSenderRuleRequest,
   WhatsNewState,
@@ -80,6 +88,14 @@ export const HEARTH_COMMANDS = {
   LIST_UNRESOLVED_OPS: "list_unresolved_ops",
   RETRY_FAILED_OPS: "retry_failed_ops",
   SEND_MESSAGE: "send_message",
+  QUEUE_SEND: "queue_send",
+  LIST_OUTBOX: "list_outbox",
+  UNDO_QUEUED_SEND: "undo_queued_send",
+  EDIT_QUEUED_SEND: "edit_queued_send",
+  SEND_QUEUED_NOW: "send_queued_now",
+  RETRY_QUEUED_SEND: "retry_queued_send",
+  SEND_ALL_QUEUED_NOW: "send_all_queued_now",
+  CONFIRM_QUIT_WITH_QUEUED: "confirm_quit_with_queued",
   CHECK_SEND_INTENT: "check_send_intent",
   LIST_PENDING_SEND_INTENTS: "list_pending_send_intents",
   CLASSIFY_THREAD: "classify_thread",
@@ -267,6 +283,41 @@ export const hearthApi = {
   checkSendIntent: (idempotencyKey: string): Promise<SendIntentCheckResult> =>
     invoke(HEARTH_COMMANDS.CHECK_SEND_INTENT, { idempotencyKey }),
 
+  /**
+   * Queues a user-confirmed send using the configured send delay (or sends immediately when delay is 0).
+   */
+  queueSend: (req: QueuedSendRequest): Promise<QueueSendResult> => {
+    if (req.user_confirmed_send !== true) {
+      return Promise.reject(
+        new Error("queueSend requires explicit user_confirmed_send === true"),
+      );
+    }
+    return invoke(HEARTH_COMMANDS.QUEUE_SEND, { req });
+  },
+
+  listOutbox: (accountId?: string | null): Promise<OutboxItem[]> =>
+    invoke(HEARTH_COMMANDS.LIST_OUTBOX, { accountId: accountId ?? null }),
+
+  undoQueuedSend: (id: string): Promise<UndoQueuedSendResult> =>
+    invoke(HEARTH_COMMANDS.UNDO_QUEUED_SEND, { id }),
+
+  editQueuedSend: (id: string): Promise<UndoQueuedSendResult> =>
+    invoke(HEARTH_COMMANDS.EDIT_QUEUED_SEND, { id }),
+
+  sendQueuedNow: (id: string): Promise<SendQueuedNowResult> =>
+    invoke(HEARTH_COMMANDS.SEND_QUEUED_NOW, { id }),
+
+  retryQueuedSend: (id: string): Promise<OutboxItem> =>
+    invoke(HEARTH_COMMANDS.RETRY_QUEUED_SEND, { id }),
+
+  sendAllQueuedNow: (): Promise<SendAllQueuedResult> =>
+    invoke(HEARTH_COMMANDS.SEND_ALL_QUEUED_NOW),
+
+  confirmQuitWithQueued: (
+    choice: QuitWithQueuedChoice,
+  ): Promise<ConfirmQuitResult> =>
+    invoke(HEARTH_COMMANDS.CONFIRM_QUIT_WITH_QUEUED, { choice }),
+
   listPendingSendIntents: (): Promise<SendIntentRecord[]> =>
     invoke(HEARTH_COMMANDS.LIST_PENDING_SEND_INTENTS),
 
@@ -359,7 +410,10 @@ export const hearthApi = {
   dismissMoveToApplications: (): Promise<void> =>
     invoke(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS),
 
-  relaunchApp: (): Promise<void> => invoke(HEARTH_COMMANDS.RELAUNCH_APP),
+  relaunchApp: (allowQueued?: boolean): Promise<void> =>
+    allowQueued === undefined
+      ? invoke(HEARTH_COMMANDS.RELAUNCH_APP)
+      : invoke(HEARTH_COMMANDS.RELAUNCH_APP, { allowQueued }),
 
   getGmailOAuthClientStatus: (): Promise<GmailOAuthClientStatus> =>
     invoke(HEARTH_COMMANDS.GET_GMAIL_OAUTH_CLIENT_STATUS),

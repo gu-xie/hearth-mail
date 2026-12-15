@@ -14,11 +14,15 @@ import {
   type ClassifyBacklogResult,
   type DraftRequest,
   type DraftResponse,
+  type EmailAddress,
   type MenuAction,
   type Message,
   type NetworkLogEntry,
   type OpQueueItem,
+  type OutboxItem,
   type PrivacyBadge,
+  type QueueSendResult,
+  type QuitWithQueuedChoice,
   type SenderBundlePref,
   type SenderRule,
   type SendMessageRequest,
@@ -48,7 +52,12 @@ import {
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
 import { mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
-import { localDraftId, newComposeId, readLocalDraft } from "./ui/compose/localDraftStore";
+import {
+  localDraftId,
+  newComposeId,
+  readLocalDraft,
+  restoreQueuedSendToLocalDraft,
+} from "./ui/compose/localDraftStore";
 import { useSelfAliases } from "./ui/compose/selfAliases";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
@@ -61,14 +70,17 @@ import {
   ALL_ACCOUNT_ID,
   DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
+  QuitWithQueuedDialog,
   classifySyncError,
   computeRetryAtMs,
   defaultInboxApi,
   isSyncErrorKind,
   type AccountSyncIssue,
   type InboxTheme,
+  type QuitWithQueuedMode,
 } from "./ui/inbox";
 import {
+  isSentThread,
   isSpamThread,
   isUnclassifiedInboxThread,
   resolveCategories,
@@ -83,6 +95,8 @@ import {
 import {
   DEFAULT_APP_CONFIG,
   SettingsPanel,
+  formatSendDelayLabel,
+  resolveSendingDelaySeconds,
   type ClassifierConnectionTestResult,
   type SettingsTabId,
 } from "./ui/settings";
@@ -97,6 +111,21 @@ import {
   useWhatsNew,
 } from "./ui/updates";
 import { GoogleContactsReconnectBanner } from "./ui/contacts";
+
+function formatEmailAddressList(addrs: readonly EmailAddress[]): string {
+  return addrs
+    .map((addr) => {
+      const name = addr.name?.trim();
+      return name ? `${name} <${addr.email}>` : addr.email;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+function isAlreadySendingError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /already sending/i.test(msg);
+}
 
 function isTauriRuntime(): boolean {
   return (
@@ -143,6 +172,14 @@ type ReplyTarget = {
   message?: Message;
   mode: ReplyMode;
   actionSeq?: number;
+  restoredDraft?: ReplyDraftState;
+};
+
+type SendDelayToastState = {
+  queueId: string;
+  delaySeconds: number;
+  sendAtMs: number;
+  undoing?: boolean;
 };
 
 type AppView = "inbox" | "settings" | "onboarding";
@@ -234,6 +271,24 @@ function MainApp() {
     tauri ? [] : BROWSER_DEMO_THREADS,
   );
   const [spamThreads, setSpamThreads] = useState<Thread[]>([]);
+  const [sentThreads, setSentThreads] = useState<Thread[]>([]);
+  const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
+  const [busyOutboxIds, setBusyOutboxIds] = useState<Set<string>>(() => new Set());
+  const [quitPrompt, setQuitPrompt] = useState<{
+    queuedCount: number;
+    mode: QuitWithQueuedMode;
+  } | null>(null);
+  const [quitSubmitting, setQuitSubmitting] = useState(false);
+  const [quitError, setQuitError] = useState<string | null>(null);
+  const [composePrefill, setComposePrefill] = useState<{
+    to: string;
+    cc: string;
+    bcc: string;
+    subject: string;
+    body: string;
+    bodyHtml?: string;
+  } | null>(null);
+  const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [senderRules, setSenderRules] = useState<SenderRule[]>(() =>
     tauri ? [] : BROWSER_DEMO_SENDER_RULES,
@@ -254,10 +309,38 @@ function MainApp() {
   const loadedThreadCount = useRef(100);
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
+  const sentLoadGeneration = useRef(0);
   const activeFolderRef = useRef<{ folder: AccountFolder; accountId: string }>({
     folder: "inbox",
     accountId: ALL_ACCOUNT_ID,
   });
+  const refreshOutbox = useCallback(async () => {
+    if (!tauri) return [];
+    const rows = await Promise.resolve(hearthApi.listOutbox?.()).catch(() => null);
+    if (Array.isArray(rows)) {
+      setOutboxItems(rows);
+      return rows;
+    }
+    return [];
+  }, [tauri]);
+  const loadSentThreads = useCallback(async (accountId?: string | null) => {
+    const generation = ++sentLoadGeneration.current;
+    const rows = await hearthApi.listThreads({
+      folder: "sent",
+      account_id: accountId && accountId !== ALL_ACCOUNT_ID ? accountId : null,
+      limit: 100,
+    });
+    const sentOnly = Array.isArray(rows) ? rows.filter((t) => isSentThread(t)) : [];
+    if (generation === sentLoadGeneration.current) {
+      setSentThreads((prev) => {
+        if (!accountId || accountId === ALL_ACCOUNT_ID) {
+          return sentOnly;
+        }
+        return [...prev.filter((t) => t.account_id !== accountId), ...sentOnly];
+      });
+    }
+    return sentOnly;
+  }, []);
   const loadSpamThreads = useCallback(async (accountId?: string | null) => {
     const generation = ++spamLoadGeneration.current;
     const rows = await hearthApi.listThreads({
@@ -383,6 +466,31 @@ function MainApp() {
   const collapsedReplies = useRef(new Map<string, ReplyDraftState>());
   const [sentNotice, setSentNotice] = useState<{ message: string } | null>(null);
   const [renderedSentNotice, setRenderedSentNotice] = useState<{ message: string } | null>(null);
+  const configRef = useRef(config);
+  configRef.current = config;
+  const showSendDelayToast = useCallback(
+    (queueId: string | null | undefined, delaySeconds: number, sendAt?: string | null) => {
+      if (!queueId || delaySeconds <= 0) return;
+      const parsedSendAt = sendAt ? Date.parse(sendAt) : Number.NaN;
+      const fallbackMs = Math.max(1000, delaySeconds * 1000);
+      const sendAtMs = Number.isFinite(parsedSendAt)
+        ? parsedSendAt
+        : Date.now() + fallbackMs;
+      setSentNotice(null);
+      setSendDelayToast({ queueId, delaySeconds, sendAtMs });
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!sendDelayToast) return;
+    const remainingMs = Math.max(0, sendDelayToast.sendAtMs - Date.now());
+    const timer = window.setTimeout(() => {
+      setSendDelayToast((curr) =>
+        curr?.queueId === sendDelayToast.queueId ? null : curr,
+      );
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [sendDelayToast]);
   if (sentNotice && sentNotice !== renderedSentNotice) {
     setRenderedSentNotice(sentNotice);
   }
@@ -435,13 +543,43 @@ function MainApp() {
   const effectiveUpdateError = tauri
     ? updater.installError
     : (demoUpdateMode === "error" ? "Signature check timed out" : updater.installError);
-  const handleInstallUpdate = useCallback(() => {
+  const checkingOutboxForUpdateRef = useRef(false);
+  const handleInstallUpdate = useCallback(async () => {
     if (!tauri && demoUpdateMode) {
       setDemoUpdateInstalling((prev) => !prev);
       return;
     }
+    if (updater.installing || checkingOutboxForUpdateRef.current) {
+      return;
+    }
+    checkingOutboxForUpdateRef.current = true;
+    try {
+      let items = outboxItems;
+      if (tauri) {
+        const fresh = await Promise.resolve(hearthApi.listOutbox?.()).catch(() => null);
+        if (Array.isArray(fresh)) {
+          items = fresh;
+          setOutboxItems(fresh);
+        }
+      }
+      if (items.some((item) => item.status === "sending")) {
+        setSentNotice({
+          message: "A message is currently sending — wait a moment before restarting.",
+        });
+        return;
+      }
+      const queuedCount = items.filter((item) => item.status === "queued").length;
+      if (queuedCount > 0) {
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitPrompt({ queuedCount, mode: "update_restart" });
+        return;
+      }
+    } finally {
+      checkingOutboxForUpdateRef.current = false;
+    }
     void updater.installAndRestart();
-  }, [tauri, demoUpdateMode, updater]);
+  }, [tauri, demoUpdateMode, outboxItems, updater]);
 
   const handleUpsertSenderRule = useCallback(
     async (req: UpsertSenderRuleRequest): Promise<SenderRule> => {
@@ -564,6 +702,10 @@ function MainApp() {
         ? activeFolderRef.current.accountId
         : ALL_ACCOUNT_ID;
     void loadSpamThreads(spamScope).catch(() => {});
+    if (activeFolderRef.current.folder === "sent") {
+      void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
+    }
+    void refreshOutbox();
     void hearthApi
       .listAccountTabSources()
       .then((rows) => {
@@ -578,7 +720,7 @@ function MainApp() {
     if (cats.status === "fulfilled") setCategories(cats.value);
     setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
     setIsLoadingList(false);
-  }, [tauri, loadInboxPages, loadSpamThreads]);
+  }, [tauri, loadInboxPages, loadSpamThreads, loadSentThreads, refreshOutbox]);
 
   useEffect(() => {
     if (!tauri) return;
@@ -618,6 +760,7 @@ function MainApp() {
         if (active && Array.isArray(ops)) setUnresolvedOps(ops);
       })
       .catch(() => {});
+    void refreshOutbox();
     void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
       .then((status) => {
         if (active && status && typeof status.hearth_oauth_available === "boolean") {
@@ -711,6 +854,9 @@ function MainApp() {
                 ? activeFolderRef.current.accountId
                 : ALL_ACCOUNT_ID;
             void loadSpamThreads(spamScope).catch(() => {});
+            if (activeFolderRef.current.folder === "sent") {
+              void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
+            }
           }
         }, 120);
       }),
@@ -922,6 +1068,49 @@ function MainApp() {
     );
 
     register(
+      listenHearthEvent(HEARTH_EVENTS.SEND_QUEUE_CHANGED, (payload) => {
+        if (!active) return;
+        void refreshOutbox();
+        if (payload.reason === "queued" && payload.queue_id) {
+          const delaySecs =
+            typeof payload.delay_seconds === "number" && payload.delay_seconds > 0
+              ? payload.delay_seconds
+              : resolveSendingDelaySeconds(configRef.current);
+          if (delaySecs > 0) {
+            showSendDelayToast(payload.queue_id, delaySecs, payload.send_at);
+          }
+        } else if (payload.queue_id) {
+          setSendDelayToast((curr) =>
+            curr?.queueId === payload.queue_id ? null : curr,
+          );
+        }
+        if (
+          payload.reason === "sent" ||
+          payload.reason === "send_succeeded" ||
+          activeFolderRef.current.folder === "sent"
+        ) {
+          void loadSentThreads(
+            activeFolderRef.current.folder === "sent"
+              ? activeFolderRef.current.accountId
+              : ALL_ACCOUNT_ID,
+          ).catch(() => {});
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED, (payload) => {
+        if (!active) return;
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitPrompt({
+          queuedCount: Math.max(1, payload.queued_count ?? 1),
+          mode: "quit",
+        });
+      }),
+    );
+
+    register(
       listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
         if (!active) return;
         setReconnectingAccountId(null);
@@ -987,7 +1176,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData]);
+  }, [tauri, refreshInboxData, loadSentThreads, refreshOutbox, showSendDelayToast]);
 
   const checkForUpdatesNow = updater.checkNow;
   useEffect(() => {
@@ -1288,10 +1477,25 @@ function MainApp() {
   const shownSenderRules = demoInbox ? demoSenderRules : senderRules;
   const shownBundlePrefs = demoInbox ? demoBundlePrefs : senderBundlePrefs;
   const combinedShownThreads = useMemo(() => {
-    if (showDemoData || spamThreads.length === 0) return shownThreads;
+    if (showDemoData || (spamThreads.length === 0 && sentThreads.length === 0)) {
+      return shownThreads;
+    }
     const seen = new Set(shownThreads.map((t) => t.id));
-    return [...shownThreads, ...spamThreads.filter((t) => !seen.has(t.id))];
-  }, [showDemoData, shownThreads, spamThreads]);
+    const extras: Thread[] = [];
+    for (const t of sentThreads) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        extras.push(t);
+      }
+    }
+    for (const t of spamThreads) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        extras.push(t);
+      }
+    }
+    return extras.length > 0 ? [...shownThreads, ...extras] : shownThreads;
+  }, [showDemoData, shownThreads, sentThreads, spamThreads]);
 
   const activeClassifierId = config.classifier.active;
   const activeClassifierKind =
@@ -1313,9 +1517,276 @@ function MainApp() {
       activeFolderRef.current = { folder, accountId };
       if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
+      } else if (folder === "sent" && !showDemoData) {
+        void loadSentThreads(accountId).catch(() => {});
+        void refreshOutbox();
       }
     },
-    [showDemoData, loadSpamThreads],
+    [showDemoData, loadSpamThreads, loadSentThreads, refreshOutbox],
+  );
+
+  const setOutboxItemBusy = useCallback((id: string, busy: boolean) => {
+    setBusyOutboxIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const handleUndoQueuedById = useCallback(
+    async (queueId: string, previousIdempotencyKey?: string | null) => {
+      if (showDemoData) {
+        setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
+        setSentNotice({ message: "Moved back to drafts" });
+        return;
+      }
+      setOutboxItemBusy(queueId, true);
+      setSendDelayToast((curr) =>
+        curr?.queueId === queueId ? { ...curr, undoing: true } : curr,
+      );
+      try {
+        const undone = await hearthApi.undoQueuedSend(queueId);
+        await restoreQueuedSendToLocalDraft(undone, {
+          demo: showDemoData,
+          previousIdempotencyKey,
+        });
+        setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
+        setSentNotice({ message: "Moved back to drafts" });
+      } catch (err) {
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(queueId, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox],
+  );
+
+  const handleUndoOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      await handleUndoQueuedById(item.id, item.idempotency_key);
+    },
+    [handleUndoQueuedById],
+  );
+
+  const handleEditOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
+        setComposePrefill({
+          to: formatEmailAddressList(item.to),
+          cc: formatEmailAddressList(item.cc),
+          bcc: formatEmailAddressList(item.bcc),
+          subject: item.subject,
+          body: "",
+        });
+        setComposeDraftId(localDraftId(true, item.account_id));
+        setComposeAccountId(item.account_id);
+        setComposeOpen(true);
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        const undone = await hearthApi.editQueuedSend(item.id);
+        const restored = await restoreQueuedSendToLocalDraft(undone, {
+          demo: showDemoData,
+          previousIdempotencyKey: item.idempotency_key,
+        });
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
+
+        const targetThread =
+          (undone.kind === "reply" || undone.kind === "forward") && restored.threadId
+            ? combinedShownThreads.find((t) => t.id === restored.threadId) ?? null
+            : null;
+        if (targetThread) {
+          const replyDraftKey = JSON.stringify([
+            showDemoData,
+            targetThread.account_id,
+            targetThread.id,
+          ]);
+          collapsedReplies.current.delete(replyDraftKey);
+          setOpenThreadRequest({
+            threadId: targetThread.id,
+            accountId: targetThread.account_id,
+            seq: ++notificationOpenSeq.current,
+          });
+          setReplyTarget({
+            thread: targetThread,
+            mode: restored.mode,
+            restoredDraft: restored.replyDraft,
+          });
+        } else {
+          setComposePrefill({
+            to: restored.composeDraft.toRaw,
+            cc: restored.composeDraft.ccRaw,
+            bcc: restored.composeDraft.bccRaw,
+            subject: restored.composeDraft.subject,
+            body: restored.composeDraft.bodyText,
+            bodyHtml: restored.composeDraft.bodyHtml,
+          });
+          setComposeDraftId(restored.draftId);
+          setComposeAccountId(undone.account_id);
+          setComposeOpen(true);
+        }
+      } catch (err) {
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox, combinedShownThreads],
+  );
+
+  const handleQueuedSendComplete = useCallback(
+    (result: QueueSendResult) => {
+      if (result.status === "queued" && result.id) {
+        showSendDelayToast(
+          result.id,
+          result.delay_seconds > 0
+            ? result.delay_seconds
+            : resolveSendingDelaySeconds(configRef.current),
+          result.send_at,
+        );
+      }
+      void refreshOutbox();
+    },
+    [showSendDelayToast, refreshOutbox],
+  );
+
+  const handleSendOutboxItemNow = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSentNotice({ message: "Demo only · No email sent" });
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        const res = await hearthApi.sendQueuedNow(item.id);
+        if (res.status === "sent") {
+          setSentNotice({ message: "Message sent" });
+          void loadSentThreads(
+            activeFolderRef.current.folder === "sent"
+              ? activeFolderRef.current.accountId
+              : ALL_ACCOUNT_ID,
+          ).catch(() => {});
+        } else if (res.error) {
+          setSentNotice({ message: res.error });
+        }
+      } catch (err) {
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox, loadSentThreads],
+  );
+
+  const handleRetryOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      if (showDemoData) {
+        setSentNotice({ message: "Demo only · No email sent" });
+        return;
+      }
+      setOutboxItemBusy(item.id, true);
+      try {
+        await hearthApi.retryQueuedSend(item.id);
+        setSentNotice({ message: "Retrying send…" });
+      } catch (err) {
+        setSentNotice({
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setOutboxItemBusy(item.id, false);
+        void refreshOutbox();
+      }
+    },
+    [showDemoData, setOutboxItemBusy, refreshOutbox],
+  );
+
+  const handleQuitWithQueuedChoice = useCallback(
+    async (choice: QuitWithQueuedChoice) => {
+      if (!tauri) {
+        setQuitPrompt(null);
+        return;
+      }
+      const mode: QuitWithQueuedMode = quitPrompt?.mode ?? "quit";
+      if (mode === "update_restart") {
+        if (choice === "cancel") {
+          setQuitPrompt(null);
+          setQuitError(null);
+          setQuitSubmitting(false);
+          return;
+        }
+        if (choice === "keep_queued") {
+          setQuitPrompt(null);
+          setQuitError(null);
+          setQuitSubmitting(false);
+          await updater.installAndRestart({ allowQueued: true });
+          return;
+        }
+        setQuitSubmitting(true);
+        setQuitError(null);
+        try {
+          await hearthApi.sendAllQueuedNow();
+          void refreshOutbox();
+          setQuitPrompt(null);
+        } catch (err) {
+          setQuitError(err instanceof Error ? err.message : String(err));
+          return;
+        } finally {
+          setQuitSubmitting(false);
+        }
+        await updater.installAndRestart({ allowQueued: true });
+        return;
+      }
+      if (choice === "cancel") {
+        setQuitPrompt(null);
+        setQuitError(null);
+        setQuitSubmitting(false);
+        void hearthApi.confirmQuitWithQueued("cancel").catch(() => {});
+        return;
+      }
+      setQuitSubmitting(true);
+      setQuitError(null);
+      try {
+        await hearthApi.confirmQuitWithQueued(choice);
+        void refreshOutbox();
+        setQuitPrompt(null);
+      } catch (err) {
+        setQuitError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setQuitSubmitting(false);
+      }
+    },
+    [tauri, quitPrompt, refreshOutbox, updater],
   );
 
   const handleClassifyBacklog = useCallback(
@@ -1616,6 +2087,12 @@ function MainApp() {
         syncFailures={showDemoData ? {} : syncFailures}
         syncProgress={showDemoData ? {} : syncProgress}
         unresolvedOps={showDemoData ? [] : unresolvedOps}
+        outboxItems={showDemoData ? [] : outboxItems}
+        busyOutboxIds={busyOutboxIds}
+        onUndoOutboxItem={(item) => void handleUndoOutboxItem(item)}
+        onEditOutboxItem={(item) => void handleEditOutboxItem(item)}
+        onSendOutboxItemNow={(item) => void handleSendOutboxItemNow(item)}
+        onRetryOutboxItem={(item) => void handleRetryOutboxItem(item)}
         reconnectingAccountId={showDemoData ? null : reconnectingAccountId}
         onReconnectAccount={(account) => void handleReconnectAccount(account)}
         onRetryFailedOps={(accountId, opIds) => void handleRetryFailedOps(accountId, opIds)}
@@ -1629,6 +2106,7 @@ function MainApp() {
           view === "inbox" &&
           !composeOpen &&
           !replyTarget &&
+          !quitPrompt &&
           !updateSheetOpen &&
           !whatsNew.sheet
         }
@@ -1649,6 +2127,7 @@ function MainApp() {
         onOpenSettings={() => openSettings("accounts")}
         onCompose={(accountId) => {
           const sender = accountId ?? shownAccounts[0]?.id ?? "";
+          setComposePrefill(null);
           // Native drafts can be resumed independently from the command palette.
           setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
           setComposeAccountId(sender);
@@ -1718,9 +2197,10 @@ function MainApp() {
           const selfEmails = mergeSelfEmails(shownAccounts.map((a) => a.email), declaredAliases);
           const envelope = replyEnvelope(targetMsg, selfEmails, targetMode, declaredAliases);
           const initialDraft =
-            replyTarget.actionSeq !== undefined
+            replyTarget.restoredDraft ??
+            (replyTarget.actionSeq !== undefined
               ? (collapsed && collapsed.messageId === targetMsg?.id && collapsed.mode === targetMode ? collapsed : undefined)
-              : collapsed;
+              : collapsed);
 
           return (
             <ReplyDraftCard
@@ -1758,6 +2238,13 @@ function MainApp() {
               onGenerateDraft={handleGenerateDraft}
               onCancelDraftRequest={handleCancelDraftRequest}
               onSend={handleSendMessage}
+              sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
+              onQueueSend={showDemoData ? undefined : hearthApi.queueSend}
+              onQueued={(result) => {
+                collapsedReplies.current.delete(draftKey);
+                setReplyTarget(null);
+                handleQueuedSendComplete(result);
+              }}
               onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
               onDiscard={() => {
                 collapsedReplies.current.delete(draftKey);
@@ -1787,6 +2274,12 @@ function MainApp() {
         isOpen={composeOpen}
         accounts={shownAccounts}
         initialAccountId={composeAccountId ?? shownAccounts[0]?.id ?? null}
+        initialTo={composePrefill?.to}
+        initialCc={composePrefill?.cc}
+        initialBcc={composePrefill?.bcc}
+        initialSubject={composePrefill?.subject}
+        initialBody={composePrefill?.body}
+        initialBodyHtml={composePrefill?.bodyHtml}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
@@ -1795,16 +2288,61 @@ function MainApp() {
         onCancelDraftRequest={handleCancelDraftRequest}
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
+        sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
+        onQueueSend={showDemoData ? undefined : hearthApi.queueSend}
+        onQueued={(result) => {
+          setComposeOpen(false);
+          setComposePrefill(null);
+          handleQueuedSendComplete(result);
+        }}
         onCheckSent={showDemoData ? undefined : hearthApi.checkSendIntent}
         onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
-        onClose={() => setComposeOpen(false)}
+        onClose={() => {
+          setComposeOpen(false);
+          setComposePrefill(null);
+        }}
         onSent={() => {
           setComposeOpen(false);
+          setComposePrefill(null);
           showSentNotice();
         }}
       />}
 
-      {(sentNotice || renderedSentNotice) && (
+      <QuitWithQueuedDialog
+        open={Boolean(quitPrompt)}
+        queuedCount={quitPrompt?.queuedCount ?? 0}
+        mode={quitPrompt?.mode ?? "quit"}
+        submitting={quitSubmitting}
+        error={quitError}
+        onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
+      />
+
+      {sendDelayToast && (
+        <div
+          className="toast triage-toast sent-notice send-delay-toast visible"
+          role="status"
+          aria-live="polite"
+          data-testid="send-delay-toast"
+        >
+          <span className="toast-message">
+            {`Sending in ${formatSendDelayLabel(sendDelayToast.delaySeconds)}`}
+          </span>
+          <span className="send-delay-toast-sep" aria-hidden="true">
+            {" · "}
+          </span>
+          <button
+            type="button"
+            className="btn-undo"
+            data-testid="send-delay-toast-undo"
+            disabled={Boolean(sendDelayToast.undoing)}
+            onClick={() => void handleUndoQueuedById(sendDelayToast.queueId)}
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
+      {!sendDelayToast && (sentNotice || renderedSentNotice) && (
         <div
           className={`toast triage-toast sent-notice${sentNotice ? " visible" : ""}`}
           role="status"
@@ -1850,7 +2388,9 @@ function MainApp() {
           installing={effectiveUpdateInstalling}
           error={effectiveUpdateError}
           onInstall={handleInstallUpdate}
-          onClose={() => setUpdateSheetOpen(false)}
+          onClose={() => {
+            if (!quitPrompt) setUpdateSheetOpen(false);
+          }}
         />
       )}
 

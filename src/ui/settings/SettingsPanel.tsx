@@ -36,9 +36,12 @@ import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
 import { SelfAliasesSettings } from "./SelfAliasesSettings";
+import { SendingSettings } from "./SendingSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DEFAULT_APP_CONFIG,
+  formatSendDelayLabel,
+  resolveSendingDelaySeconds,
   stripSecretsFromConfig,
   validateAppConfig,
 } from "./configUtils";
@@ -47,6 +50,7 @@ import "./settings.css";
 export type SettingsTabId =
   | "accounts"
   | "contacts"
+  | "sending"
   | "ai"
   | "classification"
   | "drafting"
@@ -128,6 +132,7 @@ function handleSettingsTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
   "accounts",
   "contacts",
+  "sending",
   "ai",
   "notifications",
   "layout",
@@ -493,7 +498,7 @@ export function SettingsPanel({
   type TabItem = {
     id: NormalizedSettingsTabId;
     label: string;
-    icon: "mail" | "layers" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
+    icon: "mail" | "layers" | "send" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
     meta: string;
   };
 
@@ -515,6 +520,12 @@ export function SettingsPanel({
           label: "Contacts",
           icon: "layers",
           meta: "Local",
+        },
+        {
+          id: "sending",
+          label: "Sending",
+          icon: "send",
+          meta: formatSendDelayLabel(resolveSendingDelaySeconds(config)),
         },
         {
           id: "ai",
@@ -722,6 +733,10 @@ export function SettingsPanel({
                 accounts={accounts}
                 contactsApi={contactsApi}
               />
+            )}
+
+            {activeTab === "sending" && (
+              <SendingSettings config={config} onChange={handleConfigChange} />
             )}
 
             {activeTab === "ai" && (

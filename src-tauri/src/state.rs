@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
@@ -169,9 +170,13 @@ pub struct AppState {
     op_drain_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     rate_limited_until: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     spam_synced_accounts: Arc<Mutex<HashSet<String>>>,
+    sent_backfill_in_flight: Arc<Mutex<HashSet<String>>>,
     pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub v6_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub draft_cancels: DraftCancelRegistry,
+    pub send_dispatcher_notify: Arc<tokio::sync::Notify>,
+    allow_quit_with_queued: Arc<AtomicBool>,
+    sync_scheduler_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<crate::sync_scheduler::SyncTrigger>>>>,
 }
 
 impl AppState {
@@ -228,9 +233,13 @@ impl AppState {
             op_drain_locks: Arc::new(Mutex::new(HashMap::new())),
             rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
             spam_synced_accounts: Arc::new(Mutex::new(HashSet::new())),
+            sent_backfill_in_flight: Arc::new(Mutex::new(HashSet::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             v6_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             draft_cancels: DraftCancelRegistry::default(),
+            send_dispatcher_notify: Arc::new(tokio::sync::Notify::new()),
+            allow_quit_with_queued: Arc::new(AtomicBool::new(false)),
+            sync_scheduler_tx: Arc::new(Mutex::new(None)),
         };
 
         if demo_mode {
@@ -417,6 +426,23 @@ impl AppState {
         guard.insert(account_id.to_string());
     }
 
+    /// Marks `account_id` as having an active Sent backfill in flight; returns `false` if already running.
+    pub fn try_begin_sent_backfill(&self, account_id: &str) -> bool {
+        let mut guard = self
+            .sent_backfill_in_flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(account_id.to_string())
+    }
+
+    pub fn finish_sent_backfill(&self, account_id: &str) {
+        let mut guard = self
+            .sent_backfill_in_flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(account_id);
+    }
+
     pub fn op_engine(&self, event_sink: Option<Arc<dyn OpEventSink>>) -> OpEngine {
         let engine = OpEngine::new(self.db.clone());
         match event_sink {
@@ -485,6 +511,41 @@ impl AppState {
 
     pub fn cancel_draft_request(&self, request_id: &str) {
         self.draft_cancels.cancel(request_id);
+    }
+
+    pub fn wake_send_dispatcher(&self) {
+        self.send_dispatcher_notify.notify_one();
+    }
+
+    pub fn set_allow_quit_with_queued(&self, allow: bool) {
+        self.allow_quit_with_queued.store(allow, Ordering::SeqCst);
+    }
+
+    pub fn allow_quit_with_queued(&self) -> bool {
+        self.allow_quit_with_queued.load(Ordering::SeqCst)
+    }
+
+    pub fn set_sync_scheduler_sender(
+        &self,
+        tx: tokio::sync::mpsc::Sender<crate::sync_scheduler::SyncTrigger>,
+    ) {
+        let mut guard = self
+            .sync_scheduler_tx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(tx);
+    }
+
+    pub fn trigger_account_sync_nonblocking(&self, account_id: &str) {
+        let guard = self
+            .sync_scheduler_tx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.try_send(crate::sync_scheduler::SyncTrigger::Account(
+                account_id.to_string(),
+            ));
+        }
     }
 
     pub fn read_config(&self) -> Result<AppConfig, String> {

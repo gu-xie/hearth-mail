@@ -18,6 +18,8 @@ import type {
   DraftResponse,
   DraftTone,
   PrivacyBadge,
+  QueuedSendRequest,
+  QueueSendResult,
   SendMessageRequest,
   SendResult,
 } from "../../contracts/types";
@@ -25,6 +27,7 @@ import {
   DEFAULT_DRAFT_TONE,
   DRAFT_TONES,
   buildDraftRequest,
+  buildSendMessageRequest,
   executeExplicitSend,
   formatRecipientStrings,
   validateComposeSend,
@@ -96,6 +99,10 @@ export interface ComposeModalProps {
     req: SendMessageRequest,
     idempotencyKey: string,
   ) => Promise<SendResult | void>;
+  /** Configured send delay in seconds (0 = immediate send; > 0 = queue via onQueueSend). */
+  sendDelaySeconds?: number;
+  onQueueSend?: (req: QueuedSendRequest) => Promise<QueueSendResult>;
+  onQueued?: (result: QueueSendResult) => void;
   onCheckSent?: (idempotencyKey: string) => Promise<SendIntentCheckResult>;
   onClose?: () => void;
   onDiscard?: () => void;
@@ -125,6 +132,9 @@ export function ComposeModal({
   onForgetContact,
   onSend,
   onSendWithIdempotency,
+  sendDelaySeconds = 0,
+  onQueueSend,
+  onQueued,
   onCheckSent = checkSendIntent,
   onClose,
   onDiscard,
@@ -486,6 +496,30 @@ export function ComposeModal({
     if (!removed) onStorageError?.();
   }
 
+  async function completeQueuedSend(result: QueueSendResult) {
+    clearIdempotencyKey(activeDraftIdRef.current);
+    const nextKey = generateIdempotencyKey();
+    idempotencyKeyRef.current = nextKey;
+    setIdempotencyKey(nextKey);
+    requestVersion.current++;
+    setToRaw(""); setCcRaw(""); setBccRaw(""); setSubject(""); setBodyText(""); setEditorHtml("");
+    editorRef.current?.setContentFromPlainText("");
+    setInstruction(""); setDraftResponse(null); setShowPreview(false);
+    setSent(true);
+    setSendOutcome("sent");
+    setErrorMsg(null);
+    setCheckSentNotice(null);
+    setCheckedSent(false);
+    setEditingWhileUnknown(false);
+    const removed = await localDraft.clear();
+    if (onQueued) {
+      onQueued(result);
+    } else {
+      onSent?.(undefined);
+    }
+    if (!removed) onStorageError?.();
+  }
+
   async function handleExplicitSendClick() {
     if (
       sendLock.current ||
@@ -533,6 +567,33 @@ export function ComposeModal({
         editorHtml: liveHtml,
         plainTextFallback: livePlain,
       });
+
+      if (sendDelaySeconds > 0) {
+        const sendReq = buildSendMessageRequest({
+          accountId,
+          to: check.to,
+          cc: check.cc,
+          bcc: check.bcc,
+          subject: subject.trim(),
+          bodyText: outgoing.bodyText,
+          bodyHtml: outgoing.bodyHtml ?? null,
+          explicitUserSendAction: true,
+        });
+        const queueFn = onQueueSend ?? hearthApi.queueSend;
+        const queueResult = await queueFn({
+          ...sendReq,
+          idempotency_key: activeKey,
+          draft_id: activeDraftIdRef.current ?? null,
+          kind: "new",
+        });
+        if (queueResult.status === "sent") {
+          await completeConfirmedSend(queueResult.send_result ?? undefined);
+        } else {
+          await completeQueuedSend(queueResult);
+        }
+        return;
+      }
+
       const result = await executeExplicitSend(
         {
           accountId,
@@ -549,16 +610,22 @@ export function ComposeModal({
       if (draftId && !result) throw new Error("No send confirmation was returned.");
       await completeConfirmedSend(result);
     } catch (err) {
-      const classified = classifySendError(err);
-      if (classified.kind === "failed") {
+      if (sendDelaySeconds > 0) {
         await localDraft.recoverSend();
         setSendOutcome("failed");
-        setErrorMsg(classified.message);
+        setErrorMsg(err instanceof Error ? err.message : "Could not queue message to send.");
       } else {
-        setSendOutcome("unknown");
-        setErrorMsg(
-          `The send outcome is unknown. Check Sent before retrying. ${classified.message}`,
-        );
+        const classified = classifySendError(err);
+        if (classified.kind === "failed") {
+          await localDraft.recoverSend();
+          setSendOutcome("failed");
+          setErrorMsg(classified.message);
+        } else {
+          setSendOutcome("unknown");
+          setErrorMsg(
+            `The send outcome is unknown. Check Sent before retrying. ${classified.message}`,
+          );
+        }
       }
     } finally {
       sendLock.current = false;

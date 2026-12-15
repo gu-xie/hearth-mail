@@ -1,7 +1,8 @@
 //! Durable send-intent outbox ledger for duplicate-send protection (HEA-25 / HEA-35).
 //!
-//! HARD RULE #1: Sending email is never queued as an unattended background operation.
-//! Instead, `send_intents` records an idempotency ledger around explicit user-initiated
+//! HARD RULE #1: Only the user's own explicit Send creates a queued message, and nothing
+//! is ever sent without one; a user-confirmed send may wait out the undo delay before it
+//! goes out. `send_intents` records an idempotency ledger around those user-confirmed
 //! sends so retries, network timeouts, and app crashes never silently duplicate delivery.
 
 use chrono::{DateTime, Duration, Utc};
@@ -357,7 +358,7 @@ fn update_send_intent_status(
     })
 }
 
-fn query_intent_in_conn(
+pub(crate) fn query_intent_in_conn(
     conn: &rusqlite::Connection,
     idempotency_key: &str,
 ) -> Result<Option<SendIntent>> {
@@ -372,6 +373,25 @@ fn query_intent_in_conn(
     )
     .optional()
     .map_err(HearthError::from)
+}
+
+/// Transitions a `pending` send intent to `unknown` inside an existing transaction
+/// (used by `send_queue` launch reconciliation after a crash mid-send).
+pub(crate) fn mark_pending_intent_unknown_in_conn(
+    conn: &rusqlite::Connection,
+    idempotency_key: &str,
+    error_message: &str,
+    now_str: &str,
+) -> Result<bool> {
+    let affected = conn.execute(
+        "UPDATE send_intents
+         SET status = 'unknown',
+             error_message = COALESCE(error_message, ?2),
+             updated_at = ?3
+         WHERE idempotency_key = ?1 AND status = 'pending'",
+        params![idempotency_key, error_message, now_str],
+    )?;
+    Ok(affected > 0)
 }
 
 fn map_send_intent_row(row: &Row<'_>) -> rusqlite::Result<SendIntent> {
