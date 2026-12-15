@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hearth Mail — Local-First Email for macOS</title>
-  <meta name="description" content="Hearth Mail is a local-first, open-source macOS email client with on-device mail storage, local-by-default AI sorting, and transparent network logging.">
+  <title>Hearth Mail — AI email that keeps your mail on your Mac</title>
+  <meta name="description" content="Hearth Mail is a free, open-source, local-first macOS email client. Gmail syncs into a local SQLite database on your Mac, AI inbox sorting runs against a local model by default, and every outbound request is logged.">
+  <meta name="color-scheme" content="dark light">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
   <link rel="stylesheet" href="/styles.css">
@@ -15,150 +16,484 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">
-        <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="30" height="30">
+        <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
         <span>Hearth Mail</span>
       </a>
       <nav class="site-nav" aria-label="Primary">
-        <a href="/" aria-current="page">Home</a>
-        <a href="/privacy.html">Privacy Policy</a>
-        <a href="/terms.html">Terms</a>
-        <a href="https://github.com/gu-xie/hearth-mail">GitHub</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy" class="nav-hide-sm">Privacy</a>
+        <a href="https://github.com/gu-xie/hearth-mail" class="nav-hide-sm">GitHub</a>
+        <a class="nav-cta" href="https://github.com/gu-xie/hearth-mail/releases/latest">Download</a>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero">
+    <section class="hero" aria-labelledby="hero-title">
       <div class="container">
-        <div class="hero-card">
-          <img class="hero-icon" src="/assets/hearth-icon.png" alt="Hearth Mail app icon" width="92" height="92">
-          <div>
-            <div class="hero-meta">
-              <span class="pill pill-green">On-device mail &amp; AI</span>
-              <span class="pill">macOS · Apple Silicon</span>
-              <span class="pill">Open Source · AGPL-3.0</span>
+        <a class="eyebrow" href="https://github.com/gu-xie/hearth-mail">
+          <span class="pill">Open source</span>
+          Free · AGPL-3.0 · macOS Apple Silicon
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+        </a>
+        <h1 id="hero-title">AI email that keeps your mail on your Mac.</h1>
+        <p class="hero-lead">
+          Hearth Mail syncs Gmail straight into a local database on your Mac and sorts your inbox
+          with AI that runs on a model you host, by default. Every outbound request is logged, so
+          you can see exactly where your mail went.
+        </p>
+        <div class="cta-row">
+          <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
+            Download for Mac
+          </a>
+          <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail">
+            View on GitHub
+          </a>
+        </div>
+        <p class="hero-footnote">Signed and notarized for Apple Silicon Macs · Free and open source</p>
+
+        <div class="hero-stage">
+        <div class="mock" role="img" aria-label="Illustration of the Hearth Mail window with made-up sample mail: a sidebar with split-inbox categories, a thread list, and an open thread from Maya Lin with a “Stays on this Mac” privacy badge and a suggested reply.">
+          <div class="mock-titlebar" aria-hidden="true">
+            <span class="traffic"><i></i><i></i><i></i></span>
+            <span class="mock-title">Hearth Mail</span>
+          </div>
+          <div class="mock-app" aria-hidden="true">
+            <div class="mock-side">
+              <div class="side-brand"><img src="/assets/hearth-icon.png" alt="" width="18" height="18">Hearth Mail</div>
+              <div class="mock-compose"><span>Compose</span><span class="kbd">C</span></div>
+              <div class="side-label">Inbox</div>
+              <div class="side-item is-active"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg><span>Inbox</span><span class="count">12</span></div>
+              <div class="side-item sub"><span>Important</span><span class="count">3</span></div>
+              <div class="side-item sub"><span>Needs Reply</span><span class="count">2</span></div>
+              <div class="side-item sub"><span>Newsletters</span><span class="count">4</span></div>
+              <div class="side-item sub"><span>Receipts</span><span class="count">1</span></div>
+              <div class="side-item sub"><span>Notifications</span><span class="count">2</span></div>
+              <div class="side-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><span>Archived</span></div>
+              <div class="side-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.5 2.3a.55.55 0 0 1 1 0l2.4 4.9 5.4.8a.55.55 0 0 1 .3.94l-3.9 3.8.9 5.4a.55.55 0 0 1-.8.58L12 16l-4.8 2.5a.55.55 0 0 1-.8-.58l.9-5.4-3.9-3.8a.55.55 0 0 1 .3-.94l5.4-.8z"/></svg><span>Starred</span></div>
+              <div class="side-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg><span>Spam</span></div>
+              <div class="side-label">Accounts</div>
+              <div class="side-item"><span class="acct-dot">A</span><span>All Accounts</span></div>
+              <div class="side-item"><span class="acct-dot">P</span><span>Alex (Personal)</span></div>
+              <div class="side-item"><span class="acct-dot">W</span><span>Alex (Work)</span></div>
+              <div class="side-bottom"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.31.22.65.22 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001"/><path d="M10 8h.001"/><path d="M14 8h.001"/><path d="M18 8h.001"/><path d="M8 12h.001"/><path d="M12 12h.001"/><path d="M16 12h.001"/><path d="M7 16h10"/></svg></span></div>
             </div>
-            <h1>Hearth Mail</h1>
-            <p class="hero-lead">
-              A local-first, privacy-transparent email client for macOS. Hearth Mail syncs directly
-              with Gmail into a local SQLite database on your Mac, runs AI inbox sorting locally by
-              default, and logs every outbound network request in real time.
-            </p>
-            <div class="cta-row">
-              <a class="button button-primary" href="https://github.com/gu-xie/hearth-mail/releases/latest">
-                Download for macOS
-              </a>
-              <a class="button" href="https://github.com/gu-xie/hearth-mail">
-                View Source on GitHub
-              </a>
+            <div class="mock-list">
+              <div class="list-head">
+                <strong>All Accounts</strong>
+                <span class="tools"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></span><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/></svg></span></span>
+              </div>
+              <div class="list-tabs"><span>All</span><span>Important</span><span class="is-active">Needs Reply</span><span>Newsletters</span><span>Receipts</span></div>
+              <div class="thread is-unread is-selected">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Maya Lin</span><span class="time">6:18 AM</span></div>
+                <div class="subj">Q4 Architecture Review — Sync Latency Budget</div>
+                <div class="snip">Can you confirm whether the 150ms SQLite target holds for multi-account sync?</div>
+                <div class="meta"><span class="cat">Needs Reply</span></div>
+              </div>
+              <div class="thread is-unread">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Devon Park</span><span class="time">5:42 AM</span></div>
+                <div class="subj">Release Sign-Off: Mac Build Checklist</div>
+                <div class="snip">Notarization dry-run passed; only the final Dock icon check remains.</div>
+                <div class="meta"><span class="cat">Important</span></div>
+              </div>
+              <div class="thread">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Cedar Ridge Billing</span><span class="time">4:30 AM</span></div>
+                <div class="subj">Receipt: Cedar Ridge Roasters Order #4821</div>
+                <div class="snip">Total charged: $28.50 — Single-origin beans shipped via Ground.</div>
+                <div class="meta"><span class="cat">Receipts</span></div>
+              </div>
+              <div class="thread">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Local-First Weekly</span><span class="time">1:30 AM</span></div>
+                <div class="subj">Local-First Weekly #112: Fast SQLite &amp; Zero-Cloud AI</div>
+                <div class="snip">This week: conflict-free sync, embedded databases, and on-device models.</div>
+                <div class="meta"><span class="cat">Newsletters</span></div>
+              </div>
+              <div class="thread">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Build Runner</span><span class="time">Yesterday</span></div>
+                <div class="subj">[CI] hearth-mail workspace suite passed (148 checks)</div>
+                <div class="snip">All checks passed on main in 4m 12s.</div>
+                <div class="meta"><span class="cat">Notifications</span></div>
+              </div>
+              <div class="thread">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Juniper Trail Club</span><span class="time">Yesterday</span></div>
+                <div class="subj">Saturday ridge hike: meet at 7:30</div>
+                <div class="snip">Bring layers, the forecast says windy above the tree line.</div>
+                <div class="meta"><span class="cat">Important</span></div>
+              </div>
+              <div class="thread">
+                <span class="unread"></span>
+                <div class="row1"><span class="from">Harbor Library</span><span class="time">Mon</span></div>
+                <div class="subj">Your hold is ready for pickup</div>
+                <div class="snip">Held at the front desk until December 21.</div>
+                <div class="meta"><span class="cat">Notifications</span></div>
+              </div>
             </div>
-            <p class="hero-footnote">
-              Signed and notarized for macOS (Apple Silicon). Free and open source under
-              <a href="https://github.com/gu-xie/hearth-mail/blob/main/LICENSE">AGPL-3.0</a>.
-            </p>
+            <div class="mock-reader">
+              <div class="reader-actions">
+                <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg> Archive <span class="kbd">E</span></span>
+                <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/></svg> Reply <span class="kbd">R</span></span>
+                <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.5 2.3a.55.55 0 0 1 1 0l2.4 4.9 5.4.8a.55.55 0 0 1 .3.94l-3.9 3.8.9 5.4a.55.55 0 0 1-.8.58L12 16l-4.8 2.5a.55.55 0 0 1-.8-.58l.9-5.4-3.9-3.8a.55.55 0 0 1 .3-.94l5.4-.8z"/></svg> <span class="kbd">S</span></span>
+              </div>
+              <h3>Q4 Architecture Review — Sync Latency Budget</h3>
+              <div class="msg-collapsed"><span class="avatar">A</span><span class="who">Alex Morgan</span><span>Sharing the draft Q4 sync latency notes…</span></div>
+              <div class="msg">
+                <div class="msg-head">
+                  <span class="avatar">M</span>
+                  <span><span class="who">Maya Lin</span><br><span class="addr">to Alex Morgan (Work)</span></span>
+                  <span class="when">6:18 AM</span>
+                </div>
+                <p>Hi Alex,</p>
+                <p>Can you confirm whether the 150ms SQLite target holds for multi-account sync? I'd like to lock the budget before Thursday's review.</p>
+                <p>Thanks,<br>Maya</p>
+              </div>
+              <div class="reply-box">
+                <div class="ghost">Hi Maya, yes — the 150ms target holds with WAL mode and batched upserts, even across both accounts…</div>
+                <div class="reply-foot">
+                  <span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span>
+                  <span class="hint"><span class="kbd">Tab</span> accept suggestion</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="privacy" aria-labelledby="privacy-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">Privacy model</p>
+          <h2 class="section-heading" id="privacy-title">You can always tell where your mail text goes.</h2>
+          <p class="section-sub">
+            Hearth Mail runs as a native Mac app. Hearth operates no servers that receive, proxy, or
+            store your mail. Every AI endpoint shows a privacy badge computed from its URL, and you
+            can't edit it.
+          </p>
+        </div>
+
+        <div class="dest-grid">
+          <article class="card dest-card">
+            <span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span>
+            <h3>A model on your Mac</h3>
+            <p>Sorting and drafts run against a local server such as Ollama or LM Studio. Mail text never leaves your Mac. This is the default on every install.</p>
+            <p class="dest-hosts"><code>127.0.0.1</code> · <code>localhost</code> · <code>::1</code> · off</p>
+          </article>
+          <article class="card dest-card">
+            <span class="pill pill-blue"><span class="dot"></span>Stays on your network</span>
+            <h3>A machine on your LAN</h3>
+            <p>Point Hearth Mail at a server you run on your own local network, for example a desktop with a bigger GPU.</p>
+            <p class="dest-hosts">Private LAN addresses · <code>*.local</code></p>
+          </article>
+          <article class="card dest-card">
+            <span class="pill pill-amber"><span class="dot"></span>Optional cloud provider</span>
+            <h3>Cloud AI, only if you opt in</h3>
+            <p>Use Jev Cloud or another provider with your own API key. Mail text goes straight from your Mac to that provider, only after you choose it.</p>
+            <p class="dest-hosts">A public host you choose · blocked in Local-only mode</p>
+          </article>
+        </div>
+
+        <details class="disclose">
+          <summary>See the full destination table</summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Destination</th>
+                  <th scope="col">Hosts</th>
+                  <th scope="col">Where mail text goes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="pill pill-green">Stays on this Mac</span></td>
+                  <td><code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>, or <code>off</code></td>
+                  <td>Never leaves your Mac (default on every install).</td>
+                </tr>
+                <tr>
+                  <td><span class="pill pill-blue">Stays on your network</span></td>
+                  <td>Private LAN IPs (RFC&nbsp;1918, link-local, ULA) &amp; <code>*.local</code></td>
+                  <td>Sent only to a server you operate on your own local network.</td>
+                </tr>
+                <tr>
+                  <td><span class="pill pill-amber">Optional cloud provider</span></td>
+                  <td>User-chosen public host with your own API key</td>
+                  <td>Sent directly from your Mac to the named provider only after you opt in.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="section section-tight" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <div class="section-head center">
+          <p class="section-kicker">Local AI</p>
+          <h2 class="section-heading" id="features-title">AI that works where your mail already is.</h2>
+          <p class="section-sub">Sorting and reply drafts use a model on your Mac or your network by default. Cloud AI is optional, and AI can never send mail for you.</p>
+        </div>
+
+        <div class="bento">
+          <article class="card span-3">
+            <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/></svg></span>
+            <h3>Split-inbox sorting</h3>
+            <p>Incoming mail is sorted into Important, Needs Reply, Newsletters, Receipts, and Notifications. Move between categories with <kbd>←</kbd> <kbd>→</kbd> or jump with <kbd>1</kbd>–<kbd>5</kbd>.</p>
+            <div class="card-visual">
+              <div class="cat-chips" aria-hidden="true">
+                <span class="cat-chip is-active">Important <span class="n">3</span></span>
+                <span class="cat-chip">Needs Reply <span class="n">2</span></span>
+                <span class="cat-chip">Newsletters <span class="n">4</span></span>
+                <span class="cat-chip">Receipts <span class="n">1</span></span>
+                <span class="cat-chip">Notifications <span class="n">2</span></span>
+              </div>
+              <div class="mini-list" aria-hidden="true" style="margin-top:12px">
+                <div class="mini-row is-unread"><span class="from">Devon Park</span><span class="subj">Release Sign-Off: Mac Build Checklist</span><span class="pill">Important</span></div>
+                <div class="mini-row is-unread"><span class="from">Maya Lin</span><span class="subj">Q4 Architecture Review — Sync Latency Budget</span><span class="pill">Needs Reply</span></div>
+                <div class="mini-row"><span class="from">Cedar Ridge Billing</span><span class="subj">Receipt: Cedar Ridge Roasters Order #4821</span><span class="pill">Receipts</span></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card span-3">
+            <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+            <h3>Review-only drafts</h3>
+            <p>Draft replies in four tones: Concise, Warm, Formal, Direct. Before anything reaches the model, a preview shows the destination and the text that will be sent. AI has no way to send.</p>
+            <div class="card-visual">
+              <div class="tone-row" aria-hidden="true"><span class="tone is-active">Concise</span><span class="tone">Warm</span><span class="tone">Formal</span><span class="tone">Direct</span></div>
+              <div class="preview-card" aria-hidden="true">
+                <div class="preview-head"><span>Review what will be sent to the AI</span><span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span></div>
+                <dl class="preview-kv">
+                  <dt>Destination</dt><dd><code>127.0.0.1:11434</code> (Ollama)</dd>
+                  <dt>Tone</dt><dd>Concise</dd>
+                  <dt>Context</dt><dd>Subject, recipients, and thread text</dd>
+                </dl>
+                <div class="preview-foot">Review-only draft — never auto-sent</div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card span-3">
+            <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/></svg></span>
+            <h3>Ghost-text suggestions</h3>
+            <p>With a local or LAN drafting server, Hearth Mail can suggest a reply when you open an empty reply. <kbd>Tab</kbd> accepts it, <kbd>Esc</kbd> dismisses it. Suggestions never run on cloud endpoints.</p>
+            <div class="card-visual draft-box" aria-hidden="true">
+              <span class="ghost">Thanks Devon — I'll check the Dock icon on my machine and sign off by end of day.</span>
+              <div class="draft-foot"><span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span><span class="hint"><span class="kbd">Tab</span> accept</span></div>
+            </div>
+          </article>
+
+          <article class="card span-3">
+            <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></span>
+            <h3>Finds local models for you</h3>
+            <p>Scan this Mac or a host on your network. Scans run only when you click, refuse public hosts, and let you assign a model for sorting or drafting.</p>
+            <div class="card-visual scanner" aria-hidden="true">
+              <div class="scanner-bar"><span class="scanner-btn is-primary">Scan this Mac</span><span class="scanner-input">studio.local:8081</span><span class="scanner-btn">Scan host</span></div>
+              <div class="scan-list">
+                <div class="scan-row scan-row-rich"><span class="scan-name">Ollama<span class="scan-model">qwen2.5:7b</span></span><code>127.0.0.1:11434</code><span class="pill pill-green">Stays on this Mac</span></div>
+                <div class="scan-row scan-row-rich"><span class="scan-name">llama.cpp<span class="scan-model">on studio.local</span></span><code>studio.local:8081</code><span class="pill pill-blue">Stays on your network</span></div>
+              </div>
+              <div class="scanner-foot"><span>Also checks LM Studio (1234) and vLLM (8000)</span><span>Public hosts refused</span></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="audit" aria-labelledby="audit-title">
+      <div class="container">
+        <div class="split">
+          <div class="split-copy">
+            <p class="section-kicker">Transparency</p>
+            <h2 id="audit-title">See every request that left your Mac.</h2>
+            <p>Settings → What Left My Mac lists every outbound request as it happens: the purpose, host, status, size, and latency.</p>
+            <ul class="check-list">
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Zero telemetry.</strong> No analytics, crash reporting, tracking, or background phone-home.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Secrets stay in macOS Keychain.</strong> App passwords, OAuth tokens, and AI API keys are never written to config files.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Manual send only.</strong> Nothing is sent until you click Send or confirm <kbd>⌘</kbd><kbd>↵</kbd> twice.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Mail stored locally.</strong> Messages, threads, and search indexes live in SQLite on your Mac.</span></li>
+            </ul>
+          </div>
+          <div class="split-visual">
+          <div class="mock mock-log" role="img" aria-label="Illustration of Settings, What Left My Mac: a local log of outbound requests with made-up sample rows showing mail sync to gmail.googleapis.com, sorting on 127.0.0.1:11434, and an update check on github.com.">
+            <div class="mock-titlebar" aria-hidden="true">
+              <span class="traffic"><i></i><i></i><i></i></span>
+              <span class="mock-title">Settings · What Left My Mac</span>
+            </div>
+            <div aria-hidden="true">
+              <div class="log-head"><strong>What Left My Mac</strong><span class="pill pill-green"><span class="dot"></span>Live</span></div>
+              <div class="log-filters"><span class="is-active">All</span><span>On This Mac</span><span>Network</span><span>Cloud</span></div>
+              <div class="log-summary">
+                <div><span class="k">On this Mac</span><span class="v">38</span></div>
+                <div><span class="k">Your network</span><span class="v">0</span></div>
+                <div><span class="k">Cloud AI</span><span class="v">0</span></div>
+              </div>
+              <table class="log-table">
+                <thead><tr><th scope="col" class="col-opt">Time</th><th scope="col">Purpose</th><th scope="col">Host</th><th scope="col" class="col-opt">Status</th><th scope="col">Destination</th></tr></thead>
+                <tbody>
+                  <tr><td class="col-opt">6:18:04</td><td>Mail sync</td><td class="host">gmail.googleapis.com</td><td class="col-opt">200</td><td><span class="pill">Gmail</span></td></tr>
+                  <tr><td class="col-opt">6:18:05</td><td>Classify</td><td class="host">127.0.0.1:11434</td><td class="col-opt">200</td><td><span class="pill pill-green">Stays on this Mac</span></td></tr>
+                  <tr><td class="col-opt">6:18:05</td><td>Classify</td><td class="host">127.0.0.1:11434</td><td class="col-opt">200</td><td><span class="pill pill-green">Stays on this Mac</span></td></tr>
+                  <tr><td class="col-opt">6:12:40</td><td>Mail sync</td><td class="host">gmail.googleapis.com</td><td class="col-opt">200</td><td><span class="pill">Gmail</span></td></tr>
+                  <tr><td class="col-opt">6:02:11</td><td>Draft</td><td class="host">127.0.0.1:11434</td><td class="col-opt">200</td><td><span class="pill pill-green">Stays on this Mac</span></td></tr>
+                  <tr><td class="col-opt">5:58:00</td><td>Update check</td><td class="host">github.com</td><td class="col-opt">200</td><td><span class="pill">Update</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="how-it-works">
+    <section class="section section-tight" id="keyboard" aria-labelledby="keyboard-title">
       <div class="container">
-        <h2 class="section-heading" id="how-it-works">Built to keep your mail on your Mac</h2>
-        <p class="section-sub">
-          Hearth Mail runs entirely as a native macOS desktop app. Hearth hosts no classifier and
-          operates no servers that receive, proxy, or store your mail.
-        </p>
-
-        <div class="card-grid">
-          <article class="card">
-            <h3>Direct Gmail sync &amp; local storage</h3>
-            <p>
-              Messages, threads, labels, and search indexes live in a local SQLite database on your
-              Mac. Google OAuth tokens stay exclusively in the macOS Keychain—never in plaintext
-              config files and never on a Hearth server.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Local AI by default</h3>
-            <p>
-              Split-inbox sorting runs locally by default on every install, using a model on your
-              Mac (such as Ollama, LM Studio, llama.cpp, or vLLM) or a server on your own local
-              network—or you can turn AI off completely.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Optional cloud AI with your own key</h3>
-            <p>
-              Cloud AI is strictly optional and only works when you supply your own API key. Before
-              any mail text leaves your Mac, an opt-in screen names the provider and explains what
-              it receives, and requests go directly from your Mac to that provider.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Manual send only &amp; live audit log</h3>
-            <p>
-              AI reply drafting is review-only and has zero ability to send email. Every outbound
-              HTTP request is recorded locally under <strong>Settings &rarr; What Left My Mac</strong>,
-              with zero telemetry, analytics, or ads.
-            </p>
-          </article>
+        <div class="section-head">
+          <p class="section-kicker">Keyboard-first</p>
+          <h2 class="section-heading" id="keyboard-title">Triage your inbox without the mouse.</h2>
+          <p class="section-sub">Move, archive, undo, search, and run commands from the keyboard. Press <kbd>?</kbd> in the app to see every shortcut.</p>
+        </div>
+        <div class="keys-grid">
+          <article class="card key-card"><div class="keys"><kbd>J</kbd><kbd>K</kbd></div><h3>Move through threads</h3><p>Or use <kbd>↓</kbd> <kbd>↑</kbd>. <kbd>Enter</kbd> opens the selected thread.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>E</kbd></div><h3>Archive</h3><p>Archive the selected thread, or several at once with multi-select (<kbd>X</kbd>).</p></article>
+          <article class="card key-card"><div class="keys"><kbd>Z</kbd></div><h3>Undo</h3><p>Undo the last triage action, including from pop-out thread windows.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>/</kbd></div><h3>Search local mail</h3><p>Search the local index with operators like <code>from:</code>, <code>has:attachment</code>, and <code>is:unread</code>.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>⌘</kbd><kbd>K</kbd></div><h3>Command palette</h3><p>Find and run any action by name.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>V</kbd></div><h3>Move to category</h3><p>Correct a sort, and star with <kbd>S</kbd> or mark unread with <kbd>U</kbd>.</p></article>
         </div>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="privacy-badges">
+    <section class="section" id="get-started" aria-labelledby="get-started-title">
       <div class="container">
-        <h2 class="section-heading" id="privacy-badges">Clear, URL-enforced privacy boundaries</h2>
-        <p class="section-sub">
-          Every AI endpoint in Hearth Mail carries a non-editable privacy badge computed strictly
-          from its destination URL, and Local-only mode blocks external cloud hosts entirely.
-        </p>
+        <div class="section-head">
+          <p class="section-kicker">Get started</p>
+          <h2 class="section-heading" id="get-started-title">Up and running in three steps.</h2>
+          <p class="section-sub">Free, open source, and built for Apple Silicon Macs.</p>
+        </div>
+        <ol class="step-rail">
+          <li class="card"><span class="step-num">01</span><h3>Download the .dmg</h3><p>Get <code>Hearth-Mail-v*-macos-aarch64.dmg</code> from the latest GitHub release.</p></li>
+          <li class="card"><span class="step-num">02</span><h3>Drag Hearth Mail to Applications</h3><p>Official releases are signed with an Apple Developer ID, notarized, and stapled, so the app opens normally.</p></li>
+          <li class="card"><span class="step-num">03</span><h3>Connect your mail and choose your AI</h3><p>Pick your provider (Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or Other IMAP), create an app password, and paste it in — no Google Cloud Console setup needed. Then choose local, LAN, cloud, or no AI, or explore the demo inbox first.</p></li>
+        </ol>
+        <div class="setup-bar">
+          <p><strong>Connect with an app password:</strong> choose Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or any TLS IMAP/SMTP server, create an app password with the in-app guide, and paste it in. Hearth tests IMAP and SMTP over TLS before saving it only to macOS Keychain. <strong>Sign in with Google</strong> is the other main option and is coming soon once Hearth's Google OAuth verification completes.</p>
+          <div class="cta-row">
+            <a class="button button-primary" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Mac</a>
+            <a class="button" href="/download.html">Install details</a>
+          </div>
+        </div>
+        <details class="disclose setup-advanced">
+          <summary>Advanced: bring your own Google OAuth client</summary>
+          <div class="disclose-body">
+            <p>If you want Gmail OAuth today—or your Google Workspace admin blocks app passwords and provides an Internal OAuth app—choose <strong>Use Google sign-in (Advanced)</strong> during setup, drop your Google Cloud Desktop <code>client_secret_*.json</code> file (or paste the Client ID) into macOS Keychain, and sign in directly. See the <a href="https://github.com/gu-xie/hearth-mail#quick-start--configuration">README walkthrough</a> for the steps.</p>
+          </div>
+        </details>
+      </div>
+    </section>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Destination</th>
-                <th scope="col">Hosts</th>
-                <th scope="col">Where mail text goes</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="pill pill-green">Stays on this Mac</span></td>
-                <td><code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>, or <code>off</code></td>
-                <td>Never leaves your Mac (default on every install).</td>
-              </tr>
-              <tr>
-                <td><span class="pill pill-blue">Stays on your network</span></td>
-                <td>Private LAN IPs (RFC&nbsp;1918, link-local, ULA) &amp; <code>*.local</code></td>
-                <td>Sent only to a server you operate on your own local network.</td>
-              </tr>
-              <tr>
-                <td><span class="pill pill-amber">Optional cloud provider</span></td>
-                <td>User-chosen public host with your own API key</td>
-                <td>Sent directly from your Mac to the named provider only after you opt in.</td>
-              </tr>
-            </tbody>
-          </table>
+    <section class="section section-tight" id="faq" aria-labelledby="faq-title">
+      <div class="container">
+        <div class="faq-layout">
+        <div class="faq-side">
+          <p class="section-kicker">FAQ</p>
+          <h2 class="section-heading" id="faq-title">Questions</h2>
+          <p class="section-sub">Straight answers about cost, AI setup, and where your mail goes.</p>
+          <p class="faq-contact">Something else? <a href="https://github.com/gu-xie/hearth-mail/issues">Ask on GitHub Issues &rarr;</a></p>
+        </div>
+        <div class="faq">
+          <details>
+            <summary>Is Hearth Mail free?</summary>
+            <p>Yes. Hearth Mail is free and open source under the <a href="https://github.com/gu-xie/hearth-mail/blob/main/LICENSE">AGPL-3.0 license</a>. You can read, build, and modify the source on <a href="https://github.com/gu-xie/hearth-mail">GitHub</a>.</p>
+          </details>
+          <details>
+            <summary>What AI do I need?</summary>
+            <p>None, if you don't want AI: you can turn sorting and drafting off. For local AI, run a local model server such as Ollama, LM Studio, llama.cpp, or vLLM on your Mac or on your local network. Hearth Mail's scanner can find them. Cloud AI is optional and uses your own API key.</p>
+          </details>
+          <details>
+            <summary>Does Hearth see my mail?</summary>
+            <p>No. Hearth operates no servers that receive, proxy, or store your mail, and the app has no telemetry. Mail syncs directly between your Mac and your mail provider. If you opt in to a cloud AI provider, mail text goes directly from your Mac to that provider. The <a href="/privacy.html">Privacy Policy</a> explains this in detail.</p>
+          </details>
+          <details>
+            <summary>How do I connect my email account?</summary>
+            <p>Pick your provider in setup — Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or Other IMAP — create an app password using the in-app guide, and paste it in. No Google Cloud Console setup is needed. Hearth Mail verifies IMAP and SMTP over TLS and stores your app password only in macOS Keychain.</p>
+            <p><strong>Sign in with Google</strong> is the other main option and is coming soon once Hearth's Google OAuth verification completes. <strong>Advanced:</strong> if you want Gmail OAuth today (or have a Google Workspace Internal OAuth client), choose <em>Use Google sign-in (Advanced)</em> in setup to import your own Google Cloud Desktop <code>client_secret_*.json</code> file or Client ID. See the <a href="https://github.com/gu-xie/hearth-mail#quick-start--configuration">README</a> for the steps.</p>
+          </details>
+          <details>
+            <summary>Is there a Windows version?</summary>
+            <p>Not yet. Hearth Mail runs on macOS with Apple Silicon today. Follow progress on <a href="https://github.com/gu-xie/hearth-mail/issues">GitHub Issues</a>.</p>
+          </details>
+          <details>
+            <summary>Where is the changelog?</summary>
+            <p>Every release ships with notes on <a href="https://github.com/gu-xie/hearth-mail/releases">GitHub Releases</a>. Inside the app, updates are installed only when you choose Download &amp; Restart.</p>
+          </details>
+        </div>
+      </div>
+        </div>
+    </section>
+
+    <section class="section" aria-labelledby="cta-title">
+      <div class="container">
+        <div class="cta-band">
+          <img src="/assets/hearth-icon.png" alt="" width="64" height="64">
+          <h2 id="cta-title">Try Hearth Mail on your Mac.</h2>
+          <p>Download the signed Apple Silicon build, or explore the demo inbox before connecting an account.</p>
+          <div class="cta-row">
+            <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Mac</a>
+            <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail">Star on GitHub</a>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
-      <nav class="footer-links" aria-label="Footer">
-        <a href="/privacy.html">Privacy Policy</a>
-        <a href="/terms.html">Terms of Use</a>
-        <a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest Release</a>
-        <a href="https://github.com/gu-xie/hearth-mail">GitHub Repository</a>
-        <a href="https://github.com/gu-xie/hearth-mail/issues">Issues &amp; Contact</a>
-      </nav>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="/">
+            <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
+            <span>Hearth Mail</span>
+          </a>
+          <p>A local-first, open-source email client for macOS. Your mail is stored on your Mac.</p>
+        </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="/download.html">Download for Mac</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest release</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/releases">Changelog</a></li>
+            <li><a href="/#faq">FAQ</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Open source</h2>
+          <ul>
+            <li><a href="https://github.com/gu-xie/hearth-mail">GitHub repository</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/blob/main/LICENSE">License (AGPL-3.0)</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/issues">Issues &amp; contact</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Legal</h2>
+          <ul>
+            <li><a href="/privacy.html">Privacy Policy</a></li>
+            <li><a href="/terms.html">Terms of Use</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+        <span>hearthmail.app sets no cookies and runs no analytics.</span>
+      </div>
     </div>
   </footer>
 </body>

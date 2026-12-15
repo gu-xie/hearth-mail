@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Page Not Found — Hearth Mail</title>
   <meta name="description" content="The requested page could not be found on hearthmail.app.">
+  <meta name="color-scheme" content="dark light">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
   <link rel="stylesheet" href="/styles.css">
@@ -15,14 +16,14 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">
-        <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="30" height="30">
+        <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
         <span>Hearth Mail</span>
       </a>
       <nav class="site-nav" aria-label="Primary">
-        <a href="/">Home</a>
-        <a href="/privacy.html">Privacy Policy</a>
-        <a href="/terms.html">Terms</a>
-        <a href="https://github.com/gu-xie/hearth-mail">GitHub</a>
+        <a href="/#features">Features</a>
+        <a href="/#privacy" class="nav-hide-sm">Privacy</a>
+        <a href="https://github.com/gu-xie/hearth-mail" class="nav-hide-sm">GitHub</a>
+        <a class="nav-cta" href="https://github.com/gu-xie/hearth-mail/releases/latest">Download</a>
       </nav>
     </div>
   </header>
@@ -33,10 +34,11 @@
       <h1>Page not found</h1>
       <p>
         The page you requested does not exist on hearthmail.app. You can return to the Hearth Mail
-        homepage or read our Privacy Policy and Terms of Use.
+        homepage, download the app, or read our Privacy Policy and Terms of Use.
       </p>
       <div class="cta-row">
         <a class="button button-primary" href="/">Go to Homepage</a>
+        <a class="button" href="/download.html"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Mac</a>
         <a class="button" href="/privacy.html">Privacy Policy</a>
         <a class="button" href="/terms.html">Terms of Use</a>
       </div>
@@ -44,15 +46,44 @@
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
-      <nav class="footer-links" aria-label="Footer">
-        <a href="/">Home</a>
-        <a href="/privacy.html">Privacy Policy</a>
-        <a href="/terms.html">Terms of Use</a>
-        <a href="https://github.com/gu-xie/hearth-mail">GitHub Repository</a>
-        <a href="https://github.com/gu-xie/hearth-mail/issues">Issues &amp; Contact</a>
-      </nav>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="/">
+            <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
+            <span>Hearth Mail</span>
+          </a>
+          <p>A local-first, open-source email client for macOS. Your mail is stored on your Mac.</p>
+        </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="/download.html">Download for Mac</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest release</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/releases">Changelog</a></li>
+            <li><a href="/#faq">FAQ</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Open source</h2>
+          <ul>
+            <li><a href="https://github.com/gu-xie/hearth-mail">GitHub repository</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/blob/main/LICENSE">License (AGPL-3.0)</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/issues">Issues &amp; contact</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Legal</h2>
+          <ul>
+            <li><a href="/privacy.html">Privacy Policy</a></li>
+            <li><a href="/terms.html">Terms of Use</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+        <span>hearthmail.app sets no cookies and runs no analytics.</span>
+      </div>
     </div>
   </footer>
 </body>

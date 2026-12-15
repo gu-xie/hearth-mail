@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download Hearth Mail for Mac</title>
+  <meta name="description" content="Download the signed, notarized Hearth Mail build for Apple Silicon Macs, with install steps and local AI setup.">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
+        <span>Hearth Mail</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="/#features">Features</a>
+        <a href="/#privacy" class="nav-hide-sm">Privacy</a>
+        <a href="https://github.com/gu-xie/hearth-mail" class="nav-hide-sm">GitHub</a>
+        <a class="nav-cta" href="https://github.com/gu-xie/hearth-mail/releases/latest">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-head" aria-labelledby="dl-title">
+      <div class="container">
+        <div class="release-meta">
+          <span class="pill">macOS · Apple Silicon</span>
+          <span class="pill">Free · AGPL-3.0</span>
+        </div>
+        <h1 id="dl-title">Download Hearth Mail</h1>
+        <p class="hero-lead">The latest release is on GitHub, with release notes and SHA-256 checksums.</p>
+        <div class="cta-row">
+          <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Mac</a>
+          <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail/releases">All releases</a>
+        </div>
+        <p class="hero-footnote">Look for <code>Hearth-Mail-v*-macos-aarch64.dmg</code></p>
+      </div>
+    </section>
+
+    <section class="section section-tight" aria-labelledby="install-title">
+      <div class="container">
+        <div class="dl-grid">
+          <div class="card">
+            <h2 id="install-title">Install</h2>
+            <ol class="steps">
+              <li><div><h3>Download the .dmg</h3><p>From the <a href="https://github.com/gu-xie/hearth-mail/releases/latest">latest GitHub release</a>.</p></div></li>
+              <li><div><h3>Open it and drag Hearth Mail to Applications</h3><p>Releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled.</p></div></li>
+              <li><div><h3>Launch Hearth Mail</h3><p>Pick your provider (Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or Other IMAP), create an app password, and paste it in — no Google Cloud Console setup needed. Then choose your AI setup, or explore the demo inbox first.</p></div></li>
+            </ol>
+          </div>
+          <div class="card">
+            <h2>System requirements</h2>
+            <dl class="spec-list">
+              <div><dt>Mac</dt><dd>Apple Silicon (aarch64)</dd></div>
+              <div><dt>System</dt><dd>macOS</dd></div>
+              <div><dt>Account</dt><dd>Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or any TLS IMAP/SMTP server with an app password (Sign in with Google coming soon; bring-your-own Google OAuth under Advanced)</dd></div>
+              <div><dt>AI (optional)</dt><dd>Ollama, LM Studio, llama.cpp, or vLLM on your Mac or LAN; or a cloud provider with your own API key</dd></div>
+              <div><dt>Price</dt><dd>Free, open source (AGPL-3.0)</dd></div>
+            </dl>
+          </div>
+        </div>
+        <details class="disclose setup-advanced">
+          <summary>Advanced: bring your own Google OAuth client</summary>
+          <div class="disclose-body">
+            <p>App-password sign-in works out of the box with no Google Cloud Console setup, and <strong>Sign in with Google</strong> is coming soon once Hearth's Google OAuth verification completes. If you prefer Gmail OAuth today—or your Google Workspace admin provides an Internal OAuth client—select <strong>Use Google sign-in (Advanced)</strong> in setup to import your own Desktop <code>client_secret_*.json</code> file or Client ID into macOS Keychain.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="section section-tight" aria-labelledby="ai-setup-title">
+      <div class="container">
+        <div class="split">
+          <div class="split-copy">
+            <p class="section-kicker">Optional</p>
+            <h2 id="ai-setup-title">Set up local AI in three steps.</h2>
+            <p>Hearth Mail works without AI. To use local sorting or drafts, point it at a model server you run.</p>
+          </div>
+          <div class="split-visual">
+            <div class="card">
+              <ol class="steps">
+                <li><div><h3>Run a local model server</h3><p>For example Ollama, LM Studio, llama.cpp, or vLLM, on your Mac or on a machine on your network.</p></div></li>
+                <li><div><h3>Scan for it</h3><p>In setup or Settings → Accounts &amp; Connections, click Scan this Mac, or enter a local host and click Scan host.</p></div></li>
+                <li><div><h3>Assign a model</h3><p>Choose Use for sorting or Use for drafting. The privacy badge shows whether it stays on this Mac or on your network.</p></div></li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-tight" aria-labelledby="help-title">
+      <div class="container">
+        <div class="card">
+          <h2 id="help-title" style="margin-top:0;font-family:var(--font-display);font-size:1.25rem">Need help?</h2>
+          <p style="color:var(--text-secondary)">Read the <a href="https://github.com/gu-xie/hearth-mail#quick-start--configuration">setup guide in the README</a>, or ask on <a href="https://github.com/gu-xie/hearth-mail/issues">GitHub Issues</a>. Updates install from Settings → Updates only when you click Download &amp; Restart.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="/">
+            <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
+            <span>Hearth Mail</span>
+          </a>
+          <p>A local-first, open-source email client for macOS. Your mail is stored on your Mac.</p>
+        </div>
+        <div class="footer-col">
+          <h2>Product</h2>
+          <ul>
+            <li><a href="/download.html">Download for Mac</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest release</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/releases">Changelog</a></li>
+            <li><a href="/#faq">FAQ</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Open source</h2>
+          <ul>
+            <li><a href="https://github.com/gu-xie/hearth-mail">GitHub repository</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/blob/main/LICENSE">License (AGPL-3.0)</a></li>
+            <li><a href="https://github.com/gu-xie/hearth-mail/issues">Issues &amp; contact</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Legal</h2>
+          <ul>
+            <li><a href="/privacy.html">Privacy Policy</a></li>
+            <li><a href="/terms.html">Terms of Use</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+        <span>hearthmail.app sets no cookies and runs no analytics.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
