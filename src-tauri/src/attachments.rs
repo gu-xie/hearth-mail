@@ -221,8 +221,20 @@ fn classify_inline_preview(
     }
 }
 
-fn preview_cache_root() -> PathBuf {
+pub(crate) fn preview_cache_root() -> PathBuf {
     std::env::temp_dir().join("hearth-mail-previews")
+}
+
+pub fn clear_preview_cache() -> Result<(), String> {
+    clear_preview_cache_at(&preview_cache_root())
+}
+
+pub fn clear_preview_cache_at(root: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(root) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not clear attachment preview cache: {e}")),
+    }
 }
 
 fn preview_cache_key(account_id: &str, thread_id: &str, message_id: &str, part_id: &str) -> String {

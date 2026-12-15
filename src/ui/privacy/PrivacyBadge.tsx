@@ -1,7 +1,7 @@
 import { Icon } from "../shared/Icon";
 import { useEffect, useState } from "react";
 import { hearthApi, type PrivacyBadge as PrivacyBadgeType } from "../../contracts";
-import { isDefaultJevHost, safeClassifyEndpointPrivacy } from "./privacyBadge";
+import { safeClassifyEndpointPrivacy } from "./privacyBadge";
 
 export interface PrivacyBadgeProps {
   badge: PrivacyBadgeType;
@@ -16,11 +16,8 @@ const scopeIcons = {
 
 export function badgeClassForScope(
   scope: PrivacyBadgeType["scope"],
-  host?: string | null,
+  _host?: string | null,
 ): string {
-  if (scope === "external_host" && isDefaultJevHost(host)) {
-    return "badge-mac";
-  }
   switch (scope) {
     case "on_this_mac":
       return "badge-mac";
@@ -32,28 +29,20 @@ export function badgeClassForScope(
 }
 
 export function PrivacyBadge({ badge, className = "" }: PrivacyBadgeProps) {
-  const isJevDefault = isDefaultJevHost(badge.host);
   const scopeClass = badgeClassForScope(badge.scope, badge.host);
-  const displayLabel =
-    isJevDefault && badge.label.startsWith("Sends email text to ")
-      ? "Jev Cloud"
-      : badge.label;
-  const iconName = isJevDefault ? "check" : scopeIcons[badge.scope];
-  const title = isJevDefault
-    ? `Host: ${badge.host} — Default Jev Cloud sorting`
-    : badge.leaves_device
-      ? `Host: ${badge.host} — Email data leaves this Mac (${badge.is_cloud ? "external cloud" : "local network"})`
-      : `Host: ${badge.host} — Email data stays strictly on this Mac`;
+  const iconName = scopeIcons[badge.scope];
+  const title = badge.leaves_device
+    ? `Host: ${badge.host} — Email data leaves this Mac (${badge.is_cloud ? "external cloud" : "local network"})`
+    : `Host: ${badge.host} — Email data stays strictly on this Mac`;
 
   return (
     <span
       className={`hearth-badge ${scopeClass} ${className}`.trim()}
       data-scope={badge.scope}
-      data-jev-default={isJevDefault ? "true" : undefined}
       title={title}
     >
       <Icon name={iconName} size={14} />
-      <span>{displayLabel}</span>
+      <span>{badge.label}</span>
     </span>
   );
 }

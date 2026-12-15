@@ -11,6 +11,7 @@ import {
   type ImapPreset,
   type ProviderHealth,
 } from "../../contracts";
+import { clearAccountLocalDrafts } from "../compose/localDraftStore";
 import { Icon } from "../shared/Icon";
 import {
   AiServerDiscovery,
@@ -156,7 +157,12 @@ export function AccountsConnectionsSettings({
   const [health, setHealth] = useState<ConnectionsHealth | null>(initialHealth ?? null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [aiCheck, setAiCheck] = useState<ProviderHealth | "checking" | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
+  const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [disconnectNotice, setDisconnectNotice] = useState<{
+    tone: "green" | "amber";
+    message: string;
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmSetup, setConfirmSetup] = useState(false);
   const [resettingSetup, setResettingSetup] = useState(false);
@@ -243,17 +249,38 @@ export function AccountsConnectionsSettings({
       : "ok"
     : "neutral";
 
-  const remove = async (accountId: string) => {
+  const disconnect = async (accountId: string, email: string) => {
     setActionError(null);
+    setDisconnectNotice(null);
+    setDisconnectingId(accountId);
     try {
-      await api.removeAccount(accountId);
-      setConfirmRemove(null);
+      const result = await api.removeAccount(accountId);
+      await clearAccountLocalDrafts(accountId).catch(() => {});
+      setConfirmDisconnect(null);
       if (reconnectAccountId === accountId) setReconnectAccountId(null);
       if (switchAccountId === accountId) setSwitchAccountId(null);
+      if (result && result.revoke_error) {
+        setDisconnectNotice({
+          tone: "amber",
+          message: `Disconnected ${email} and cleared local data, but revoking Google OAuth access failed (${result.revoke_error}). You can revoke access at myaccount.google.com/permissions.`,
+        });
+      } else if (result && result.revoked) {
+        setDisconnectNotice({
+          tone: "green",
+          message: `Disconnected ${email}, revoked Google OAuth access, and cleared local data.`,
+        });
+      } else {
+        setDisconnectNotice({
+          tone: "green",
+          message: `Disconnected ${email} and cleared local data.`,
+        });
+      }
       onAccountsChanged?.();
       await reload();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDisconnectingId(null);
     }
   };
 
@@ -648,19 +675,23 @@ export function AccountsConnectionsSettings({
                           Switch to app password
                         </button>
                       )}
-                      {confirmRemove === a.id ? (
+                      {confirmDisconnect === a.id ? (
                         <>
                           <button
                             type="button"
                             className="hearth-btn small danger"
-                            onClick={() => void remove(a.id)}
+                            disabled={disconnectingId === a.id}
+                            onClick={() => void disconnect(a.id, a.email)}
                           >
-                            Remove {a.email}
+                            {disconnectingId === a.id
+                              ? "Disconnecting…"
+                              : `Disconnect ${a.email}`}
                           </button>
                           <button
                             type="button"
                             className="hearth-btn small"
-                            onClick={() => setConfirmRemove(null)}
+                            disabled={disconnectingId === a.id}
+                            onClick={() => setConfirmDisconnect(null)}
                           >
                             Cancel
                           </button>
@@ -669,9 +700,13 @@ export function AccountsConnectionsSettings({
                         <button
                           type="button"
                           className={`hearth-btn small${h?.address_unknown ? " primary" : ""}`}
-                          onClick={() => setConfirmRemove(a.id)}
+                          onClick={() => {
+                            setConfirmDisconnect(a.id);
+                            setDisconnectNotice(null);
+                            setActionError(null);
+                          }}
                         >
-                          Remove
+                          Disconnect
                         </button>
                       )}
                     </div>
@@ -883,6 +918,14 @@ export function AccountsConnectionsSettings({
         {imapNotice && (
           <div role="status" className="hearth-alert-banner green hearth-utility-banner">
             {imapNotice}
+          </div>
+        )}
+        {disconnectNotice && (
+          <div
+            role={disconnectNotice.tone === "amber" ? "alert" : "status"}
+            className={`hearth-alert-banner ${disconnectNotice.tone} hearth-utility-banner`}
+          >
+            {disconnectNotice.message}
           </div>
         )}
         {actionError && (

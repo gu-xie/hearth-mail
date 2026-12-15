@@ -7,6 +7,7 @@ import type {
 } from "../../contracts";
 import { badgeClassForScope } from "../privacy/PrivacyBadge.tsx";
 import {
+  PRIVACY_POLICY_URL,
   cloudProviderDisplayName,
   offlinePrivacyBadge,
   safeClassifyEndpointPrivacy,
@@ -443,6 +444,21 @@ export function FirstRunWizard({
               )}
             </div>
           </div>
+          <footer className="hearth-wizard-footer">
+            <span>Local-first on this Mac. No Hearth servers or telemetry.</span>
+            <a
+              href={PRIVACY_POLICY_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hearth-link-btn hearth-wizard-footer-link"
+              onClick={(e) => {
+                e.preventDefault();
+                void gmailSetupApi.openUrl(PRIVACY_POLICY_URL).catch(() => {});
+              }}
+            >
+              Privacy policy
+            </a>
+          </footer>
         </div>
       </main>
     </div>

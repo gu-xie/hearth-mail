@@ -327,10 +327,6 @@
   background: var(--green);
 }
 
-.hearth-dist-seg.jev {
-  background: color-mix(in srgb, var(--green) 72%, var(--send-bg));
-}
-
 .hearth-dist-seg.lan {
   background: var(--blue);
 }
@@ -384,10 +380,6 @@
 
 .hearth-stat-dot.mac {
   background: var(--green);
-}
-
-.hearth-stat-dot.jev {
-  background: color-mix(in srgb, var(--green) 72%, var(--send-bg));
 }
 
 .hearth-stat-dot.lan {

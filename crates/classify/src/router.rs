@@ -473,7 +473,7 @@ impl ClassifierRouter {
         let timeout = Duration::from_millis(self.config.classifier.timeout_ms.max(1));
         let local_only = self.config.privacy.local_only_mode;
         let ask_cloud = self.config.privacy.ask_before_cloud_fallback
-            && self.config.classifier.ask_before_cloud_fallback;
+            || self.config.classifier.ask_before_cloud_fallback;
 
         if local_only && active_profile.badge.is_cloud {
             return Err(ClassifyError::LocalOnlyModeBlocked {

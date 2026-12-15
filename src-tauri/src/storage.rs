@@ -54,12 +54,23 @@ pub fn get_account(db: &Database, account_id: &str) -> Result<Account> {
 
 pub fn delete_account(db: &Database, account_id: &str) -> Result<()> {
     db.with_connection(|conn| {
-        let affected = conn.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
+        let tx = conn.unchecked_transaction()?;
+        // Tables without ON DELETE CASCADE foreign keys onto `accounts` are cleaned up explicitly.
+        tx.execute(
+            "DELETE FROM send_intents WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sender_rules WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {
             return Err(HearthError::NotFound(format!(
                 "account '{account_id}' not found"
             )));
         }
+        tx.commit()?;
         Ok(())
     })
 }

@@ -213,7 +213,7 @@ pub fn account_health_with_imap(
         None
     };
     let detail = if address_unknown {
-        "Saved without its Gmail address, so a new sign-in can't update it. Remove it and connect Gmail again.".to_string()
+        "Saved without its Gmail address, so a new sign-in can't update it. Disconnect it and connect Gmail again.".to_string()
     } else if account.provider == MailProviderKind::Imap && token == TokenHealth::ReconnectRequired
     {
         reconnect_reason.clone().unwrap_or_else(|| {
@@ -514,7 +514,7 @@ mod tests {
             now(),
         );
         assert!(legacy.address_unknown && legacy.needs_attention);
-        assert!(legacy.detail.contains("Remove it"));
+        assert!(legacy.detail.contains("Disconnect it"));
 
         let signed_out = account_health(
             &secrets,

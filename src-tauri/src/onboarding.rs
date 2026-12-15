@@ -17,8 +17,8 @@ use crate::state::AppState;
 use crate::storage;
 
 /// Hosts the app may open in the user's browser: provider app-password setup pages, Google
-/// sign-in, and Google Cloud Console / Workspace admin docs linked from onboarding. Opening a
-/// page is not an app network call.
+/// sign-in, Google Cloud Console / Workspace admin docs linked from onboarding, and Hearth
+/// Mail's own site (privacy policy). Opening a page is not an app network call.
 pub const EXTERNAL_URL_ALLOWLIST: &[&str] = &[
     "accounts.google.com",
     "myaccount.google.com",
@@ -34,6 +34,7 @@ pub const EXTERNAL_URL_ALLOWLIST: &[&str] = &[
     "www.fastmail.help",
     "login.yahoo.com",
     "help.yahoo.com",
+    "hearthmail.app",
 ];
 
 /// `https` URLs on [`EXTERNAL_URL_ALLOWLIST`] only, with no embedded credentials or custom port.
@@ -264,7 +265,7 @@ pub async fn clear_gmail_oauth_client(
 pub async fn open_external_url(url: String) -> Result<(), String> {
     if !is_allowed_external_url(&url) {
         return Err(HearthError::InvalidUrl(
-            "Only approved mail provider setup and sign-in pages can be opened from Hearth Mail"
+            "Only approved mail provider setup, sign-in, and hearthmail.app pages can be opened from Hearth Mail"
                 .to_string(),
         )
         .to_string());
@@ -337,6 +338,15 @@ mod tests {
         ));
         assert!(is_allowed_external_url(
             "https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html"
+        ));
+        assert!(is_allowed_external_url(
+            "https://hearthmail.app/privacy.html"
+        ));
+        assert!(!is_allowed_external_url(
+            "http://hearthmail.app/privacy.html"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://hearthmail.app.evil.test/privacy.html"
         ));
         assert!(!is_allowed_external_url("http://console.cloud.google.com/"));
         assert!(!is_allowed_external_url(

@@ -312,6 +312,13 @@ export interface AccountConnectionCheck {
   latency_ms: number;
 }
 
+/** Result of disconnecting an account (`remove_account`): token revocation + local cleanup. */
+export interface DisconnectAccountResult {
+  account_id: string;
+  revoked: boolean;
+  revoke_error?: string | null;
+}
+
 export interface SyncResult {
   account_id: string;
   new_sync_cursor?: string | null;

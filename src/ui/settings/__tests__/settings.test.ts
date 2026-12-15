@@ -228,8 +228,7 @@ describe("SettingsPanel SSR smoke tests", () => {
     expect(html.slice(0, html.indexOf("</header>"))).not.toContain("config.toml");
     expect(html).toContain("Stays on this Mac");
     expect(html).toContain("Stays on your network");
-    expect(html).toContain("Jev Cloud");
-    expect(html).not.toContain("Sends email text to api.typesafe.ai");
+    expect(html).toContain("Sends email text to api.typesafe.ai");
     expect(html).toContain("api.openai.com");
     expect(html).toContain("Save to Keychain");
     expect(html).toContain("Test connection");

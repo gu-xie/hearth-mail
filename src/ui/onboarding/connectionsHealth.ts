@@ -5,6 +5,7 @@ import {
   type AiEndpointHealth,
   type AppConfig,
   type ConnectionsHealth,
+  type DisconnectAccountResult,
   type ProviderHealth,
   type SyncHealth,
   type TokenHealth,
@@ -12,7 +13,6 @@ import {
 import {
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
-  isDefaultJevHost,
 } from "../privacy/privacyBadge";
 import { EMPTY_GMAIL_CLIENT_STATUS, isTauriRuntime } from "./gmailSetup";
 
@@ -28,7 +28,7 @@ export interface HealthChip {
 /** Backend calls used by the Accounts & Connections health view; swappable for tests. */
 export interface ConnectionsApi {
   getHealth: () => Promise<ConnectionsHealth>;
-  removeAccount: (accountId: string) => Promise<void>;
+  removeAccount: (accountId: string) => Promise<DisconnectAccountResult | void>;
   checkClassifier: (profileId: string) => Promise<ProviderHealth>;
 }
 
@@ -89,15 +89,6 @@ function endpointChip(
       label,
       value: `${ep.profile_id}: ${ep.detail}`,
       tone: "error",
-    };
-  }
-  const isDefaultJev = ep.kind === "jev" || isDefaultJevHost(ep.badge?.host);
-  if (isDefaultJev) {
-    return {
-      id,
-      label,
-      value: "Jev Cloud connected",
-      tone: "ok",
     };
   }
   const where = ep.badge?.label ?? "invalid URL";
@@ -195,9 +186,7 @@ function previewEndpoint(
     needs_attention: false,
     detail: off
       ? `AI ${domain === "classification" ? "sorting" : "drafting"} is off.`
-      : isDefaultJevHost(badge?.host)
-        ? "Jev Cloud connected"
-        : (badge?.label ?? ""),
+      : (badge?.label ?? ""),
   };
 }
 
@@ -240,7 +229,7 @@ export function defaultConnectionsApi(
   return {
     getHealth: async () => previewConnectionsHealth(accounts, config),
     removeAccount: () =>
-      Promise.reject(new Error("Removing accounts is available in the Hearth Mail desktop app.")),
+      Promise.reject(new Error("Disconnecting accounts is available in the Hearth Mail desktop app.")),
     checkClassifier: async (profileId) => ({
       provider_id: profileId,
       status: "healthy",

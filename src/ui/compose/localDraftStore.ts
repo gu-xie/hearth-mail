@@ -49,6 +49,33 @@ export const readLocalDraft = <T,>(id: string) => transaction<T | undefined>("re
 export const writeLocalDraft = <T,>(id: string, value: T) => transaction<void>("readwrite", (s) => { s.put(value, id); });
 export const deleteLocalDraft = (id: string) => transaction<void>("readwrite", (s) => { s.delete(id); });
 
+/** Deletes all unsent local drafts (and associated lease/send keys) belonging to `accountId`. */
+export function clearAccountLocalDrafts(accountId: string): Promise<void> {
+  if (!globalThis.indexedDB || !accountId) return Promise.resolve();
+  return transaction<void>("readwrite", (s, done) => {
+    const req = s.getAllKeys();
+    req.onsuccess = () => {
+      for (const rawKey of req.result) {
+        if (typeof rawKey !== "string") continue;
+        const payload = rawKey.startsWith("\u0000lease:")
+          ? rawKey.slice("\u0000lease:".length)
+          : rawKey.startsWith("\u0000send:")
+            ? rawKey.slice("\u0000send:".length)
+            : rawKey;
+        try {
+          const parts: unknown = JSON.parse(payload);
+          if (Array.isArray(parts) && parts.length === 4 && parts[1] === accountId) {
+            s.delete(rawKey);
+          }
+        } catch {
+          // Ignore non-JSON keys
+        }
+      }
+      done(undefined);
+    };
+  });
+}
+
 const leaseKey = (id: string) => `\u0000lease:${id}`;
 const sendKey = (id: string) => `\u0000send:${id}`;
 const LEASE_MS = 30000;

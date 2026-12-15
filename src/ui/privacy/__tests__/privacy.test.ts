@@ -14,9 +14,9 @@ import {
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
   groupNetworkLogByDestination,
-  isDefaultJevHost,
   mergeNetworkLogEntry,
   offlinePrivacyBadge,
+  PRIVACY_POLICY_URL,
   summarizeNetworkLog,
   summarizeTrafficDistribution,
 } from "../index";
@@ -116,13 +116,7 @@ describe("URL privacy badge computation", () => {
     }
   });
 
-  it("classifies default Jev Cloud endpoints calmly while preserving cloud flags", () => {
-    expect(isDefaultJevHost("api.typesafe.ai")).toBe(true);
-    expect(isDefaultJevHost("API.TYPESAFE.AI")).toBe(true);
-    expect(isDefaultJevHost("api.jev.ai")).toBe(true);
-    expect(isDefaultJevHost("api.openai.com")).toBe(false);
-    expect(isDefaultJevHost("127.0.0.1")).toBe(false);
-
+  it("classifies Jev cloud endpoints as external cloud with exact host and amber badge", () => {
     for (const [url, expectedHost] of [
       ["https://api.typesafe.ai/v1", "api.typesafe.ai"],
       ["https://api.jev.ai/v1", "api.jev.ai"],
@@ -130,10 +124,10 @@ describe("URL privacy badge computation", () => {
       const badge = classifyEndpointPrivacy(url);
       expect(badge.scope).toBe("external_host");
       expect(badge.host).toBe(expectedHost);
-      expect(badge.label).toBe("Jev Cloud");
+      expect(badge.label).toBe(`Sends email text to ${expectedHost}`);
       expect(badge.leaves_device).toBe(true);
       expect(badge.is_cloud).toBe(true);
-      expect(badgeClassForScope(badge.scope, badge.host)).toBe("badge-mac");
+      expect(badgeClassForScope(badge.scope, badge.host)).toBe("badge-cloud");
     }
   });
 
@@ -158,14 +152,14 @@ describe("URL privacy badge computation", () => {
     );
     expect(
       getClassifierProfilePrivacyBadge({ kind: "jev", model: "jev-latest" })?.label,
-    ).toBe("Jev Cloud");
+    ).toBe("Sends email text to api.typesafe.ai");
     expect(
       getClassifierProfilePrivacyBadge({
         kind: "jev",
         base_url: "https://api.jev.ai",
         model: "jev-latest",
       })?.label,
-    ).toBe("Jev Cloud");
+    ).toBe("Sends email text to api.typesafe.ai");
     expect(
       getDraftProfilePrivacyBadge({
         kind: "openai_compatible",
@@ -236,14 +230,13 @@ describe("Network log filtering and summarization", () => {
     expect(formatLatencyMs(1250)).toBe("1.25 s");
   });
 
-  it("computes traffic distribution and destination summaries separating Jev Cloud from third-party cloud", () => {
+  it("computes traffic distribution and destination summaries grouping all cloud hosts as External Cloud", () => {
     const dist = summarizeTrafficDistribution(SAMPLE_ENTRIES);
     expect(dist).toEqual({
       total: 4,
       onThisMac: 1,
-      jevCloud: 1,
       onYourNetwork: 1,
-      externalCloud: 1,
+      externalCloud: 2,
       bytesSent: 5140,
       bytesReceived: 1644,
       avgLatencyMs: 168,
@@ -265,8 +258,7 @@ describe("Network log filtering and summarization", () => {
     ]);
     expect(groups).toHaveLength(4);
     expect(groups[0].host).toBe("api.jev.ai");
-    expect(groups[0].isDefaultJev).toBe(true);
-    expect(groups[0].badge.label).toBe("Jev Cloud");
+    expect(groups[0].badge.label).toBe("Sends email text to api.jev.ai");
     expect(groups[0].requestCount).toBe(2);
     expect(groups[0].bytesSent).toBe(1000);
     expect(groups[0].avgLatencyMs).toBe(250);
@@ -276,7 +268,15 @@ describe("Network log filtering and summarization", () => {
 });
 
 describe("Privacy UI SSR smoke tests", () => {
-  it("renders PrivacyBadge with green tone for default Jev and amber for third-party cloud", () => {
+  it("renders PrivacyBadge green only for On This Mac, blue for LAN, and amber for all cloud hosts including Jev", () => {
+    const macHtml = renderToStaticMarkup(
+      createElement(PrivacyBadge, {
+        badge: classifyEndpointPrivacy("http://127.0.0.1:11434"),
+      }),
+    );
+    expect(macHtml).toContain("Stays on this Mac");
+    expect(macHtml).toContain("badge-mac");
+
     const lanHtml = renderToStaticMarkup(
       createElement(PrivacyBadge, {
         badge: classifyEndpointPrivacy("http://10.110.30.99:8081"),
@@ -290,10 +290,11 @@ describe("Privacy UI SSR smoke tests", () => {
         badge: classifyEndpointPrivacy("https://api.typesafe.ai"),
       }),
     );
-    expect(jevHtml).toContain("Jev Cloud");
-    expect(jevHtml).toContain("badge-mac");
-    expect(jevHtml).not.toContain("badge-cloud");
-    expect(jevHtml).not.toContain("Sends email text to");
+    expect(jevHtml).toContain("Sends email text to api.typesafe.ai");
+    expect(jevHtml).toContain("badge-cloud");
+    expect(jevHtml).not.toContain("badge-mac");
+    expect(jevHtml).not.toContain("Default Jev Cloud sorting");
+    expect(jevHtml).not.toContain("data-jev-default");
 
     const openaiHtml = renderToStaticMarkup(
       createElement(PrivacyBadge, {
@@ -302,6 +303,7 @@ describe("Privacy UI SSR smoke tests", () => {
     );
     expect(openaiHtml).toContain("Sends email text to api.openai.com");
     expect(openaiHtml).toContain("badge-cloud");
+    expect(PRIVACY_POLICY_URL).toBe("https://hearthmail.app/privacy.html");
   });
 
   it("renders NetworkLogView as a grouped dashboard with KPI cards, distribution bar, and collapsed raw log", () => {
@@ -318,7 +320,7 @@ describe("Privacy UI SSR smoke tests", () => {
     expect(html).toContain("Active Destinations");
     expect(html).toContain("Traffic Distribution");
     expect(html).toContain("On This Mac");
-    expect(html).toContain("Jev Cloud");
+    expect(html).not.toContain("Jev Cloud");
     expect(html).toContain("Local Network");
     expect(html).toContain("External Cloud");
     expect(html).toContain("127.0.0.1:11434");
@@ -331,7 +333,7 @@ describe("Privacy UI SSR smoke tests", () => {
     expect(html).toContain("User Approved");
     expect(html).toContain("Inspect recent requests");
     expect(html).toContain('<details class="hearth-net-raw-disclosure">');
-    expect(html).not.toContain("Sends email text to api.jev.ai");
+    expect(html).toContain("Sends email text to api.jev.ai");
     expect(html).toContain("Sends email text to gmail.googleapis.com");
   });
 });
