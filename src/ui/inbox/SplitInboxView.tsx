@@ -1,5 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { ColorPalette, ListThreadsRequest, PrivacyBadge } from "../../contracts";
+import type {
+  ClassifierProfileKind,
+  ColorPalette,
+  ListThreadsRequest,
+  PrivacyBadge,
+} from "../../contracts";
 import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
 import { MoveCategoryPicker } from "./MoveCategoryPicker";
@@ -14,6 +19,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import {
@@ -31,12 +37,14 @@ import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
   OTHER_CATEGORY_ID,
+  computeAccountFolderCounts,
   computeAccountUnreadCounts,
   computeCategoryCounts,
   createInitialInboxState,
   defaultInboxApi,
   filterInboxThreads,
   formatOpToastLabel,
+  type AccountFolder,
   type UndoEntry,
   inboxReducer,
   matchesCategory,
@@ -71,6 +79,7 @@ export interface SplitInboxViewProps {
   fetchedThreadsById?: Record<string, FetchedThread>;
   selectedFetchedThread?: FetchedThread | null;
   initialAccountId?: string;
+  initialFolder?: AccountFolder;
   initialCategoryId?: string;
   initialTheme?: InboxTheme;
   /** @deprecated Legacy palette prop kept optional for backwards compatibility; ignored. */
@@ -105,6 +114,56 @@ export interface SplitInboxViewProps {
   olderThreadsError?: boolean;
   onLoadOlderThreads?: () => void;
   searchThreads?: (query: ListThreadsRequest) => Promise<Thread[]>;
+  activeClassifierId?: string;
+  activeClassifierKind?: ClassifierProfileKind;
+  isClassifying?: boolean;
+  classifyNotice?: string | null;
+  classifyError?: string | null;
+  onClassifyBacklog?: (options?: {
+    accountId?: string;
+    reclassifyAll?: boolean;
+  }) => void;
+  onDismissClassifyNotice?: () => void;
+  onOpenAiSettings?: () => void;
+}
+
+const ACCOUNT_FOLDERS: ReadonlyArray<{
+  id: AccountFolder;
+  label: string;
+  icon: "inbox" | "archive" | "star" | "mail";
+}> = [
+  { id: "inbox", label: "Inbox", icon: "inbox" },
+  { id: "archived", label: "Archived", icon: "archive" },
+  { id: "starred", label: "Starred", icon: "star" },
+  { id: "all_mail", label: "All Mail", icon: "mail" },
+];
+
+function handleTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
+  if (
+    typeof window === "undefined" ||
+    !("__TAURI_INTERNALS__" in window) ||
+    event.button !== 0 ||
+    event.detail !== 1
+  ) {
+    return;
+  }
+  if (event.clientX < 76 && event.clientY < 48) {
+    return;
+  }
+  const target =
+    event.target instanceof Element
+      ? event.target
+      : event.target instanceof Node
+        ? event.target.parentElement
+        : null;
+  if (
+    target?.closest(
+      'button, a, input, select, textarea, label, [role="button"], [contenteditable="true"], [data-no-drag]',
+    )
+  ) {
+    return;
+  }
+  void Promise.resolve(getCurrentWindow().startDragging()).catch(() => {});
 }
 
 function getAccountMonogram(account: Account): string {
@@ -182,6 +241,7 @@ export function SplitInboxView({
   fetchedThreadsById,
   selectedFetchedThread,
   initialAccountId,
+  initialFolder,
   initialCategoryId,
   initialTheme = "dark",
   colorPalette: _ignoredColorPalette,
@@ -214,9 +274,18 @@ export function SplitInboxView({
   olderThreadsError = false,
   onLoadOlderThreads,
   searchThreads,
+  activeClassifierId = "off",
+  activeClassifierKind = "off",
+  isClassifying = false,
+  classifyNotice = null,
+  classifyError = null,
+  onClassifyBacklog,
+  onDismissClassifyNotice,
+  onOpenAiSettings,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const [inboxExpanded, setInboxExpanded] = useState(true);
+  const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
   const toggleSidebar = useCallback(
     () => setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" })),
     [setLayout],
@@ -278,6 +347,7 @@ export function SplitInboxView({
       threads,
       categories: resolvedCategories,
       initialAccountId,
+      initialFolder,
       initialCategoryId,
       initialTheme,
     },
@@ -352,8 +422,9 @@ export function SplitInboxView({
         accountId: state.accountId,
         categoryId: state.categoryId,
         categories: resolvedCategories,
+        folder: state.folder,
       }),
-    [state.threads, state.accountId, state.categoryId, resolvedCategories],
+    [state.threads, state.accountId, state.categoryId, resolvedCategories, state.folder],
   );
 
   useEffect(() => {
@@ -374,12 +445,28 @@ export function SplitInboxView({
     if (searchOpen && searchSelection) return searchSelection;
     if (!state.selectedThreadId) return visibleThreads[0] ?? null;
     return (
-      state.threads.find((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed &&
-        (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId)) ??
+      state.threads.find((t) => {
+        if (t.id !== state.selectedThreadId || t.is_trashed) return false;
+        if (state.folder === "inbox" && t.is_archived) return false;
+        if (state.accountId !== ALL_ACCOUNT_ID && t.account_id !== state.accountId) {
+          return false;
+        }
+        if (state.folder === "archived" && !t.is_archived) return false;
+        if (state.folder === "starred" && !t.is_starred) return false;
+        return true;
+      }) ??
       visibleThreads[0] ??
       null
     );
-  }, [visibleThreads, state.selectedThreadId, state.threads, state.accountId, searchOpen, searchSelection]);
+  }, [
+    visibleThreads,
+    state.selectedThreadId,
+    state.threads,
+    state.accountId,
+    state.folder,
+    searchOpen,
+    searchSelection,
+  ]);
 
   const categoryCounts = useMemo(
     () =>
@@ -411,6 +498,28 @@ export function SplitInboxView({
   const accountUnread = useMemo(
     () => computeAccountUnreadCounts(state.threads, accounts),
     [state.threads, accounts],
+  );
+
+  const accountFolderCounts = useMemo(() => {
+    const map: Record<string, ReturnType<typeof computeAccountFolderCounts>> = {
+      [ALL_ACCOUNT_ID]: computeAccountFolderCounts(state.threads, ALL_ACCOUNT_ID),
+    };
+    for (const acc of accounts) {
+      map[acc.id] = computeAccountFolderCounts(state.threads, acc.id);
+    }
+    return map;
+  }, [state.threads, accounts]);
+
+  const unclassifiedInboxCount = useMemo(
+    () =>
+      state.threads.filter(
+        (t) =>
+          !t.is_archived &&
+          !t.is_trashed &&
+          (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId) &&
+          matchesCategory(t, OTHER_CATEGORY_ID, resolvedCategories),
+      ).length,
+    [state.threads, state.accountId, resolvedCategories],
   );
 
   // Load full thread messages when selectedThread changes and getThread is provided
@@ -488,7 +597,7 @@ export function SplitInboxView({
 
   const handleArchive = useCallback(
     (thread: Thread) => {
-      runOptimisticOp(thread, "archive");
+      runOptimisticOp(thread, thread.is_archived ? "unarchive" : "archive");
     },
     [runOptimisticOp],
   );
@@ -636,12 +745,23 @@ export function SplitInboxView({
       selectedThreadsForBulk.every((t) => t.is_starred),
     [selectedThreadsForBulk],
   );
+  const bulkAllArchived = useMemo(
+    () =>
+      selectedThreadsForBulk.length > 0 &&
+      selectedThreadsForBulk.every((t) => t.is_archived),
+    [selectedThreadsForBulk],
+  );
 
   const handleBulkArchive = useCallback(
     (targets: Thread[]) => {
       if (targets.length === 0) return;
+      const allArchived = targets.every((t) => t.is_archived);
       for (const thread of targets) {
-        runOptimisticOp(thread, "archive");
+        if (allArchived) {
+          runOptimisticOp(thread, "unarchive");
+        } else if (!thread.is_archived) {
+          runOptimisticOp(thread, "archive");
+        }
       }
       setSelectedThreadIds((prev) => {
         if (prev.size === 0) return prev;
@@ -822,6 +942,25 @@ export function SplitInboxView({
     },
     [resolvedCategories],
   );
+
+  const handleSelectAccountFolder = useCallback(
+    (accountId: string, folder: AccountFolder) => {
+      dispatch({
+        type: "SET_ACCOUNT_FOLDER",
+        accountId,
+        folder,
+        categories: resolvedCategories,
+      });
+    },
+    [resolvedCategories],
+  );
+
+  const toggleAccountExpanded = useCallback((accountId: string) => {
+    setExpandedAccounts((prev) => ({
+      ...prev,
+      [accountId]: !prev[accountId],
+    }));
+  }, []);
 
   const [popoutError, setPopoutError] = useState(false);
   const [drafts, setDrafts] = useState<Awaited<ReturnType<typeof savedComposeDrafts>>>([]);
@@ -1038,7 +1177,23 @@ export function SplitInboxView({
         });
       }
     }
-    return [...builtIn, ...windows, ...extraPaletteItems];
+    const extras: CommandPaletteActionExtra[] = [];
+    if (onClassifyBacklog) {
+      extras.push({
+        id: "classify-unclassified-mail",
+        label: "Classify Unclassified Mail",
+        group: "Triage",
+        keywords: "ai jev classify backlog categorize triage",
+        disabled: isClassifying,
+        run: () =>
+          onClassifyBacklog({
+            accountId:
+              state.accountId === ALL_ACCOUNT_ID ? undefined : state.accountId,
+            reclassifyAll: false,
+          }),
+      });
+    }
+    return [...builtIn, ...windows, ...extras, ...extraPaletteItems];
   }, [
     drafts,
     state.accountId,
@@ -1064,6 +1219,8 @@ export function SplitInboxView({
     handleOpenSettings,
     handleToggleTheme,
     handleSyncNow,
+    onClassifyBacklog,
+    isClassifying,
     extraPaletteItems,
     nativeWindow,
     handlePopout,
@@ -1077,12 +1234,22 @@ export function SplitInboxView({
 
   const activeCategory =
     resolvedCategories.find((c) => c.id === state.categoryId) ?? null;
-  const activeCategoryName =
-    state.categoryId === ALL_CATEGORY_ID
+  const folderLabel =
+    state.folder === "archived"
+      ? "Archived"
+      : state.folder === "starred"
+        ? "Starred"
+        : state.folder === "all_mail"
+          ? "All Mail"
+          : null;
+  const activeCategoryName = folderLabel
+    ? folderLabel
+    : state.categoryId === ALL_CATEGORY_ID
       ? "Inbox"
       : activeCategory?.name ?? "Inbox";
-  const listTitle =
-    state.categoryId === OTHER_CATEGORY_ID
+  const listTitle = folderLabel
+    ? folderLabel
+    : state.categoryId === OTHER_CATEGORY_ID
       ? "Other"
       : activeCategory && state.categoryId !== ALL_CATEGORY_ID
         ? activeCategory.name
@@ -1153,6 +1320,15 @@ export function SplitInboxView({
   const hasScopedSyncFailure = failedAccounts.length > 0;
   const showSyncFeedback =
     isSyncing || isLoadingList || hasOlderThreads || dataIncomplete || hasScopedSyncFailure;
+  const syncClassifying = Object.values(syncProgress).some(
+    (progress) => progress.phase === "classifying",
+  );
+  const activelyClassifying = isClassifying || syncClassifying;
+  const showClassifyFeedback =
+    activelyClassifying ||
+    Boolean(classifyError) ||
+    Boolean(classifyNotice) ||
+    (activeClassifierKind !== "off" && unclassifiedInboxCount > 0);
   const syncButtonTooltip = useMemo(
     () =>
       buildSyncButtonTooltip({
@@ -1176,7 +1352,7 @@ export function SplitInboxView({
       }}>
       {/* Left Translucent Smoked-Glass Sidebar — strictly Accounts, Split Inbox, and footer controls */}
       <aside id="inbox-sidebar" className="sidebar" aria-label="Inbox Navigation">
-        <div className="titlebar" data-tauri-drag-region>
+        <div className="titlebar" data-tauri-drag-region onMouseDown={handleTopbarMouseDown}>
           <div className="brand-tag">
             <HearthEmblem />
             <span>Hearth Mail</span>
@@ -1203,7 +1379,7 @@ export function SplitInboxView({
           <nav aria-label="Inbox categories">
             <div
               className={`nav-item nav-inbox-row ${
-                state.categoryId === ALL_CATEGORY_ID ? "active" : ""
+                state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID ? "active" : ""
               }`}
             >
               <button
@@ -1224,7 +1400,9 @@ export function SplitInboxView({
                 type="button"
                 className="nav-inbox-btn"
                 onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
-                aria-current={state.categoryId === ALL_CATEGORY_ID ? "page" : undefined}
+                aria-current={
+                  state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID ? "page" : undefined
+                }
                 title={`Inbox (0)${categoryCounts[ALL_CATEGORY_ID] ? ` · ${categoryCounts[ALL_CATEGORY_ID]} unread` : ""}`}
               >
                 <span className="nav-item-left">
@@ -1244,7 +1422,7 @@ export function SplitInboxView({
               <div id="inbox-category-list" className="nav-category-list">
                 {sidebarCategories.map(({ cat, shortcutIndex }) => {
                   const count = categoryCounts[cat.id] ?? 0;
-                  const active = state.categoryId === cat.id;
+                  const active = state.folder === "inbox" && state.categoryId === cat.id;
                   const shortcut = shortcutIndex < 9 ? String(shortcutIndex + 1) : null;
                   const dotColor = cat.color ?? "var(--text-muted)";
                   return (
@@ -1278,66 +1456,186 @@ export function SplitInboxView({
           </nav>
 
           <div className="nav-label">Accounts</div>
-          <button
-            type="button"
-            className={`nav-item ${
-              state.accountId === ALL_ACCOUNT_ID ? "active" : ""
-            }`}
-            onClick={() => handleSwitchAccount(ALL_ACCOUNT_ID)}
-            title="All Accounts (⌃0)"
-          >
-            <span className="nav-item-left">
-              <span
-                className="acct-monogram unified"
-                aria-hidden="true"
-              >
-                <Icon name="sparkle" />
-              </span>
-              <span className="truncate">All Accounts</span>
-            </span>
-            <span className="nav-item-right">
-              <KeyboardHint subtle>⌃0</KeyboardHint>
-              <span className="count-pill tabular">
-                {accountUnread.totalUnread || ""}
-              </span>
-            </span>
-          </button>
+          {(() => {
+            const allExpanded = Boolean(expandedAccounts[ALL_ACCOUNT_ID]);
+            const allActive =
+              state.accountId === ALL_ACCOUNT_ID &&
+              (state.folder === "inbox" || !allExpanded);
+            const allCounts = accountFolderCounts[ALL_ACCOUNT_ID];
+            return (
+              <div>
+                <div className={`nav-item nav-inbox-row ${allActive ? "active" : ""}`}>
+                  <button
+                    type="button"
+                    className="nav-disclosure-btn"
+                    aria-expanded={allExpanded}
+                    aria-controls={`account-folders-${ALL_ACCOUNT_ID}`}
+                    aria-label="Toggle All Accounts folders"
+                    title={allExpanded ? "Collapse All Accounts folders" : "Expand All Accounts folders"}
+                    onClick={() => toggleAccountExpanded(ALL_ACCOUNT_ID)}
+                  >
+                    <span
+                      className={`nav-chevron ${allExpanded ? "expanded" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-inbox-btn"
+                    onClick={() => {
+                      handleSwitchAccount(ALL_ACCOUNT_ID);
+                      toggleAccountExpanded(ALL_ACCOUNT_ID);
+                    }}
+                    title="All Accounts (⌃0)"
+                  >
+                    <span className="nav-item-left">
+                      <span
+                        className="acct-monogram unified"
+                        aria-hidden="true"
+                      >
+                        <Icon name="sparkle" />
+                      </span>
+                      <span className="truncate">All Accounts</span>
+                    </span>
+                    <span className="nav-item-right">
+                      <KeyboardHint subtle>⌃0</KeyboardHint>
+                      <span className="count-pill tabular">
+                        {accountUnread.totalUnread || ""}
+                      </span>
+                    </span>
+                  </button>
+                </div>
+                {allExpanded && (
+                  <div
+                    id={`account-folders-${ALL_ACCOUNT_ID}`}
+                    className="nav-account-folders"
+                  >
+                    {ACCOUNT_FOLDERS.map((folder) => {
+                      const folderActive =
+                        state.accountId === ALL_ACCOUNT_ID &&
+                        state.folder === folder.id;
+                      const count = allCounts?.[folder.id] ?? 0;
+                      return (
+                        <button
+                          key={folder.id}
+                          type="button"
+                          className={`nav-item nav-account-folder-item ${folderActive ? "active" : ""}`}
+                          aria-current={folderActive ? "page" : undefined}
+                          onClick={() =>
+                            handleSelectAccountFolder(ALL_ACCOUNT_ID, folder.id)
+                          }
+                        >
+                          <span className="nav-item-left">
+                            <Icon name={folder.icon} size={14} />
+                            <span className="truncate">{folder.label}</span>
+                          </span>
+                          <span className="nav-item-right">
+                            <span className="count-pill tabular">
+                              {count > 0 ? count : ""}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {accounts.map((account, idx) => {
             const color = getAccountColor(account, idx);
-            const active = state.accountId === account.id;
+            const isExpanded = Boolean(expandedAccounts[account.id]);
+            const active =
+              state.accountId === account.id &&
+              (state.folder === "inbox" || !isExpanded);
             const unread = accountUnread.byAccount[account.id] ?? 0;
             const label = account.display_name ?? account.email;
             const shortcut = idx < 9 ? `⌃${idx + 1}` : null;
+            const counts = accountFolderCounts[account.id];
 
             return (
-              <button
-                key={account.id}
-                type="button"
-                className={`nav-item ${active ? "active" : ""}`}
-                onClick={() => handleSwitchAccount(account.id)}
-                title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
-              >
-                <span className="nav-item-left">
-                  <span
-                    className="acct-monogram"
-                    style={{
-                      color,
-                      borderColor: `${color}55`,
-                      background: `${color}1f`,
-                      boxShadow: `0 0 8px ${color}26`,
-                    }}
-                    aria-hidden="true"
+              <div key={account.id}>
+                <div className={`nav-item nav-inbox-row ${active ? "active" : ""}`}>
+                  <button
+                    type="button"
+                    className="nav-disclosure-btn"
+                    aria-expanded={isExpanded}
+                    aria-controls={`account-folders-${account.id}`}
+                    aria-label={`Toggle ${label} folders`}
+                    title={isExpanded ? `Collapse ${label} folders` : `Expand ${label} folders`}
+                    onClick={() => toggleAccountExpanded(account.id)}
                   >
-                    {getAccountMonogram(account)}
-                  </span>
-                  <span className="truncate">{label}</span>
-                </span>
-                <span className="nav-item-right">
-                  {shortcut && <KeyboardHint subtle>{shortcut}</KeyboardHint>}
-                  <span className="count-pill tabular">{unread || ""}</span>
-                </span>
-              </button>
+                    <span
+                      className={`nav-chevron ${isExpanded ? "expanded" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className="nav-inbox-btn"
+                    onClick={() => {
+                      handleSwitchAccount(account.id);
+                      toggleAccountExpanded(account.id);
+                    }}
+                    title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
+                  >
+                    <span className="nav-item-left">
+                      <span
+                        className="acct-monogram"
+                        style={{
+                          color,
+                          borderColor: `${color}55`,
+                          background: `${color}1f`,
+                          boxShadow: `0 0 8px ${color}26`,
+                        }}
+                        aria-hidden="true"
+                      >
+                        {getAccountMonogram(account)}
+                      </span>
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <span className="nav-item-right">
+                      {shortcut && <KeyboardHint subtle>{shortcut}</KeyboardHint>}
+                      <span className="count-pill tabular">{unread || ""}</span>
+                    </span>
+                  </button>
+                </div>
+                {isExpanded && (
+                  <div
+                    id={`account-folders-${account.id}`}
+                    className="nav-account-folders"
+                  >
+                    {ACCOUNT_FOLDERS.map((folder) => {
+                      const folderActive =
+                        state.accountId === account.id &&
+                        state.folder === folder.id;
+                      const count = counts?.[folder.id] ?? 0;
+                      return (
+                        <button
+                          key={folder.id}
+                          type="button"
+                          className={`nav-item nav-account-folder-item ${folderActive ? "active" : ""}`}
+                          aria-current={folderActive ? "page" : undefined}
+                          onClick={() =>
+                            handleSelectAccountFolder(account.id, folder.id)
+                          }
+                        >
+                          <span className="nav-item-left">
+                            <Icon name={folder.icon} size={14} />
+                            <span className="truncate">{folder.label}</span>
+                          </span>
+                          <span className="nav-item-right">
+                            <span className="count-pill tabular">
+                              {count > 0 ? count : ""}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             );
           })}
 
@@ -1384,7 +1682,7 @@ export function SplitInboxView({
       {/* Main 2-Pane Triage & Reader Area */}
       <main className="main-area">
         <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={narrow && (reading || layout.listHidden)} inert={layout.listHidden}>
-          <div className="list-topbar" data-tauri-drag-region>
+          <div className="list-topbar" data-tauri-drag-region onMouseDown={handleTopbarMouseDown}>
             <div className="list-title-group">
               <button
                 type="button"
@@ -1400,7 +1698,11 @@ export function SplitInboxView({
               </button>
               <span
                 className="list-title"
-                title={activeAccount && state.categoryId !== ALL_CATEGORY_ID ? `${listTitle} · ${activeAccountTitle}` : listTitle}
+                title={
+                  activeAccount && (folderLabel || state.categoryId !== ALL_CATEGORY_ID)
+                    ? `${listTitle} · ${activeAccountTitle}`
+                    : listTitle
+                }
               >
                 {listTitle}
               </span>
@@ -1414,7 +1716,21 @@ export function SplitInboxView({
               </span>
             </div>
             <div className="list-topbar-actions">
-              <button type="button" className="pane-control pane-control-icon" aria-label="Search mail" title="Search mail (/)" onClick={() => setSearchOpen(true)}><Icon name="search" /></button>
+              <button
+                type="button"
+                className="pane-control pane-control-icon"
+                aria-label="Search mail"
+                aria-pressed={searchOpen}
+                title={searchOpen ? "Close search (/)" : "Search mail (/)"}
+                onClick={() =>
+                  setSearchOpen((open) => {
+                    if (open) setSearchSelection(null);
+                    return !open;
+                  })
+                }
+              >
+                <Icon name="search" />
+              </button>
               {!narrow && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
               <button
                 type="button"
@@ -1462,9 +1778,97 @@ export function SplitInboxView({
             </div>
           )}
 
+          {showClassifyFeedback && (
+            <div className="classify-feedback" role="status">
+              {activelyClassifying && (
+                <div className="sync-progress-line" aria-hidden="true" />
+              )}
+              {activelyClassifying ? (
+                <span className="classify-feedback-status">
+                  Classifying mail with {activeClassifierId}…
+                </span>
+              ) : classifyError ? (
+                <>
+                  <span className="classify-feedback-status sync-feedback-error">
+                    {classifyError}
+                  </span>
+                  <span className="classify-feedback-actions">
+                    {(onOpenAiSettings || onOpenSettings) && (
+                      <button
+                        type="button"
+                        className="classify-link-btn"
+                        onClick={() => (onOpenAiSettings ?? onOpenSettings)?.()}
+                      >
+                        AI Settings
+                      </button>
+                    )}
+                    {onClassifyBacklog && (
+                      <button
+                        type="button"
+                        className="classify-action-btn"
+                        onClick={() =>
+                          onClassifyBacklog({
+                            accountId:
+                              state.accountId === ALL_ACCOUNT_ID
+                                ? undefined
+                                : state.accountId,
+                            reclassifyAll: false,
+                          })
+                        }
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </span>
+                </>
+              ) : classifyNotice ? (
+                <>
+                  <span className="classify-feedback-status">
+                    {classifyNotice}
+                  </span>
+                  <span className="classify-feedback-actions">
+                    {onDismissClassifyNotice && (
+                      <button
+                        type="button"
+                        className="classify-link-btn"
+                        onClick={onDismissClassifyNotice}
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="classify-feedback-status tabular">
+                    {unclassifiedInboxCount} unclassified
+                  </span>
+                  {onClassifyBacklog && (
+                    <span className="classify-feedback-actions">
+                      <button
+                        type="button"
+                        className="classify-action-btn"
+                        onClick={() =>
+                          onClassifyBacklog({
+                            accountId:
+                              state.accountId === ALL_ACCOUNT_ID
+                                ? undefined
+                                : state.accountId,
+                            reclassifyAll: false,
+                          })
+                        }
+                      >
+                        Classify with {activeClassifierId}
+                      </button>
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
           {searchOpen && <MailSearch onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { setSearchSelection(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />}
-          <div hidden={searchOpen} style={{ display: searchOpen ? "none" : "contents" }}>
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">
@@ -1474,11 +1878,11 @@ export function SplitInboxView({
                 <button
                   type="button"
                   className="bulk-triage-btn"
-                  title="Archive selected (E)"
+                  title={bulkAllArchived ? "Move selected to Inbox (E)" : "Archive selected (E)"}
                   onClick={() => handleBulkArchive(selectedThreadsForBulk)}
                 >
-                  <Icon name="archive" size={14} />
-                  <span>Archive</span>
+                  <Icon name={bulkAllArchived ? "inbox" : "archive"} size={14} />
+                  <span>{bulkAllArchived ? "Move to Inbox" : "Archive"}</span>
                   <KeyboardHint subtle>E</KeyboardHint>
                 </button>
                 <button
@@ -1548,7 +1952,7 @@ export function SplitInboxView({
             arrivals={arrivals}
             canUndo={state.undoStack.length > 0}
             hasOlderThreads={hasOlderThreads}
-            inboxEmpty={!isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !Object.values(syncFailures).some(Boolean) &&
+            inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !Object.values(syncFailures).some(Boolean) &&
               !state.threads.some((t) => !t.is_archived && !t.is_trashed &&
                 (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId))}
             categories={resolvedCategories}
@@ -1595,12 +1999,11 @@ export function SplitInboxView({
                   : "Load older mail"}
             </button>
           )}
-          </div>
         </section>
 
         {!narrow && !layout.listHidden && <PaneDivider label="Resize thread list" controls="inbox-list" value={Math.min(layout.listWidth, listMax)} min={260} max={listMax} reset={Math.min(410, listMax)} onChange={(listWidth) => setLayout((prev) => ({ ...prev, listWidth }))} />}
         <div ref={readerRef} className="reader-wrapper" tabIndex={-1} hidden={narrow && !reading && !layout.listHidden}>
-        {!searchOpen && selectedThread && !visibleThreads.includes(selectedThread) && (
+        {state.folder === "inbox" && !searchOpen && selectedThread && !visibleThreads.includes(selectedThread) && (
           <div className="classification-move" role="status">
             Conversation moved.
             <button type="button" className="btn-triage"

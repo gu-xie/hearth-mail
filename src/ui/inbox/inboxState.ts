@@ -110,10 +110,19 @@ export interface UndoToastState {
 }
 
 export type InboxTheme = "dark" | "light";
+export type AccountFolder = "inbox" | "archived" | "starred" | "all_mail";
+
+export interface AccountFolderCounts {
+  inbox: number;
+  archived: number;
+  starred: number;
+  all_mail: number;
+}
 
 export interface InboxState {
   threads: Thread[];
   accountId: string;
+  folder: AccountFolder;
   categoryId: string;
   selectedThreadId: string | null;
   theme: InboxTheme;
@@ -152,11 +161,13 @@ export function filterInboxThreads(
     accountId: string;
     categoryId: string;
     categories?: Category[];
+    folder?: AccountFolder;
   },
 ): Thread[] {
   const cats = options.categories ?? DEFAULT_SPLIT_CATEGORIES;
+  const folder = options.folder ?? "inbox";
   return threads.filter((thread) => {
-    if (thread.is_archived || thread.is_trashed) return false;
+    if (thread.is_trashed) return false;
     if (
       options.accountId &&
       options.accountId !== ALL_ACCOUNT_ID &&
@@ -164,8 +175,44 @@ export function filterInboxThreads(
     ) {
       return false;
     }
-    return matchesCategory(thread, options.categoryId, cats);
+    switch (folder) {
+      case "archived":
+        return thread.is_archived;
+      case "starred":
+        return thread.is_starred;
+      case "all_mail":
+        return true;
+      case "inbox":
+      default:
+        if (thread.is_archived) return false;
+        return matchesCategory(thread, options.categoryId, cats);
+    }
   });
+}
+
+export function computeAccountFolderCounts(
+  threads: Thread[],
+  accountId: string,
+): AccountFolderCounts {
+  let inbox = 0;
+  let archived = 0;
+  let starred = 0;
+  let all_mail = 0;
+  for (const thread of threads) {
+    if (thread.is_trashed) continue;
+    if (
+      accountId &&
+      accountId !== ALL_ACCOUNT_ID &&
+      thread.account_id !== accountId
+    ) {
+      continue;
+    }
+    all_mail += 1;
+    if (thread.is_archived) archived += 1;
+    else inbox += 1;
+    if (thread.is_starred) starred += 1;
+  }
+  return { inbox, archived, starred, all_mail };
 }
 
 export function computeCategoryCounts(
@@ -307,7 +354,7 @@ export function formatOpToastLabel(kind: OpKind, thread: Thread): string {
     case "archive":
       return `Archived "${shortSubject}"`;
     case "unarchive":
-      return `Restored "${shortSubject}"`;
+      return `Moved "${shortSubject}" to Inbox`;
     case "star":
       return `Starred "${shortSubject}"`;
     case "unstar":
@@ -328,6 +375,12 @@ export type InboxAction =
   | { type: "SELECT_THREAD"; threadId: string | null }
   | { type: "MOVE_SELECTION"; delta: 1 | -1; categories?: Category[] }
   | { type: "SET_ACCOUNT"; accountId: string; categories?: Category[] }
+  | {
+      type: "SET_ACCOUNT_FOLDER";
+      accountId: string;
+      folder: AccountFolder;
+      categories?: Category[];
+    }
   | { type: "SET_CATEGORY"; categoryId: string; categories?: Category[] }
   | { type: "TOGGLE_THEME" }
   | { type: "SET_THEME"; theme: InboxTheme }
@@ -363,21 +416,25 @@ export function createInitialInboxState(options: {
   threads: Thread[];
   categories?: Category[];
   initialAccountId?: string;
+  initialFolder?: AccountFolder;
   initialCategoryId?: string;
   initialTheme?: InboxTheme;
 }): InboxState {
   const categories = resolveCategories(options.categories ?? []);
   const accountId = options.initialAccountId ?? ALL_ACCOUNT_ID;
+  const folder: AccountFolder = options.initialFolder ?? "inbox";
   const categoryId = options.initialCategoryId ?? pickLandingCategory(options.threads, accountId, categories);
   const visible = filterInboxThreads(options.threads, {
     accountId,
     categoryId,
     categories,
+    folder,
   });
 
   return {
     threads: options.threads,
     accountId,
+    folder,
     categoryId,
     selectedThreadId: visible[0]?.id ?? null,
     theme: options.initialTheme ?? "dark",
@@ -443,11 +500,12 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         accountId: state.accountId,
         categoryId,
         categories: cats,
+        folder: state.folder,
       });
       const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
       // A classification update may move the open message out of its split.
       // Keep it in the reader until the user navigates, without adding a false list row.
-      const moved = !stillVisible && categoryId === state.categoryId &&
+      const moved = state.folder === "inbox" && !stillVisible && categoryId === state.categoryId &&
         threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed &&
           (state.accountId === ALL_ACCOUNT_ID || state.accountId === t.account_id) &&
           !matchesCategory(t, categoryId, cats));
@@ -474,6 +532,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         accountId: state.accountId,
         categoryId: state.categoryId,
         categories: cats,
+        folder: state.folder,
       });
       if (visible.length === 0) return { ...state, selectedThreadId: null };
       const currentIdx = visible.findIndex((t) => t.id === state.selectedThreadId);
@@ -493,6 +552,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         accountId: action.accountId,
         categoryId: state.categoryId,
         categories: cats,
+        folder: state.folder,
       });
       const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
       return {
@@ -505,17 +565,39 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       };
     }
 
+    case "SET_ACCOUNT_FOLDER": {
+      const cats = resolveCategories(action.categories ?? []);
+      const visible = filterInboxThreads(state.threads, {
+        accountId: action.accountId,
+        categoryId: state.categoryId,
+        categories: cats,
+        folder: action.folder,
+      });
+      const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
+      return {
+        ...state,
+        landingPending: false,
+        accountId: action.accountId,
+        folder: action.folder,
+        selectedThreadId: stillVisible
+          ? state.selectedThreadId
+          : (visible[0]?.id ?? null),
+      };
+    }
+
     case "SET_CATEGORY": {
       const cats = resolveCategories(action.categories ?? []);
       const visible = filterInboxThreads(state.threads, {
         accountId: state.accountId,
         categoryId: action.categoryId,
         categories: cats,
+        folder: "inbox",
       });
       const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
       return {
         ...state,
         landingPending: false,
+        folder: "inbox",
         categoryId: action.categoryId,
         selectedThreadId: stillVisible
           ? state.selectedThreadId
@@ -550,6 +632,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         accountId: state.accountId,
         categoryId: state.categoryId,
         categories: cats,
+        folder: state.folder,
       });
 
       const updatedThread = applyOptimisticOpToThread(
@@ -562,9 +645,12 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       );
 
       const hidesThread =
-        action.kind === "archive" ||
+        (action.kind === "archive" && state.folder === "inbox") ||
+        (action.kind === "unarchive" && state.folder === "archived") ||
         action.kind === "trash" ||
+        (action.kind === "unstar" && state.folder === "starred") ||
         (action.kind === "move_category" &&
+          state.folder === "inbox" &&
           state.categoryId !== ALL_CATEGORY_ID &&
           !matchesCategory(updatedThread, state.categoryId, cats));
 

@@ -4,6 +4,7 @@ import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
   DEFAULT_SPLIT_CATEGORIES,
+  computeAccountFolderCounts,
   computeAccountUnreadCounts,
   computeCategoryCounts,
   createInitialInboxState,
@@ -453,4 +454,123 @@ it("groups visible archive feedback per account without combining undo requests"
   state = inboxReducer(state, { type: "DISMISS_TOAST" });
   archive("four");
   expect(state.toast?.archiveCount).toBe(1);
+});
+
+describe("Account folders and unarchive switching", () => {
+  it("filters inbox, archived, starred, and all_mail folders and computes folder counts", () => {
+    const threads: Thread[] = [
+      makeThread({ id: "i1", account_id: "acc-work", is_archived: false, is_starred: true }),
+      makeThread({ id: "a1", account_id: "acc-work", is_archived: true, is_starred: false }),
+      makeThread({ id: "a2", account_id: "acc-personal", is_archived: true, is_starred: true }),
+      makeThread({ id: "tr1", account_id: "acc-work", is_archived: true, is_trashed: true }),
+    ];
+
+    expect(
+      filterInboxThreads(threads, {
+        accountId: ALL_ACCOUNT_ID,
+        categoryId: ALL_CATEGORY_ID,
+        categories: CATEGORIES,
+        folder: "inbox",
+      }).map((t) => t.id),
+    ).toEqual(["i1"]);
+
+    expect(
+      filterInboxThreads(threads, {
+        accountId: ALL_ACCOUNT_ID,
+        categoryId: ALL_CATEGORY_ID,
+        categories: CATEGORIES,
+        folder: "archived",
+      }).map((t) => t.id),
+    ).toEqual(["a1", "a2"]);
+
+    expect(
+      filterInboxThreads(threads, {
+        accountId: "acc-work",
+        categoryId: ALL_CATEGORY_ID,
+        categories: CATEGORIES,
+        folder: "archived",
+      }).map((t) => t.id),
+    ).toEqual(["a1"]);
+
+    expect(
+      filterInboxThreads(threads, {
+        accountId: ALL_ACCOUNT_ID,
+        categoryId: ALL_CATEGORY_ID,
+        categories: CATEGORIES,
+        folder: "starred",
+      }).map((t) => t.id),
+    ).toEqual(["i1", "a2"]);
+
+    expect(
+      filterInboxThreads(threads, {
+        accountId: ALL_ACCOUNT_ID,
+        categoryId: ALL_CATEGORY_ID,
+        categories: CATEGORIES,
+        folder: "all_mail",
+      }).map((t) => t.id),
+    ).toEqual(["i1", "a1", "a2"]);
+
+    expect(computeAccountFolderCounts(threads, ALL_ACCOUNT_ID)).toEqual({
+      inbox: 1,
+      archived: 2,
+      starred: 2,
+      all_mail: 3,
+    });
+    expect(computeAccountFolderCounts(threads, "acc-work")).toEqual({
+      inbox: 1,
+      archived: 1,
+      starred: 1,
+      all_mail: 2,
+    });
+  });
+
+  it("handles SET_ACCOUNT_FOLDER, resets folder on SET_CATEGORY, and handles unarchive hiding in archived folder", () => {
+    const threads: Thread[] = [
+      makeThread({ id: "i1", account_id: "acc-work", is_archived: false }),
+      makeThread({ id: "a1", account_id: "acc-work", is_archived: true }),
+      makeThread({ id: "a2", account_id: "acc-work", is_archived: true }),
+    ];
+    let state = createInitialInboxState({
+      threads,
+      categories: CATEGORIES,
+      initialCategoryId: ALL_CATEGORY_ID,
+    });
+    expect(state.folder).toBe("inbox");
+
+    state = inboxReducer(state, {
+      type: "SET_ACCOUNT_FOLDER",
+      accountId: "acc-work",
+      folder: "archived",
+      categories: CATEGORIES,
+    });
+    expect(state.folder).toBe("archived");
+    expect(state.accountId).toBe("acc-work");
+    expect(state.selectedThreadId).toBe("a1");
+
+    // Unarchive in archived folder hides a1 and advances selection to a2
+    state = inboxReducer(state, {
+      type: "OPTIMISTIC_OP",
+      localId: "unarch-1",
+      threadId: "a1",
+      kind: "unarchive",
+      categories: CATEGORIES,
+    });
+    expect(state.threads.find((t) => t.id === "a1")?.is_archived).toBe(false);
+    expect(state.selectedThreadId).toBe("a2");
+    expect(state.toast?.canUndo).toBe(true);
+
+    // Undo restores a1 to archived and selects it
+    state = inboxReducer(state, { type: "APPLY_UNDO", localId: "unarch-1" });
+    expect(state.threads.find((t) => t.id === "a1")?.is_archived).toBe(true);
+    expect(state.selectedThreadId).toBe("a1");
+
+    // SET_CATEGORY resets folder back to inbox
+    state = inboxReducer(state, {
+      type: "SET_CATEGORY",
+      categoryId: "important",
+      categories: CATEGORIES,
+    });
+    expect(state.folder).toBe("inbox");
+    expect(state.selectedThreadId).toBe("i1");
+  });
 });

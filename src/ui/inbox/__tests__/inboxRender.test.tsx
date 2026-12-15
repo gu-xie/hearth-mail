@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { mailArrivals } from "../mailArrivals";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Thread } from "../../../contracts";
 import {
   CommandPalette,
@@ -10,6 +13,25 @@ import {
   UndoToast,
   buildCommandPaletteItems,
 } from "../index";
+
+const { mockStartDragging } = vi.hoisted(() => ({
+  mockStartDragging: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    startDragging: mockStartDragging,
+    listen: vi.fn().mockResolvedValue(() => {}),
+  }),
+}));
+
+if (typeof window !== "undefined") {
+  Object.defineProperty(window, "innerWidth", {
+    value: 1440,
+    writable: true,
+    configurable: true,
+  });
+}
 
 const ACCOUNTS: Account[] = [
   {
@@ -236,6 +258,271 @@ describe("Inbox UI SSR smoke & spec checks", () => {
       />,
     );
     expect(otherHtml).toContain('class="list-title" title="Other">Other<');
+  });
+
+  it("renders classifier status strip and folder titles in SSR", () => {
+    const unclassified = { ...makeThreads(1)[0], id: "u-1", category_id: null };
+    const archived = { ...makeThreads(1)[0], id: "arch-1", is_archived: true };
+
+    const stripHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialCategoryId="all"
+        activeClassifierId="strix"
+        activeClassifierKind="jev_compatible"
+        onClassifyBacklog={vi.fn()}
+      />,
+    );
+    expect(stripHtml).toContain("1 unclassified");
+    expect(stripHtml).toContain("Classify with strix");
+
+    const classifyingHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialCategoryId="all"
+        activeClassifierId="strix"
+        activeClassifierKind="jev_compatible"
+        isClassifying
+      />,
+    );
+    expect(classifyingHtml).toContain("Classifying mail with strix");
+
+    const errorHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialCategoryId="all"
+        activeClassifierId="strix"
+        activeClassifierKind="jev_compatible"
+        classifyError="Classifier timed out"
+        onClassifyBacklog={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+      />,
+    );
+    expect(errorHtml).toContain("Classifier timed out");
+    expect(errorHtml).toContain("AI Settings");
+    expect(errorHtml).toContain("Retry");
+
+    const archivedHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[archived]}
+        accounts={ACCOUNTS}
+        initialFolder="archived"
+        initialCategoryId="all"
+      />,
+    );
+    expect(archivedHtml).toContain('class="list-title" title="Archived">Archived<');
+  });
+});
+
+describe("Inbox interactive folder switching, search toggle, and window dragging", () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    Object.defineProperty(window, "innerWidth", { value: 1440, writable: true, configurable: true });
+    mockStartDragging.mockReset();
+    mockStartDragging.mockResolvedValue(undefined);
+    if (!globalThis.ResizeObserver) {
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("expands account folders, switches to Archived, and runs Move to Inbox (unarchive)", async () => {
+    const enqueueOp = vi.fn().mockResolvedValue({ id: "op-1" });
+    const undoOp = vi.fn().mockResolvedValue({ id: "op-1-undo" });
+    const archivedThread: Thread = {
+      ...makeThreads(1)[0],
+      id: "arch-1",
+      subject: "Archived Invoice",
+      is_archived: true,
+    };
+    const inboxThread: Thread = {
+      ...makeThreads(1)[0],
+      id: "inb-1",
+      subject: "Inbox Note",
+      is_archived: false,
+    };
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={[inboxThread, archivedThread]}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+          api={{ enqueueOp, undoOp }}
+        />,
+      );
+    });
+
+    const togglePersonalBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Personal Gmail folders"]',
+    )!;
+    expect(togglePersonalBtn).not.toBeNull();
+    expect(togglePersonalBtn.getAttribute("aria-expanded")).toBe("false");
+
+    await act(async () => {
+      togglePersonalBtn.click();
+    });
+    expect(togglePersonalBtn.getAttribute("aria-expanded")).toBe("true");
+
+    const folderBtns = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".nav-account-folder-item"),
+    );
+    expect(folderBtns.map((b) => b.textContent)).toEqual([
+      expect.stringContaining("Inbox"),
+      expect.stringContaining("Archived"),
+      expect.stringContaining("Starred"),
+      expect.stringContaining("All Mail"),
+    ]);
+
+    const archivedBtn = folderBtns.find((b) => b.textContent?.includes("Archived"))!;
+    await act(async () => {
+      archivedBtn.click();
+    });
+
+    expect(container.querySelector(".list-title")?.textContent).toBe("Archived");
+    const row = container.querySelector<HTMLElement>('[data-thread-id="arch-1"]');
+    expect(row).not.toBeNull();
+
+    // Multi-select archived thread -> bulk bar shows "Move to Inbox"
+    await act(async () => {
+      row!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, metaKey: true }),
+      );
+    });
+
+    const moveToInboxBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".bulk-triage-btn"),
+    ).find((b) => b.textContent?.includes("Move to Inbox"));
+    expect(moveToInboxBtn).not.toBeUndefined();
+
+    await act(async () => {
+      moveToInboxBtn!.click();
+    });
+
+    expect(enqueueOp).toHaveBeenCalledWith(
+      expect.objectContaining({ thread_id: "arch-1", kind: "unarchive" }),
+    );
+  });
+
+  it("toggles MailSearch via the topbar search button while keeping the thread list rendered", async () => {
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={makeThreads(2)}
+          accounts={ACCOUNTS}
+          initialCategoryId="important"
+        />,
+      );
+    });
+
+    const searchBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search mail"]',
+    )!;
+    expect(searchBtn.getAttribute("aria-pressed")).toBe("false");
+
+    await act(async () => {
+      searchBtn.click();
+    });
+    expect(searchBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".mail-search")).not.toBeNull();
+    // Underlying thread list stays mounted and visible (not hidden/display:none)
+    const threadList = container.querySelector<HTMLElement>(
+      '[data-testid="virtualized-thread-list"]',
+    );
+    expect(threadList).not.toBeNull();
+    expect(threadList!.closest("[hidden]")).toBeNull();
+
+    await act(async () => {
+      searchBtn.click();
+    });
+    expect(searchBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector(".mail-search")).toBeNull();
+  });
+
+  it("starts Tauri window dragging on primary single-click of .titlebar and .list-topbar outside buttons and traffic lights", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={makeThreads(1)}
+          accounts={ACCOUNTS}
+          initialCategoryId="important"
+        />,
+      );
+    });
+
+    const titlebar = container.querySelector<HTMLElement>(".titlebar")!;
+    const listTopbar = container.querySelector<HTMLElement>(".list-topbar")!;
+    const searchBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search mail"]',
+    )!;
+
+    // Inside traffic-light exclusion zone (<76, <48) -> should NOT drag
+    await act(async () => {
+      titlebar.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          detail: 1,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(mockStartDragging).not.toHaveBeenCalled();
+
+    // Outside exclusion zone on .list-topbar -> should drag
+    await act(async () => {
+      listTopbar.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          detail: 1,
+          clientX: 300,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(mockStartDragging).toHaveBeenCalledTimes(1);
+
+    // Click on button inside .list-topbar -> should NOT drag
+    await act(async () => {
+      searchBtn.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          detail: 1,
+          clientX: 350,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(mockStartDragging).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -417,6 +417,126 @@ pub fn update_thread_classification(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadClassificationCandidate {
+    pub thread_id: String,
+    pub account_id: String,
+    pub subject: String,
+    pub body_excerpt: String,
+}
+
+pub fn list_threads_for_classification(
+    db: &Database,
+    account_id: Option<&str>,
+    only_unevaluated: bool,
+    reclassify_all: bool,
+    limit: usize,
+) -> Result<Vec<ThreadClassificationCandidate>> {
+    let category_filter = if reclassify_all {
+        ""
+    } else if only_unevaluated {
+        "AND t.category_id IS NULL AND t.ai_provider_id IS NULL"
+    } else {
+        "AND t.category_id IS NULL"
+    };
+
+    let sql = format!(
+        "SELECT
+            t.id,
+            t.account_id,
+            t.subject,
+            COALESCE(
+                NULLIF(TRIM(m.body_text), ''),
+                NULLIF(TRIM(m.snippet), ''),
+                NULLIF(TRIM(t.snippet), ''),
+                ''
+            ) AS raw_text,
+            COALESCE(m.body_html, '') AS raw_html
+         FROM threads t
+         LEFT JOIN messages m ON m.id = (
+            SELECT m2.id
+            FROM messages m2
+            WHERE m2.thread_id = t.id
+            ORDER BY m2.sent_at DESC, m2.rowid DESC
+            LIMIT 1
+         )
+         WHERE t.is_trashed = 0
+           AND t.is_archived = 0
+           AND (?1 IS NULL OR t.account_id = ?1)
+           {category_filter}
+         ORDER BY t.last_message_at DESC
+         LIMIT ?2"
+    );
+
+    let limit_i64 = limit.min(i64::MAX as usize) as i64;
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![account_id, limit_i64], |row| {
+            let thread_id: String = row.get(0)?;
+            let account_id: String = row.get(1)?;
+            let subject: String = row.get(2)?;
+            let raw_text: String = row.get(3)?;
+            let raw_html: String = row.get(4)?;
+            let source = if raw_text.trim().is_empty() && !raw_html.trim().is_empty() {
+                strip_html_tags(&raw_html)
+            } else {
+                raw_text
+            };
+            Ok(ThreadClassificationCandidate {
+                thread_id,
+                account_id,
+                subject,
+                body_excerpt: truncate_chars(&source, 1200),
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    })
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    let mut last_was_space = true;
+    for ch in input.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !last_was_space {
+                    out.push(' ');
+                    last_was_space = true;
+                }
+            }
+            '>' => {
+                in_tag = false;
+            }
+            _ if in_tag => {}
+            c if c.is_whitespace() => {
+                if !last_was_space {
+                    out.push(' ');
+                    last_was_space = true;
+                }
+            }
+            c => {
+                out.push(c);
+                last_was_space = false;
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    match trimmed.char_indices().nth(max_chars) {
+        Some((idx, _)) => trimmed[..idx].to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
 pub fn list_network_log_after(
     db: &Database,
     after_created_at: DateTime<Utc>,

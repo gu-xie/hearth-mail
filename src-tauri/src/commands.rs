@@ -10,10 +10,11 @@ use hearth_core::{
     begin_send_intent, classify_endpoint_privacy, compute_body_hash, get_send_intent,
     list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
     mark_send_intent_unknown, Account, AppConfig, BeginSendIntentOutcome, Category,
-    DecisionRequest, DecisionResponse, DecisionTaskKind, DraftProvider, DraftRequest,
-    DraftResponse, EmailAddress, FetchedThread, HearthError, MailProvider, MailProviderKind,
-    NetworkLogEntry, NewSendIntent, OpKind, Operation, PrivacyBadge, ProviderHealth, SendIntent,
-    SendIntentStatus, SendResult, SyncResult, Thread, UserInitiatedSend,
+    ClassifierProfileKind, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftProvider,
+    DraftRequest, DraftResponse, EmailAddress, FetchedThread, HealthStatus, HearthError,
+    MailProvider, MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation,
+    PrivacyBadge, ProviderHealth, SendIntent, SendIntentStatus, SendResult, SyncResult, Thread,
+    UserInitiatedSend,
 };
 use hearth_mail_gmail::{token_secret_key, GmailProvider};
 use hearth_mail_outlook::OutlookProvider;
@@ -80,6 +81,25 @@ pub struct ClassifyThreadRequest {
     pub body_excerpt: String,
     pub labels: Vec<String>,
     pub profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyBacklogRequest {
+    pub account_id: Option<String>,
+    pub limit: Option<u32>,
+    pub reclassify_all: Option<bool>,
+    pub profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassifyBacklogResult {
+    pub active_profile: String,
+    pub total_candidates: usize,
+    pub classified: usize,
+    pub categorized: usize,
+    pub left_in_other: usize,
+    pub failed: usize,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,11 +217,21 @@ pub fn validate_send_request(req: SendMessageRequest) -> Result<UserInitiatedSen
     )
 }
 
-fn emit_new_network_logs(state: &AppState, sink: &dyn HearthEventSink, since: DateTime<Utc>) {
-    if let Ok(entries) = storage::list_network_log_after(&state.db, since) {
-        for entry in entries {
-            sink.emit_network_logged(NetworkLoggedEvent { entry });
+fn emit_new_network_logs(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    since: DateTime<Utc>,
+) -> Vec<NetworkLogEntry> {
+    match storage::list_network_log_after(&state.db, since) {
+        Ok(entries) => {
+            for entry in &entries {
+                sink.emit_network_logged(NetworkLoggedEvent {
+                    entry: entry.clone(),
+                });
+            }
+            entries
         }
+        Err(_) => Vec::new(),
     }
 }
 
@@ -328,6 +358,33 @@ async fn sync_account(
     let provider = state.mail_provider_for(account.provider);
     let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
     let _ = engine.drain_due(provider.as_ref()).await;
+
+    if !state.demo_mode {
+        let classifier_enabled = state
+            .read_config()
+            .ok()
+            .and_then(|cfg| {
+                cfg.classifier
+                    .profiles
+                    .get(&cfg.classifier.active)
+                    .map(|p| p.kind != ClassifierProfileKind::Off)
+            })
+            .unwrap_or(false);
+        if classifier_enabled {
+            let _ = classify_backlog_with_sink(
+                state,
+                sink.as_ref(),
+                ClassifyBacklogRequest {
+                    account_id: Some(account.id.clone()),
+                    limit: Some(25),
+                    reclassify_all: Some(false),
+                    profile_id: None,
+                },
+                true,
+            )
+            .await;
+        }
+    }
 
     Ok(result)
 }
@@ -654,6 +711,258 @@ pub async fn classify_thread_with_sink(
     Ok(outcome.response)
 }
 
+fn extract_classifier_network_error(entries: &[NetworkLogEntry], active_profile: &str) -> String {
+    entries
+        .iter()
+        .rev()
+        .find_map(|entry| {
+            entry
+                .error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    entry
+                        .status_code
+                        .filter(|&c| !(200..300).contains(&c))
+                        .map(|code| format!("Classifier '{active_profile}' returned HTTP {code}"))
+                })
+        })
+        .unwrap_or_else(|| {
+            format!("Active classifier '{active_profile}' failed and fell back to 'off'")
+        })
+}
+
+pub async fn classify_backlog_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: ClassifyBacklogRequest,
+    only_unevaluated: bool,
+) -> Result<ClassifyBacklogResult, String> {
+    let router = state
+        .classifier_router(req.profile_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    let active_profile = router.config().classifier.active.clone();
+    let active_kind = router
+        .config()
+        .classifier
+        .profiles
+        .get(&active_profile)
+        .map(|p| p.kind)
+        .unwrap_or(ClassifierProfileKind::Off);
+
+    if active_kind == ClassifierProfileKind::Off {
+        if only_unevaluated {
+            return Ok(ClassifyBacklogResult {
+                active_profile,
+                total_candidates: 0,
+                classified: 0,
+                categorized: 0,
+                left_in_other: 0,
+                failed: 0,
+                last_error: None,
+            });
+        }
+        return Err(
+            "Active classifier is set to 'off'. Select 'jev' or a local model in Settings → AI first."
+                .to_string(),
+        );
+    }
+
+    let labels: Vec<String> = state
+        .db
+        .list_categories()
+        .map_err(err_str)?
+        .into_iter()
+        .map(|c| c.slug)
+        .collect();
+
+    let account_filter = req
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let reclassify_all = req.reclassify_all.unwrap_or(false);
+    let limit = req.limit.unwrap_or(50) as usize;
+
+    let candidates = storage::list_threads_for_classification(
+        &state.db,
+        account_filter,
+        only_unevaluated,
+        reclassify_all,
+        limit,
+    )
+    .map_err(err_str)?;
+
+    let total_candidates = candidates.len();
+    let progress_account_id = account_filter
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "classify".to_string());
+
+    if candidates.is_empty() {
+        return Ok(ClassifyBacklogResult {
+            active_profile,
+            total_candidates: 0,
+            classified: 0,
+            categorized: 0,
+            left_in_other: 0,
+            failed: 0,
+            last_error: None,
+        });
+    }
+
+    sink.emit_sync_progress(SyncProgressEvent {
+        account_id: progress_account_id.clone(),
+        phase: "classifying".to_string(),
+        processed: 0,
+        total: Some(total_candidates),
+        done: false,
+        updated_at: Utc::now(),
+    });
+
+    let mut classified = 0usize;
+    let mut categorized = 0usize;
+    let mut left_in_other = 0usize;
+    let mut failed = 0usize;
+    let mut consecutive_failures = 0usize;
+    let mut last_error: Option<String> = None;
+    let mut last_latency_ms: Option<u64> = None;
+    let mut processed = 0usize;
+
+    for candidate in candidates {
+        let attempt_started_at = Utc::now();
+        let decision_req = DecisionRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            task: DecisionTaskKind::Choice,
+            question: "Which split-inbox category best matches this thread?".to_string(),
+            input_text: format!("Subject: {}\n\n{}", candidate.subject, candidate.body_excerpt),
+            labels: labels.clone(),
+            context: None,
+        };
+
+        let res = router.classify(decision_req).await;
+        let new_logs = emit_new_network_logs(state, sink, attempt_started_at);
+
+        match res {
+            Ok(outcome) => {
+                let fell_back_to_off = outcome.used_fallback
+                    && router
+                        .config()
+                        .classifier
+                        .profiles
+                        .get(&outcome.response.provider_id)
+                        .is_some_and(|p| p.kind == ClassifierProfileKind::Off);
+
+                if fell_back_to_off {
+                    failed += 1;
+                    consecutive_failures += 1;
+                    last_error = Some(extract_classifier_network_error(&new_logs, &active_profile));
+                } else {
+                    last_latency_ms = Some(outcome.response.latency_ms);
+                    match storage::update_thread_classification(
+                        &state.db,
+                        &candidate.thread_id,
+                        outcome.assigned_category.as_deref(),
+                        outcome.response.confidence,
+                        &outcome.response.provider_id,
+                    ) {
+                        Ok(Some((account_id, resolved_cat))) => {
+                            classified += 1;
+                            consecutive_failures = 0;
+                            if resolved_cat.is_some() {
+                                categorized += 1;
+                            } else {
+                                left_in_other += 1;
+                            }
+                            sink.on_thread_updated(OpsThreadUpdatedEvent {
+                                account_id,
+                                thread_id: candidate.thread_id,
+                                category_id: resolved_cat,
+                                reason: "classified".to_string(),
+                            });
+                        }
+                        Ok(None) => {
+                            consecutive_failures = 0;
+                        }
+                        Err(err) => {
+                            failed += 1;
+                            consecutive_failures += 1;
+                            last_error = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                failed += 1;
+                consecutive_failures += 1;
+                last_error = Some(err.to_string());
+            }
+        }
+
+        processed += 1;
+        sink.emit_sync_progress(SyncProgressEvent {
+            account_id: progress_account_id.clone(),
+            phase: "classifying".to_string(),
+            processed,
+            total: Some(total_candidates),
+            done: false,
+            updated_at: Utc::now(),
+        });
+
+        if consecutive_failures >= 2 && classified == 0 {
+            break;
+        }
+    }
+
+    let health_status = if classified > 0 && failed == 0 {
+        HealthStatus::Healthy
+    } else if classified > 0 {
+        HealthStatus::Degraded
+    } else {
+        HealthStatus::Unavailable
+    };
+    let health_message = match (&last_error, classified, failed) {
+        (Some(err), 0, _) => Some(err.clone()),
+        (Some(err), _, f) if f > 0 => Some(format!("Classified {classified}, {f} failed: {err}")),
+        _ => Some(format!(
+            "Classified {classified} threads ({categorized} categorized, {left_in_other} in Other)"
+        )),
+    };
+    sink.emit_provider_health(ProviderHealthEvent {
+        health: ProviderHealth {
+            provider_id: active_profile.clone(),
+            status: health_status,
+            latency_ms: last_latency_ms,
+            message: health_message,
+            checked_at: Utc::now(),
+        },
+    });
+
+    let terminal_phase = if !only_unevaluated && classified == 0 && failed > 0 {
+        "failed"
+    } else {
+        "complete"
+    };
+    sink.emit_sync_progress(SyncProgressEvent {
+        account_id: progress_account_id,
+        phase: terminal_phase.to_string(),
+        processed,
+        total: Some(total_candidates),
+        done: true,
+        updated_at: Utc::now(),
+    });
+
+    Ok(ClassifyBacklogResult {
+        active_profile,
+        total_candidates,
+        classified,
+        categorized,
+        left_in_other,
+        failed,
+        last_error,
+    })
+}
+
 pub async fn check_classifier_health_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
@@ -940,6 +1249,16 @@ pub async fn classify_thread(
 ) -> Result<DecisionResponse, String> {
     let sink = TauriEventSink::new(app);
     classify_thread_with_sink(&state, &sink, req).await
+}
+
+#[tauri::command]
+pub async fn classify_backlog(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ClassifyBacklogRequest,
+) -> Result<ClassifyBacklogResult, String> {
+    let sink = TauriEventSink::new(app);
+    classify_backlog_with_sink(&state, &sink, req, false).await
 }
 
 #[tauri::command]
@@ -1251,6 +1570,508 @@ mod tests {
         assert!(!missing.found_in_sent);
         assert_eq!(missing.status, SendIntentStatus::Failed);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Default)]
+    struct RecordingEventSink {
+        sync_progress: std::sync::Mutex<Vec<SyncProgressEvent>>,
+        thread_updated: std::sync::Mutex<Vec<OpsThreadUpdatedEvent>>,
+        network_logged: std::sync::Mutex<Vec<NetworkLoggedEvent>>,
+        provider_health: std::sync::Mutex<Vec<ProviderHealthEvent>>,
+    }
+
+    impl OpEventSink for RecordingEventSink {
+        fn on_thread_updated(&self, event: OpsThreadUpdatedEvent) {
+            self.thread_updated.lock().unwrap().push(event);
+        }
+        fn on_op_status(&self, _event: OpsStatusEvent) {}
+    }
+
+    impl HearthEventSink for RecordingEventSink {
+        fn emit_sync_progress(&self, event: SyncProgressEvent) {
+            self.sync_progress.lock().unwrap().push(event);
+        }
+        fn emit_network_logged(&self, event: NetworkLoggedEvent) {
+            self.network_logged.lock().unwrap().push(event);
+        }
+        fn emit_provider_health(&self, event: ProviderHealthEvent) {
+            self.provider_health.lock().unwrap().push(event);
+        }
+        fn emit_config_updated(&self, _event: ConfigUpdatedEvent) {}
+    }
+
+    fn seed_test_account_and_threads(state: &AppState) {
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: Some("User".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_thread = |id: &str,
+                           category_id: Option<&str>,
+                           is_archived: bool,
+                           is_trashed: bool,
+                           offset_secs: i64,
+                           body_text: Option<&str>,
+                           body_html: Option<&str>| {
+            let ts = now + chrono::Duration::seconds(offset_secs);
+            FetchedThread {
+                thread: Thread {
+                    id: id.to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_thread_id: format!("p-{id}"),
+                    subject: format!("Subject {id}"),
+                    snippet: String::new(),
+                    participants: vec![],
+                    category_id: category_id.map(ToString::to_string),
+                    is_unread: true,
+                    is_starred: false,
+                    is_archived,
+                    is_trashed,
+                    snoozed_until: None,
+                    last_message_at: ts,
+                    message_count: 1,
+                    label_ids: vec![],
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    created_at: ts,
+                    updated_at: ts,
+                },
+                messages: vec![hearth_core::Message {
+                    id: format!("msg-{id}"),
+                    thread_id: id.to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_message_id: format!("pm-{id}"),
+                    from_addr: EmailAddress {
+                        name: None,
+                        email: "sender@example.com".to_string(),
+                    },
+                    to_addrs: vec![],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: format!("Subject {id}"),
+                    snippet: String::new(),
+                    body_text: body_text.map(ToString::to_string),
+                    body_html: body_html.map(ToString::to_string),
+                    sent_at: ts,
+                    is_unread: true,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: vec![],
+                    created_at: ts,
+                }],
+                labels: vec![],
+            }
+        };
+
+        let long_utf8 = "🎉".repeat(1300);
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                make_thread(
+                    "thr-uncat-1",
+                    None,
+                    false,
+                    false,
+                    30,
+                    Some(&long_utf8),
+                    None,
+                ),
+                make_thread(
+                    "thr-uncat-html",
+                    None,
+                    false,
+                    false,
+                    20,
+                    None,
+                    Some("<p>Invoice <strong>#99</strong> total $42</p>"),
+                ),
+                make_thread(
+                    "thr-cat-1",
+                    Some("cat-important"),
+                    false,
+                    false,
+                    10,
+                    Some("Already important"),
+                    None,
+                ),
+                make_thread(
+                    "thr-archived",
+                    None,
+                    true,
+                    false,
+                    5,
+                    Some("Archived thread"),
+                    None,
+                ),
+                make_thread(
+                    "thr-trashed",
+                    None,
+                    false,
+                    true,
+                    1,
+                    Some("Trashed thread"),
+                    None,
+                ),
+            ],
+            &[],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn list_threads_for_classification_filters_and_strips_html_with_utf8_cap() {
+        let dir = std::env::temp_dir().join(format!("hearth-list-cls-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_for_test(
+            Arc::new(InMemorySecretStore::new()),
+            dir.join("config.toml"),
+        );
+        seed_test_account_and_threads(&state);
+
+        let candidates =
+            storage::list_threads_for_classification(&state.db, Some("acc-1"), true, false, 10)
+                .unwrap();
+        let ids: Vec<&str> = candidates.iter().map(|c| c.thread_id.as_str()).collect();
+        assert_eq!(ids, vec!["thr-uncat-1", "thr-uncat-html"]);
+        assert_eq!(candidates[0].body_excerpt.chars().count(), 1200);
+        assert_eq!(candidates[1].body_excerpt, "Invoice #99 total $42");
+
+        // Mark thr-uncat-html as evaluated-but-left-in-other (`category_id = NULL`, `ai_provider_id = "local"`).
+        storage::update_thread_classification(&state.db, "thr-uncat-html", None, 0.2, "local")
+            .unwrap();
+
+        let unevaluated =
+            storage::list_threads_for_classification(&state.db, None, true, false, 10).unwrap();
+        assert_eq!(
+            unevaluated
+                .iter()
+                .map(|c| c.thread_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["thr-uncat-1"]
+        );
+
+        let uncategorized =
+            storage::list_threads_for_classification(&state.db, None, false, false, 10).unwrap();
+        assert_eq!(
+            uncategorized
+                .iter()
+                .map(|c| c.thread_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["thr-uncat-1", "thr-uncat-html"]
+        );
+
+        let all =
+            storage::list_threads_for_classification(&state.db, None, false, true, 10).unwrap();
+        assert_eq!(
+            all.iter().map(|c| c.thread_id.as_str()).collect::<Vec<_>>(),
+            vec!["thr-uncat-1", "thr-uncat-html", "thr-cat-1"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn classify_backlog_with_sink_classifies_skips_categorized_and_reclassifies_all() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut call_idx = 0usize;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf).await;
+                let label = if call_idx == 1 { "other" } else { "receipts" };
+                let confidence = if call_idx == 1 { 0.35 } else { 0.92 };
+                call_idx += 1;
+                let body = serde_json::json!({
+                    "request_id": format!("req-{call_idx}"),
+                    "provider_id": "mock-jev",
+                    "model": "clef-flash",
+                    "label": label,
+                    "confidence": confidence,
+                    "scores": [{ "label": label, "probability": confidence }],
+                    "raw_score": null,
+                    "latency_ms": 9,
+                    "leaves_device": false
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-backlog-ok-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        seed_test_account_and_threads(&state);
+        let sink = RecordingEventSink::default();
+
+        // 1. Classify uncategorized threads only (skips `thr-cat-1`, `thr-archived`, `thr-trashed`).
+        let first = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(false),
+                profile_id: None,
+            },
+            false,
+        )
+        .await
+        .expect("backlog classify succeeds");
+
+        assert_eq!(first.active_profile, "local");
+        assert_eq!(first.total_candidates, 2);
+        assert_eq!(first.classified, 2);
+        assert_eq!(first.categorized, 1);
+        assert_eq!(first.left_in_other, 1);
+        assert_eq!(first.failed, 0);
+        assert_eq!(first.last_error, None);
+
+        // Verify thr-uncat-1 became cat-receipts, thr-uncat-html stayed None, thr-cat-1 stayed cat-important.
+        let threads = state.db.list_threads(Some("acc-1"), None, 20).unwrap();
+        let cat_of = |id: &str| {
+            threads
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| t.category_id.clone())
+        };
+        assert_eq!(cat_of("thr-uncat-1").as_deref(), Some("cat-receipts"));
+        assert_eq!(cat_of("thr-uncat-html"), None);
+        assert_eq!(cat_of("thr-cat-1").as_deref(), Some("cat-important"));
+
+        // Verify events and NetworkLogPurpose::Classify entries.
+        {
+            let progress = sink.sync_progress.lock().unwrap();
+            assert_eq!(progress.first().unwrap().phase, "classifying");
+            assert!(!progress.first().unwrap().done);
+            assert!(progress.last().unwrap().done);
+
+            let updated = sink.thread_updated.lock().unwrap();
+            assert_eq!(updated.len(), 2);
+            assert!(updated.iter().all(|e| e.reason == "classified"));
+
+            let logged = sink.network_logged.lock().unwrap();
+            assert_eq!(logged.len(), 2);
+            assert!(logged
+                .iter()
+                .all(|e| e.entry.purpose == hearth_core::NetworkLogPurpose::Classify));
+
+            let health = sink.provider_health.lock().unwrap();
+            assert_eq!(health.len(), 1);
+            assert_eq!(health[0].health.status, HealthStatus::Healthy);
+        }
+
+        // 2. With `only_unevaluated: true` (post-sync auto pass), `thr-uncat-html` is skipped because ai_provider_id is set.
+        let post_sync = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(false),
+                profile_id: None,
+            },
+            true,
+        )
+        .await
+        .expect("post-sync pass succeeds");
+        assert_eq!(post_sync.total_candidates, 0);
+
+        // 3. With `reclassify_all: true`, all 3 inbox threads are re-classified (including `thr-cat-1`).
+        let reclass = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(true),
+                profile_id: None,
+            },
+            false,
+        )
+        .await
+        .expect("reclassify_all succeeds");
+        assert_eq!(reclass.total_candidates, 3);
+        assert_eq!(reclass.classified, 3);
+        assert_eq!(reclass.categorized, 3);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn classify_backlog_with_sink_fails_fast_on_http_401_and_respects_off_profile() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let request_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let request_count_srv = Arc::clone(&request_count);
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                request_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"error":"invalid api key"}"#;
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-backlog-401-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        seed_test_account_and_threads(&state);
+        // Add a 3rd uncategorized thread so we verify fail-fast stops after 2 requests.
+        let now = Utc::now();
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[FetchedThread {
+                thread: Thread {
+                    id: "thr-uncat-3".to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_thread_id: "p-thr-uncat-3".to_string(),
+                    subject: "Third thread".to_string(),
+                    snippet: "Body 3".to_string(),
+                    participants: vec![],
+                    category_id: None,
+                    is_unread: true,
+                    is_starred: false,
+                    is_archived: false,
+                    is_trashed: false,
+                    snoozed_until: None,
+                    last_message_at: now,
+                    message_count: 1,
+                    label_ids: vec![],
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                messages: vec![],
+                labels: vec![],
+            }],
+            &[],
+        )
+        .unwrap();
+
+        let sink = RecordingEventSink::default();
+        let result = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(false),
+                profile_id: None,
+            },
+            false,
+        )
+        .await
+        .expect("returns summary with failure info");
+
+        assert_eq!(result.total_candidates, 3);
+        assert_eq!(result.classified, 0);
+        assert_eq!(result.failed, 2);
+        assert!(result
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("401")));
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let logs = state.db.list_network_log(10).unwrap();
+        assert_eq!(logs.len(), 2);
+        assert!(logs
+            .iter()
+            .all(|l| l.purpose == hearth_core::NetworkLogPurpose::Classify && l.status_code == Some(401)));
+
+        {
+            let health = sink.provider_health.lock().unwrap();
+            assert_eq!(health.len(), 1);
+            assert_eq!(health[0].health.status, HealthStatus::Unavailable);
+        }
+
+        // Verify 'off' profile behavior: error on explicit call, 0 candidates on auto post-sync.
+        let err = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                profile_id: Some("off".to_string()),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .expect_err("explicit call with off profile returns actionable error");
+        assert!(err.contains("Select 'jev' or a local model"));
+
+        let auto_off = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                profile_id: Some("off".to_string()),
+                ..Default::default()
+            },
+            true,
+        )
+        .await
+        .expect("auto call with off profile returns empty summary");
+        assert_eq!(auto_off.total_candidates, 0);
+        assert_eq!(auto_off.active_profile, "off");
+
+        server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

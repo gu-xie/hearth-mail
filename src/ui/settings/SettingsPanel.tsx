@@ -1,6 +1,14 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   HEARTH_EVENTS,
   hearthApi,
@@ -8,13 +16,17 @@ import {
   type Account,
   type AppConfig,
   type Category,
+  type ClassifyBacklogResult,
   type NetworkLogEntry,
   type UpdateCheckResult,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
 import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
 import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
-import { type ClassifierConnectionTestResult } from "./AiClassifierSettings";
+import {
+  ClassifierBackfillContext,
+  type ClassifierConnectionTestResult,
+} from "./AiClassifierSettings";
 import { type DraftConnectionTestResult } from "./AiDraftingSettings";
 import { AiSettings, type AiSubtabId } from "./AiSettings";
 import { LayoutSettings } from "./LayoutSettings";
@@ -81,6 +93,34 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function handleSettingsTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
+  if (
+    typeof window === "undefined" ||
+    !("__TAURI_INTERNALS__" in window) ||
+    event.button !== 0 ||
+    event.detail !== 1
+  ) {
+    return;
+  }
+  if (event.clientX < 76 && event.clientY < 48) {
+    return;
+  }
+  const target =
+    event.target instanceof Element
+      ? event.target
+      : event.target instanceof Node
+        ? event.target.parentElement
+        : null;
+  if (
+    target?.closest(
+      'button, a, input, select, textarea, label, [role="button"], [contenteditable="true"], [data-no-drag]',
+    )
+  ) {
+    return;
+  }
+  void Promise.resolve(getCurrentWindow().startDragging()).catch(() => {});
+}
+
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
   "accounts",
   "ai",
@@ -122,6 +162,14 @@ export interface SettingsPanelProps {
   updateInstallError?: string | null;
   onCheckForUpdates?: () => void;
   onInstallUpdate?: () => void;
+  isClassifying?: boolean;
+  lastClassifyResult?: ClassifyBacklogResult | null;
+  classifyNotice?: string | null;
+  classifyError?: string | null;
+  unclassifiedInboxCount?: number;
+  onClassifyBacklog?: (options?: {
+    reclassifyAll?: boolean;
+  }) => Promise<ClassifyBacklogResult | null | void> | void;
 }
 
 export function SettingsPanel({
@@ -145,6 +193,12 @@ export function SettingsPanel({
   updateInstallError = null,
   onCheckForUpdates,
   onInstallUpdate,
+  isClassifying,
+  lastClassifyResult,
+  classifyNotice,
+  classifyError,
+  unclassifiedInboxCount,
+  onClassifyBacklog,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -468,13 +522,37 @@ export function SettingsPanel({
     },
   ];
 
+  const classifierBackfillValue = useMemo(
+    () => ({
+      isClassifying,
+      lastClassifyResult,
+      classifyNotice,
+      classifyError,
+      unclassifiedCount: unclassifiedInboxCount,
+      onClassifyBacklog,
+      onOpenNetworkLog: () => setActiveTab("network_log"),
+    }),
+    [
+      isClassifying,
+      lastClassifyResult,
+      classifyNotice,
+      classifyError,
+      unclassifiedInboxCount,
+      onClassifyBacklog,
+    ],
+  );
+
   return (
     <div
       className="hearth-settings-root"
       data-theme={resolvedThemeAttr}
       aria-label="Hearth Mail Settings"
     >
-      <header className="hearth-settings-topbar" data-tauri-drag-region>
+      <header
+        className="hearth-settings-topbar"
+        data-tauri-drag-region
+        onMouseDown={handleSettingsTopbarMouseDown}
+      >
         <div className="hearth-settings-topbar-left">
           <button
             type="button"
@@ -576,14 +654,16 @@ export function SettingsPanel({
             )}
 
             {activeTab === "ai" && (
-              <AiSettings
-                config={config}
-                onChange={handleConfigChange}
-                subtab={aiSubtab}
-                onSubtabChange={setAiSubtab}
-                onTestClassifierConnection={onTestClassifierConnection}
-                onTestDraftingConnection={onTestDraftingConnection}
-              />
+              <ClassifierBackfillContext.Provider value={classifierBackfillValue}>
+                <AiSettings
+                  config={config}
+                  onChange={handleConfigChange}
+                  subtab={aiSubtab}
+                  onSubtabChange={setAiSubtab}
+                  onTestClassifierConnection={onTestClassifierConnection}
+                  onTestDraftingConnection={onTestDraftingConnection}
+                />
+              </ClassifierBackfillContext.Provider>
             )}
 
             {activeTab === "notifications" && (

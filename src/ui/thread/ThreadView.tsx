@@ -2,6 +2,7 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import { HtmlEmailBody } from "./HtmlEmailBody";
 import { hasRenderableHtml } from "./htmlEmail";
 import { Icon, type IconName } from "../shared/Icon";
+import { startWindowDragOnMouseDown } from "../shared/windowDrag";
 import {
   createContext,
   useCallback,
@@ -336,15 +337,24 @@ export function ThreadView({
         aria-label="Thread Reader"
         aria-busy="true"
       >
-        <div className="reader-toolbar" data-tauri-drag-region>
-          <div className="toolbar-group">
+        <div
+          className="reader-toolbar"
+          data-tauri-drag-region
+          onMouseDown={startWindowDragOnMouseDown}
+        >
+          <div className="toolbar-group" data-tauri-drag-region>
             {leadingToolbar && (
               <>
                 <div className="toolbar-leading">{leadingToolbar}</div>
                 <span className="toolbar-divider" aria-hidden="true" />
               </>
             )}
-            <span className="badge badge-neutral reader-status-pill">Loading thread…</span>
+            <span
+              className="badge badge-neutral reader-status-pill"
+              data-tauri-drag-region
+            >
+              Loading thread…
+            </span>
           </div>
         </div>
         <div className="reader-scroll">
@@ -381,7 +391,11 @@ export function ThreadView({
   if (!thread || !activeThread) {
     return (
       <section className="reader-pane" aria-label="Thread Reader">
-        <div className="reader-toolbar" data-tauri-drag-region>
+        <div
+          className="reader-toolbar"
+          data-tauri-drag-region
+          onMouseDown={startWindowDragOnMouseDown}
+        >
           {leadingToolbar && <div className="toolbar-leading">{leadingToolbar}</div>}
         </div>
         <div className="reader-empty" data-testid="thread-empty-state">
@@ -397,50 +411,7 @@ export function ThreadView({
     );
   }
 
-  const defaultActions = (
-    <div className="reader-bottom-actions">
-      <button
-        type="button"
-        className="btn-triage primary"
-        onClick={() => onReply?.(activeThread)}
-      >
-        <Icon name="reply" />
-        <span>Reply with AI Draft</span>
-        <KeyboardHint>R</KeyboardHint>
-      </button>
-      {onReplyAll && (
-        <button
-          type="button"
-          className="btn-triage"
-          onClick={() => onReplyAll(activeThread)}
-        >
-          <Icon name="replyAll" />
-          <span>Reply All</span>
-          <KeyboardHint>A</KeyboardHint>
-        </button>
-      )}
-      {onForward && (
-        <button
-          type="button"
-          className="btn-triage"
-          onClick={() => onForward(activeThread)}
-        >
-          <Icon name="forwardMail" />
-          <span>Forward</span>
-          <KeyboardHint>F</KeyboardHint>
-        </button>
-      )}
-      <button
-        type="button"
-        className="btn-triage"
-        onClick={() => onArchive?.(activeThread)}
-      >
-        <Icon name="archive" />
-        <span>Archive</span>
-        <KeyboardHint>E</KeyboardHint>
-      </button>
-    </div>
-  );
+  const defaultActions: ReactNode = null;
   const replyContent = renderReplySlot
     ? renderReplySlot({
         thread: activeThread,
@@ -466,8 +437,12 @@ export function ThreadView({
       aria-label="Thread Reader"
       onKeyDown={handleReaderKeyDown}
     >
-      <div className="reader-toolbar" data-tauri-drag-region>
-        <div className="toolbar-group toolbar-group-primary">
+      <div
+        className="reader-toolbar"
+        data-tauri-drag-region
+        onMouseDown={startWindowDragOnMouseDown}
+      >
+        <div className="toolbar-group toolbar-group-primary" data-tauri-drag-region>
           {leadingToolbar && (
             <>
               <div className="toolbar-leading">{leadingToolbar}</div>
@@ -516,11 +491,13 @@ export function ThreadView({
             type="button"
             className="btn-triage toolbar-btn"
             onClick={() => onArchive?.(activeThread)}
-            title="Archive (E)"
-            aria-label="Archive"
+            title={activeThread.is_archived ? "Move to Inbox (E)" : "Archive (E)"}
+            aria-label={activeThread.is_archived ? "Move to Inbox" : "Archive"}
           >
             <Icon name="archive" />
-            <span className="toolbar-btn-label">Archive</span>
+            <span className="toolbar-btn-label">
+              {activeThread.is_archived ? "Move to Inbox" : "Archive"}
+            </span>
             <KeyboardHint>E</KeyboardHint>
           </button>
           {onTrash && (
@@ -565,7 +542,7 @@ export function ThreadView({
             <KeyboardHint>U</KeyboardHint>
           </button>
         </div>
-        <div className="toolbar-group toolbar-group-secondary">
+        <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
           {messages.length > 1 && (
             <button
               type="button"
@@ -592,7 +569,9 @@ export function ThreadView({
               <Icon name="popout" />
             </button>
           )}
-          <span className="badge badge-neutral reader-account-chip">{accountLabel}</span>
+          <span className="badge badge-neutral reader-account-chip" data-tauri-drag-region>
+            {accountLabel}
+          </span>
         </div>
       </div>
 
@@ -675,7 +654,7 @@ export function ThreadView({
             </div>
           ) : (
             <div className="reader-messages" onKeyDown={handleMessageListKeyDown}>
-              {messages.map((message) => {
+              {messages.map((message, index) => {
                 const isExpanded = expandedIds.has(message.id);
                 const safeBody = renderSafeEmailBody(message);
                 const toList = message.to_addrs.map(formatEmailAddress).join(", ");
@@ -767,7 +746,10 @@ export function ThreadView({
                             isPreview={isPreview}
                           />
                         )}
-                        {!isPreview && effectiveMessageAction && (
+                        {!isPreview &&
+                          effectiveMessageAction &&
+                          messages.length > 1 &&
+                          index < messages.length - 1 && (
                           <div
                             className="msg-actions"
                             role="group"
