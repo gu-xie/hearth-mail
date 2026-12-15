@@ -11,6 +11,7 @@ import {
   type AttachmentProgressEvent,
   type ClassifyBacklogRequest,
   type ClassifyBacklogResult,
+  type ContactSourcesStatus,
   type DecisionRequest,
   type DecisionResponse,
   type DraftReplyMode,
@@ -18,7 +19,10 @@ import {
   type DraftSuggestionKind,
   type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
+  type GooglePeopleAccountStatus,
   type ListThreadsRequest,
+  type MacOsContactsPermission,
+  type MacOsContactsSourceStatus,
   type SenderBundlePref,
   type SenderRule,
 } from "../index";
@@ -367,5 +371,61 @@ describe("Hearth Mail Phase 0 contracts", () => {
     };
     expect(status.hearth_oauth_available).toBe(true);
     expect(health.oauth_client_kind).toBe("hearth");
+  });
+
+  it("exposes optional contact-source commands and status contracts", () => {
+    expect(HEARTH_COMMANDS.GET_CONTACT_SOURCES_STATUS).toBe(
+      "get_contact_sources_status",
+    );
+    expect(HEARTH_COMMANDS.SET_MACOS_CONTACTS_ENABLED).toBe(
+      "set_macos_contacts_enabled",
+    );
+    expect(HEARTH_COMMANDS.REFRESH_MACOS_CONTACTS).toBe("refresh_macos_contacts");
+    expect(HEARTH_COMMANDS.SET_GOOGLE_PEOPLE_CONTACTS_ENABLED).toBe(
+      "set_google_people_contacts_enabled",
+    );
+    expect(HEARTH_COMMANDS.REFRESH_GOOGLE_PEOPLE_CONTACTS).toBe(
+      "refresh_google_people_contacts",
+    );
+    expect(typeof hearthApi.getContactSourcesStatus).toBe("function");
+    expect(typeof hearthApi.setMacosContactsEnabled).toBe("function");
+    expect(typeof hearthApi.refreshMacosContacts).toBe("function");
+    expect(typeof hearthApi.setGooglePeopleContactsEnabled).toBe("function");
+    expect(typeof hearthApi.refreshGooglePeopleContacts).toBe("function");
+
+    const perms: MacOsContactsPermission[] = [
+      "not_determined",
+      "authorized",
+      "denied",
+      "restricted",
+      "unsupported",
+    ];
+    expect(perms).toHaveLength(5);
+
+    const macos: MacOsContactsSourceStatus = {
+      supported: true,
+      enabled: false,
+      permission: "not_determined",
+      synced_count: 0,
+      last_synced_at: null,
+      last_error: null,
+    };
+    const people: GooglePeopleAccountStatus = {
+      account_id: "acc-byo-1",
+      email: "alex@example.com",
+      eligible: true,
+      ineligible_reason: null,
+      enabled: false,
+      authorized: false,
+      synced_count: 0,
+      last_synced_at: null,
+      last_error: null,
+    };
+    const sources: ContactSourcesStatus = {
+      macos_contacts: macos,
+      google_people: [people],
+    };
+    expect(sources.macos_contacts.enabled).toBe(false);
+    expect(sources.google_people[0].eligible).toBe(true);
   });
 });

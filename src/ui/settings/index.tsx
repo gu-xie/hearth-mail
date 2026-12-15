@@ -18,6 +18,13 @@ export {
 } from "./AiDraftingSettings";
 
 export {
+  ContactsSettings,
+  DEFAULT_CONTACT_SOURCES_STATUS,
+  type ContactsSettingsApi,
+  type ContactsSettingsProps,
+} from "./ContactsSettings";
+
+export {
   FallbackChainEditor,
   type FallbackChainEditorProps,
   type FallbackProfileMeta,

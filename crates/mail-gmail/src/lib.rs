@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod mime;
 pub mod network;
 pub mod oauth;
+pub mod people;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -50,10 +51,13 @@ pub use crate::crypto::{
 };
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
-    build_authorize_url, token_secret_key, OAuthCallback, OAuthFlowSession, OAuthTokens,
-    DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
+    build_authorize_url, build_incremental_authorize_url, people_token_secret_key,
+    token_has_any_people_scope, token_has_scope, token_secret_key, OAuthCallback, OAuthFlowSession,
+    OAuthTokens, DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE, GOOGLE_PEOPLE_SCOPES,
     HEARTH_GMAIL_SCOPES,
 };
+pub use crate::people::DEFAULT_GOOGLE_PEOPLE_API_BASE_URL;
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
 
@@ -61,6 +65,7 @@ pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
 #[derive(Clone)]
 pub struct GmailConfig {
     pub api_base_url: String,
+    pub people_api_base_url: String,
     pub oauth_auth_url: String,
     pub oauth_token_url: String,
     pub oauth_revoke_url: String,
@@ -98,6 +103,7 @@ impl fmt::Debug for GmailConfig {
         };
         f.debug_struct("GmailConfig")
             .field("api_base_url", &self.api_base_url)
+            .field("people_api_base_url", &self.people_api_base_url)
             .field("oauth_auth_url", &self.oauth_auth_url)
             .field("oauth_token_url", &self.oauth_token_url)
             .field("oauth_revoke_url", &self.oauth_revoke_url)
@@ -127,6 +133,7 @@ impl Default for GmailConfig {
     fn default() -> Self {
         Self {
             api_base_url: DEFAULT_GMAIL_API_BASE_URL.to_string(),
+            people_api_base_url: DEFAULT_GOOGLE_PEOPLE_API_BASE_URL.to_string(),
             oauth_auth_url: DEFAULT_GOOGLE_OAUTH_AUTH_URL.to_string(),
             oauth_token_url: DEFAULT_GOOGLE_OAUTH_TOKEN_URL.to_string(),
             oauth_revoke_url: DEFAULT_GOOGLE_OAUTH_REVOKE_URL.to_string(),
@@ -406,6 +413,99 @@ impl GmailProvider {
             self.id(),
             &self.config.oauth_revoke_url,
             account_id,
+        )
+        .await
+    }
+
+    /// Starts an incremental-consent loopback PKCE S256 OAuth flow for Google People
+    /// (`contacts.readonly` + `contacts.other.readonly`) using the bring-your-own Google OAuth
+    /// client only. Never alters default Gmail login scopes or existing Gmail tokens.
+    pub async fn start_people_incremental_oauth(
+        &self,
+        login_hint: Option<&str>,
+    ) -> Result<OAuthFlowSession> {
+        let client = self.require_oauth_client_for_kind(GmailOAuthClientKind::BringYourOwn)?;
+        let scopes: Vec<String> = GOOGLE_PEOPLE_SCOPES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        oauth::start_incremental_oauth_flow(
+            &self.config.oauth_auth_url,
+            &client.client_id,
+            &scopes,
+            login_hint,
+        )
+        .await
+    }
+
+    /// Exchanges an incremental-consent authorization code for Google People tokens and stores
+    /// them in the isolated `people_token_secret_key(account_id)` without touching Gmail tokens.
+    pub async fn exchange_people_code(
+        &self,
+        account_id: &str,
+        code: &str,
+        code_verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<OAuthTokens> {
+        let client = self.require_oauth_client_for_kind(GmailOAuthClientKind::BringYourOwn)?;
+        let key = people_token_secret_key(account_id);
+        let tokens = oauth::exchange_code_to_secret_key(
+            self.http_client()?,
+            self.network_log.as_ref(),
+            self.secrets.as_ref(),
+            "google_people",
+            &self.config.oauth_token_url,
+            &client.client_id,
+            client.client_secret.as_deref(),
+            &key,
+            code,
+            code_verifier,
+            redirect_uri,
+            GmailOAuthClientKind::BringYourOwn,
+        )
+        .await?;
+        if tokens
+            .scope
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && !token_has_any_people_scope(&tokens)
+        {
+            let _ = self.secrets.delete_secret(&key);
+            return Err(HearthError::Provider {
+                provider: "google_people".to_string(),
+                message: "Google contacts permission was not granted".to_string(),
+            });
+        }
+        Ok(tokens)
+    }
+
+    /// Returns `true` when `account_id` currently has bring-your-own Google People tokens stored.
+    pub fn has_people_authorization(&self, account_id: &str) -> bool {
+        people::resolve_people_token_key(self.secrets.as_ref(), account_id).is_some()
+    }
+
+    /// Deletes only the isolated Google People token bundle for `account_id`, leaving Gmail mail
+    /// tokens completely untouched.
+    pub fn delete_people_tokens(&self, account_id: &str) -> Result<()> {
+        self.secrets
+            .delete_secret(&people_token_secret_key(account_id))
+    }
+
+    /// Fetches saved contacts (`people.connections.list`) and other contacts (`otherContacts.list`)
+    /// for a bring-your-own Google account (names and emails only).
+    pub async fn fetch_google_people_contacts(
+        &self,
+        account: &Account,
+    ) -> Result<Vec<hearth_core::contact_index::OptionalContactCard>> {
+        let client = self.require_oauth_client_for_kind(GmailOAuthClientKind::BringYourOwn)?;
+        people::fetch_people_contacts(
+            self.http_client()?,
+            self.network_log.as_ref(),
+            self.secrets.as_ref(),
+            &self.config.people_api_base_url,
+            &self.config.oauth_token_url,
+            &client,
+            &account.id,
         )
         .await
     }

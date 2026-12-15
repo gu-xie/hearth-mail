@@ -12,6 +12,8 @@ import {
 import { hearthApi } from "../../contracts/commands";
 import type {
   Account,
+  ContactSearchRequest,
+  ContactSuggestion,
   DraftRequest,
   DraftResponse,
   DraftTone,
@@ -28,6 +30,8 @@ import {
   validateComposeSend,
 } from "./helpers";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
+import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
+import { useSelfAliases } from "./selfAliases";
 import { draftIdForAccount, useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
 import {
@@ -62,6 +66,8 @@ export interface ComposeModalProps {
   draftingEnabled?: boolean;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
   onCancelDraftRequest?: (requestId: string) => Promise<void>;
+  onSearchContacts?: (req: ContactSearchRequest) => Promise<ContactSuggestion[]>;
+  onForgetContact?: (email: string) => Promise<boolean>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
   onSendWithIdempotency?: (
     req: SendMessageRequest,
@@ -91,6 +97,8 @@ export function ComposeModal({
   draftingEnabled = true,
   onGenerateDraft = hearthApi.generateDraft,
   onCancelDraftRequest,
+  onSearchContacts,
+  onForgetContact,
   onSend,
   onSendWithIdempotency,
   onCheckSent = checkSendIntent,
@@ -101,6 +109,7 @@ export function ComposeModal({
   onPopout,
   closeRef,
 }: ComposeModalProps) {
+  const declaredAliases = useSelfAliases();
   const defaultAccountId =
     initialAccountId ?? accounts[0]?.id ?? "";
 
@@ -815,49 +824,67 @@ export function ComposeModal({
           </select>
         </div>
 
-        <div className="form-row">
+        <div className="form-row form-row-recipients">
           <label className="form-label" htmlFor="compose-to">
             To
           </label>
-          <input
-            ref={toRef}
-            disabled={isSending}
+          <RecipientAutocompleteInput
             id="compose-to"
-            type="text"
-            className="form-input form-input-mono"
+            inputRef={toRef}
+            disabled={isSending}
             placeholder="recipient@example.com"
             value={toRaw}
-            onChange={(e) => { setToRaw(e.target.value); setAwaitingConfirm(false); }}
+            fromAccountId={accountId}
+            accounts={accounts}
+            selfAliases={declaredAliases}
+            onSearchContacts={onSearchContacts}
+            onForgetContact={onForgetContact}
+            onChange={(nextValue) => {
+              setToRaw(nextValue);
+              setAwaitingConfirm(false);
+            }}
           />
         </div>
 
-        <div className="form-row">
+        <div className="form-row form-row-recipients">
           <label className="form-label" htmlFor="compose-cc">
             Cc
           </label>
-          <input
-            disabled={isSending}
+          <RecipientAutocompleteInput
             id="compose-cc"
-            type="text"
-            className="form-input form-input-mono"
+            disabled={isSending}
             placeholder="Optional Cc recipients..."
             value={ccRaw}
-            onChange={(e) => { setCcRaw(e.target.value); setAwaitingConfirm(false); }}
+            fromAccountId={accountId}
+            accounts={accounts}
+            selfAliases={declaredAliases}
+            onSearchContacts={onSearchContacts}
+            onForgetContact={onForgetContact}
+            onChange={(nextValue) => {
+              setCcRaw(nextValue);
+              setAwaitingConfirm(false);
+            }}
           />
         </div>
 
-        <div className="form-row">
+        <div className="form-row form-row-recipients">
           <label className="form-label" htmlFor="compose-bcc">
             Bcc
           </label>
-          <input
-            disabled={isSending}
+          <RecipientAutocompleteInput
             id="compose-bcc"
-            type="text"
-            className="form-input form-input-mono"
+            disabled={isSending}
             placeholder="Optional Bcc recipients..."
             value={bccRaw}
-            onChange={(e) => { setBccRaw(e.target.value); setAwaitingConfirm(false); }}
+            fromAccountId={accountId}
+            accounts={accounts}
+            selfAliases={declaredAliases}
+            onSearchContacts={onSearchContacts}
+            onForgetContact={onForgetContact}
+            onChange={(nextValue) => {
+              setBccRaw(nextValue);
+              setAwaitingConfirm(false);
+            }}
           />
         </div>
 

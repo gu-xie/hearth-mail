@@ -1597,3 +1597,207 @@ fn latency_on_50000_synthetic_addresses_stays_under_50ms_p95() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn optional_sources_multi_address_cards_ranking_below_old_mail_and_delete_on_toggle_off() {
+    use hearth_core::contact_index::{ContactSource, OptionalContactCard};
+
+    let db = Database::open_in_memory().unwrap();
+    let t_old = ts(2016, 1, 10, 9); // 10+ years before t_now
+    let t_now = ts(2026, 12, 15, 12);
+
+    seed_account(&db, "acc-work", "alex.work@example.com");
+    seed_account(&db, "acc-home", "alex.home@example.com");
+
+    // A contact written to 10+ years ago (from outside account, heavily decayed score).
+    seed_thread_with_message(
+        &db,
+        "acc-home",
+        "t-ancient",
+        "m-ancient",
+        "pm-ancient",
+        &addr(None, "alex.home@example.com"),
+        &[addr(Some("Case Ancient"), "case.ancient@example.com")],
+        &[],
+        &[],
+        t_old,
+        false,
+        false,
+        None,
+        &[],
+        None,
+    );
+
+    // A contact also emailed on acc-work so we verify mail history survives optional toggle-off.
+    seed_thread_with_message(
+        &db,
+        "acc-work",
+        "t-mixed",
+        "m-mixed",
+        "pm-mixed",
+        &addr(None, "alex.work@example.com"),
+        &[addr(Some("Case Mail Name"), "case.mixed@example.com")],
+        &[],
+        &[],
+        t_now - chrono::Duration::days(10),
+        false,
+        false,
+        None,
+        &[],
+        None,
+    );
+
+    db.run_contact_backfill_to_completion(500).unwrap();
+
+    // Upsert macOS Contacts cards (including a multi-address card sharing one display name,
+    // and an updated display name for case.mixed@example.com).
+    let cards = vec![
+        OptionalContactCard {
+            display_name: Some("Case Card".to_string()),
+            emails: vec![
+                "case.primary@example.com".to_string(),
+                "case.secondary@example.com".to_string(),
+                "invalid-not-an-email".to_string(),
+            ],
+        },
+        OptionalContactCard {
+            display_name: Some("Case Contacts Override".to_string()),
+            emails: vec!["case.mixed@example.com".to_string()],
+        },
+    ];
+    let synced = db
+        .replace_optional_contacts(
+            ContactSource::Contacts,
+            &["acc-work".to_string(), "acc-home".to_string()],
+            &cards,
+            t_now.timestamp(),
+        )
+        .unwrap();
+    assert_eq!(synced, 3);
+    assert_eq!(
+        db.count_optional_source_contacts(ContactSource::Contacts, None)
+            .unwrap(),
+        3
+    );
+
+    let hits = db
+        .search_contacts(&ContactSearchRequest {
+            query: "case".to_string(),
+            from_account_id: "acc-work".to_string(),
+            now_ts: Some(t_now.timestamp()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 4);
+
+    // 1. Recent emailed contact (carrying higher-priority Contacts display name) ranks #1.
+    assert_eq!(hits[0].email, "case.mixed@example.com");
+    assert_eq!(
+        hits[0].display_name.as_deref(),
+        Some("Case Contacts Override")
+    );
+    // 2. Even a 10-year-old emailed contact from an outside account MUST rank strictly above
+    //    zero-history macOS Contacts entries.
+    assert_eq!(hits[1].email, "case.ancient@example.com");
+    assert!(hits[1].score > hits[2].score);
+    assert!(hits[1].score > hits[3].score);
+
+    // 3. Both addresses from the multi-address card appear as separate rows sharing "Case Card".
+    let card_hits: Vec<_> = hits[2..].iter().collect();
+    assert!(card_hits
+        .iter()
+        .all(|h| h.display_name.as_deref() == Some("Case Card")
+            && h.source == ContactSource::Contacts));
+    let card_emails: Vec<&str> = card_hits.iter().map(|h| h.email.as_str()).collect();
+    assert!(card_emails.contains(&"case.primary@example.com"));
+    assert!(card_emails.contains(&"case.secondary@example.com"));
+
+    // 4. Refresh with case.secondary removed cleans up only the removed row.
+    let refreshed = db
+        .replace_optional_contacts(
+            ContactSource::Contacts,
+            &["acc-work".to_string(), "acc-home".to_string()],
+            &[
+                OptionalContactCard {
+                    display_name: Some("Case Card".to_string()),
+                    emails: vec!["case.primary@example.com".to_string()],
+                },
+                OptionalContactCard {
+                    display_name: Some("Case Contacts Override".to_string()),
+                    emails: vec!["case.mixed@example.com".to_string()],
+                },
+            ],
+            t_now.timestamp() + 10,
+        )
+        .unwrap();
+    assert_eq!(refreshed, 2);
+
+    // 5. Toggle OFF deletes ALL source = 'contacts' rows while restoring mail-only history.
+    db.delete_optional_contact_source(ContactSource::Contacts, None)
+        .unwrap();
+    assert_eq!(
+        db.count_optional_source_contacts(ContactSource::Contacts, None)
+            .unwrap(),
+        0
+    );
+
+    let after_off = db
+        .search_contacts(&ContactSearchRequest {
+            query: "case".to_string(),
+            from_account_id: "acc-work".to_string(),
+            now_ts: Some(t_now.timestamp()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(after_off.len(), 2);
+    assert_eq!(after_off[0].email, "case.mixed@example.com");
+    assert_eq!(after_off[0].source, ContactSource::Mail);
+    assert_eq!(after_off[0].display_name.as_deref(), Some("Case Mail Name"));
+    assert_eq!(after_off[1].email, "case.ancient@example.com");
+
+    // 6. Per-account Google People scoping: disabling acc-work leaves acc-home intact.
+    db.replace_optional_contacts(
+        ContactSource::People,
+        &["acc-work".to_string()],
+        &[OptionalContactCard {
+            display_name: Some("Work People".to_string()),
+            emails: vec!["people.work@example.com".to_string()],
+        }],
+        t_now.timestamp(),
+    )
+    .unwrap();
+    db.replace_optional_contacts(
+        ContactSource::People,
+        &["acc-home".to_string()],
+        &[OptionalContactCard {
+            display_name: Some("Home People".to_string()),
+            emails: vec!["people.home@example.com".to_string()],
+        }],
+        t_now.timestamp(),
+    )
+    .unwrap();
+    assert_eq!(
+        db.count_optional_source_contacts(ContactSource::People, Some("acc-work"))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.count_optional_source_contacts(ContactSource::People, Some("acc-home"))
+            .unwrap(),
+        1
+    );
+
+    db.delete_optional_contact_source(ContactSource::People, Some("acc-work"))
+        .unwrap();
+    assert_eq!(
+        db.count_optional_source_contacts(ContactSource::People, Some("acc-work"))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.count_optional_source_contacts(ContactSource::People, Some("acc-home"))
+            .unwrap(),
+        1
+    );
+    assert!(db.list_network_log(20).unwrap().is_empty());
+}
