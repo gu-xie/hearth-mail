@@ -885,4 +885,159 @@ describe("ThreadView keyboard navigation", () => {
     expect(htmlByLabel).toContain(">Spam<");
     expect(htmlByLabel).not.toContain("Uncategorized");
   });
+
+  it("cleans collapsed message row previews so bracketed and bare tracking URLs never leak", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    const syntheticThread: FetchedThread = {
+      thread: {
+        id: "t-preview-clean",
+        account_id: "acc-work",
+        provider_thread_id: "gmail-t-preview",
+        subject: "Monthly Summary",
+        snippet: "Latest reply in thread.",
+        participants: [
+          { name: "Alerts", email: "alerts@example.com" },
+          { name: "Reader", email: "reader@example.com" },
+        ],
+        category_id: "updates",
+        is_unread: false,
+        is_starred: false,
+        is_archived: false,
+        is_trashed: false,
+        snoozed_until: null,
+        last_message_at: "2026-12-15T12:00:00Z",
+        message_count: 4,
+        label_ids: [],
+        ai_confidence: null,
+        ai_provider_id: null,
+        created_at: "2026-12-15T09:00:00Z",
+        updated_at: "2026-12-15T12:00:00Z",
+      },
+      labels: [],
+      messages: [
+        {
+          // Empty stored snippet + multipart with bracketed/bare URLs in text/plain and preheader in HTML.
+          id: "m-collapsed-html",
+          thread_id: "t-preview-clean",
+          account_id: "acc-work",
+          provider_message_id: "pm-c1",
+          from_addr: { name: "Alerts", email: "alerts@example.com" },
+          to_addrs: [{ name: "Reader", email: "reader@example.com" }],
+          cc_addrs: [],
+          bcc_addrs: [],
+          subject: "Monthly Summary",
+          snippet: "",
+          body_text:
+            "[https://cdn.example.com/banner.jpg]\nSender: https://click.e.example.com/u/?qs=abc123",
+          body_html:
+            '<html><head><style>body{margin:0}</style></head><body><div style="display:none">Your monthly report is ready&zwnj;&nbsp;&#847;</div><p>Open to review updates.</p></body></html>',
+          sent_at: "2026-12-15T09:00:00Z",
+          is_unread: false,
+          is_draft: false,
+          has_attachments: false,
+          headers_json: null,
+          label_ids: [],
+          created_at: "2026-12-15T09:00:00Z",
+        },
+        {
+          // Empty stored snippet + plain-text-only with leading-label bare tracking URL, separators, and Markdown.
+          id: "m-collapsed-plain",
+          thread_id: "t-preview-clean",
+          account_id: "acc-work",
+          provider_message_id: "pm-c2",
+          from_addr: { name: "Billing", email: "billing@example.com" },
+          to_addrs: [{ name: "Reader", email: "reader@example.com" }],
+          cc_addrs: [],
+          bcc_addrs: [],
+          subject: "Monthly Summary",
+          snippet: "",
+          body_text:
+            "Sender: https://click.e.example.com/u/?qs=abc123\n-----\n## Account Update\n* Read [Details](https://example.com/details)",
+          body_html: null,
+          sent_at: "2026-12-15T10:00:00Z",
+          is_unread: false,
+          is_draft: false,
+          has_attachments: false,
+          headers_json: null,
+          label_ids: [],
+          created_at: "2026-12-15T10:00:00Z",
+        },
+        {
+          // Stale URL-only stored snippet falls through to readable HTML copy.
+          id: "m-collapsed-stale",
+          thread_id: "t-preview-clean",
+          account_id: "acc-work",
+          provider_message_id: "pm-c3",
+          from_addr: { name: "Store", email: "deals@example.com" },
+          to_addrs: [{ name: "Reader", email: "reader@example.com" }],
+          cc_addrs: [],
+          bcc_addrs: [],
+          subject: "Monthly Summary",
+          snippet: "[https://cdn.example.com/hero.jpg]",
+          body_text: "[https://cdn.example.com/hero.jpg]",
+          body_html: "<html><body><p>Spring collection starts today.</p></body></html>",
+          sent_at: "2026-12-15T11:00:00Z",
+          is_unread: false,
+          is_draft: false,
+          has_attachments: false,
+          headers_json: null,
+          label_ids: [],
+          created_at: "2026-12-15T11:00:00Z",
+        },
+        {
+          // Latest message is expanded by default so the three earlier rows render collapsed.
+          id: "m-latest-expanded",
+          thread_id: "t-preview-clean",
+          account_id: "acc-work",
+          provider_message_id: "pm-c4",
+          from_addr: { name: "Reader", email: "reader@example.com" },
+          to_addrs: [{ name: "Alerts", email: "alerts@example.com" }],
+          cc_addrs: [],
+          bcc_addrs: [],
+          subject: "Monthly Summary",
+          snippet: "Latest reply in thread.",
+          body_text: "Latest reply in thread.",
+          body_html: null,
+          sent_at: "2026-12-15T12:00:00Z",
+          is_unread: false,
+          is_draft: false,
+          has_attachments: false,
+          headers_json: null,
+          label_ids: [],
+          created_at: "2026-12-15T12:00:00Z",
+        },
+      ],
+    };
+
+    try {
+      await act(async () => {
+        root.render(<ThreadView thread={syntheticThread} />);
+      });
+
+      const collapsedPreview = (id: string) =>
+        host.querySelector(`[data-message-id="${id}"] .msg-collapsed-preview`)?.textContent ?? "";
+
+      const htmlPreview = collapsedPreview("m-collapsed-html");
+      expect(htmlPreview).toBe("Your monthly report is ready Open to review updates.");
+      expect(htmlPreview).not.toMatch(/https?:\/\//i);
+
+      const plainPreview = collapsedPreview("m-collapsed-plain");
+      expect(plainPreview).toBe("Sender: Account Update Read Details");
+      expect(plainPreview).not.toMatch(/https?:\/\//i);
+
+      const stalePreview = collapsedPreview("m-collapsed-stale");
+      expect(stalePreview).toBe("Spring collection starts today.");
+      expect(stalePreview).not.toMatch(/https?:\/\//i);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
 });

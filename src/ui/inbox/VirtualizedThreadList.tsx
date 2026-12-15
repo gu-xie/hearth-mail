@@ -2,7 +2,7 @@ import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
-import { formatSenderShort, formatTimestamp } from "../thread/sanitize";
+import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
 import { clearTriageMotion } from "./triageMotion";
@@ -1042,7 +1042,7 @@ export function VirtualizedThreadList({
                 </div>
 
                 <div className="row-line-3">
-                  <span className="row-snippet">{decodeHtmlEntities(thread.snippet)}</span>
+                  <span className="row-snippet">{cleanPreviewText(thread.snippet)}</span>
                   {(showNeedsReplyBadge ||
                     (showSubCategoryPills && subCat) ||
                     (showCategoryPills && categoryLabel)) && (

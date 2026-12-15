@@ -24,6 +24,7 @@ import type {
   Thread,
 } from "../../contracts";
 import {
+  buildCollapsedMessagePreview,
   formatEmailAddress,
   formatSenderShort,
   formatTimestamp,
@@ -725,10 +726,10 @@ export function ThreadView({
               {messages.map((message, index) => {
                 const isExpanded = expandedIds.has(message.id);
                 const useHtmlBody = hasRenderableHtml(message.body_html);
-                const safeBody =
-                  !useHtmlBody || (!isExpanded && !message.snippet)
-                    ? renderSafeEmailBody(message)
-                    : "";
+                const safeBody = !useHtmlBody ? renderSafeEmailBody(message) : "";
+                const collapsedPreview = !isExpanded
+                  ? buildCollapsedMessagePreview(message)
+                  : "";
                 const toList = message.to_addrs.map(formatEmailAddress).join(", ");
                 const ccList = message.cc_addrs.map(formatEmailAddress).join(", ");
 
@@ -767,7 +768,7 @@ export function ThreadView({
                             </div>
                           ) : (
                             <div className="msg-collapsed-preview">
-                              {message.snippet || safeBody}
+                              {collapsedPreview}
                             </div>
                           )}
                         </div>
