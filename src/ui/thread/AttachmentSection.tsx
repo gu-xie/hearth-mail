@@ -8,6 +8,7 @@ import {
   type AttachmentInfo,
   type Message,
 } from "../../contracts";
+import { Icon } from "../shared/Icon";
 import "./attachments.css";
 
 type ListState =
@@ -318,7 +319,10 @@ export function AttachmentSection({
       aria-busy={listState.status === "loading" || hasActiveDownload}
     >
       <div className="attachments-header">
-        <strong id={headingId}>Attachments</strong>
+        <span className="attachments-title">
+          <Icon name="paperclip" />
+          <strong id={headingId}>Attachments</strong>
+        </span>
         {listState.status === "loaded" && listState.items.length > 0 && (
           <span className="attachment-count tabular">
             {listState.items.length} file{listState.items.length === 1 ? "" : "s"}
@@ -391,15 +395,20 @@ export function AttachmentSection({
             return (
               <li key={item.part_id} className="attachment-item">
                 <div className="attachment-row">
-                  <div className="attachment-info">
-                    <span className="attachment-name">{item.filename}</span>
-                    <div className="attachment-meta-row">
-                      <span className="attachment-size tabular">
-                        {formatAttachmentSize(item.size)}
-                      </span>
-                      {item.mime_type && (
-                        <span className="attachment-mime">{item.mime_type}</span>
-                      )}
+                  <div className="attachment-leading">
+                    <span className="attachment-file-icon" aria-hidden="true">
+                      <Icon name="paperclip" />
+                    </span>
+                    <div className="attachment-info">
+                      <span className="attachment-name">{item.filename}</span>
+                      <div className="attachment-meta-row">
+                        <span className="attachment-size tabular">
+                          {formatAttachmentSize(item.size)}
+                        </span>
+                        {item.mime_type && (
+                          <span className="attachment-mime">{item.mime_type}</span>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className="attachment-item-actions">

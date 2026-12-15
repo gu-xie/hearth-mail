@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hearthApi } from "../../contracts";
+import { Icon } from "../shared/Icon";
 import { prepareEmailHtml } from "./htmlEmail";
 
 export interface HtmlEmailBodyProps {
@@ -94,13 +95,19 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
     const observer = RO && doc.body ? new RO(measure) : null;
     if (observer && doc.body) observer.observe(doc.body);
     const imgs = [...doc.images];
-    imgs.forEach((img) => img.addEventListener("load", measure));
+    imgs.forEach((img) => {
+      img.addEventListener("load", measure);
+      img.addEventListener("error", measure);
+    });
 
     cleanupRef.current = () => {
       doc.removeEventListener("click", activate);
       doc.removeEventListener("keydown", onKeyDown);
       observer?.disconnect();
-      imgs.forEach((img) => img.removeEventListener("load", measure));
+      imgs.forEach((img) => {
+        img.removeEventListener("load", measure);
+        img.removeEventListener("error", measure);
+      });
     };
   }, []);
 
@@ -110,26 +117,31 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
     <div className="msg-html">
       {prepared.blockedRemoteImages > 0 && !allowRemoteImages && (
         <div className="msg-images-banner" role="note">
-          <span>
-            Remote images are hidden so the sender can&apos;t see when you open this email.
+          <span className="msg-images-copy">
+            <Icon name="shield" />
+            <span>
+              Remote images are hidden so the sender can&apos;t see when you open this email.
+            </span>
           </span>
           <button type="button" className="btn-triage" onClick={() => setAllowRemoteImages(true)}>
             Load images
           </button>
         </div>
       )}
-      <iframe
-        ref={frameRef}
-        className="msg-html-frame"
-        title="Email content"
-        // allow-scripts only so WebKit delivers clicks to the listeners attached above; the
-        // document's CSP (`default-src 'none'`) and the sanitizer keep sender script out.
-        sandbox="allow-same-origin allow-scripts"
-        referrerPolicy="no-referrer"
-        srcDoc={prepared.document}
-        onLoad={handleLoad}
-        style={{ height }}
-      />
+      <div className="msg-html-canvas">
+        <iframe
+          ref={frameRef}
+          className="msg-html-frame"
+          title="Email content"
+          // allow-scripts only so WebKit delivers clicks to the listeners attached above; the
+          // document's CSP (`default-src 'none'`) and the sanitizer keep sender script out.
+          sandbox="allow-same-origin allow-scripts"
+          referrerPolicy="no-referrer"
+          srcDoc={prepared.document}
+          onLoad={handleLoad}
+          style={{ height }}
+        />
+      </div>
     </div>
   );
 }
