@@ -34,8 +34,10 @@ import {
 } from "./helpers";
 import {
   hasRichFormatting,
+  htmlToPlainText,
   prepareOutgoingBody,
   sanitizeOutgoingHtml,
+  type QuotedForwardPayload,
 } from "./composeHtml";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
 import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
@@ -85,6 +87,7 @@ export interface ComposeModalProps {
   initialSubject?: string;
   initialBody?: string;
   initialBodyHtml?: string;
+  initialQuotedForward?: QuotedForwardPayload | null;
   initialTone?: DraftTone;
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
@@ -121,6 +124,7 @@ export function ComposeModal({
   initialSubject = "",
   initialBody = "",
   initialBodyHtml,
+  initialQuotedForward = null,
   initialTone = DEFAULT_DRAFT_TONE,
   privacyBadge = null,
   autoDraftOnOpen = true,
@@ -154,6 +158,9 @@ export function ComposeModal({
   const [subject, setSubject] = useState(initialSubject);
   const [bodyText, setBodyText] = useState(initialBody);
   const [editorHtml, setEditorHtml] = useState(initialBodyHtml ?? "");
+  const [quotedForward, setQuotedForward] = useState<QuotedForwardPayload | null>(
+    initialQuotedForward ?? null,
+  );
   const [tone, setTone] = useState<DraftTone>(initialTone);
   const [instruction, setInstruction] = useState("");
   const [draftResponse, setDraftResponse] = useState<DraftResponse | null>(
@@ -199,6 +206,12 @@ export function ComposeModal({
       subject,
       bodyText,
       ...(persistedBodyHtml !== undefined ? { bodyHtml: persistedBodyHtml } : {}),
+      ...(quotedForward
+        ? {
+            quotedForwardHeader: quotedForward.headerText,
+            quotedForwardHtml: quotedForward.bodyHtml,
+          }
+        : {}),
       tone,
       instruction,
     }),
@@ -210,6 +223,7 @@ export function ComposeModal({
       subject,
       bodyText,
       persistedBodyHtml,
+      quotedForward,
       tone,
       instruction,
     ],
@@ -219,20 +233,21 @@ export function ComposeModal({
     savedDraft,
     (draft) => {
       const resolved = resolveDraftBody(draft);
-      setAccountId(draft.accountId);
-      setToRaw(draft.toRaw);
-      setCcRaw(draft.ccRaw);
-      setBccRaw(draft.bccRaw);
-      setSubject(draft.subject);
+      if (typeof draft.accountId === "string") setAccountId(draft.accountId);
+      if (typeof draft.toRaw === "string") setToRaw(draft.toRaw);
+      if (typeof draft.ccRaw === "string") setCcRaw(draft.ccRaw);
+      if (typeof draft.bccRaw === "string") setBccRaw(draft.bccRaw);
+      if (typeof draft.subject === "string") setSubject(draft.subject);
       setBodyText(resolved.plainText);
       setEditorHtml(resolved.bodyHtml ?? "");
+      setQuotedForward(resolved.quotedForward ?? null);
       if (resolved.bodyHtml) {
         editorRef.current?.setContentFromHtml(resolved.bodyHtml);
       } else {
         editorRef.current?.setContentFromPlainText(resolved.plainText);
       }
-      setTone(draft.tone);
-      setInstruction(draft.instruction);
+      if (draft.tone) setTone(draft.tone);
+      if (typeof draft.instruction === "string") setInstruction(draft.instruction);
     },
     !!(
       initialTo ||
@@ -240,7 +255,8 @@ export function ComposeModal({
       initialBcc ||
       initialSubject ||
       initialBody ||
-      initialBodyHtml
+      initialBodyHtml ||
+      initialQuotedForward
     ),
   );
 
@@ -422,6 +438,17 @@ export function ComposeModal({
     onAcceptGhost: handleAcceptGhost,
   });
 
+  const quotedForwardPlainTail = useMemo(
+    () =>
+      quotedForward
+        ? `\n\n${quotedForward.headerText.trim()}\n\n${htmlToPlainText(quotedForward.bodyHtml)}`
+        : "",
+    [quotedForward],
+  );
+  const effectiveValidationBody = quotedForward
+    ? `${bodyText}${quotedForwardPlainTail}`
+    : bodyText;
+
   if (!isOpen && !present) {
     return null;
   }
@@ -432,7 +459,7 @@ export function ComposeModal({
     ccRaw,
     bccRaw,
     subject,
-    bodyText,
+    bodyText: effectiveValidationBody,
   });
 
   const promptParts = [instruction.trim(), subject.trim() ? `Subject: ${subject.trim()}` : "", toRaw.trim() ? `Recipients: ${toRaw.trim()}` : ""].filter(Boolean);
@@ -482,7 +509,7 @@ export function ComposeModal({
     idempotencyKeyRef.current = nextKey;
     setIdempotencyKey(nextKey);
     requestVersion.current++;
-    setToRaw(""); setCcRaw(""); setBccRaw(""); setSubject(""); setBodyText(""); setEditorHtml("");
+    setToRaw(""); setCcRaw(""); setBccRaw(""); setSubject(""); setBodyText(""); setEditorHtml(""); setQuotedForward(null);
     editorRef.current?.setContentFromPlainText("");
     setInstruction(""); setDraftResponse(null); setShowPreview(false);
     setSent(true);
@@ -502,7 +529,7 @@ export function ComposeModal({
     idempotencyKeyRef.current = nextKey;
     setIdempotencyKey(nextKey);
     requestVersion.current++;
-    setToRaw(""); setCcRaw(""); setBccRaw(""); setSubject(""); setBodyText(""); setEditorHtml("");
+    setToRaw(""); setCcRaw(""); setBccRaw(""); setSubject(""); setBodyText(""); setEditorHtml(""); setQuotedForward(null);
     editorRef.current?.setContentFromPlainText("");
     setInstruction(""); setDraftResponse(null); setShowPreview(false);
     setSent(true);
@@ -537,7 +564,7 @@ export function ComposeModal({
       ccRaw,
       bccRaw,
       subject,
-      bodyText,
+      bodyText: effectiveValidationBody,
     });
     if (!check.valid) {
       setErrorMsg(check.errors[0]);
@@ -566,6 +593,7 @@ export function ComposeModal({
       const outgoing = prepareOutgoingBody({
         editorHtml: liveHtml,
         plainTextFallback: livePlain,
+        quotedForward,
       });
 
       if (sendDelaySeconds > 0) {
@@ -584,7 +612,7 @@ export function ComposeModal({
           ...sendReq,
           idempotency_key: activeKey,
           draft_id: activeDraftIdRef.current ?? null,
-          kind: "new",
+          kind: quotedForward ? "forward" : "new",
         });
         if (queueResult.status === "sent") {
           await completeConfirmedSend(queueResult.send_result ?? undefined);
@@ -719,6 +747,7 @@ export function ComposeModal({
     setSubject("");
     setBodyText("");
     setEditorHtml("");
+    setQuotedForward(null);
     editorRef.current?.setContentFromPlainText("");
     setInstruction("");
     setDraftResponse(null);
@@ -1123,6 +1152,7 @@ export function ComposeModal({
           placeholder="Write your message, or draft with AI…"
           initialHtml={editorHtml || null}
           initialText={bodyText}
+          quotedForward={quotedForward}
           ghostText={ghost.ghostText}
           onAcceptGhost={() => {
             ghost.acceptGhost();

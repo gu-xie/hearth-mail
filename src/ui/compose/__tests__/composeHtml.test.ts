@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ALLOWED_OUTGOING_TAGS,
+  extractQuotedForwardFromHtml,
   hasRichFormatting,
   htmlToPlainText,
   isSafeLinkUrl,
@@ -465,5 +466,77 @@ describe("hasRichFormatting & prepareOutgoingBody", () => {
     );
     expect(outgoing.bodyHtml).toBeDefined();
     expect(outgoing.bodyHtml).toContain("All green");
+  });
+});
+
+describe("extractQuotedForwardFromHtml", () => {
+  const headerText =
+    "---------- Forwarded message ----------\nFrom: Sam Lee <sam@example.com>\nSubject: Quarterly Plan";
+  const originalHtml =
+    '<div><p>Read <strong>details</strong> at <a href="https://example.com/plan" rel="noopener noreferrer">plan</a></p></div>';
+
+  it("round-trips empty note, plain note, and rich note forwards without flattening", () => {
+    // 1. Empty note
+    const emptyOut = prepareOutgoingBody({
+      editorHtml: "",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    expect(extractQuotedForwardFromHtml(emptyOut.bodyHtml)).toEqual({
+      noteText: "",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+
+    // 2. Plain note (omits noteHtml when unformatted)
+    const plainOut = prepareOutgoingBody({
+      editorHtml: "<p>FYI Dana — please check.</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    expect(extractQuotedForwardFromHtml(plainOut.bodyHtml)).toEqual({
+      noteText: "FYI Dana — please check.",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+
+    // 3. Rich formatted note (preserves noteHtml alongside quotedForward)
+    const richOut = prepareOutgoingBody({
+      editorHtml: "<p>FYI <strong>Dana</strong> — see below.</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    expect(extractQuotedForwardFromHtml(richOut.bodyHtml)).toEqual({
+      noteText: "FYI Dana — see below.",
+      noteHtml: "<p>FYI <strong>Dana</strong> — see below.</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+  });
+
+  it("extracts only the outermost forward wrapper when forwarding a nested forward", () => {
+    const innerOut = prepareOutgoingBody({
+      editorHtml: "<p>Inner note</p>",
+      quotedForward: { headerText, bodyHtml: originalHtml },
+    });
+    const outerHeader =
+      "---------- Forwarded message ----------\nFrom: Dana Park <dana@example.com>\nSubject: Fwd: Quarterly Plan";
+    const outerOut = prepareOutgoingBody({
+      editorHtml: "<p>Outer note</p>",
+      quotedForward: {
+        headerText: outerHeader,
+        bodyHtml: innerOut.bodyHtml!,
+      },
+    });
+    const extracted = extractQuotedForwardFromHtml(outerOut.bodyHtml);
+    expect(extracted).not.toBeNull();
+    expect(extracted?.noteText).toBe("Outer note");
+    expect(extracted?.quotedForward.headerText).toBe(outerHeader);
+    expect(extracted?.quotedForward.bodyHtml).toContain("Inner note");
+    expect(extracted?.quotedForward.bodyHtml).toContain("<strong>details</strong>");
+  });
+
+  it("returns null for ordinary rich messages and plain-text forwards", () => {
+    expect(extractQuotedForwardFromHtml(null)).toBeNull();
+    expect(extractQuotedForwardFromHtml("<p><strong>Hello</strong> world</p>")).toBeNull();
+    expect(
+      extractQuotedForwardFromHtml(
+        "<p><strong>Note</strong></p><p>---------- Forwarded message ----------<br>From: sam@example.com<br>Subject: Hi</p><p>Plain body</p>",
+      ),
+    ).toBeNull();
   });
 });

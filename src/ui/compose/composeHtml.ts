@@ -942,3 +942,125 @@ export function prepareOutgoingBody(
     bodyHtml: cleanEditorHtml || undefined,
   };
 }
+
+const FORWARD_MARKER_LINE = "---------- Forwarded message ----------";
+
+function extractHeaderText(el: Element): string {
+  let out = "";
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const childEl = child as Element;
+      if (childEl.tagName.toLowerCase() === "br") {
+        out += "\n";
+      } else {
+        out += extractHeaderText(childEl);
+      }
+    }
+  }
+  return out.replace(/\r\n/g, "\n").trim();
+}
+
+export interface ExtractedQuotedForward {
+  /** Editable user note plain text (before the forwarded block). */
+  noteText: string;
+  /** Editable user note sanitized HTML, present only when the note itself has rich formatting. */
+  noteHtml?: string;
+  /** Extracted quoted forward payload for restoring the collapsible non-editable block. */
+  quotedForward: QuotedForwardPayload;
+}
+
+/**
+ * Extracts a quoted HTML forward block (`<div><p>---------- Forwarded message ----------...</p><div>...</div></div>`)
+ * emitted by `prepareOutgoingBody` back into the editable user note and a `QuotedForwardPayload`.
+ * Returns `null` if the HTML does not end with a valid outgoing quoted-forward wrapper
+ * (e.g. plain-text forwards or ordinary rich messages).
+ */
+export function extractQuotedForwardFromHtml(
+  rawBodyHtml?: string | null,
+): ExtractedQuotedForward | null {
+  if (!rawBodyHtml || !rawBodyHtml.trim()) return null;
+
+  const sanitized = sanitizeOutgoingHtml(rawBodyHtml);
+  if (!sanitized) return null;
+
+  const container = document.createElement("div");
+  container.innerHTML = sanitized;
+
+  const trailingWhitespace: Node[] = [];
+  let lastNode: Node | null = container.lastChild;
+  while (
+    lastNode &&
+    lastNode.nodeType === Node.TEXT_NODE &&
+    !(lastNode.textContent ?? "").trim()
+  ) {
+    trailingWhitespace.push(lastNode);
+    lastNode = lastNode.previousSibling;
+  }
+
+  if (
+    !lastNode ||
+    lastNode.nodeType !== Node.ELEMENT_NODE ||
+    (lastNode as Element).tagName.toLowerCase() !== "div"
+  ) {
+    return null;
+  }
+
+  const outerDiv = lastNode as Element;
+  const meaningfulChildren: Element[] = [];
+  for (const child of Array.from(outerDiv.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      if ((child.textContent ?? "").trim().length > 0) {
+        return null;
+      }
+      continue;
+    }
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      meaningfulChildren.push(child as Element);
+    }
+  }
+
+  if (meaningfulChildren.length !== 2) {
+    return null;
+  }
+
+  const [headerEl, bodyWrapperEl] = meaningfulChildren;
+  if (
+    headerEl.tagName.toLowerCase() !== "p" ||
+    bodyWrapperEl.tagName.toLowerCase() !== "div"
+  ) {
+    return null;
+  }
+
+  const headerText = extractHeaderText(headerEl);
+  if (
+    headerText !== FORWARD_MARKER_LINE &&
+    !headerText.startsWith(`${FORWARD_MARKER_LINE}\n`)
+  ) {
+    return null;
+  }
+
+  const forwardBodyHtml = sanitizeForwardHtml(bodyWrapperEl.innerHTML).trim();
+  if (!forwardBodyHtml) {
+    return null;
+  }
+
+  outerDiv.remove();
+  for (const ws of trailingWhitespace) {
+    ws.parentNode?.removeChild(ws);
+  }
+
+  const cleanNoteHtml = sanitizeOutgoingHtml(container.innerHTML);
+  const noteText = cleanNoteHtml ? htmlToPlainText(cleanNoteHtml) : "";
+  const noteHtml = hasRichFormatting(cleanNoteHtml) ? cleanNoteHtml : undefined;
+
+  return {
+    noteText,
+    ...(noteHtml !== undefined ? { noteHtml } : {}),
+    quotedForward: {
+      headerText,
+      bodyHtml: forwardBodyHtml,
+    },
+  };
+}

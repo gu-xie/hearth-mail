@@ -18,6 +18,7 @@ import {
   BROWSER_DEMO_THREADS,
 } from "../demoFallback";
 import { getComposeModalEditorHandle, getReplyDraftEditorHandle } from "../ui/compose";
+import { defaultInboxApi } from "../ui/inbox";
 import {
   localDraftId,
   readLocalDraft,
@@ -543,5 +544,224 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     const storedReply = await readLocalDraft<ReplyLocalDraft>(replyDraftKey);
     expect(storedReply?.bodyHtml).toContain("<em>italic</em>");
     expect(loadOrCreateIdempotencyKey(replyDraftKey)).not.toBe("idem-edit-reply");
+  });
+
+  it("preserves collapsed quotedForward HTML across Outbox Edit and Undo -> Resume reply without flattening", async () => {
+    const fwdThread = BROWSER_DEMO_THREADS[0];
+    const baseFetched = BROWSER_DEMO_FETCHED[fwdThread.id];
+    const htmlFetched = {
+      ...baseFetched,
+      messages: [
+        {
+          ...baseFetched.messages[baseFetched.messages.length - 1],
+          id: "msg-html-outbox-fwd",
+          from_addr: { name: "Sam Lee", email: "sam@example.com" },
+          subject: "Weekly Engineering Digest",
+          body_text: "Highlights from this week.",
+          body_html:
+            '<div><p><strong>Highlights</strong> from <a href="https://example.com/digest">this week</a>.</p></div>',
+        },
+      ],
+    };
+    vi.spyOn(
+      defaultInboxApi as Required<Pick<typeof defaultInboxApi, "getThread">>,
+      "getThread",
+    ).mockImplementation(async (id: string) => {
+      if (id === fwdThread.id) return htmlFetched;
+      return (
+        BROWSER_DEMO_FETCHED[id] ?? {
+          thread: BROWSER_DEMO_THREADS[0],
+          labels: [],
+          messages: [],
+        }
+      );
+    });
+
+    const queuedReqs: QueuedSendRequest[] = [];
+    let currentOutbox: OutboxItem[] = [];
+    vi.spyOn(hearthApi, "listOutbox").mockImplementation(async () => currentOutbox);
+    vi.spyOn(hearthApi, "queueSend").mockImplementation(async (req): Promise<QueueSendResult> => {
+      queuedReqs.push(req);
+      const qId = `q-fwd-${queuedReqs.length}`;
+      const key = req.idempotency_key ?? `idem-fwd-${queuedReqs.length}`;
+      currentOutbox = [
+        {
+          id: qId,
+          idempotency_key: key,
+          account_id: req.account_id,
+          draft_id: req.draft_id ?? null,
+          kind: req.kind ?? "forward",
+          to: req.to,
+          cc: req.cc,
+          bcc: req.bcc,
+          subject: req.subject,
+          thread_id: req.thread_id ?? null,
+          status: "queued",
+          status_detail: null,
+          send_at: new Date(Date.now() + 10_000).toISOString(),
+          attempts: 0,
+          last_error: null,
+          created_at: "2026-12-15T12:00:00Z",
+          updated_at: "2026-12-15T12:00:00Z",
+        },
+      ];
+      return {
+        id: qId,
+        idempotency_key: key,
+        status: "queued",
+        delay_seconds: 10,
+        send_at: new Date(Date.now() + 10_000).toISOString(),
+        send_result: null,
+      };
+    });
+
+    const buildUndoResult = (id: string): UndoQueuedSendResult => {
+      const last = queuedReqs[queuedReqs.length - 1];
+      currentOutbox = [];
+      return {
+        id,
+        account_id: last.account_id,
+        draft_id: last.draft_id ?? null,
+        kind: "forward",
+        request: {
+          account_id: last.account_id,
+          to: last.to,
+          cc: last.cc,
+          bcc: last.bcc,
+          subject: last.subject,
+          body_text: last.body_text,
+          body_html: last.body_html ?? null,
+          in_reply_to_message_id: last.in_reply_to_message_id ?? null,
+          thread_id: last.thread_id ?? null,
+          user_confirmed_send: true,
+        },
+      };
+    };
+    vi.spyOn(hearthApi, "editQueuedSend").mockImplementation(async (id) => buildUndoResult(id));
+    vi.spyOn(hearthApi, "undoQueuedSend").mockImplementation(async (id) => buildUndoResult(id));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await settleUntil(() =>
+      Array.from(container.querySelectorAll<HTMLElement>(".thread-row")).some((row) =>
+        row.textContent?.includes(fwdThread.subject),
+      ),
+    );
+
+    // Open thread and wait for the HTML message to load before starting Forward
+    await act(async () => {
+      Array.from(container.querySelectorAll<HTMLElement>(".thread-row"))
+        .find((row) => row.textContent?.includes(fwdThread.subject))!
+        .click();
+    });
+    await settleUntil(
+      () =>
+        Boolean(container.querySelector('button[aria-label="Forward"]')) &&
+        Boolean(container.textContent?.includes("Sam Lee")),
+    );
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')!.click();
+    });
+    await settleUntil(
+      () =>
+        isEditorEnabled(container.querySelector<HTMLElement>(".ai-draft-editor")) &&
+        Boolean(container.querySelector('[data-quoted-forward="true"]')),
+    );
+
+    // Enter recipient, add a formatted note, and queue send
+    await editField(container.querySelector<HTMLInputElement>("#reply-To")!, "dana@example.com");
+    const fwdEditor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await editField(fwdEditor, "FYI please review");
+    await setEditorSelection(fwdEditor, "FYI ".length, "FYI please".length);
+    await act(async () => {
+      getToolbarButton(container, "bold").click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".ai-draft-card .btn-send-explicit")!.click();
+    });
+    await settleUntil(() => Boolean(container.querySelector('[data-testid="send-delay-toast"]')));
+    expect(queuedReqs).toHaveLength(1);
+    const firstKey = queuedReqs[0].idempotency_key!;
+    expect(queuedReqs[0].kind).toBe("forward");
+    expect(queuedReqs[0].body_html).toContain("<strong>please</strong>");
+    expect(queuedReqs[0].body_html).toContain("<strong>Highlights</strong>");
+
+    // 1. Go to Sent -> Outbox -> Edit -> verify collapsed quotedForward + HTML content + user note intact
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-sent-nav"]')!.click();
+    });
+    await settleUntil(() => Boolean(container.querySelector('[data-testid="outbox-edit-q-fwd-1"]')));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="outbox-edit-q-fwd-1"]')!.click();
+    });
+    await settleUntil(
+      () =>
+        isEditorEnabled(container.querySelector<HTMLElement>(".ai-draft-editor")) &&
+        Boolean(container.querySelector('[data-quoted-forward="true"]')),
+    );
+
+    const editToggle = container.querySelector<HTMLButtonElement>("button.forwarded-original-toggle")!;
+    const editContent = container.querySelector<HTMLElement>(".quoted-forward-content")!;
+    const editHandle = getReplyDraftEditorHandle(container.querySelector<HTMLElement>(".ai-draft-editor")!)!;
+    expect(editToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(editToggle.textContent).toContain("Forwarded message · Sam Lee · Weekly Engineering Digest");
+    expect(editContent.hidden).toBe(true);
+    expect(editContent.innerHTML).toContain("<strong>Highlights</strong>");
+    expect(editContent.innerHTML).toContain('href="https://example.com/digest"');
+    expect(editHandle.getPlainText()).toBe("FYI please review");
+    expect(editHandle.getHtml()).toContain("<strong>please</strong>");
+    expect(editHandle.getHtml()).not.toContain("---------- Forwarded message ----------");
+
+    const draftKey = localDraftId(false, fwdThread.account_id, fwdThread.id);
+    expect(loadOrCreateIdempotencyKey(draftKey)).not.toBe(firstKey);
+
+    // 2. Re-queue send -> click Undo in send-delay toast -> click Resume reply -> verify still collapsed & intact
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".ai-draft-card .btn-send-explicit")!.click();
+    });
+    await settleUntil(() => Boolean(container.querySelector('[data-testid="send-delay-toast-undo"]')));
+    expect(queuedReqs).toHaveLength(2);
+    expect(queuedReqs[1].body_text).toBe(queuedReqs[0].body_text);
+    expect(queuedReqs[1].body_html).toBe(queuedReqs[0].body_html);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="send-delay-toast-undo"]')!.click();
+    });
+    await settleUntil(
+      () =>
+        container.querySelector(".sent-notice")?.textContent === "Moved back to drafts" &&
+        Array.from(container.querySelectorAll("button")).some((b) =>
+          b.textContent?.includes("Resume reply"),
+        ),
+    );
+
+    const storedAfterUndo = await readLocalDraft<ReplyLocalDraft>(draftKey);
+    expect(storedAfterUndo?.mode).toBe("forward");
+    expect(storedAfterUndo?.body).toBe("FYI please review");
+    expect(storedAfterUndo?.bodyHtml).toContain("<strong>please</strong>");
+    expect(storedAfterUndo?.quotedForwardHeader).toContain("---------- Forwarded message ----------");
+    expect(storedAfterUndo?.quotedForwardHtml).toContain("<strong>Highlights</strong>");
+
+    // Click Resume reply on the thread
+    await act(async () => {
+      Array.from(container.querySelectorAll("button"))
+        .find((b) => b.textContent?.includes("Resume reply"))!
+        .click();
+    });
+    await settleUntil(
+      () =>
+        isEditorEnabled(container.querySelector<HTMLElement>(".ai-draft-editor")) &&
+        Boolean(container.querySelector('[data-quoted-forward="true"]')),
+    );
+
+    const resumeToggle = container.querySelector<HTMLButtonElement>("button.forwarded-original-toggle")!;
+    const resumeContent = container.querySelector<HTMLElement>(".quoted-forward-content")!;
+    const resumeHandle = getReplyDraftEditorHandle(container.querySelector<HTMLElement>(".ai-draft-editor")!)!;
+    expect(resumeToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(resumeContent.hidden).toBe(true);
+    expect(resumeContent.innerHTML).toContain("<strong>Highlights</strong>");
+    expect(resumeHandle.getPlainText()).toBe("FYI please review");
+    expect(resumeHandle.getHtml()).not.toContain("---------- Forwarded message ----------");
   });
 });

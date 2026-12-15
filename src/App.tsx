@@ -50,6 +50,7 @@ import {
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
+import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
 import { mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
 import {
@@ -203,13 +204,13 @@ function readDemoUpdateParam(tauri: boolean): DemoUpdateState | null {
   return null;
 }
 
-function ResumeStoredReply({ draftId, onResume, fallback }: { draftId: string; onResume: () => void; fallback: React.ReactNode }) {
+function ResumeStoredReply({ draftId, revision = 0, onResume, fallback }: { draftId: string; revision?: number; onResume: () => void; fallback: React.ReactNode }) {
   const [exists, setExists] = useState(false);
   useEffect(() => {
     let active = true;
     void readLocalDraft(draftId).then((draft) => { if (active) setExists(draft !== undefined); }).catch(() => {});
     return () => { active = false; };
-  }, [draftId]);
+  }, [draftId, revision]);
   return exists ? <button type="button" className="btn-triage" onClick={onResume}>Resume reply</button> : fallback;
 }
 
@@ -287,6 +288,7 @@ function MainApp() {
     subject: string;
     body: string;
     bodyHtml?: string;
+    quotedForward?: QuotedForwardPayload | null;
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
@@ -454,6 +456,7 @@ function MainApp() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeAccountId, setComposeAccountId] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [draftStoreRevision, setDraftStoreRevision] = useState(0);
   const replyActionSeq = useRef(0);
   const declaredAliases = useSelfAliases();
   useEffect(() => {
@@ -1552,6 +1555,7 @@ function MainApp() {
           demo: showDemoData,
           previousIdempotencyKey,
         });
+        setDraftStoreRevision((rev) => rev + 1);
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         setSentNotice({ message: "Moved back to drafts" });
@@ -1635,6 +1639,14 @@ function MainApp() {
             subject: restored.composeDraft.subject,
             body: restored.composeDraft.bodyText,
             bodyHtml: restored.composeDraft.bodyHtml,
+            quotedForward:
+              restored.composeDraft.quotedForwardHeader &&
+              restored.composeDraft.quotedForwardHtml
+                ? {
+                    headerText: restored.composeDraft.quotedForwardHeader,
+                    bodyHtml: restored.composeDraft.quotedForwardHtml,
+                  }
+                : null,
           });
           setComposeDraftId(restored.draftId);
           setComposeAccountId(undone.account_id);
@@ -2172,7 +2184,7 @@ function MainApp() {
               <button type="button" className="btn-triage" onClick={() => setReplyTarget({ thread: ctx.thread, mode: collapsed.mode })}>
                 Resume reply
               </button>
-            ) : <ResumeStoredReply fallback={ctx.defaultActions} key={draftKey} draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)} onResume={() => setReplyTarget({ thread: ctx.thread, mode: "reply" })} />;
+            ) : <ResumeStoredReply fallback={ctx.defaultActions} key={draftKey} draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)} revision={draftStoreRevision} onResume={() => setReplyTarget({ thread: ctx.thread, mode: "reply" })} />;
           }
           const acct =
             shownAccounts.find((a) => a.id === ctx.thread.account_id) ?? null;
@@ -2280,6 +2292,7 @@ function MainApp() {
         initialSubject={composePrefill?.subject}
         initialBody={composePrefill?.body}
         initialBodyHtml={composePrefill?.bodyHtml}
+        initialQuotedForward={composePrefill?.quotedForward}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}

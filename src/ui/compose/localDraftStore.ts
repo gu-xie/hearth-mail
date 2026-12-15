@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DraftTone, UndoQueuedSendResult } from "../../contracts/types";
+import { extractQuotedForwardFromHtml } from "./composeHtml";
 import {
   DEFAULT_DRAFT_TONE,
   formatEmailAddresses,
@@ -20,6 +21,8 @@ export interface ComposeLocalDraft {
   subject: string;
   bodyText: string;
   bodyHtml?: string;
+  quotedForwardHeader?: string;
+  quotedForwardHtml?: string;
   tone: DraftTone;
   instruction: string;
 }
@@ -652,11 +655,25 @@ export async function restoreQueuedSendToLocalDraft(
   const toRaw = formatEmailAddresses(undone.request.to);
   const ccRaw = formatEmailAddresses(undone.request.cc);
   const bccRaw = formatEmailAddresses(undone.request.bcc);
-  const bodyHtml =
+  const rawBodyHtml =
     typeof undone.request.body_html === "string" &&
     undone.request.body_html.trim().length > 0
       ? undone.request.body_html
       : undefined;
+  const extractedForward =
+    undone.kind === "forward" && rawBodyHtml
+      ? extractQuotedForwardFromHtml(rawBodyHtml)
+      : null;
+  const bodyText = extractedForward
+    ? extractedForward.noteText
+    : undone.request.body_text;
+  const bodyHtml = extractedForward ? extractedForward.noteHtml : rawBodyHtml;
+  const quotedForwardFields = extractedForward
+    ? {
+        quotedForwardHeader: extractedForward.quotedForward.headerText,
+        quotedForwardHtml: extractedForward.quotedForward.bodyHtml,
+      }
+    : {};
   const mode: ReplyMode =
     undone.kind === "forward"
       ? "forward"
@@ -670,15 +687,17 @@ export async function restoreQueuedSendToLocalDraft(
     ccRaw,
     bccRaw,
     subject: undone.request.subject,
-    bodyText: undone.request.body_text,
+    bodyText,
     ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+    ...quotedForwardFields,
     tone: DEFAULT_DRAFT_TONE,
     instruction: "",
   };
 
   const replyDraft: ReplyLocalDraft = {
-    body: undone.request.body_text,
+    body: bodyText,
     ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+    ...quotedForwardFields,
     to: toRaw,
     cc: ccRaw,
     bcc: bccRaw,
