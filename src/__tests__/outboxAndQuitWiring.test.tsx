@@ -716,7 +716,7 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     const draftKey = localDraftId(false, fwdThread.account_id, fwdThread.id);
     expect(loadOrCreateIdempotencyKey(draftKey)).not.toBe(firstKey);
 
-    // 2. Re-queue send -> click Undo in send-delay toast -> click Resume reply -> verify still collapsed & intact
+    // 2. Re-queue send -> click Undo in send-delay toast -> immediately reopens ReplyDraftCard with collapsed forward intact (AC 20)
     await act(async () => {
       container.querySelector<HTMLButtonElement>(".ai-draft-card .btn-send-explicit")!.click();
     });
@@ -731,9 +731,8 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     await settleUntil(
       () =>
         container.querySelector(".sent-notice")?.textContent === "Moved back to drafts" &&
-        Array.from(container.querySelectorAll("button")).some((b) =>
-          b.textContent?.includes("Resume reply"),
-        ),
+        isEditorEnabled(container.querySelector<HTMLElement>(".ai-draft-editor")) &&
+        Boolean(container.querySelector('[data-quoted-forward="true"]')),
     );
 
     const storedAfterUndo = await readLocalDraft<ReplyLocalDraft>(draftKey);
@@ -743,7 +742,26 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     expect(storedAfterUndo?.quotedForwardHeader).toContain("---------- Forwarded message ----------");
     expect(storedAfterUndo?.quotedForwardHtml).toContain("<strong>Highlights</strong>");
 
-    // Click Resume reply on the thread
+    const undoToggle = container.querySelector<HTMLButtonElement>("button.forwarded-original-toggle")!;
+    const undoContent = container.querySelector<HTMLElement>(".quoted-forward-content")!;
+    const undoHandle = getReplyDraftEditorHandle(container.querySelector<HTMLElement>(".ai-draft-editor")!)!;
+    expect(undoToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(undoContent.hidden).toBe(true);
+    expect(undoContent.innerHTML).toContain("<strong>Highlights</strong>");
+    expect(undoHandle.getPlainText()).toBe("FYI please review");
+    expect(undoHandle.getHtml()).not.toContain("---------- Forwarded message ----------");
+
+    // 3. Collapse the reopened reply card via Escape -> click Resume reply -> verify still collapsed & intact
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>(".ai-draft-card")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await settleUntil(() =>
+      Array.from(container.querySelectorAll("button")).some((b) =>
+        b.textContent?.includes("Resume reply"),
+      ),
+    );
     await act(async () => {
       Array.from(container.querySelectorAll("button"))
         .find((b) => b.textContent?.includes("Resume reply"))!
@@ -763,5 +781,95 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     expect(resumeContent.innerHTML).toContain("<strong>Highlights</strong>");
     expect(resumeHandle.getPlainText()).toBe("FYI please review");
     expect(resumeHandle.getHtml()).not.toContain("---------- Forwarded message ----------");
+  });
+
+  it("pressing Z while send-delay toast is active triggers Undo send and reopens ComposeModal with restored draft (AC 19, 20)", async () => {
+    vi.spyOn(hearthApi, "listOutbox").mockResolvedValue([]);
+    const queuedReqs: QueuedSendRequest[] = [];
+    vi.spyOn(hearthApi, "queueSend").mockImplementation(
+      async (req): Promise<QueueSendResult> => {
+        queuedReqs.push(req);
+        return {
+          id: "q-z-undo-1",
+          idempotency_key: req.idempotency_key ?? "k-z-old",
+          status: "queued",
+          delay_seconds: 10,
+          send_at: new Date(Date.now() + 10_000).toISOString(),
+          send_result: null,
+        };
+      },
+    );
+    const undoSpy = vi.spyOn(hearthApi, "undoQueuedSend").mockImplementation(
+      async (id): Promise<UndoQueuedSendResult> => {
+        const last = queuedReqs[0];
+        return {
+          id,
+          account_id: last.account_id,
+          draft_id: last.draft_id ?? null,
+          kind: "new",
+          request: {
+            account_id: last.account_id,
+            to: last.to,
+            cc: last.cc,
+            bcc: last.bcc,
+            subject: last.subject,
+            body_text: last.body_text,
+            body_html: last.body_html ?? null,
+            user_confirmed_send: true,
+          },
+        };
+      },
+    );
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await settleUntil(() => Boolean(container.querySelector(".btn-compose")));
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".btn-compose")!.click();
+    });
+    await settleUntil(() => isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")));
+
+    await editField(container.querySelector<HTMLInputElement>("#compose-to")!, "alex.recipient@example.com");
+    await editField(container.querySelector<HTMLInputElement>("#compose-subject")!, "Undo via Z key");
+    const editorEl = container.querySelector<HTMLElement>("#compose-body")!;
+    await editField(editorEl, "Keep this bold");
+    await setEditorSelection(editorEl, "Keep ".length, "Keep this".length);
+    await act(async () => {
+      getToolbarButton(container, "bold").click();
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".compose-modal .btn-send-explicit")!.click();
+    });
+    await settleUntil(() => Boolean(container.querySelector('[data-testid="send-delay-toast"]')));
+    expect(container.querySelector(".hearth-compose-root.is-open")).toBeNull();
+    expect(
+      container.querySelector('[data-testid="send-delay-toast-undo"]')?.getAttribute("title"),
+    ).toBe("Undo send (Z)");
+
+    // Press Z while send-delay toast is active
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", bubbles: true, cancelable: true }),
+      );
+    });
+
+    await settleUntil(
+      () =>
+        container.querySelector('[data-testid="send-delay-toast"]') === null &&
+        Boolean(container.querySelector(".hearth-compose-root.is-open")) &&
+        isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")),
+    );
+
+    expect(undoSpy).toHaveBeenCalledWith("q-z-undo-1");
+    expect(container.querySelector<HTMLInputElement>("#compose-subject")?.value).toBe(
+      "Undo via Z key",
+    );
+    const reopenedHandle = getComposeModalEditorHandle(
+      container.querySelector<HTMLElement>("#compose-body")!,
+    )!;
+    expect(reopenedHandle.getHtml()).toContain("<strong>this</strong>");
   });
 });
