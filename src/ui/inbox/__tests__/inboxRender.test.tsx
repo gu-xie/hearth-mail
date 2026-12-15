@@ -108,17 +108,20 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(html).toContain("⌃1");
     expect(html).toContain("⌃2");
 
-    // Sidebar Inbox categories 1-8 + Spam (9) + 0 Inbox (Important and Other NEVER shown)
+    // Sidebar Inbox tabs: Primary, Social, Promotions, Updates (Forums hidden when empty), Needs Reply, Spam (Important, Newsletters, Receipts/Shipping/Security/Notifications NEVER top-level)
     expect(html).not.toContain("Important");
+    expect(html).not.toContain("Newsletters");
     expect(html).not.toContain('title="Other');
-    expect(html).toContain("Needs Reply");
-    expect(html).toContain("Receipts &amp; Purchases");
-    expect(html).toContain("Shipping &amp; Deliveries");
-    expect(html).toContain("Security &amp; Account");
-    expect(html).toContain("Newsletters");
-    expect(html).toContain("Promotions");
+    expect(html).toContain("Primary");
     expect(html).toContain("Social");
-    expect(html).toContain("Notifications");
+    expect(html).toContain("Promotions");
+    expect(html).toContain("Updates");
+    expect(html).not.toContain('data-testid="sidebar-cat-forums"');
+    expect(html).toContain("Needs Reply");
+    expect(html).not.toContain('data-testid="sidebar-cat-receipts"');
+    expect(html).not.toContain('data-testid="sidebar-cat-shipping"');
+    expect(html).not.toContain('data-testid="sidebar-cat-security"');
+    expect(html).not.toContain('data-testid="sidebar-cat-notifications"');
     expect(html).toContain("Spam");
 
     // No AI confidence score pills on thread rows

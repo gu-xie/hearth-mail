@@ -422,7 +422,33 @@ fn default_true() -> bool {
     true
 }
 fn default_notification_categories() -> Vec<String> {
-    vec!["important".to_string(), "needs-reply".to_string()]
+    vec!["primary".to_string(), "needs-reply".to_string()]
+}
+
+/// Normalizes and migrates `notifications.categories` slugs to the simple-labels taxonomy:
+/// - strips optional `cat-` prefix and lowercases
+/// - maps legacy `newsletters` -> `promotions`
+/// - maps legacy `important` -> `primary`
+/// - preserves `needs-reply` (flag filter), all 5 top-level tabs, and all 4 Updates sub-labels
+/// - deduplicates while preserving order.
+pub fn normalize_notification_categories(categories: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(categories.len());
+    for raw in categories {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let slug = trimmed.strip_prefix("cat-").unwrap_or(&trimmed);
+        let mapped = match slug {
+            "newsletters" => "promotions",
+            "important" => "primary",
+            other => other,
+        };
+        if !out.iter().any(|existing: &String| existing == mapped) {
+            out.push(mapped.to_string());
+        }
+    }
+    out
 }
 fn default_quiet_start() -> String {
     "22:00".to_string()
@@ -453,8 +479,14 @@ pub fn parse_config(toml_str: &str) -> Result<AppConfig> {
     let mut config: AppConfig = toml::from_str(toml_str)
         .map_err(|e| HearthError::Config(format!("failed to parse config.toml: {e}")))?;
     migrate_legacy_jev_models(&mut config);
+    migrate_legacy_notification_categories(&mut config);
     validate_config(&config)?;
     Ok(config)
+}
+
+fn migrate_legacy_notification_categories(config: &mut AppConfig) {
+    config.notifications.categories =
+        normalize_notification_categories(&config.notifications.categories);
 }
 
 /// Rewrites Jev profiles saved with a model id TypeSafe never served (`jev-1.14`) to
@@ -966,5 +998,35 @@ load_remote_images_by_default = false
         let loaded = load_config(&path).expect("load config");
         assert_eq!(cfg, loaded);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_notification_categories_and_uses_simple_label_defaults() {
+        let defaults = AppConfig::default();
+        assert_eq!(defaults.notifications.categories, vec!["primary", "needs-reply"]);
+
+        // Legacy v0.11.4 SPEC_TOML had ["important", "needs-reply"] -> migrates cleanly.
+        let spec_cfg = parse_config(SPEC_TOML).expect("spec toml parses");
+        assert_eq!(spec_cfg.notifications.categories, vec!["primary", "needs-reply"]);
+
+        // Legacy newsletters -> promotions (deduped), important -> primary, Updates sub-labels & needs-reply preserved.
+        let legacy_toml = r#"
+[notifications]
+enabled = true
+categories = ["important", "needs-reply", "newsletters", "promotions", "cat-security", "receipts", "shipping", "notifications"]
+"#;
+        let migrated = parse_config(legacy_toml).expect("legacy notification categories parse");
+        assert_eq!(
+            migrated.notifications.categories,
+            vec![
+                "primary",
+                "needs-reply",
+                "promotions",
+                "security",
+                "receipts",
+                "shipping",
+                "notifications",
+            ]
+        );
     }
 }

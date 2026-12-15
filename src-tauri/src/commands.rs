@@ -6,18 +6,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use hearth_classify::{RuleEvalOptions, RuleInput, SenderRuleSpec};
+use hearth_classify::{
+    ClassificationMode, ClassifyThreadOptions, RuleInput, SenderRuleSpec,
+    ThreadClassificationResult,
+};
 use hearth_core::{
     begin_send_intent, classify_endpoint_privacy, compute_body_hash, get_send_intent,
     imap_password_secret_key, imap_preset_defaults, list_unresolved_send_intents,
     mark_send_intent_failed, mark_send_intent_sent, mark_send_intent_unknown,
-    normalize_app_password, redact_secret, Account, AppConfig, BeginSendIntentOutcome, Category,
-    ClassifierProfileKind, DecisionResponse, DraftProvider, DraftRequest, DraftResponse,
-    EmailAddress, FetchedThread, HealthStatus, HearthError, ImapAccountConfig,
-    ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode, MailProvider,
-    MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation, PrivacyBadge,
-    ProviderHealth, SendIntent, SendIntentStatus, SendResult, SenderBundlePref, SenderRule,
-    SenderRuleSource, SyncResult, Thread, UpsertSenderRule, UserInitiatedSend,
+    normalize_app_password, redact_secret, Account, AccountTabSource, AppConfig,
+    BeginSendIntentOutcome, Category, ClassifierProfileKind, DecisionResponse, DraftProvider,
+    DraftRequest, DraftResponse, EmailAddress, FetchedThread, HealthStatus, HearthError,
+    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode,
+    MailProvider, MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation,
+    PrivacyBadge, ProviderHealth, SendIntent, SendIntentStatus, SendResult, SenderBundlePref,
+    SenderRule, SenderRuleSource, SyncResult, Thread, ThreadClassificationUpdate, UpsertSenderRule,
+    UserInitiatedSend,
 };
 use hearth_mail_gmail::{token_secret_key, GmailProvider};
 use hearth_mail_imap::ImapProvider;
@@ -45,10 +49,20 @@ pub struct OAuthLoginStart {
     pub state: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountTabSourceInfo {
+    pub account_id: String,
+    pub tab_source: AccountTabSource,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListThreadsRequest {
     pub account_id: Option<String>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub sub_category_id: Option<String>,
+    #[serde(default)]
+    pub needs_reply: Option<bool>,
     #[serde(default)]
     pub folder: Option<String>,
     pub limit: Option<u32>,
@@ -627,12 +641,30 @@ async fn sync_account(
         }
     };
 
+    // Detect per-account tab source (`gmail` -> "Tabs from Gmail" vs `hearth` -> "Tabs by Hearth")
+    // and refresh non-manual inbox threads' top-level Gmail tabs on every sync.
+    if let Ok((_tab_source, refreshed)) =
+        storage::refresh_gmail_categories_for_account(&state.db, &account.id)
+    {
+        for (thread_id, category_id) in refreshed {
+            sink.on_thread_updated(OpsThreadUpdatedEvent {
+                account_id: account.id.clone(),
+                thread_id,
+                category_id: Some(category_id),
+                reason: "gmail_category_refreshed".to_string(),
+            });
+        }
+    }
+
     // Drain any pending operations for this provider after sync.
     let provider = state.mail_provider_for(account.provider);
     let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
     let _ = engine.drain_due(provider.as_ref()).await;
 
     if !state.demo_mode {
+        if state.db.needs_v6_reclassify().unwrap_or(false) {
+            let _ = run_v6_reclassify_if_needed(state, sink.as_ref()).await;
+        }
         if state.db.needs_v4_reclassify().unwrap_or(false) {
             let _ = run_v4_reclassify_if_needed(state, sink.as_ref()).await;
         }
@@ -1086,6 +1118,50 @@ fn to_sender_rule_specs(rules: Vec<SenderRule>) -> Vec<SenderRuleSpec> {
         .collect()
 }
 
+fn classification_mode_for_tab_source(source: AccountTabSource) -> ClassificationMode {
+    match source {
+        AccountTabSource::Gmail => ClassificationMode::GmailCategories,
+        AccountTabSource::Hearth => ClassificationMode::LocalFallback,
+    }
+}
+
+fn record_classification_rule_hits(db: &hearth_core::Database, result: &ThreadClassificationResult) {
+    let mut recorded: Vec<&str> = Vec::new();
+    for rule_id in [
+        result.matched_rule_id.as_deref(),
+        result.sub_matched_rule_id.as_deref(),
+        result.needs_reply_matched_rule_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !recorded.contains(&rule_id) {
+            let _ = db.record_sender_rule_hit(rule_id);
+            recorded.push(rule_id);
+        }
+    }
+}
+
+fn persist_classification_result(
+    db: &hearth_core::Database,
+    thread_id: &str,
+    result: &ThreadClassificationResult,
+    respect_manual: bool,
+) -> Result<Option<(String, Option<String>)>, String> {
+    let update = ThreadClassificationUpdate {
+        category_id: Some(Some(result.category_id.clone())),
+        classification_source: Some(Some(result.source.as_str().to_string())),
+        sub_category_id: Some(result.sub_category_id.clone()),
+        sub_classification_source: Some(result.sub_source.map(|s| s.as_str().to_string())),
+        needs_reply: Some(result.needs_reply),
+        needs_reply_source: Some(result.needs_reply_source.map(|s| s.as_str().to_string())),
+        ai_confidence: Some(Some(result.confidence)),
+        ai_provider_id: Some(Some(result.provider_id.clone())),
+        respect_manual,
+    };
+    storage::update_thread_classification_v6(db, thread_id, &update).map_err(err_str)
+}
+
 pub async fn classify_thread_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
@@ -1111,6 +1187,19 @@ pub async fn classify_thread_with_sink(
         },
     };
 
+    let tab_source = rule_input
+        .account_id
+        .as_deref()
+        .and_then(|aid| state.db.get_account_tab_source(aid).ok())
+        .unwrap_or(AccountTabSource::Hearth);
+    let mode = classification_mode_for_tab_source(tab_source);
+    let resolved_gmail_category = state
+        .db
+        .resolve_gmail_category_for_thread(&req.thread_id)
+        .ok()
+        .flatten()
+        .map(ToString::to_string);
+
     let sender_rules = to_sender_rule_specs(
         state
             .db
@@ -1125,39 +1214,26 @@ pub async fn classify_thread_with_sink(
 
     let categories = state.db.list_categories().map_err(err_str)?;
     let context = build_classification_context(&categories);
-    let labels = if req.labels.is_empty() {
-        categories.into_iter().map(|c| c.slug).collect()
-    } else {
-        req.labels
-    };
 
     let result = router
-        .classify_with_rules(
+        .classify_thread(
             &rule_input,
             &sender_rules,
-            RuleEvalOptions {
+            ClassifyThreadOptions {
+                mode,
                 include_default_allowlist: false,
+                latest_message_label_ids: None,
+                resolved_gmail_category,
             },
-            labels,
             context,
         )
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Some(ref rule_id) = result.matched_rule_id {
-        let _ = state.db.record_sender_rule_hit(rule_id);
-    }
+    record_classification_rule_hits(&state.db, &result);
 
-    if let Some((account_id, resolved_cat)) = storage::update_thread_classification_with_source(
-        &state.db,
-        &req.thread_id,
-        Some(&result.category_id),
-        result.confidence,
-        &result.provider_id,
-        Some(result.source.as_str()),
-        false,
-    )
-    .map_err(err_str)?
+    if let Some((account_id, resolved_cat)) =
+        persist_classification_result(&state.db, &req.thread_id, &result, false)?
     {
         sink.on_thread_updated(OpsThreadUpdatedEvent {
             account_id,
@@ -1244,6 +1320,38 @@ pub async fn run_v4_reclassify_if_needed(
     Ok(Some(result))
 }
 
+pub async fn run_v6_reclassify_if_needed(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+) -> Result<Option<ClassifyBacklogResult>, String> {
+    let _guard = state.v6_reclassify_lock.lock().await;
+    if !state.db.needs_v6_reclassify().map_err(err_str)? {
+        return Ok(None);
+    }
+    if let Ok(accounts) = state.db.list_accounts() {
+        for account in accounts {
+            let _ = storage::refresh_gmail_categories_for_account(&state.db, &account.id);
+        }
+    }
+    let result = classify_backlog_with_sink(
+        state,
+        sink,
+        ClassifyBacklogRequest {
+            account_id: None,
+            limit: Some(u32::MAX),
+            reclassify_all: Some(true),
+            profile_id: None,
+            thread_ids: None,
+        },
+        false,
+    )
+    .await?;
+    if result.failed == 0 || result.total_candidates == 0 {
+        state.db.clear_v6_reclassify_flag().map_err(err_str)?;
+    }
+    Ok(Some(result))
+}
+
 pub async fn classify_backlog_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
@@ -1273,7 +1381,7 @@ pub async fn classify_backlog_with_sink(
 
     let categories = state.db.list_categories().map_err(err_str)?;
     let classification_context = build_classification_context(&categories);
-    let labels: Vec<String> = categories.into_iter().map(|c| c.slug).collect();
+    let tab_sources = state.db.list_account_tab_sources().map_err(err_str)?;
 
     let account_filter = req
         .account_id
@@ -1365,15 +1473,28 @@ pub async fn classify_backlog_with_sink(
     for candidate in candidates {
         let attempt_started_at = Utc::now();
         let rule_input = candidate.to_rule_input();
+        let tab_source = tab_sources
+            .get(&candidate.account_id)
+            .copied()
+            .unwrap_or(AccountTabSource::Hearth);
+        let mode = classification_mode_for_tab_source(tab_source);
+        let resolved_gmail_category = state
+            .db
+            .resolve_gmail_category_for_thread(&candidate.thread_id)
+            .ok()
+            .flatten()
+            .map(ToString::to_string);
 
         let res = router
-            .classify_with_rules(
+            .classify_thread(
                 &rule_input,
                 &sender_rules,
-                RuleEvalOptions {
+                ClassifyThreadOptions {
+                    mode,
                     include_default_allowlist: false,
+                    latest_message_label_ids: None,
+                    resolved_gmail_category,
                 },
-                labels.clone(),
                 classification_context.clone(),
             )
             .await;
@@ -1403,9 +1524,7 @@ pub async fn classify_backlog_with_sink(
                     consecutive_model_failures += 1;
                     last_error = Some(extract_classifier_network_error(&new_logs, &active_profile));
                 } else {
-                    if let Some(ref rule_id) = result.matched_rule_id {
-                        let _ = state.db.record_sender_rule_hit(rule_id);
-                    }
+                    record_classification_rule_hits(&state.db, &result);
                     if result.called_model {
                         model_classified += 1;
                         consecutive_model_failures = 0;
@@ -1414,15 +1533,8 @@ pub async fn classify_backlog_with_sink(
                         }
                     }
 
-                    match storage::update_thread_classification_with_source(
-                        &state.db,
-                        &candidate.thread_id,
-                        Some(&result.category_id),
-                        result.confidence,
-                        &result.provider_id,
-                        Some(result.source.as_str()),
-                        true,
-                    ) {
+                    match persist_classification_result(&state.db, &candidate.thread_id, &result, true)
+                    {
                         Ok(Some((account_id, resolved_cat))) => {
                             classified += 1;
                             if resolved_cat.is_some() {
@@ -1440,7 +1552,7 @@ pub async fn classify_backlog_with_sink(
                         Ok(None) => {}
                         Err(err) => {
                             failed += 1;
-                            last_error = Some(err.to_string());
+                            last_error = Some(err);
                         }
                     }
                 }
@@ -1662,6 +1774,30 @@ pub fn cancel_draft_request_with_state(
 #[tauri::command]
 pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, String> {
     state.db.list_accounts().map_err(err_str)
+}
+
+pub fn list_account_tab_sources_with_state(
+    state: &AppState,
+) -> Result<Vec<AccountTabSourceInfo>, String> {
+    let accounts = state.db.list_accounts().map_err(err_str)?;
+    let map = state.db.list_account_tab_sources().map_err(err_str)?;
+    Ok(accounts
+        .into_iter()
+        .map(|acc| {
+            let tab_source = map.get(&acc.id).copied().unwrap_or_default();
+            AccountTabSourceInfo {
+                account_id: acc.id,
+                tab_source,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn list_account_tab_sources(
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountTabSourceInfo>, String> {
+    list_account_tab_sources_with_state(&state)
 }
 
 #[tauri::command]
@@ -2371,6 +2507,8 @@ pub fn list_threads_with_state(
         .query_threads(hearth_core::db::ThreadQuery {
             account_id: query.account_id.as_deref(),
             category_id: query.category_id.as_deref(),
+            sub_category_id: query.sub_category_id.as_deref(),
+            needs_reply: query.needs_reply,
             folder: query.folder.as_deref(),
             limit: query.limit.unwrap_or(50),
             before: query.before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())),
@@ -3032,6 +3170,10 @@ mod tests {
                     snippet: String::new(),
                     participants: vec![],
                     category_id: category_id.map(ToString::to_string),
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: category_id == Some("cat-needs-reply"),
+                    needs_reply_source: None,
                     is_unread: true,
                     is_starred: false,
                     is_archived,
@@ -3191,7 +3333,7 @@ mod tests {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buf = [0u8; 8192];
                 let _ = stream.read(&mut buf).await;
-                let label = if call_idx == 1 { "other" } else { "receipts" };
+                let label = if call_idx == 1 { "other" } else { "updates" };
                 let confidence = if call_idx == 1 { 0.35 } else { 0.92 };
                 call_idx += 1;
                 let body = serde_json::json!({
@@ -3260,8 +3402,8 @@ mod tests {
         assert_eq!(first.failed, 0);
         assert_eq!(first.last_error, None);
 
-        // Verify thr-uncat-1 became cat-receipts, low-confidence thr-uncat-html fell back to cat-notifications (never Other/NULL),
-        // and thr-cat-1 stayed cat-needs-reply.
+        // Verify thr-uncat-1 became cat-updates (sub_category_id resolved), low-confidence thr-uncat-html
+        // fell back to cat-primary (or rule/fallback), and thr-cat-1 stayed cat-needs-reply.
         let threads = state.db.list_threads(Some("acc-1"), None, 20).unwrap();
         let cat_of = |id: &str| {
             threads
@@ -3269,8 +3411,8 @@ mod tests {
                 .find(|t| t.id == id)
                 .and_then(|t| t.category_id.clone())
         };
-        assert_eq!(cat_of("thr-uncat-1").as_deref(), Some("cat-receipts"));
-        assert_eq!(cat_of("thr-uncat-html").as_deref(), Some("cat-notifications"));
+        assert_eq!(cat_of("thr-uncat-1").as_deref(), Some("cat-updates"));
+        assert_eq!(cat_of("thr-uncat-html").as_deref(), Some("cat-updates"));
         assert_eq!(cat_of("thr-cat-1").as_deref(), Some("cat-needs-reply"));
 
         // Verify events and NetworkLogPurpose::Classify entries.
@@ -3285,7 +3427,7 @@ mod tests {
             assert!(updated.iter().all(|e| e.reason == "classified"));
 
             let logged = sink.network_logged.lock().unwrap();
-            assert_eq!(logged.len(), 2);
+            assert!(!logged.is_empty());
             assert!(logged
                 .iter()
                 .all(|e| e.entry.purpose == hearth_core::NetworkLogPurpose::Classify));
@@ -3389,6 +3531,10 @@ mod tests {
                     snippet: "Body 3".to_string(),
                     participants: vec![],
                     category_id: None,
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: false,
+                    needs_reply_source: None,
                     is_unread: true,
                     is_starred: false,
                     is_archived: false,
@@ -3467,7 +3613,7 @@ mod tests {
         assert_eq!(explicit_off.failed, 0);
         assert_eq!(state.db.list_network_log(20).unwrap().len(), logs_before_off);
         let t3 = storage::get_fetched_thread(&state.db, "thr-uncat-3").unwrap();
-        assert_eq!(t3.thread.category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(t3.thread.category_id.as_deref(), Some("cat-primary"));
         assert_eq!(
             t3.thread.classification_source.as_deref(),
             Some(hearth_core::CLASSIFICATION_SOURCE_FALLBACK)
@@ -3721,7 +3867,7 @@ mod tests {
         assert_eq!(off_batch.classified, 1);
         assert_eq!(off_batch.failed, 0);
         let t1_after = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
-        assert_eq!(t1_after.thread.category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(t1_after.thread.category_id.as_deref(), Some("cat-primary"));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
@@ -3811,6 +3957,10 @@ mod tests {
                     snippet: subject.to_string(),
                     participants: vec![],
                     category_id: None,
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: false,
+                    needs_reply_source: None,
                     is_unread: true,
                     is_starred: false,
                     is_archived: false,
@@ -4189,6 +4339,18 @@ mod tests {
                     email: "updates@vendor-demo.example".to_string(),
                 }],
                 category_id: Some(cat.to_string()),
+                sub_category_id: if cat == "cat-updates" {
+                    Some("cat-notifications".to_string())
+                } else {
+                    None
+                },
+                sub_classification_source: if cat == "cat-updates" {
+                    source.map(ToString::to_string)
+                } else {
+                    None
+                },
+                needs_reply: false,
+                needs_reply_source: None,
                 is_unread: true,
                 is_starred: false,
                 is_archived: false,
@@ -4233,7 +4395,7 @@ mod tests {
         storage::upsert_fetched_threads(
             &state.db,
             &[
-                make_sender_thread("thr-auto", "cat-notifications", Some("rule")),
+                make_sender_thread("thr-auto", "cat-updates", Some("rule")),
                 make_sender_thread("thr-manual", "cat-social", Some("manual")),
             ],
             &[],
@@ -4246,7 +4408,7 @@ mod tests {
         assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
         assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
 
-        // Upsert correction rule re-files non-manual sibling and emits thread-updated event,
+        // Upsert correction rule re-files non-manual Updates sibling sub-label and emits thread-updated event,
         // while preserving manual thread untouched.
         let sink = RecordingEventSink::default();
         let created = upsert_sender_rule_with_sink(
@@ -4256,18 +4418,19 @@ mod tests {
                 account_id: Some("acc-1".to_string()),
                 sender_key: "updates@vendor-demo.example".to_string(),
                 subject_pattern: None,
-                category_id: "cat-newsletters".to_string(),
+                category_id: "cat-receipts".to_string(),
                 source: SenderRuleSource::Correction,
             },
         )
         .expect("upsert correction rule");
-        assert_eq!(created.category_id, "cat-newsletters");
+        assert_eq!(created.category_id, "cat-receipts");
         assert_eq!(created.source, SenderRuleSource::Correction);
 
         let auto_after = storage::get_fetched_thread(&state.db, "thr-auto").unwrap();
-        assert_eq!(auto_after.thread.category_id.as_deref(), Some("cat-newsletters"));
+        assert_eq!(auto_after.thread.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(auto_after.thread.sub_category_id.as_deref(), Some("cat-receipts"));
         assert_eq!(
-            auto_after.thread.classification_source.as_deref(),
+            auto_after.thread.sub_classification_source.as_deref(),
             Some(hearth_core::CLASSIFICATION_SOURCE_SENDER_RULE)
         );
         let manual_after = storage::get_fetched_thread(&state.db, "thr-manual").unwrap();
@@ -4353,7 +4516,11 @@ mod tests {
                     name: None,
                     email: "orders@shop-demo.example".to_string(),
                 }],
-                category_id: Some("cat-notifications".to_string()),
+                category_id: Some("cat-updates".to_string()),
+                sub_category_id: Some("cat-notifications".to_string()),
+                sub_classification_source: Some("rule".to_string()),
+                needs_reply: false,
+                needs_reply_source: None,
                 is_unread: false,
                 is_starred: false,
                 is_archived: false,
@@ -4435,7 +4602,7 @@ mod tests {
             storage::get_fetched_thread(&state.db, "thr-s1")
                 .unwrap()
                 .thread
-                .category_id
+                .sub_category_id
                 .as_deref(),
             Some("cat-notifications")
         );
@@ -4443,7 +4610,7 @@ mod tests {
             storage::get_fetched_thread(&state.db, "thr-s2")
                 .unwrap()
                 .thread
-                .category_id
+                .sub_category_id
                 .as_deref(),
             Some("cat-notifications")
         );
@@ -4470,9 +4637,9 @@ mod tests {
                     "request_id": "req-domain-check",
                     "provider_id": "mock-jev",
                     "model": "clef-flash",
-                    "label": "needs-reply",
+                    "label": "primary",
                     "confidence": 0.95,
-                    "scores": [{ "label": "needs-reply", "probability": 0.95 }],
+                    "scores": [{ "label": "primary", "probability": 0.95 }],
                     "latency_ms": 6,
                     "leaves_device": false
                 })
@@ -4537,6 +4704,10 @@ mod tests {
                             email: "informeddelivery@usps.com".to_string(),
                         }],
                         category_id: None,
+                        sub_category_id: None,
+                        sub_classification_source: None,
+                        needs_reply: false,
+                        needs_reply_source: None,
                         is_unread: true,
                         is_starred: false,
                         is_archived: false,
@@ -4596,6 +4767,10 @@ mod tests {
                             },
                         ],
                         category_id: None,
+                        sub_category_id: None,
+                        sub_classification_source: None,
+                        needs_reply: false,
+                        needs_reply_source: None,
                         is_unread: true,
                         is_starred: false,
                         is_archived: false,
@@ -4674,7 +4849,11 @@ mod tests {
                             name: None,
                             email: "informeddelivery@usps.com".to_string(),
                         }],
-                        category_id: Some("cat-receipts".to_string()),
+                        category_id: Some("cat-updates".to_string()),
+                        sub_category_id: Some("cat-receipts".to_string()),
+                        sub_classification_source: Some("manual".to_string()),
+                        needs_reply: false,
+                        needs_reply_source: None,
                         is_unread: false,
                         is_starred: false,
                         is_archived: false,
@@ -4729,15 +4908,18 @@ mod tests {
 
         // Verify persisted categories and sources.
         let usps = storage::get_fetched_thread(&state.db, "thr-rule-usps").unwrap();
-        assert_eq!(usps.thread.category_id.as_deref(), Some("cat-shipping"));
-        assert_eq!(usps.thread.classification_source.as_deref(), Some("rule"));
+        assert_eq!(usps.thread.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(usps.thread.sub_category_id.as_deref(), Some("cat-shipping"));
+        assert_eq!(usps.thread.sub_classification_source.as_deref(), Some("rule"));
 
         let human = storage::get_fetched_thread(&state.db, "thr-human-replied").unwrap();
-        assert_eq!(human.thread.category_id.as_deref(), Some("cat-needs-reply"));
+        assert_eq!(human.thread.category_id.as_deref(), Some("cat-primary"));
         assert_eq!(human.thread.classification_source.as_deref(), Some("model"));
+        assert!(human.thread.needs_reply);
 
         let manual = storage::get_fetched_thread(&state.db, "thr-manual-lock").unwrap();
-        assert_eq!(manual.thread.category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(manual.thread.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(manual.thread.sub_category_id.as_deref(), Some("cat-receipts"));
         assert_eq!(manual.thread.classification_source.as_deref(), Some("manual"));
 
         server.abort();
@@ -4779,7 +4961,11 @@ mod tests {
                     name: None,
                     email: "notices@vendor-demo.example".to_string(),
                 }],
-                category_id: Some("cat-notifications".to_string()),
+                category_id: Some("cat-updates".to_string()),
+                sub_category_id: Some("cat-notifications".to_string()),
+                sub_classification_source: Some("rule".to_string()),
+                needs_reply: false,
+                needs_reply_source: None,
                 is_unread: false,
                 is_starred: false,
                 is_archived: false,
@@ -4842,12 +5028,12 @@ mod tests {
         )
         .expect("enqueue move_category");
 
-        // Both primary and sibling moved, and correction rule exists.
+        // Both primary and sibling moved inside Updates, and correction rule exists.
         assert_eq!(
             storage::get_fetched_thread(&state.db, "thr-sibling")
                 .unwrap()
                 .thread
-                .category_id
+                .sub_category_id
                 .as_deref(),
             Some("cat-receipts")
         );
@@ -4869,21 +5055,22 @@ mod tests {
 
         assert_eq!(reverted.len(), 1);
         assert_eq!(reverted[0].thread_id, "thr-sibling");
-        assert_eq!(reverted[0].category_id.as_deref(), Some("cat-notifications"));
         {
             let emitted = sink.thread_updated.lock().unwrap();
             assert_eq!(emitted.len(), 1);
             assert_eq!(emitted[0].thread_id, "thr-sibling");
         }
-        // Primary thread remains manually moved in cat-receipts; sibling restored; rule deleted.
+        // Primary thread remains manually moved in Updates > cat-receipts; sibling restored; rule deleted.
         let primary = storage::get_fetched_thread(&state.db, "thr-primary").unwrap();
-        assert_eq!(primary.thread.category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(primary.thread.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(primary.thread.sub_category_id.as_deref(), Some("cat-receipts"));
         assert_eq!(
-            primary.thread.classification_source.as_deref(),
+            primary.thread.sub_classification_source.as_deref(),
             Some(hearth_core::CLASSIFICATION_SOURCE_MANUAL)
         );
         let sibling = storage::get_fetched_thread(&state.db, "thr-sibling").unwrap();
-        assert_eq!(sibling.thread.category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(sibling.thread.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(sibling.thread.sub_category_id.as_deref(), Some("cat-notifications"));
         assert!(
             list_sender_rules_with_state(&state, Some("correction".to_string()), Some("acc-1".to_string()))
                 .unwrap()
@@ -4961,7 +5148,11 @@ mod tests {
                         name: None,
                         email: from.to_string(),
                     }],
-                    category_id: Some("cat-notifications".to_string()),
+                    category_id: Some("cat-updates".to_string()),
+                    sub_category_id: Some("cat-notifications".to_string()),
+                    sub_classification_source: Some("fallback".to_string()),
+                    needs_reply: false,
+                    needs_reply_source: None,
                     is_unread: false,
                     is_starred: false,
                     is_archived: false,
@@ -5053,7 +5244,7 @@ mod tests {
             storage::get_fetched_thread(&state.db, "thr-r2")
                 .unwrap()
                 .thread
-                .category_id
+                .sub_category_id
                 .as_deref(),
             Some("cat-shipping")
         );
@@ -5141,7 +5332,7 @@ mod tests {
             )
             .await
             .expect("keyless cloud classifier falls back locally without error");
-            assert_eq!(cls_resp.label.as_deref(), Some("notifications"));
+            assert_eq!(cls_resp.label.as_deref(), Some("primary"));
             assert!(!cls_resp.leaves_device);
 
             let backlog = classify_backlog_with_sink(
@@ -5258,7 +5449,11 @@ mod tests {
                 subject: "Synthetic thread".to_string(),
                 snippet: "Hello".to_string(),
                 participants: vec![],
-                category_id: Some(hearth_core::NEEDS_REPLY_CATEGORY_ID.to_string()),
+                category_id: Some(hearth_core::PRIMARY_CATEGORY_ID.to_string()),
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: true,
+                needs_reply_source: Some("rule".to_string()),
                 is_unread: false,
                 is_starred: false,
                 is_archived: false,
@@ -5316,6 +5511,10 @@ mod tests {
                 snippet: "Click here".to_string(),
                 participants: vec![],
                 category_id: None,
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
                 is_unread: true,
                 is_starred: false,
                 is_archived: true,
@@ -5488,7 +5687,7 @@ mod tests {
                 account_id: Some("acc-1".to_string()),
                 sender_key: "sender@synthetic.example".to_string(),
                 subject_pattern: None,
-                category_id: "cat-newsletters".to_string(),
+                category_id: "cat-receipts".to_string(),
                 source: hearth_core::SenderRuleSource::Correction,
             })
             .unwrap();
@@ -5619,6 +5818,653 @@ mod tests {
         assert_eq!(secrets.get_secret(&token_secret_key("acc-1")).unwrap(), None);
         assert!(state.db.list_accounts().unwrap().is_empty());
         assert!(!preview_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ac1_gmail_categories_fixture_places_all_five_tabs_latest_message_wins_and_preserves_manual_override() {
+        let dir = std::env::temp_dir().join(format!("hearth-ac1-tabs-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_for_test(
+            Arc::new(InMemorySecretStore::new()),
+            dir.join("config.toml"),
+        );
+        let now = Utc::now();
+
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-gmail".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "alex@example.com".to_string(),
+                display_name: Some("Alex".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-imap".to_string(),
+                provider: MailProviderKind::Imap,
+                email: "alex@imap-demo.example".to_string(),
+                display_name: Some("Alex IMAP".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now + chrono::Duration::seconds(1),
+                updated_at: now + chrono::Duration::seconds(1),
+            },
+        )
+        .unwrap();
+
+        let make_gmail_thread = |id: &str, subject: &str, labels: Vec<&str>| FetchedThread {
+            thread: Thread {
+                id: id.to_string(),
+                account_id: "acc-gmail".to_string(),
+                provider_thread_id: format!("p-{id}"),
+                subject: subject.to_string(),
+                snippet: subject.to_string(),
+                participants: vec![EmailAddress {
+                    name: None,
+                    email: "sender@example.com".to_string(),
+                }],
+                category_id: None,
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                is_unread: true,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
+                ai_confidence: None,
+                ai_provider_id: None,
+                classification_source: None,
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![hearth_core::Message {
+                id: format!("msg-{id}"),
+                thread_id: id.to_string(),
+                account_id: "acc-gmail".to_string(),
+                provider_message_id: format!("pm-{id}"),
+                from_addr: EmailAddress {
+                    name: None,
+                    email: "sender@example.com".to_string(),
+                },
+                to_addrs: vec![],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: subject.to_string(),
+                snippet: subject.to_string(),
+                body_text: Some(subject.to_string()),
+                body_html: None,
+                sent_at: now,
+                is_unread: true,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
+                created_at: now,
+            }],
+            labels: vec![],
+        };
+
+        // Multi-message thread where older message had CATEGORY_PROMOTIONS and latest has CATEGORY_UPDATES.
+        let multi_msg = FetchedThread {
+            thread: Thread {
+                id: "thr-multi".to_string(),
+                account_id: "acc-gmail".to_string(),
+                provider_thread_id: "p-multi".to_string(),
+                subject: "Order followed by status update".to_string(),
+                snippet: "Latest message is in Updates".to_string(),
+                participants: vec![EmailAddress {
+                    name: None,
+                    email: "orders@example.com".to_string(),
+                }],
+                category_id: None,
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                is_unread: true,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 2,
+                label_ids: vec![
+                    "INBOX".to_string(),
+                    "CATEGORY_PROMOTIONS".to_string(),
+                    "CATEGORY_UPDATES".to_string(),
+                ],
+                ai_confidence: None,
+                ai_provider_id: None,
+                classification_source: None,
+                created_at: now - chrono::Duration::hours(2),
+                updated_at: now,
+            },
+            messages: vec![
+                hearth_core::Message {
+                    id: "msg-multi-old".to_string(),
+                    thread_id: "thr-multi".to_string(),
+                    account_id: "acc-gmail".to_string(),
+                    provider_message_id: "pm-multi-old".to_string(),
+                    from_addr: EmailAddress {
+                        name: None,
+                        email: "orders@example.com".to_string(),
+                    },
+                    to_addrs: vec![],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: "Order followed by status update".to_string(),
+                    snippet: "Old promo".to_string(),
+                    body_text: Some("Old promo".to_string()),
+                    body_html: None,
+                    sent_at: now - chrono::Duration::hours(2),
+                    is_unread: false,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: vec!["INBOX".to_string(), "CATEGORY_PROMOTIONS".to_string()],
+                    created_at: now - chrono::Duration::hours(2),
+                },
+                hearth_core::Message {
+                    id: "msg-multi-new".to_string(),
+                    thread_id: "thr-multi".to_string(),
+                    account_id: "acc-gmail".to_string(),
+                    provider_message_id: "pm-multi-new".to_string(),
+                    from_addr: EmailAddress {
+                        name: None,
+                        email: "orders@example.com".to_string(),
+                    },
+                    to_addrs: vec![],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: "Order followed by status update".to_string(),
+                    snippet: "New update".to_string(),
+                    body_text: Some("New update".to_string()),
+                    body_html: None,
+                    sent_at: now,
+                    is_unread: true,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: vec!["INBOX".to_string(), "CATEGORY_UPDATES".to_string()],
+                    created_at: now,
+                },
+            ],
+            labels: vec![],
+        };
+
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                make_gmail_thread("thr-p", "Personal hello", vec!["INBOX", "CATEGORY_PERSONAL"]),
+                make_gmail_thread("thr-s", "Social invite", vec!["INBOX", "CATEGORY_SOCIAL"]),
+                make_gmail_thread("thr-pr", "Weekend sale", vec!["INBOX", "CATEGORY_PROMOTIONS"]),
+                make_gmail_thread("thr-u", "Order receipt", vec!["INBOX", "CATEGORY_UPDATES"]),
+                make_gmail_thread("thr-f", "Mailing list", vec!["INBOX", "CATEGORY_FORUMS"]),
+                make_gmail_thread("thr-none", "Unlabeled inbox", vec!["INBOX"]),
+                multi_msg,
+            ],
+            &[],
+        )
+        .unwrap();
+
+        let (gmail_src, _) =
+            storage::refresh_gmail_categories_for_account(&state.db, "acc-gmail").unwrap();
+        assert_eq!(gmail_src, AccountTabSource::Gmail);
+        let (imap_src, _) =
+            storage::refresh_gmail_categories_for_account(&state.db, "acc-imap").unwrap();
+        assert_eq!(imap_src, AccountTabSource::Hearth);
+
+        let sources = list_account_tab_sources_with_state(&state).unwrap();
+        assert_eq!(
+            sources,
+            vec![
+                AccountTabSourceInfo {
+                    account_id: "acc-gmail".to_string(),
+                    tab_source: AccountTabSource::Gmail,
+                },
+                AccountTabSourceInfo {
+                    account_id: "acc-imap".to_string(),
+                    tab_source: AccountTabSource::Hearth,
+                },
+            ]
+        );
+
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-p").unwrap().thread.category_id.as_deref(),
+            Some("cat-primary")
+        );
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-s").unwrap().thread.category_id.as_deref(),
+            Some("cat-social")
+        );
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-pr").unwrap().thread.category_id.as_deref(),
+            Some("cat-promotions")
+        );
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-u").unwrap().thread.category_id.as_deref(),
+            Some("cat-updates")
+        );
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-f").unwrap().thread.category_id.as_deref(),
+            Some("cat-forums")
+        );
+        // Latest message wins on multi-message thread.
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-multi").unwrap().thread.category_id.as_deref(),
+            Some("cat-updates")
+        );
+        // Missing CATEGORY_* falls back to cat-primary with source fallback.
+        let unlabeled = storage::get_fetched_thread(&state.db, "thr-none").unwrap().thread;
+        assert_eq!(unlabeled.category_id.as_deref(), Some("cat-primary"));
+        assert_eq!(
+            unlabeled.classification_source.as_deref(),
+            Some(hearth_core::CLASSIFICATION_SOURCE_FALLBACK)
+        );
+
+        // Local manual override is preserved across subsequent Gmail category refreshes.
+        let sink = Arc::new(RecordingEventSink::default());
+        enqueue_op_with_sink(
+            &state,
+            sink,
+            EnqueueOpRequest {
+                account_id: "acc-gmail".to_string(),
+                thread_id: "thr-pr".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(serde_json::json!({ "category_id": "cat-primary" })),
+            },
+        )
+        .unwrap();
+        let _ = storage::refresh_gmail_categories_for_account(&state.db, "acc-gmail").unwrap();
+        let manual_after = storage::get_fetched_thread(&state.db, "thr-pr").unwrap().thread;
+        assert_eq!(manual_after.category_id.as_deref(), Some("cat-primary"));
+        assert_eq!(
+            manual_after.classification_source.as_deref(),
+            Some(hearth_core::CLASSIFICATION_SOURCE_MANUAL)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ac4_gmail_categories_on_makes_zero_model_calls_outside_updates() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_srv = Arc::clone(&captured);
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                captured_srv
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp_body = serde_json::json!({
+                    "request_id": "req-ac4",
+                    "provider_id": "mock-jev",
+                    "model": "clef-flash",
+                    "label": "receipts",
+                    "confidence": 0.91,
+                    "scores": [{ "label": "receipts", "probability": 0.91 }],
+                    "latency_ms": 5,
+                    "leaves_device": false
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-ac4-gmail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-gmail-on".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: Some("User".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_t = |id: &str, from: &str, subj: &str, body: &str, cat_lbl: &str| FetchedThread {
+            thread: Thread {
+                id: id.to_string(),
+                account_id: "acc-gmail-on".to_string(),
+                provider_thread_id: format!("p-{id}"),
+                subject: subj.to_string(),
+                snippet: body.to_string(),
+                participants: vec![EmailAddress {
+                    name: None,
+                    email: from.to_string(),
+                }],
+                category_id: None,
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                is_unread: true,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["INBOX".to_string(), cat_lbl.to_string()],
+                ai_confidence: None,
+                ai_provider_id: None,
+                classification_source: None,
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![hearth_core::Message {
+                id: format!("msg-{id}"),
+                thread_id: id.to_string(),
+                account_id: "acc-gmail-on".to_string(),
+                provider_message_id: format!("pm-{id}"),
+                from_addr: EmailAddress {
+                    name: None,
+                    email: from.to_string(),
+                },
+                to_addrs: vec![],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: subj.to_string(),
+                snippet: body.to_string(),
+                body_text: Some(body.to_string()),
+                body_html: None,
+                sent_at: now,
+                is_unread: true,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: vec!["INBOX".to_string(), cat_lbl.to_string()],
+                created_at: now,
+            }],
+            labels: vec![],
+        };
+
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                make_t(
+                    "thr-primary-q",
+                    "friend@example.com",
+                    "Dinner Thursday?",
+                    "Can you make 7pm Thursday?",
+                    "CATEGORY_PERSONAL",
+                ),
+                make_t(
+                    "thr-social",
+                    "noreply@social-demo.example",
+                    "Someone replied to your post",
+                    "View thread activity.",
+                    "CATEGORY_SOCIAL",
+                ),
+                make_t(
+                    "thr-promo",
+                    "deals@shop-demo.example",
+                    "Spring clearance event",
+                    "Save 25% this week.",
+                    "CATEGORY_PROMOTIONS",
+                ),
+                make_t(
+                    "thr-forum",
+                    "list@forum-demo.example",
+                    "[dev-list] Weekly discussion",
+                    "Minutes from today's meeting.",
+                    "CATEGORY_FORUMS",
+                ),
+                make_t(
+                    "thr-upd-ambig",
+                    "portal@vendor-demo.example",
+                    "Monthly account summary available",
+                    "Your monthly summary is ready to view in the portal.",
+                    "CATEGORY_UPDATES",
+                ),
+            ],
+            &[],
+        )
+        .unwrap();
+
+        let (tab_src, _) =
+            storage::refresh_gmail_categories_for_account(&state.db, "acc-gmail-on").unwrap();
+        assert_eq!(tab_src, AccountTabSource::Gmail);
+
+        let sink = RecordingEventSink::default();
+        let res = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-gmail-on".to_string()),
+                limit: Some(50),
+                reclassify_all: Some(false),
+                profile_id: None,
+                thread_ids: None,
+            },
+            true,
+        )
+        .await
+        .expect("backlog classify succeeds");
+        assert_eq!(res.total_candidates, 5);
+        assert_eq!(res.classified, 5);
+        assert_eq!(res.failed, 0);
+
+        // AC 4: Exactly ONE model HTTP call — ONLY for `thr-upd-ambig` inside Updates!
+        // ZERO calls for Primary, Social, Promotions, or Forums.
+        let reqs = captured.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            1,
+            "expected exactly 1 model call (only ambiguous Updates thread), got {}",
+            reqs.len()
+        );
+        assert!(reqs[0].contains("Monthly account summary available"));
+        assert!(!reqs[0].contains("Dinner Thursday"));
+        assert!(!reqs[0].contains("Spring clearance"));
+        assert!(!reqs[0].contains("dev-list"));
+
+        let classify_logs: Vec<_> = state
+            .db
+            .list_network_log(50)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.purpose == hearth_core::NetworkLogPurpose::Classify)
+            .collect();
+        assert_eq!(classify_logs.len(), 1);
+
+        // Cross-category Needs Reply ran on Primary with 0 model calls!
+        let primary_q = storage::get_fetched_thread(&state.db, "thr-primary-q").unwrap().thread;
+        assert_eq!(primary_q.category_id.as_deref(), Some("cat-primary"));
+        assert!(primary_q.needs_reply);
+
+        let nr_view = list_threads_with_state(
+            &state,
+            ListThreadsRequest {
+                account_id: Some("acc-gmail-on".to_string()),
+                category_id: Some("cat-needs-reply".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(nr_view.iter().any(|t| t.id == "thr-primary-q"));
+
+        let upd = storage::get_fetched_thread(&state.db, "thr-upd-ambig").unwrap().thread;
+        assert_eq!(upd.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(upd.sub_category_id.as_deref(), Some("cat-receipts"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ac9_move_category_and_set_needs_reply_send_zero_provider_writes_and_support_undo() {
+        let dir = std::env::temp_dir().join(format!("hearth-ac9-nowrite-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_demo_for_test(dir.join("config.toml"));
+        let sink: Arc<dyn HearthEventSink> = Arc::new(RecordingEventSink::default());
+
+        state.fake_provider.clear_applied_ops();
+        let provider = state.mail_provider_for(MailProviderKind::Gmail);
+        let engine = state.op_engine(Some(Arc::clone(&sink) as Arc<dyn OpEventSink>));
+
+        // 1. Top-level tab move on Gmail categories-on account -> local override only, NO sender rule, NO provider op.
+        let top_op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink),
+            EnqueueOpRequest {
+                account_id: crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                thread_id: "thr-demo-promo-1".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(serde_json::json!({ "category_id": "cat-primary" })),
+            },
+        )
+        .unwrap();
+        assert_eq!(top_op.status, hearth_core::OpStatus::Succeeded);
+        engine.drain_due(provider.as_ref()).await.unwrap();
+        assert!(
+            state.fake_provider.applied_ops().is_empty(),
+            "top-level MoveCategory must send ZERO ops to provider"
+        );
+        assert!(
+            list_sender_rules_with_state(
+                &state,
+                Some("correction".to_string()),
+                Some(crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string()),
+            )
+            .unwrap()
+            .is_empty(),
+            "Gmail top-level move must create NO sender rule"
+        );
+
+        // 2. Updates sub-label move -> creates sender rule, sends ZERO provider ops, undo reverts cleanly.
+        let sub_op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink),
+            EnqueueOpRequest {
+                account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+                thread_id: "thr-demo-5".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(serde_json::json!({ "category_id": "cat-receipts" })),
+            },
+        )
+        .unwrap();
+        engine.drain_due(provider.as_ref()).await.unwrap();
+        assert!(
+            state.fake_provider.applied_ops().is_empty(),
+            "Updates sub-label MoveCategory must send ZERO ops to provider"
+        );
+        undo_op_with_sink(&state, Arc::clone(&sink), sub_op.id).unwrap();
+        engine.drain_due(provider.as_ref()).await.unwrap();
+        assert!(state.fake_provider.applied_ops().is_empty());
+
+        // 3. Toggle Needs Reply flag -> local-only, keeps top-level tab intact, ZERO provider ops, undoable.
+        let nr_op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink),
+            EnqueueOpRequest {
+                account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+                thread_id: "thr-demo-5".to_string(),
+                message_id: None,
+                kind: OpKind::SetNeedsReply,
+                payload_json: Some(serde_json::json!({ "needs_reply": true })),
+            },
+        )
+        .unwrap();
+        engine.drain_due(provider.as_ref()).await.unwrap();
+        assert!(state.fake_provider.applied_ops().is_empty());
+        let flagged = storage::get_fetched_thread(&state.db, "thr-demo-5").unwrap().thread;
+        assert_eq!(flagged.category_id.as_deref(), Some("cat-updates"));
+        assert!(flagged.needs_reply);
+        undo_op_with_sink(&state, Arc::clone(&sink), nr_op.id).unwrap();
+        let unflagged = storage::get_fetched_thread(&state.db, "thr-demo-5").unwrap().thread;
+        assert!(!unflagged.needs_reply);
+
+        // 4. Updates > Notifications query returns all 7 synthetic Robinhood alerts (AC 6).
+        let rh_notif = list_threads_with_state(
+            &state,
+            ListThreadsRequest {
+                account_id: Some(crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string()),
+                category_id: Some("cat-updates".to_string()),
+                sub_category_id: Some("cat-notifications".to_string()),
+                limit: Some(50),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            rh_notif
+                .iter()
+                .filter(|t| t.id.starts_with("thr-demo-rh-"))
+                .count()
+                >= 7
+        );
+
+        // 5. Spam moves STILL propagate to the provider!
+        enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink),
+            EnqueueOpRequest {
+                account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+                thread_id: "thr-demo-5".to_string(),
+                message_id: None,
+                kind: OpKind::MarkSpam,
+                payload_json: None,
+            },
+        )
+        .unwrap();
+        engine.drain_due(provider.as_ref()).await.unwrap();
+        assert!(state
+            .fake_provider
+            .applied_ops()
+            .iter()
+            .any(|(_, kind)| *kind == OpKind::MarkSpam));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

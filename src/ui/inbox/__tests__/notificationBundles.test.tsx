@@ -357,4 +357,48 @@ describe("Notification bundling UI, keyboard Enter expand/collapse, and per-send
     expect(container.querySelector(".bundle-row")).not.toBeNull();
     expect(initialPrefs[0].enabled).toBe(true);
   });
+
+  it("bundles Robinhood order alerts in Updates (All) AND Updates › Notifications while keeping non-notification Updates threads unbundled (AC 6)", async () => {
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={BROWSER_DEMO_THREADS}
+          accounts={ACCOUNTS}
+          initialCategoryId="updates"
+          api={{ enqueueOp: vi.fn(), undoOp: vi.fn() }}
+        />,
+      );
+    });
+
+    // In Updates (All): Robinhood order alerts bundle into a single day bundle row,
+    // while Receipts / Shipping / Security threads remain visible unbundled rows.
+    const allBundleRow = container.querySelector<HTMLElement>(".bundle-row");
+    expect(allBundleRow).not.toBeNull();
+    expect(allBundleRow?.textContent).toContain("Robinhood");
+    expect(allBundleRow?.textContent).toContain("8 alerts: AAPL, MSFT, NVDA, TSLA, AMZN +2");
+    expect(container.querySelector('[data-thread-id="thr-demo-3"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="thr-demo-ship-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="thr-demo-sec-1"]')).not.toBeNull();
+
+    // Switching to Updates › Notifications keeps Robinhood bundled and hides Receipts/Shipping/Security
+    const notifSubTab = container.querySelector<HTMLButtonElement>(
+      '[data-testid="updates-sublabel-notifications"]',
+    )!;
+    await act(async () => {
+      notifSubTab.click();
+    });
+    expect(container.querySelector(".bundle-row")?.textContent).toContain("Robinhood");
+    expect(container.querySelector('[data-thread-id="thr-demo-3"]')).toBeNull();
+
+    // Switching to Updates › Receipts disables bundling and shows only Receipts
+    const receiptsSubTab = container.querySelector<HTMLButtonElement>(
+      '[data-testid="updates-sublabel-receipts"]',
+    )!;
+    await act(async () => {
+      receiptsSubTab.click();
+    });
+    expect(container.querySelector(".bundle-row")).toBeNull();
+    expect(container.querySelector('[data-thread-id="thr-demo-3"]')).not.toBeNull();
+  });
 });

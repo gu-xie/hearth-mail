@@ -261,13 +261,13 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
   const baseFetched = BROWSER_DEMO_FETCHED[BROWSER_DEMO_THREADS[3].id];
   const baseCategories: Category[] = [
     {
-      id: "cat-security",
-      slug: "security",
-      name: "Security & Account",
-      description: "Sign-ins, codes, password changes, and fraud alerts",
-      sort_order: 4,
+      id: "cat-social",
+      slug: "social",
+      name: "Social",
+      description: "Social networks and messages",
+      sort_order: 2,
       is_system: true,
-      color: "#f43f5e",
+      color: "#a855f7",
       icon: null,
     },
     {
@@ -275,19 +275,19 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
       slug: "needs-reply",
       name: "Needs Reply",
       description: "Needs a reply",
-      sort_order: 2,
+      sort_order: 6,
       is_system: true,
       color: "#6366f1",
       icon: null,
     },
     {
-      id: "cat-newsletters",
-      slug: "newsletters",
-      name: "Newsletters",
-      description: "Subscriptions and recurring digests",
+      id: "cat-promotions",
+      slug: "promotions",
+      name: "Promotions",
+      description: "Deals and newsletters",
       sort_order: 3,
       is_system: true,
-      color: "#38bdf8",
+      color: "#ec4899",
       icon: null,
     },
     {
@@ -323,7 +323,7 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
 
   let currentFetched: FetchedThread = {
     ...baseFetched,
-    thread: { ...baseFetched.thread, category_id: "cat-newsletters" },
+    thread: { ...baseFetched.thread, category_id: "cat-promotions", sub_category_id: null },
   };
   vi.mocked(hearthApi.getThread).mockImplementation(async () => currentFetched);
 
@@ -351,13 +351,13 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
     await act(async () => {
       root.render(<PopoutHost route={{ kind: "thread", id: currentFetched.thread.id }} />);
     });
-    // Even before listCategories() resolves, cat-newsletters resolves immediately without an Uncategorized flash.
+    // Even before listCategories() resolves, cat-promotions resolves immediately without an Uncategorized flash.
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
     const earlyPill = host.querySelector(".thread-ai-pill");
-    expect(earlyPill?.textContent).toBe("Newsletters");
+    expect(earlyPill?.textContent).toBe("Promotions");
     expect(host.textContent).not.toContain("Uncategorized");
 
     // Hydrate real SQLite categories.
@@ -365,27 +365,27 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
       resolveInitialCategories(baseCategories);
     });
     await settle();
-    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Newsletters");
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Promotions");
     expect(host.textContent).not.toContain("Uncategorized");
 
-    // (a) THREAD_UPDATED moves thread to "cat-security" -> immediately renders "Security & Account".
+    // (a) THREAD_UPDATED moves thread to "cat-social" -> immediately renders "Social".
     currentFetched = {
       ...currentFetched,
-      thread: { ...currentFetched.thread, category_id: "cat-security" },
+      thread: { ...currentFetched.thread, category_id: "cat-social", sub_category_id: null },
     };
     await act(async () => {
       for (const listener of threadUpdatedListeners) {
         listener({
           account_id: currentFetched.thread.account_id,
           thread_id: currentFetched.thread.id,
-          category_id: "cat-security",
+          category_id: "cat-social",
           reason: "moved",
         });
       }
     });
-    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Security & Account");
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Social");
     await settle();
-    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Security & Account");
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Social");
 
     // (b) THREAD_UPDATED assigns a newly added custom category -> refreshes categories and shows "Reading List".
     activeCategories = [...baseCategories, readingCategory];
@@ -424,10 +424,10 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
     await settle();
     expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Weekend Reading");
 
-    // (c) triageChannel "settled" refresh moves thread back to "cat-newsletters" -> shows "Newsletters".
+    // (c) triageChannel "settled" refresh moves thread back to "cat-promotions" -> shows "Promotions".
     currentFetched = {
       ...currentFetched,
-      thread: { ...currentFetched.thread, category_id: "cat-newsletters" },
+      thread: { ...currentFetched.thread, category_id: "cat-promotions", sub_category_id: null },
     };
     await act(async () => {
       peerChannel.postMessage({
@@ -437,7 +437,7 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
       });
     });
     await settle();
-    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Newsletters");
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Promotions");
 
     // Unknown missing category triggers a single bounded listCategories() refresh without looping.
     currentFetched = {

@@ -147,13 +147,13 @@ it("expands and collapses sidebar inbox categories and switches active list titl
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
   expect(inboxBtn.getAttribute("aria-current")).toBe("page");
 
-  // Expand again and pick Receipts & Purchases via click, then return via keyboard 0
+  // Expand again and pick Updates via click, then return via keyboard 0
   act(() => chevron.click());
-  const receiptsBtn = [...document.querySelectorAll<HTMLButtonElement>(".nav-category-item")]
-    .find((btn) => btn.textContent?.includes("Receipts & Purchases"))!;
-  act(() => receiptsBtn.click());
-  expect(document.querySelector(".list-title")?.textContent).toBe("Receipts & Purchases");
-  expect(receiptsBtn.getAttribute("aria-current")).toBe("page");
+  const updatesBtn = [...document.querySelectorAll<HTMLButtonElement>(".nav-category-item")]
+    .find((btn) => btn.textContent?.includes("Updates"))!;
+  act(() => updatesBtn.click());
+  expect(document.querySelector(".list-title")?.textContent).toBe("Updates");
+  expect(updatesBtn.getAttribute("aria-current")).toBe("page");
 
   key(document, "0");
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");

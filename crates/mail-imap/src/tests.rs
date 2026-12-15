@@ -9,8 +9,8 @@ use chrono::Utc;
 use hearth_core::{
     imap_password_secret_key, Account, AppConfig, Database, EmailAddress, HearthError,
     ImapAccountConfig, ImapConnectionParams, ImapPreset, ImapTestStep, ImapTlsMode,
-    InMemorySecretStore, MailProvider, MailProviderKind, NetworkLogPurpose, OpKind, OpStatus,
-    Operation, SecretStore, UserInitiatedSend, GMAIL_SPAM_LABEL, SPAM_CATEGORY_ID,
+    InMemorySecretStore, LabelKind, MailProvider, MailProviderKind, NetworkLogPurpose, OpKind,
+    OpStatus, Operation, SecretStore, UserInitiatedSend, GMAIL_SPAM_LABEL, SPAM_CATEGORY_ID,
 };
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -854,4 +854,537 @@ async fn generic_imap_uid_move_mark_and_unmark_spam() {
         .unwrap();
     assert_eq!(srv.state.folder_messages("INBOX").len(), 1);
     assert!(srv.state.folder_messages("Junk").is_empty());
+}
+
+fn make_move_category_op(account_id: &str, provider_thread_id: &str, category: &str) -> Operation {
+    let now = Utc::now();
+    Operation {
+        id: format!("op-move-{category}"),
+        account_id: account_id.to_string(),
+        thread_id: format!("{account_id}:{provider_thread_id}"),
+        message_id: None,
+        kind: OpKind::MoveCategory,
+        payload_json: Some(json!({
+            "provider_thread_id": provider_thread_id,
+            "category_id": category
+        })),
+        status: OpStatus::Pending,
+        attempts: 0,
+        max_attempts: 5,
+        last_error: None,
+        undo_of_op_id: None,
+        available_at: now,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// AC 8 (Test 1): Fake IMAP server advertising `X-GM-EXT-1` returning Gmail category tokens in
+/// `X-GM-LABELS` maps all 5 categories to canonical `CATEGORY_*` labels (with `LabelKind::Category`),
+/// preserves distinct per-message category labels on multi-message threads, and skips `X-GM-RAW`.
+#[tokio::test]
+async fn gmail_imap_x_gm_labels_maps_all_five_categories_when_capability_advertised() {
+    let srv = spawn_fake_mail_server(FakeServerOptions::gmail(
+        "alex@example.com",
+        "gmail-cat-pass-1",
+    ))
+    .await;
+
+    let samples: &[(u64, u64, &str, &str, &str)] = &[
+        (
+            0x18d0_0000_0000_0001,
+            0x18d0_0000_0000_0101,
+            "CATEGORY_PERSONAL",
+            "CATEGORY_PERSONAL",
+            "Personal note",
+        ),
+        (
+            0x18d0_0000_0000_0002,
+            0x18d0_0000_0000_0102,
+            "\\CategorySocial",
+            "CATEGORY_SOCIAL",
+            "Social ping",
+        ),
+        (
+            0x18d0_0000_0000_0003,
+            0x18d0_0000_0000_0103,
+            "^smartlabel_promo",
+            "CATEGORY_PROMOTIONS",
+            "Seasonal promo",
+        ),
+        (
+            0x18d0_0000_0000_0004,
+            0x18d0_0000_0000_0104,
+            "Category/Updates",
+            "CATEGORY_UPDATES",
+            "Order receipt",
+        ),
+        (
+            0x18d0_0000_0000_0005,
+            0x18d0_0000_0000_0105,
+            "^smartlabel_group",
+            "CATEGORY_FORUMS",
+            "Mailing list digest",
+        ),
+    ];
+
+    for &(thrid, msgid, raw_token, _, subject) in samples {
+        let raw = format!(
+            "From: Sender <sender@example.com>\r\nTo: alex@example.com\r\nSubject: {subject}\r\nDate: Tue, 15 Dec 2026 09:00:00 +0000\r\nMessage-ID: <{msgid}@example.com>\r\n\r\nBody for {subject}\r\n"
+        );
+        srv.state.add_gmail_message(
+            thrid,
+            msgid,
+            &["\\Inbox", raw_token],
+            &[],
+            raw.as_bytes(),
+        );
+    }
+
+    // Multi-message thread with older CATEGORY_UPDATES and newer CATEGORY_PERSONAL.
+    let multi_thrid: u64 = 0x18d0_0000_0000_0099;
+    let raw_older = concat!(
+        "From: Billing <billing@example.com>\r\n",
+        "To: alex@example.com\r\n",
+        "Subject: Invoice #99\r\n",
+        "Date: Tue, 15 Dec 2026 08:00:00 +0000\r\n",
+        "Message-ID: <multi-old@example.com>\r\n\r\n",
+        "Invoice attached.\r\n"
+    );
+    let raw_newer = concat!(
+        "From: Jordan <jordan@example.com>\r\n",
+        "To: alex@example.com\r\n",
+        "Subject: Re: Invoice #99\r\n",
+        "Date: Tue, 15 Dec 2026 10:00:00 +0000\r\n",
+        "Message-ID: <multi-new@example.com>\r\n\r\n",
+        "Thanks, looks good!\r\n"
+    );
+    srv.state.add_gmail_message(
+        multi_thrid,
+        0x18d0_0000_0000_0991,
+        &["\\Inbox", "^smartlabel_notification"],
+        &[],
+        raw_older.as_bytes(),
+    );
+    srv.state.add_gmail_message(
+        multi_thrid,
+        0x18d0_0000_0000_0992,
+        &["\\Inbox", "CATEGORY_PERSONAL"],
+        &[],
+        raw_newer.as_bytes(),
+    );
+
+    let (account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-gm-cats-labels",
+        "alex@example.com",
+        ImapPreset::Gmail,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::Tls,
+        "gmail-cat-pass-1",
+        srv.tls_client.clone(),
+    );
+
+    let details = provider.sync_detailed(&account).await.unwrap();
+    assert!(details.gmail_ext_supported);
+    assert!(details.gmail_categories_synced);
+    assert_eq!(details.fetched_threads.len(), 6);
+
+    for &(thrid, _, _, expected_canonical, _) in samples {
+        let hex = format!("{thrid:x}");
+        let ft = details
+            .fetched_threads
+            .iter()
+            .find(|t| t.thread.provider_thread_id == hex)
+            .unwrap_or_else(|| panic!("missing thread {hex}"));
+        assert!(
+            ft.messages[0].label_ids.iter().any(|l| l == expected_canonical),
+            "message in {hex} must carry {expected_canonical}, got {:?}",
+            ft.messages[0].label_ids
+        );
+        assert!(ft.thread.label_ids.iter().any(|l| l == expected_canonical));
+        assert!(ft
+            .labels
+            .iter()
+            .any(|l| l.provider_label_id == expected_canonical && l.kind == LabelKind::Category));
+    }
+
+    let multi_hex = format!("{multi_thrid:x}");
+    let multi = details
+        .fetched_threads
+        .iter()
+        .find(|t| t.thread.provider_thread_id == multi_hex)
+        .expect("missing multi-message thread");
+    assert_eq!(multi.messages.len(), 2);
+    assert!(multi.messages[0]
+        .label_ids
+        .contains(&"CATEGORY_UPDATES".to_string()));
+    assert!(multi.messages[1]
+        .label_ids
+        .contains(&"CATEGORY_PERSONAL".to_string()));
+    assert!(multi.messages[1].sent_at > multi.messages[0].sent_at);
+
+    // Since X-GM-LABELS already returned categories, no X-GM-RAW search commands are needed.
+    let cmds = srv.state.recorded_imap_commands();
+    assert!(
+        cmds.iter()
+            .all(|c| !c.to_ascii_uppercase().contains("X-GM-RAW")),
+        "X-GM-RAW must not run when X-GM-LABELS already provided categories: {cmds:?}"
+    );
+}
+
+/// AC 8 (Test 2): Fake IMAP server advertising `X-GM-EXT-1` WITHOUT category labels in
+/// `X-GM-LABELS` falls back to 5 batched `UID SEARCH X-GM-RAW "category:..."` commands and
+/// attaches canonical `CATEGORY_*` labels per message and thread.
+#[tokio::test]
+async fn gmail_imap_x_gm_raw_category_search_fallback_when_labels_omit_categories() {
+    let srv = spawn_fake_mail_server(FakeServerOptions::gmail(
+        "alex@example.com",
+        "gmail-raw-pass-2",
+    ))
+    .await;
+
+    let samples: &[(u64, u64, &str, &str, &str)] = &[
+        (
+            0x18e0_0000_0000_0001,
+            0x18e0_0000_0000_0101,
+            "primary",
+            "CATEGORY_PERSONAL",
+            "Primary via raw",
+        ),
+        (
+            0x18e0_0000_0000_0002,
+            0x18e0_0000_0000_0102,
+            "social",
+            "CATEGORY_SOCIAL",
+            "Social via raw",
+        ),
+        (
+            0x18e0_0000_0000_0003,
+            0x18e0_0000_0000_0103,
+            "promotions",
+            "CATEGORY_PROMOTIONS",
+            "Promo via raw",
+        ),
+        (
+            0x18e0_0000_0000_0004,
+            0x18e0_0000_0000_0104,
+            "updates",
+            "CATEGORY_UPDATES",
+            "Updates via raw",
+        ),
+        (
+            0x18e0_0000_0000_0005,
+            0x18e0_0000_0000_0105,
+            "forums",
+            "CATEGORY_FORUMS",
+            "Forums via raw",
+        ),
+    ];
+
+    for &(thrid, msgid, raw_cat, _, subject) in samples {
+        let raw = format!(
+            "From: Sender <sender@example.com>\r\nTo: alex@example.com\r\nSubject: {subject}\r\nDate: Tue, 15 Dec 2026 09:00:00 +0000\r\nMessage-ID: <raw-{msgid}@example.com>\r\n\r\nBody\r\n"
+        );
+        // X-GM-LABELS intentionally carries ONLY `\Inbox` (no category tokens).
+        srv.state.add_gmail_message_with_raw_category(
+            thrid,
+            msgid,
+            &["\\Inbox"],
+            &[],
+            Some(raw_cat),
+            raw.as_bytes(),
+        );
+    }
+
+    // Add a 2-message thread to confirm batched search is 5 commands total (not per message)
+    // and maps per-message categories accurately.
+    let multi_thrid: u64 = 0x18e0_0000_0000_0088;
+    srv.state.add_gmail_message_with_raw_category(
+        multi_thrid,
+        0x18e0_0000_0000_0881,
+        &["\\Inbox"],
+        &[],
+        Some("updates"),
+        b"From: Ship <ship@example.com>\r\nTo: alex@example.com\r\nSubject: Tracking\r\nDate: Tue, 15 Dec 2026 08:00:00 +0000\r\nMessage-ID: <raw-m1@example.com>\r\n\r\nShipped.\r\n",
+    );
+    srv.state.add_gmail_message_with_raw_category(
+        multi_thrid,
+        0x18e0_0000_0000_0882,
+        &["\\Inbox"],
+        &[],
+        Some("primary"),
+        b"From: Pat <pat@example.com>\r\nTo: alex@example.com\r\nSubject: Re: Tracking\r\nDate: Tue, 15 Dec 2026 11:00:00 +0000\r\nMessage-ID: <raw-m2@example.com>\r\n\r\nGot it!\r\n",
+    );
+
+    let (account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-gm-cats-raw",
+        "alex@example.com",
+        ImapPreset::Gmail,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::Tls,
+        "gmail-raw-pass-2",
+        srv.tls_client.clone(),
+    );
+
+    let details = provider.sync_detailed(&account).await.unwrap();
+    assert!(details.gmail_ext_supported);
+    assert!(details.gmail_categories_synced);
+    assert_eq!(details.fetched_threads.len(), 6);
+
+    for &(thrid, _, _, expected_canonical, _) in samples {
+        let hex = format!("{thrid:x}");
+        let ft = details
+            .fetched_threads
+            .iter()
+            .find(|t| t.thread.provider_thread_id == hex)
+            .unwrap_or_else(|| panic!("missing thread {hex}"));
+        assert!(ft.messages[0].label_ids.iter().any(|l| l == expected_canonical));
+        assert!(ft.thread.label_ids.iter().any(|l| l == expected_canonical));
+        assert!(ft
+            .labels
+            .iter()
+            .any(|l| l.provider_label_id == expected_canonical && l.kind == LabelKind::Category));
+    }
+
+    let multi_hex = format!("{multi_thrid:x}");
+    let multi = details
+        .fetched_threads
+        .iter()
+        .find(|t| t.thread.provider_thread_id == multi_hex)
+        .expect("missing multi thread");
+    assert_eq!(multi.messages.len(), 2);
+    assert!(multi.messages[0]
+        .label_ids
+        .contains(&"CATEGORY_UPDATES".to_string()));
+    assert!(multi.messages[1]
+        .label_ids
+        .contains(&"CATEGORY_PERSONAL".to_string()));
+
+    // Verify exactly 5 batched X-GM-RAW category searches were sent across 7 messages.
+    let cmds = srv.state.recorded_imap_commands();
+    let raw_searches: Vec<&String> = cmds
+        .iter()
+        .filter(|c| c.to_ascii_uppercase().contains("X-GM-RAW"))
+        .collect();
+    assert_eq!(
+        raw_searches.len(),
+        5,
+        "expected exactly 5 batched X-GM-RAW category searches, got: {raw_searches:?}"
+    );
+}
+
+/// AC 8 (Test 3): Server WITHOUT `X-GM-EXT-1` (even if configured with Gmail preset or iCloud)
+/// sends ZERO `X-GM-LABELS` / `X-GM-RAW` commands and attaches NO `CATEGORY_*` labels. Also,
+/// a server WITH `X-GM-EXT-1` whose `X-GM-RAW` replies `NO` falls back cleanly with zero errors
+/// and no `CATEGORY_*` labels.
+#[tokio::test]
+async fn imap_without_x_gm_ext_or_rejected_x_gm_raw_falls_back_cleanly() {
+    // Part A: Server without X-GM-EXT-1 (configured as Gmail preset to verify capability gating,
+    // not preset assumption!).
+    let srv_no_ext = spawn_fake_mail_server(FakeServerOptions::generic(
+        "alex@example.com",
+        "noext-pass-1234",
+    ))
+    .await;
+    srv_no_ext.state.add_generic_message(
+        "INBOX",
+        &[],
+        b"From: Sam <sam@example.com>\r\nTo: alex@example.com\r\nSubject: No ext\r\nMessage-ID: <noext-1@example.com>\r\n\r\nHello\r\n",
+    );
+
+    let (acc_no_ext, _db1, _sec1, _logs1, prov_no_ext) = setup_account_and_provider(
+        "acc-gm-noext",
+        "alex@example.com",
+        ImapPreset::Gmail,
+        srv_no_ext.imap_port,
+        ImapTlsMode::Tls,
+        srv_no_ext.smtp_port,
+        ImapTlsMode::StartTls,
+        "noext-pass-1234",
+        srv_no_ext.tls_client.clone(),
+    );
+
+    let details_no_ext = prov_no_ext.sync_detailed(&acc_no_ext).await.unwrap();
+    assert!(!details_no_ext.gmail_ext_supported);
+    assert!(!details_no_ext.gmail_categories_synced);
+    assert_eq!(details_no_ext.fetched_threads.len(), 1);
+    assert!(details_no_ext.fetched_threads[0]
+        .thread
+        .label_ids
+        .iter()
+        .all(|l| !l.starts_with("CATEGORY_")));
+
+    let cmds_no_ext = srv_no_ext.state.recorded_imap_commands();
+    assert!(
+        cmds_no_ext
+            .iter()
+            .all(|c| !c.to_ascii_uppercase().contains("X-GM-LABELS")
+                && !c.to_ascii_uppercase().contains("X-GM-RAW")),
+        "must NEVER send X-GM-LABELS or X-GM-RAW when X-GM-EXT-1 is absent: {cmds_no_ext:?}"
+    );
+
+    // Part B: Server advertising X-GM-EXT-1 where X-GM-LABELS has no categories and X-GM-RAW returns NO.
+    let mut opts_no_raw = FakeServerOptions::gmail("alex@example.com", "noraw-pass-1234");
+    opts_no_raw.reject_x_gm_raw_with_no = true;
+    let srv_no_raw = spawn_fake_mail_server(opts_no_raw).await;
+    srv_no_raw.state.add_gmail_message(
+        0x18f0_0000_0000_0001,
+        0x18f0_0000_0000_0101,
+        &["\\Inbox"],
+        &[],
+        b"From: Sam <sam@example.com>\r\nTo: alex@example.com\r\nSubject: Fallback\r\nMessage-ID: <noraw-1@example.com>\r\n\r\nHello\r\n",
+    );
+
+    let (acc_no_raw, _db2, _sec2, _logs2, prov_no_raw) = setup_account_and_provider(
+        "acc-gm-noraw",
+        "alex@example.com",
+        ImapPreset::Gmail,
+        srv_no_raw.imap_port,
+        ImapTlsMode::Tls,
+        srv_no_raw.smtp_port,
+        ImapTlsMode::Tls,
+        "noraw-pass-1234",
+        srv_no_raw.tls_client.clone(),
+    );
+
+    let details_no_raw = prov_no_raw.sync_detailed(&acc_no_raw).await.unwrap();
+    assert!(details_no_raw.gmail_ext_supported);
+    assert!(!details_no_raw.gmail_categories_synced);
+    assert_eq!(details_no_raw.fetched_threads.len(), 1);
+    assert!(details_no_raw.fetched_threads[0]
+        .thread
+        .label_ids
+        .iter()
+        .all(|l| !l.starts_with("CATEGORY_")));
+}
+
+/// AC 9 (Test 4): `MoveCategory` on IMAP (both Gmail IMAP and Generic IMAP) sends ZERO category
+/// label changes or IMAP commands for non-spam tabs/sub-labels, while Spam moves still propagate.
+#[tokio::test]
+async fn imap_move_category_sends_no_category_label_changes_except_spam() {
+    // 1. Gmail IMAP mode
+    let srv_gm = spawn_fake_mail_server(FakeServerOptions::gmail(
+        "alex@example.com",
+        "gm-move-pass-123",
+    ))
+    .await;
+    let thrid: u64 = 0x18aa_0000_0000_0001;
+    let tid = format!("{thrid:x}");
+    srv_gm.state.add_gmail_message(
+        thrid,
+        0x18aa_0000_0000_0101,
+        &["\\Inbox", "CATEGORY_UPDATES"],
+        &[],
+        b"From: Store <store@example.com>\r\nTo: alex@example.com\r\nSubject: Receipt\r\nMessage-ID: <gm-mc-1@example.com>\r\n\r\nBody\r\n",
+    );
+
+    let (acc_gm, _db1, _sec1, _logs1, prov_gm) = setup_account_and_provider(
+        "acc-gm-mc",
+        "alex@example.com",
+        ImapPreset::Gmail,
+        srv_gm.imap_port,
+        ImapTlsMode::Tls,
+        srv_gm.smtp_port,
+        ImapTlsMode::Tls,
+        "gm-move-pass-123",
+        srv_gm.tls_client.clone(),
+    );
+    prov_gm.sync_detailed(&acc_gm).await.unwrap();
+    let logins_before = srv_gm.state.imap_login_attempts.load(Ordering::SeqCst);
+    let cmds_before = srv_gm.state.recorded_imap_commands().len();
+
+    for cat in [
+        "primary",
+        "social",
+        "promotions",
+        "updates",
+        "forums",
+        "receipts",
+        "shipping",
+        "security",
+        "notifications",
+        "needs-reply",
+        "important",
+        "newsletters",
+    ] {
+        prov_gm
+            .apply_op(&acc_gm, &make_move_category_op(&acc_gm.id, &tid, cat))
+            .await
+            .unwrap();
+    }
+    prov_gm
+        .apply_op(&acc_gm, &make_op(&acc_gm.id, &tid, OpKind::SetNeedsReply))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        srv_gm.state.imap_login_attempts.load(Ordering::SeqCst),
+        logins_before,
+        "non-spam MoveCategory must not even open an IMAP connection"
+    );
+    assert_eq!(
+        srv_gm.state.recorded_imap_commands().len(),
+        cmds_before,
+        "non-spam MoveCategory must send ZERO IMAP commands"
+    );
+    assert_eq!(srv_gm.state.folder_messages("INBOX").len(), 1);
+    assert!(srv_gm.state.folder_messages("[Gmail]/Spam").is_empty());
+
+    // Moving to Spam DOES propagate (\Spam added, \Inbox removed).
+    prov_gm
+        .apply_op(&acc_gm, &make_move_category_op(&acc_gm.id, &tid, "spam"))
+        .await
+        .unwrap();
+    assert!(srv_gm.state.folder_messages("INBOX").is_empty());
+    assert_eq!(srv_gm.state.folder_messages("[Gmail]/Spam").len(), 1);
+
+    // 2. Generic IMAP mode
+    let srv_gen = spawn_fake_mail_server(FakeServerOptions::generic(
+        "pat@example.com",
+        "gen-move-pass-123",
+    ))
+    .await;
+    srv_gen.state.add_generic_message(
+        "INBOX",
+        &[],
+        b"From: Store <store@example.com>\r\nTo: pat@example.com\r\nSubject: Generic Receipt\r\nMessage-ID: <gen-mc-1@example.com>\r\n\r\nBody\r\n",
+    );
+    let (acc_gen, _db2, _sec2, _logs2, prov_gen) = setup_account_and_provider(
+        "acc-gen-mc",
+        "pat@example.com",
+        ImapPreset::Icloud,
+        srv_gen.imap_port,
+        ImapTlsMode::Tls,
+        srv_gen.smtp_port,
+        ImapTlsMode::StartTls,
+        "gen-move-pass-123",
+        srv_gen.tls_client.clone(),
+    );
+    let gen_synced = prov_gen.sync_detailed(&acc_gen).await.unwrap();
+    let gen_tid = &gen_synced.fetched_threads[0].thread.provider_thread_id;
+    let gen_logins_before = srv_gen.state.imap_login_attempts.load(Ordering::SeqCst);
+
+    for cat in ["primary", "updates", "receipts", "needs-reply"] {
+        prov_gen
+            .apply_op(&acc_gen, &make_move_category_op(&acc_gen.id, gen_tid, cat))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        srv_gen.state.imap_login_attempts.load(Ordering::SeqCst),
+        gen_logins_before
+    );
+    assert_eq!(srv_gen.state.folder_messages("INBOX").len(), 1);
+
+    // Spam move on generic IMAP moves to Junk folder.
+    prov_gen
+        .apply_op(&acc_gen, &make_move_category_op(&acc_gen.id, gen_tid, "cat-spam"))
+        .await
+        .unwrap();
+    assert!(srv_gen.state.folder_messages("INBOX").is_empty());
+    assert_eq!(srv_gen.state.folder_messages("Junk").len(), 1);
 }

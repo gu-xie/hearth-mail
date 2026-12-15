@@ -10,6 +10,11 @@ import "./navigationMotion.css";
 import "./mailArrivals.css";
 import "./ambientMotion.css";
 import { mailArrivals } from "./mailArrivals";
+import {
+  isSpamThread,
+  isThreadNeedsReply,
+  resolveThreadSubCategory,
+} from "./inboxState";
 import type { NotificationBundle, ThreadListItem } from "./notificationBundles";
 import {
   COMPACT_ROW_HEIGHT,
@@ -47,6 +52,7 @@ export interface VirtualizedThreadListProps {
   listViewKey?: string;
   showAccountChips?: boolean;
   showCategoryPills?: boolean;
+  showSubCategoryPills?: boolean;
   dense?: boolean;
   isLoading?: boolean;
   onSelectThread: (thread: Thread) => void;
@@ -65,6 +71,7 @@ export interface VirtualizedThreadListProps {
   onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkThreadsUnread?: (threads: Thread[], unread: boolean) => void;
   onStarThreads?: (threads: Thread[], starred: boolean) => void;
+  onToggleNeedsReplyThreads?: (threads: Thread[], needsReply: boolean) => void;
   onMoveThreadsToCategory?: (threads: Thread[], categoryId: string) => void;
   onReplyThread?: (thread: Thread) => void;
   onReplyAllThread?: (thread: Thread) => void;
@@ -160,6 +167,7 @@ export function VirtualizedThreadList({
   listViewKey,
   showAccountChips = true,
   showCategoryPills = true,
+  showSubCategoryPills = false,
   dense = false,
   isLoading = false,
   onSelectThread,
@@ -178,6 +186,7 @@ export function VirtualizedThreadList({
   onOpenMovePicker,
   onMarkThreadsUnread,
   onStarThreads,
+  onToggleNeedsReplyThreads,
   onMoveThreadsToCategory,
   onReplyThread,
   onReplyAllThread,
@@ -606,6 +615,7 @@ export function VirtualizedThreadList({
             if (t.is_starred !== starred) onToggleStarThread(t);
           });
         }}
+        onToggleNeedsReply={onToggleNeedsReplyThreads}
         onMoveCategory={(targets, categoryId) => {
           onMoveThreadsToCategory?.(targets, categoryId);
         }}
@@ -764,6 +774,11 @@ export function VirtualizedThreadList({
             const cat = thread.category_id
               ? categoryById.get(thread.category_id)
               : undefined;
+            const subCat = showSubCategoryPills
+              ? resolveThreadSubCategory(thread, categories)
+              : null;
+            const showNeedsReplyBadge =
+              !isSpamThread(thread) && isThreadNeedsReply(thread);
             const acctMeta = accountLookup.get(thread.account_id);
             const canToggleRowBundle =
               showBundleToggle &&
@@ -923,6 +938,28 @@ export function VirtualizedThreadList({
                 <div className="row-line-3">
                   <span className="row-snippet">{decodeHtmlEntities(thread.snippet)}</span>
                   <div className="row-pills">
+                    {showNeedsReplyBadge && (
+                      <span
+                        className="needs-reply-badge"
+                        data-testid="needs-reply-badge"
+                        title="Needs Reply"
+                      >
+                        Needs Reply
+                      </span>
+                    )}
+                    {showSubCategoryPills && subCat && (
+                      <span
+                        className="cat-pill sub-cat-pill"
+                        data-testid={`sub-cat-pill-${subCat.slug}`}
+                        title={`Updates › ${subCat.name}`}
+                      >
+                        <span
+                          className="cat-pill-dot"
+                          style={{ background: subCat.color ?? "var(--accent)" }}
+                        />
+                        <span>{subCat.name}</span>
+                      </span>
+                    )}
                     {showCategoryPills && cat && (
                       <span className="cat-pill" title={`Category: ${cat.name}`}>
                         <span

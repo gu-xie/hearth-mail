@@ -1133,6 +1133,7 @@ impl MailProvider for GmailProvider {
                 self.modify_thread_labels(account, &thread_id, &add_labels, &remove_labels)
                     .await
             }
+            OpKind::SetNeedsReply => Ok(()),
             OpKind::MarkSpam => {
                 self.modify_thread_labels(
                     account,
@@ -1305,62 +1306,29 @@ fn resolve_category_label_mutation(op: &Operation) -> Result<(Vec<String>, Vec<S
         return Ok((Vec::new(), Vec::new()));
     };
 
-    let mut add = extract_string_array(payload.get("add_label_ids"));
-    let mut remove = extract_string_array(payload.get("remove_label_ids"));
-
-    if add.is_empty() {
-        if let Some(explicit_label) = payload
-            .get("provider_label_id")
-            .or_else(|| payload.get("label_id"))
+    // AC 9: Moving a thread between Hearth tabs or Updates sub-labels is strictly local and must
+    // NEVER write `CATEGORY_*` (or any other category) label mutations back to Gmail. Only moves
+    // to Spam propagate to Gmail (`SPAM` added, `INBOX` removed).
+    if let Some(cat) = payload.as_str().or_else(|| {
+        payload
+            .get("category_id")
+            .or_else(|| payload.get("category"))
+            .or_else(|| payload.get("slug"))
             .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        {
-            add.push(explicit_label.to_string());
-        } else if let Some(cat) = payload
-            .as_str()
-            .or_else(|| {
-                payload
-                    .get("category_id")
-                    .or_else(|| payload.get("category"))
-                    .or_else(|| payload.get("slug"))
-                    .and_then(|v| v.as_str())
-            })
-        {
-            if let Some(gmail_label) = map_hearth_category_to_gmail_label(cat) {
-                add.push(gmail_label.to_string());
-                if gmail_label == hearth_core::types::GMAIL_SPAM_LABEL
-                    && !remove.iter().any(|l| l == "INBOX")
-                {
-                    remove.push("INBOX".to_string());
-                }
-            }
+    }) {
+        if let Some(gmail_label) = map_hearth_category_to_gmail_label(cat) {
+            return Ok((vec![gmail_label.to_string()], vec!["INBOX".to_string()]));
         }
     }
 
-    Ok((add, remove))
-}
-
-fn extract_string_array(val: Option<&serde_json::Value>) -> Vec<String> {
-    val.and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| item.as_str().map(ToString::to_string))
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+    Ok((Vec::new(), Vec::new()))
 }
 
 fn map_hearth_category_to_gmail_label(category: &str) -> Option<&'static str> {
-    match category.trim().to_ascii_lowercase().as_str() {
-        "important" | "cat-important" => Some("IMPORTANT"),
-        "newsletters" | "cat-newsletters" | "promotions" => Some("CATEGORY_PROMOTIONS"),
-        "notifications" | "cat-notifications" | "updates" => Some("CATEGORY_UPDATES"),
-        "spam" | "cat-spam" => Some(hearth_core::types::GMAIL_SPAM_LABEL),
-        "primary" | "personal" => Some("CATEGORY_PERSONAL"),
-        "social" => Some("CATEGORY_SOCIAL"),
-        "forums" => Some("CATEGORY_FORUMS"),
-        _ => None,
+    if hearth_core::is_spam_category_ref(category) {
+        Some(hearth_core::types::GMAIL_SPAM_LABEL)
+    } else {
+        None
     }
 }
 
@@ -1742,5 +1710,116 @@ mod tests {
         let email = provider.fetch_account_email(&account).await.unwrap();
         assert_eq!(email.as_deref(), Some("alex@example.com"));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn move_category_never_maps_non_spam_categories_to_gmail_labels() {
+        let non_spam = [
+            "primary",
+            "cat-primary",
+            "personal",
+            "social",
+            "cat-social",
+            "promotions",
+            "cat-promotions",
+            "updates",
+            "cat-updates",
+            "forums",
+            "cat-forums",
+            "receipts",
+            "cat-receipts",
+            "shipping",
+            "cat-shipping",
+            "security",
+            "cat-security",
+            "notifications",
+            "cat-notifications",
+            "needs-reply",
+            "cat-needs-reply",
+            "important",
+            "cat-important",
+            "newsletters",
+            "cat-newsletters",
+        ];
+        let now = Utc::now();
+        for cat in non_spam {
+            assert_eq!(
+                map_hearth_category_to_gmail_label(cat),
+                None,
+                "category '{cat}' must not map to any Gmail label"
+            );
+            let op = Operation {
+                id: format!("op-{cat}"),
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-1".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": cat })),
+                status: hearth_core::OpStatus::Pending,
+                attempts: 0,
+                max_attempts: 5,
+                last_error: None,
+                undo_of_op_id: None,
+                available_at: now,
+                created_at: now,
+                updated_at: now,
+            };
+            let (add, remove) = resolve_category_label_mutation(&op).unwrap();
+            assert!(add.is_empty(), "category '{cat}' must not add Gmail labels");
+            assert!(
+                remove.is_empty(),
+                "category '{cat}' must not remove Gmail labels"
+            );
+        }
+
+        // Even explicit CATEGORY_* fields inside a MoveCategory payload must be ignored.
+        let explicit_cat_op = Operation {
+            id: "op-explicit-cat".to_string(),
+            account_id: "acc-1".to_string(),
+            thread_id: "thr-1".to_string(),
+            message_id: None,
+            kind: OpKind::MoveCategory,
+            payload_json: Some(json!({
+                "category_id": "updates",
+                "add_label_ids": ["CATEGORY_UPDATES"],
+                "remove_label_ids": ["CATEGORY_PERSONAL"],
+                "provider_label_id": "CATEGORY_UPDATES"
+            })),
+            status: hearth_core::OpStatus::Pending,
+            attempts: 0,
+            max_attempts: 5,
+            last_error: None,
+            undo_of_op_id: None,
+            available_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let (add, remove) = resolve_category_label_mutation(&explicit_cat_op).unwrap();
+        assert!(add.is_empty());
+        assert!(remove.is_empty());
+
+        // Spam moves still map to SPAM + remove INBOX.
+        for spam_ref in ["spam", "cat-spam", "SPAM"] {
+            assert_eq!(map_hearth_category_to_gmail_label(spam_ref), Some("SPAM"));
+            let op = Operation {
+                id: format!("op-{spam_ref}"),
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-1".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": spam_ref })),
+                status: hearth_core::OpStatus::Pending,
+                attempts: 0,
+                max_attempts: 5,
+                last_error: None,
+                undo_of_op_id: None,
+                available_at: now,
+                created_at: now,
+                updated_at: now,
+            };
+            let (add, remove) = resolve_category_label_mutation(&op).unwrap();
+            assert_eq!(add, vec!["SPAM".to_string()]);
+            assert_eq!(remove, vec!["INBOX".to_string()]);
+        }
     }
 }

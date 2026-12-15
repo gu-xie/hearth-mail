@@ -42,7 +42,15 @@ pub struct ThreadStateSnapshot {
     pub is_trashed: bool,
     pub category_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_category_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_classification_source: Option<String>,
+    #[serde(default)]
+    pub needs_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_reply_source: Option<String>,
     pub snoozed_until: Option<String>,
     pub label_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

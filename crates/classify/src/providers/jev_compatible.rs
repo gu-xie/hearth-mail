@@ -115,6 +115,15 @@ impl JevCompatibleProvider {
     fn encode_request_body(&self, endpoint_path: &str, req: &DecisionRequest) -> Result<Vec<u8>> {
         if endpoint_path.ends_with("/chat/completions") || endpoint_path.ends_with("/api/chat") {
             let definitions = format_label_definitions(&req.labels, req.context.as_ref());
+            let allows_spam = req
+                .labels
+                .iter()
+                .any(|l| l.trim().eq_ignore_ascii_case("spam"));
+            let system_prompt = if allows_spam {
+                "You are an email classifier. Classify into one of the exact allowed labels, using 'spam' only for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam (never for legitimate receipts, updates, or promotions). Respond only with JSON {\"label\": string, \"confidence\": number}."
+            } else {
+                "You are an email classifier. Choose strictly one of the exact allowed labels based on the provided definitions. Respond only with JSON {\"label\": string, \"confidence\": number}."
+            };
             let prompt = format!(
                 "Question: {}\nAllowed labels: {}\nCategory definitions:\n{}\nReturn JSON with \"label\" (exact allowed label slug) and \"confidence\" (0.0 to 1.0).\n\n{}",
                 req.question,
@@ -128,7 +137,7 @@ impl JevCompatibleProvider {
                 "messages": [
                     {
                         "role": "system",
-                        "content": "You are an email classifier. Classify into one of the exact allowed labels, using 'spam' only for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam (never for opted-in newsletters or receipts). Respond only with JSON {\"label\": string, \"confidence\": number}."
+                        "content": system_prompt
                     },
                     {
                         "role": "user",

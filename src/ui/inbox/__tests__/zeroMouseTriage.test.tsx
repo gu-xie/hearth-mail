@@ -188,7 +188,7 @@ describe("Zero-mouse keyboard triage workflow", () => {
     await press("K", { shiftKey: true });
     expect(document.querySelector(".bulk-triage-bar")?.textContent).toContain("2 selected");
 
-    // 4. V opens Move Category Picker for selected threads; pressing 2 moves them to Receipts & Purchases
+    // 4. V opens Move Category Picker for selected threads; pressing 2 moves them to Social
     await press("v");
     const picker = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Move to Category"]');
     expect(picker).not.toBeNull();
@@ -199,7 +199,7 @@ describe("Zero-mouse keyboard triage workflow", () => {
         thread_id: "t-1",
         kind: "move_category",
         payload_json: expect.objectContaining({
-          category_id: "receipts",
+          category_id: "social",
           create_sender_rule: true,
           sender_key: "sender1@example.com",
         }),
@@ -210,7 +210,7 @@ describe("Zero-mouse keyboard triage workflow", () => {
         thread_id: "t-2",
         kind: "move_category",
         payload_json: expect.objectContaining({
-          category_id: "receipts",
+          category_id: "social",
           create_sender_rule: true,
           sender_key: "sender2@example.com",
         }),

@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration, Utc};
 use hearth_core::{
     classifier_profile_privacy_badge, draft_profile_privacy_badge, imap_password_secret_key,
-    Account, AppConfig, ImapAccountConfig, ImapPreset, MailProviderKind, PrivacyBadge,
-    SecretStore,
+    Account, AccountTabSource, AppConfig, ImapAccountConfig, ImapPreset, MailProviderKind,
+    PrivacyBadge, SecretStore,
 };
 use hearth_mail_gmail::oauth::load_tokens;
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientStatus};
@@ -76,6 +76,8 @@ pub struct AccountHealth {
     pub reconnect_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_source: Option<AccountTabSource>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +249,7 @@ pub fn account_health_with_imap(
         smtp_host: imap_cfg.map(|c| c.smtp_host.clone()),
         reconnect_required,
         reconnect_reason,
+        tab_source: None,
     }
 }
 
@@ -376,19 +379,25 @@ pub fn build_connections_health(
         .into_iter()
         .map(|cfg| (cfg.account_id.clone(), cfg))
         .collect();
+    let tab_sources = state
+        .db
+        .list_account_tab_sources()
+        .map_err(|e| e.to_string())?;
     let accounts = state
         .db
         .list_accounts()
         .map_err(|e| e.to_string())?
         .iter()
         .map(|a| {
-            account_health_with_imap(
+            let mut h = account_health_with_imap(
                 state.secrets.as_ref(),
                 a,
                 imap_configs.get(&a.id),
                 state.demo_mode,
                 now,
-            )
+            );
+            h.tab_source = Some(tab_sources.get(&a.id).copied().unwrap_or_default());
+            h
         })
         .collect();
     Ok(ConnectionsHealth {

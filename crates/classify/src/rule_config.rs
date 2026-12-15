@@ -6,35 +6,121 @@
 
 use crate::rules::SenderRuleSpec;
 
+pub const CAT_PRIMARY: &str = "primary";
 pub const CAT_NEEDS_REPLY: &str = "needs-reply";
+pub const CAT_SOCIAL: &str = "social";
+pub const CAT_PROMOTIONS: &str = "promotions";
+pub const CAT_UPDATES: &str = "updates";
+pub const CAT_FORUMS: &str = "forums";
 pub const CAT_RECEIPTS: &str = "receipts";
 pub const CAT_SHIPPING: &str = "shipping";
 pub const CAT_SECURITY: &str = "security";
-pub const CAT_NEWSLETTERS: &str = "newsletters";
-pub const CAT_PROMOTIONS: &str = "promotions";
-pub const CAT_SOCIAL: &str = "social";
 pub const CAT_NOTIFICATIONS: &str = "notifications";
 pub const CAT_SPAM: &str = "spam";
 
-/// The 9 visible split-inbox categories in canonical category-bar order.
-pub const ALL_CATEGORIES: [&str; 9] = [
-    CAT_NEEDS_REPLY,
+/// Legacy retired category slug retained ONLY for historical baseline comparison in the eval harness.
+/// Never emitted by the active classifier or sent to any classification model.
+pub const CAT_NEWSLETTERS: &str = "newsletters";
+
+/// The 5 top-level split-inbox tabs (matching Gmail's 5 inbox categories).
+pub const TOP_LEVEL_TABS: [&str; 5] = [
+    CAT_PRIMARY,
+    CAT_SOCIAL,
+    CAT_PROMOTIONS,
+    CAT_UPDATES,
+    CAT_FORUMS,
+];
+
+/// Valid labels sent to a model in fallback mode (5 top-level tabs + spam quarantine).
+/// Never includes `newsletters`, `important`, or `needs-reply`.
+pub const FALLBACK_MODEL_LABELS: [&str; 6] = [
+    CAT_PRIMARY,
+    CAT_SOCIAL,
+    CAT_PROMOTIONS,
+    CAT_UPDATES,
+    CAT_FORUMS,
+    CAT_SPAM,
+];
+
+/// The exact 4 Updates sub-labels (no sub-labels exist outside Updates).
+pub const UPDATES_SUB_LABELS: [&str; 4] = [
     CAT_RECEIPTS,
     CAT_SHIPPING,
     CAT_SECURITY,
-    CAT_NEWSLETTERS,
-    CAT_PROMOTIONS,
+    CAT_NOTIFICATIONS,
+];
+
+/// All active category slugs (5 top-level tabs + cross-category Needs Reply view +
+/// 4 Updates sub-labels + Spam quarantine). Excludes retired `important` and `newsletters`.
+pub const ALL_CATEGORIES: [&str; 11] = [
+    CAT_PRIMARY,
+    CAT_NEEDS_REPLY,
     CAT_SOCIAL,
+    CAT_PROMOTIONS,
+    CAT_UPDATES,
+    CAT_FORUMS,
+    CAT_RECEIPTS,
+    CAT_SHIPPING,
+    CAT_SECURITY,
     CAT_NOTIFICATIONS,
     CAT_SPAM,
 ];
 
-/// Normalizes a category slug, `cat-*` ID, or display label into a canonical slug.
+/// Gmail system category label IDs.
+pub const GMAIL_CATEGORY_PERSONAL: &str = "CATEGORY_PERSONAL";
+pub const GMAIL_CATEGORY_SOCIAL: &str = "CATEGORY_SOCIAL";
+pub const GMAIL_CATEGORY_PROMOTIONS: &str = "CATEGORY_PROMOTIONS";
+pub const GMAIL_CATEGORY_UPDATES: &str = "CATEGORY_UPDATES";
+pub const GMAIL_CATEGORY_FORUMS: &str = "CATEGORY_FORUMS";
+
+pub const GMAIL_CATEGORY_LABELS: [&str; 5] = [
+    GMAIL_CATEGORY_PERSONAL,
+    GMAIL_CATEGORY_SOCIAL,
+    GMAIL_CATEGORY_PROMOTIONS,
+    GMAIL_CATEGORY_UPDATES,
+    GMAIL_CATEGORY_FORUMS,
+];
+
+/// Maps a Gmail `CATEGORY_*` label ID into its corresponding top-level tab slug.
+pub fn gmail_category_label_to_tab(label: &str) -> Option<&'static str> {
+    match label.trim().to_ascii_uppercase().as_str() {
+        "CATEGORY_PERSONAL" => Some(CAT_PRIMARY),
+        "CATEGORY_SOCIAL" => Some(CAT_SOCIAL),
+        "CATEGORY_PROMOTIONS" => Some(CAT_PROMOTIONS),
+        "CATEGORY_UPDATES" => Some(CAT_UPDATES),
+        "CATEGORY_FORUMS" => Some(CAT_FORUMS),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `slug` is one of the 5 top-level tabs (`primary`, `social`, `promotions`, `updates`, `forums`).
+pub fn is_top_level_tab(slug: &str) -> bool {
+    normalize_top_level_tab(slug).is_some()
+        && !matches!(
+            slug.trim().to_ascii_lowercase().strip_prefix("cat-").unwrap_or(&slug.trim().to_ascii_lowercase()),
+            "newsletters" | "newsletter" | "important"
+        )
+}
+
+/// Returns `true` if `slug` is one of the 4 Updates sub-labels (`receipts`, `shipping`, `security`, `notifications`).
+pub fn is_updates_sub_label(slug: &str) -> bool {
+    normalize_updates_sub_label(slug).is_some()
+}
+
+/// Normalizes a category slug, `cat-*` ID, Gmail `CATEGORY_*` label, or display label into a
+/// canonical active slug. Maps retired `newsletters` -> `promotions`. Never returns `newsletters`
+/// or `important`.
 pub fn normalize_category_slug(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim().to_ascii_lowercase();
     let stripped = trimmed.strip_prefix("cat-").unwrap_or(&trimmed);
     match stripped {
+        "primary" | "personal" | "category_personal" => Some(CAT_PRIMARY),
         "needs-reply" | "needs_reply" | "needs reply" => Some(CAT_NEEDS_REPLY),
+        "social" | "category_social" => Some(CAT_SOCIAL),
+        "promotions" | "promotion" | "promo" | "category_promotions" | "newsletters"
+        | "newsletter" => Some(CAT_PROMOTIONS),
+        "updates" | "update" | "category_updates" => Some(CAT_UPDATES),
+        "forums" | "forum" | "category_forums" => Some(CAT_FORUMS),
         "receipts" | "receipt" | "receipts & purchases" | "receipts-and-purchases" => {
             Some(CAT_RECEIPTS)
         }
@@ -42,18 +128,43 @@ pub fn normalize_category_slug(raw: &str) -> Option<&'static str> {
             Some(CAT_SHIPPING)
         }
         "security" | "security & account" | "security-and-account" => Some(CAT_SECURITY),
-        "newsletters" | "newsletter" => Some(CAT_NEWSLETTERS),
-        "promotions" | "promotion" | "promo" => Some(CAT_PROMOTIONS),
-        "social" => Some(CAT_SOCIAL),
         "notifications" | "notification" => Some(CAT_NOTIFICATIONS),
         "spam" => Some(CAT_SPAM),
         _ => None,
     }
 }
 
+/// Normalizes a raw label strictly into one of the 5 top-level tab slugs (mapping retired
+/// `newsletters` -> `promotions` and `important` -> `primary`).
+pub fn normalize_top_level_tab(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let stripped = trimmed.strip_prefix("cat-").unwrap_or(&trimmed);
+    match stripped {
+        "primary" | "personal" | "category_personal" | "important" => Some(CAT_PRIMARY),
+        "social" | "category_social" => Some(CAT_SOCIAL),
+        "promotions" | "promotion" | "promo" | "category_promotions" | "newsletters"
+        | "newsletter" => Some(CAT_PROMOTIONS),
+        "updates" | "update" | "category_updates" => Some(CAT_UPDATES),
+        "forums" | "forum" | "category_forums" => Some(CAT_FORUMS),
+        _ => None,
+    }
+}
+
+/// Normalizes a raw label strictly into one of the 4 Updates sub-labels
+/// (`receipts`, `shipping`, `security`, `notifications`).
+pub fn normalize_updates_sub_label(raw: &str) -> Option<&'static str> {
+    match normalize_category_slug(raw)? {
+        CAT_RECEIPTS => Some(CAT_RECEIPTS),
+        CAT_SHIPPING => Some(CAT_SHIPPING),
+        CAT_SECURITY => Some(CAT_SECURITY),
+        CAT_NOTIFICATIONS => Some(CAT_NOTIFICATIONS),
+        _ => None,
+    }
+}
+
 /// Converts a canonical category slug into its `cat-*` database ID.
 pub fn category_id_for_slug(slug: &str) -> String {
-    let canonical = normalize_category_slug(slug).unwrap_or(CAT_NOTIFICATIONS);
+    let canonical = normalize_category_slug(slug).unwrap_or(CAT_PRIMARY);
     format!("cat-{canonical}")
 }
 
@@ -778,4 +889,83 @@ pub const CALENDAR_RSVP_PREFIXES: &[&str] = &[
     "updated invitation:",
     "canceled event:",
     "cancelled event:",
+];
+
+// ---------------------------------------------------------------------------
+// Forums / Mailing Lists (fallback mode)
+// ---------------------------------------------------------------------------
+
+/// Known mailing-list and online forum domains for fallback mode routing to `forums`.
+pub const FORUM_DOMAINS: &[&str] = &[
+    "googlegroups.com",
+    "groups.io",
+    "freelists.org",
+    "discourse.org",
+    "lists.sourceforge.net",
+    "lists.debian.org",
+    "lists.apache.org",
+    "lists.gnu.org",
+    "lists.kernel.org",
+    "lists.rust-lang.org",
+    "mailman.org",
+];
+
+// ---------------------------------------------------------------------------
+// Needs Reply deterministic human-signal phrases (cross-category flag)
+// ---------------------------------------------------------------------------
+
+/// Action/reply request phrases indicating a real person expects a response.
+pub const NEEDS_REPLY_ACTION_PHRASES: &[&str] = &[
+    "let me know",
+    "please confirm",
+    "can you",
+    "could you",
+    "would you",
+    "please send",
+    "please review",
+    "are you free",
+    "are you available",
+    "thoughts on",
+    "rsvp",
+    "reply with",
+    "waiting on your",
+    "your approval",
+    "what times work",
+    "want a ride",
+    "any chance",
+    "please reply",
+    "get back to me",
+    "when can we",
+    "do you have",
+    "would you mind",
+    "need your",
+    "can we",
+    "should we",
+];
+
+/// Brief closure / thank-you / FYI phrases that do NOT qualify for Needs Reply
+/// when no question or action request is present.
+pub const NEEDS_REPLY_CLOSURE_PHRASES: &[&str] = &[
+    "no action needed",
+    "no reply needed",
+    "no need to reply",
+    "no response needed",
+    "just fyi",
+    "thank you so much",
+    "thanks so much",
+    "thanks, got it",
+    "appreciate it",
+    "sounds good, see you",
+    "for your records",
+];
+
+/// High-precision scam/phishing phrases never flagged as Needs Reply.
+pub const OBVIOUS_SPAM_PHRASES: &[&str] = &[
+    "wire transfer",
+    "claim your prize",
+    "lottery winner",
+    "urgent beneficiary",
+    "send bank details",
+    "crypto doubling",
+    "inheritance fund",
 ];

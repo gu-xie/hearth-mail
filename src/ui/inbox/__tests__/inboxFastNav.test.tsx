@@ -317,8 +317,8 @@ describe("Async optimistic auto-mark-as-read on fast navigation", () => {
 describe("ArrowLeft / ArrowRight category cycling", () => {
   it("cycles through Inbox and sidebar label categories with wrap-around and respects modal/input guards", async () => {
     const threads = [
-      makeThread(0, { category_id: "needs-reply" }),
-      makeThread(1, { category_id: "receipts" }),
+      makeThread(0, { category_id: "primary", needs_reply: true }),
+      makeThread(1, { category_id: "updates", sub_category_id: "receipts" }),
     ];
 
     await act(async () => {
@@ -335,38 +335,32 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
     const title = () => container.querySelector(".list-title")?.textContent;
     expect(title()).toBe("Inbox");
 
-    // ArrowRight: Inbox -> Needs Reply -> Receipts & Purchases -> Shipping & Deliveries -> Security & Account -> Newsletters -> Promotions -> Social -> Notifications -> Inbox (wrap)
+    // ArrowRight: Inbox -> Primary -> Social -> Promotions -> Updates -> Needs Reply -> Inbox (Forums hidden when empty)
     await press("ArrowRight");
-    expect(title()).toBe("Needs Reply");
+    expect(title()).toBe("Primary");
     await press("ArrowRight");
-    expect(title()).toBe("Receipts & Purchases");
-    await press("ArrowRight");
-    expect(title()).toBe("Shipping & Deliveries");
-    await press("ArrowRight");
-    expect(title()).toBe("Security & Account");
-    await press("ArrowRight");
-    expect(title()).toBe("Newsletters");
+    expect(title()).toBe("Social");
     await press("ArrowRight");
     expect(title()).toBe("Promotions");
     await press("ArrowRight");
-    expect(title()).toBe("Social");
+    expect(title()).toBe("Updates");
     await press("ArrowRight");
-    expect(title()).toBe("Notifications");
+    expect(title()).toBe("Needs Reply");
     await press("ArrowRight");
     expect(title()).toBe("Inbox");
 
-    // ArrowLeft wraps cleanly from Inbox -> Notifications -> Social
+    // ArrowLeft wraps cleanly from Inbox -> Needs Reply -> Updates
     await press("ArrowLeft");
-    expect(title()).toBe("Notifications");
+    expect(title()).toBe("Needs Reply");
     await press("ArrowLeft");
-    expect(title()).toBe("Social");
+    expect(title()).toBe("Updates");
 
     // Modifier keys must be ignored
     await press("ArrowRight", { metaKey: true });
     await press("ArrowRight", { ctrlKey: true });
     await press("ArrowRight", { altKey: true });
     await press("ArrowRight", { shiftKey: true });
-    expect(title()).toBe("Social");
+    expect(title()).toBe("Updates");
 
     // When Shortcuts HUD (?) is open, ArrowLeft/ArrowRight are ignored AND HUD documents ← / →
     await press("?", { shiftKey: true });
@@ -376,14 +370,14 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
     expect(hud?.textContent).toContain("←");
     expect(hud?.textContent).toContain("→");
     await press("ArrowRight");
-    expect(title()).toBe("Social");
+    expect(title()).toBe("Updates");
     await press("Escape");
 
     // When Spotlight Search (/) is open, ArrowLeft/ArrowRight do NOT switch categories
     await press("/");
     const searchInput = container.querySelector<HTMLInputElement>(".mail-search-main-input")!;
     await press("ArrowRight", {}, searchInput);
-    expect(title()).toBe("Social");
+    expect(title()).toBe("Updates");
     await press("Escape", {}, searchInput);
   });
 });
@@ -391,8 +385,8 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
 describe("Duplicative account/category labels, HTML entity decoding, sync feedback, and auto-load-on-scroll", () => {
   it("shows account badges ONLY in multi-account All Accounts view and hides them when scoped to one account or with a single account", async () => {
     const threads = [
-      makeThread(0, { account_id: "acc-personal", category_id: "needs-reply" }),
-      makeThread(1, { account_id: "acc-work", category_id: "receipts" }),
+      makeThread(0, { account_id: "acc-personal", category_id: "primary" }),
+      makeThread(1, { account_id: "acc-work", category_id: "updates", sub_category_id: "receipts" }),
     ];
 
     // Multi-account + All Accounts + All Inbox: account tags AND category pills shown
@@ -409,8 +403,8 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     expect(container.querySelectorAll(".acct-tag")).toHaveLength(2);
     expect(container.querySelectorAll(".cat-pill")).toHaveLength(2);
 
-    // Scoped to a specific category -> redundant category pills hidden
-    await press("ArrowRight"); // Important
+    // Scoped to a specific category (Primary) -> redundant category pills hidden
+    await press("ArrowRight");
     expect(container.querySelectorAll(".cat-pill")).toHaveLength(0);
     expect(container.querySelectorAll(".acct-tag")).toHaveLength(1);
 
@@ -1151,14 +1145,14 @@ describe("List scroll and triage motion reset across category, account, and fold
 
     seedTriageArtifacts();
 
-    const receiptsBtn = Array.from(
+    const updatesBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>(".nav-category-item"),
-    ).find((btn) => btn.textContent?.includes("Receipts & Purchases"))!;
-    expect(receiptsBtn).toBeDefined();
+    ).find((btn) => btn.textContent?.includes("Updates"))!;
+    expect(updatesBtn).toBeDefined();
     await act(async () => {
-      receiptsBtn.click();
+      updatesBtn.click();
     });
-    expect(container.querySelector(".list-title")?.textContent).toBe("Receipts & Purchases");
+    expect(container.querySelector(".list-title")?.textContent).toBe("Updates");
     assertZeroedAtTop("rcp-0");
 
     // 2. Switch back to Needs Reply, scroll down again, then switch Account (Ctrl+1 -> Personal Gmail)

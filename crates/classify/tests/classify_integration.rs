@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hearth_classify::{
-    apply_bulk_guard, label_criterion_description, privacy_badge_for_url, ClassificationOutcome,
-    ClassificationSource, ClassifierRouter, ClassifyError, CloudFallbackPrompt, CompareReport,
-    FnCloudFallbackApprover, InMemoryCompareTelemetrySink, JevCompatibleProvider, JevProvider,
-    LogprobProvider, OffProvider, RuleEvalOptions, RuleInput, SenderRuleSpec, ALL_CATEGORIES,
-    CAT_NEEDS_REPLY, CAT_NEWSLETTERS, CAT_NOTIFICATIONS, CAT_PROMOTIONS, CAT_RECEIPTS,
-    CAT_SECURITY, CAT_SHIPPING, CAT_SOCIAL, CAT_SPAM, DEFAULT_JEV_SYSTEMONE_PATH,
+    apply_bulk_guard, label_criterion_description, privacy_badge_for_url, ClassificationMode,
+    ClassificationOutcome, ClassificationSource, ClassifierRouter, ClassifyError,
+    ClassifyThreadOptions, CloudFallbackPrompt, CompareReport, FnCloudFallbackApprover,
+    InMemoryCompareTelemetrySink, JevCompatibleProvider, JevProvider, LogprobProvider, OffProvider,
+    RuleEvalOptions, RuleInput, SenderRuleSpec, CAT_FORUMS, CAT_NEEDS_REPLY, CAT_NOTIFICATIONS,
+    CAT_PRIMARY, CAT_PROMOTIONS, CAT_RECEIPTS, CAT_SECURITY, CAT_SHIPPING, CAT_SOCIAL, CAT_SPAM,
+    CAT_UPDATES, DEFAULT_JEV_SYSTEMONE_PATH, FALLBACK_MODEL_LABELS, UPDATES_SUB_LABELS,
 };
 use hearth_core::{
     AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
@@ -1207,7 +1208,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
         source: "correction".to_string(),
     };
 
-    let cases: Vec<(RuleInput, &str, ClassificationSource)> = vec![
+    // In fallback mode, deterministic rules map into the 5 top-level tabs + 4 Updates sub-labels
+    // + cross-category `needs_reply` flag with ZERO HTTP calls and ZERO network_log entries.
+    let cases: Vec<(RuleInput, &str, Option<&str>, bool, ClassificationSource)> = vec![
         (
             RuleInput {
                 from_address: "promo@spammer.invalid".to_string(),
@@ -1216,6 +1219,8 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 ..RuleInput::default()
             },
             CAT_SPAM,
+            None,
+            false,
             ClassificationSource::GmailSpam,
         ),
         (
@@ -1225,7 +1230,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Hello there".to_string(),
                 ..RuleInput::default()
             },
-            CAT_RECEIPTS,
+            CAT_UPDATES,
+            Some(CAT_RECEIPTS),
+            false,
             ClassificationSource::SenderRule,
         ),
         (
@@ -1234,8 +1241,10 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "New comment on your Swappa listing #42".to_string(),
                 ..RuleInput::default()
             },
-            CAT_NEEDS_REPLY,
-            ClassificationSource::Allowlist,
+            CAT_UPDATES,
+            Some(CAT_NOTIFICATIONS),
+            true,
+            ClassificationSource::Rule,
         ),
         (
             RuleInput {
@@ -1243,8 +1252,10 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Please DocuSign: Consulting Agreement".to_string(),
                 ..RuleInput::default()
             },
-            CAT_NEEDS_REPLY,
-            ClassificationSource::Allowlist,
+            CAT_UPDATES,
+            Some(CAT_NOTIFICATIONS),
+            true,
+            ClassificationSource::Rule,
         ),
         (
             RuleInput {
@@ -1252,7 +1263,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Completed: Please DocuSign: Consulting Agreement".to_string(),
                 ..RuleInput::default()
             },
-            CAT_NOTIFICATIONS,
+            CAT_UPDATES,
+            Some(CAT_NOTIFICATIONS),
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1261,7 +1274,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Security alert: New sign-in".to_string(),
                 ..RuleInput::default()
             },
-            CAT_SECURITY,
+            CAT_UPDATES,
+            Some(CAT_SECURITY),
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1270,7 +1285,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Your Daily Digest — USPS Informed Delivery".to_string(),
                 ..RuleInput::default()
             },
-            CAT_SHIPPING,
+            CAT_UPDATES,
+            Some(CAT_SHIPPING),
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1279,7 +1296,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Your limit order to buy AAPL was executed".to_string(),
                 ..RuleInput::default()
             },
-            CAT_NOTIFICATIONS,
+            CAT_UPDATES,
+            Some(CAT_NOTIFICATIONS),
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1288,7 +1307,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Your Robinhood Gold Card statement is ready".to_string(),
                 ..RuleInput::default()
             },
-            CAT_RECEIPTS,
+            CAT_UPDATES,
+            Some(CAT_RECEIPTS),
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1298,6 +1319,8 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 ..RuleInput::default()
             },
             CAT_SOCIAL,
+            None,
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1306,7 +1329,9 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "LinkedIn News: Daily Rundown".to_string(),
                 ..RuleInput::default()
             },
-            CAT_NEWSLETTERS,
+            CAT_PROMOTIONS,
+            None,
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1317,6 +1342,8 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 ..RuleInput::default()
             },
             CAT_PROMOTIONS,
+            None,
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1325,12 +1352,25 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
                 subject: "Accepted: Weekly Sync @ Tue 2pm".to_string(),
                 ..RuleInput::default()
             },
-            CAT_NOTIFICATIONS,
+            CAT_UPDATES,
+            Some(CAT_NOTIFICATIONS),
+            false,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "dev@googlegroups.com".to_string(),
+                subject: "[dev-list] Quarterly roadmap thread".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_FORUMS,
+            None,
+            false,
             ClassificationSource::Rule,
         ),
     ];
 
-    for (input, expected_cat, expected_src) in cases {
+    for (input, expected_cat, expected_sub, expected_nr, expected_src) in cases {
         let res = router
             .classify_with_rules(
                 &input,
@@ -1342,6 +1382,8 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
             .await
             .unwrap();
         assert_eq!(res.category, expected_cat);
+        assert_eq!(res.sub_category.as_deref(), expected_sub);
+        assert_eq!(res.needs_reply, expected_nr);
         assert_eq!(res.source, expected_src);
         assert!(!res.called_model);
         assert!(!res.leaves_device);
@@ -1358,7 +1400,7 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
 }
 
 #[tokio::test]
-async fn model_receives_domain_only_bulk_flag_and_updated_9_category_criteria() {
+async fn model_receives_domain_only_bulk_flag_and_valid_fallback_tab_criteria_without_retired_labels() {
     let server = MockServer::start(|_| {
         MockResponseSpec::json(
             200,
@@ -1367,8 +1409,8 @@ async fn model_receives_domain_only_bulk_flag_and_updated_9_category_criteria() 
                 "answers": {
                     "category": {
                         "type": "choice",
-                        "choice": "needs-reply",
-                        "probabilities": { "needs-reply": 0.93, "notifications": 0.07 },
+                        "choice": "primary",
+                        "probabilities": { "primary": 0.93, "updates": 0.07 },
                         "confidence": 0.93
                     }
                 }
@@ -1407,8 +1449,10 @@ async fn model_receives_domain_only_bulk_flag_and_updated_9_category_criteria() 
         .classify_with_rules(&human_input, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(res.category, CAT_NEEDS_REPLY);
+    assert_eq!(res.category, CAT_PRIMARY);
     assert_eq!(res.source, ClassificationSource::Model);
+    assert!(res.needs_reply);
+    assert_eq!(res.needs_reply_source, Some(ClassificationSource::Rule));
     assert!(res.called_model);
 
     let reqs = server.requests();
@@ -1422,13 +1466,16 @@ async fn model_receives_domain_only_bulk_flag_and_updated_9_category_criteria() 
     assert!(!state_text.contains("Pat Private"));
 
     let criteria = body["questions"]["category"]["criteria"].as_object().unwrap();
-    for slug in ALL_CATEGORIES {
+    for slug in FALLBACK_MODEL_LABELS {
         assert!(criteria.contains_key(slug), "missing criterion for {slug}");
     }
-    let newsletters_desc = criteria["newsletters"].as_str().unwrap();
     assert!(
-        !newsletters_desc.to_ascii_lowercase().contains("and legitimate promotional mail"),
-        "Newsletters criterion must NOT include promotional mail"
+        !criteria.contains_key("newsletters"),
+        "retired 'newsletters' must NEVER be sent to the model"
+    );
+    assert!(
+        !criteria.contains_key("important"),
+        "retired 'important' must NEVER be sent to the model"
     );
     let needs_reply_desc = label_criterion_description("needs-reply", None);
     assert!(needs_reply_desc.contains("Accepted:"));
@@ -1436,9 +1483,9 @@ async fn model_receives_domain_only_bulk_flag_and_updated_9_category_criteria() 
 }
 
 #[tokio::test]
-async fn local_only_and_low_confidence_fall_back_to_notifications_not_other() {
+async fn local_only_and_low_confidence_fall_back_to_primary_not_other() {
     let server = MockServer::start(|_| {
-        MockResponseSpec::json(200, json!({ "label": "needs-reply", "confidence": 0.41 }))
+        MockResponseSpec::json(200, json!({ "label": "primary", "confidence": 0.41 }))
     })
     .await;
 
@@ -1446,7 +1493,7 @@ async fn local_only_and_low_confidence_fall_back_to_notifications_not_other() {
     secrets.set_secret("hearth.jev", "synthetic-tok").unwrap();
     let db = Database::open_in_memory().unwrap();
 
-    // 1. Low confidence falls back to `notifications` (not None / Other).
+    // 1. Low confidence falls back to `primary` in fallback mode (not None / Other).
     let cfg = base_config(
         "local",
         vec![],
@@ -1471,11 +1518,11 @@ async fn local_only_and_low_confidence_fall_back_to_notifications_not_other() {
         .classify_with_rules(&human, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(low_res.category, CAT_NOTIFICATIONS);
-    assert_eq!(low_res.category_id, "cat-notifications");
+    assert_eq!(low_res.category, CAT_PRIMARY);
+    assert_eq!(low_res.category_id, "cat-primary");
     assert_eq!(low_res.source, ClassificationSource::Fallback);
 
-    // 2. Local-only mode with cloud profile blocks network and falls back to `notifications`.
+    // 2. Local-only mode with cloud profile blocks network and falls back to `primary`.
     let cloud_url = format!("http://api.jev.test:{}", server.addr.port());
     let mut local_only_cfg = base_config(
         "jev",
@@ -1500,7 +1547,7 @@ async fn local_only_and_low_confidence_fall_back_to_notifications_not_other() {
         .classify_with_rules(&human, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(lo_res.category, CAT_NOTIFICATIONS);
+    assert_eq!(lo_res.category, CAT_PRIMARY);
     assert_eq!(lo_res.source, ClassificationSource::Fallback);
     assert!(!lo_res.called_model);
     assert!(db2.list_network_log(10).unwrap().is_empty());
@@ -1579,19 +1626,20 @@ fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
     );
 
     // Evaluate strictly against DB-seeded allowlist rows (include_default_allowlist: false).
-    let report = hearth_classify::eval::evaluate_current_pipeline(
+    let report = hearth_classify::eval::evaluate_simple_labels_pipeline(
         &cases,
         &rules,
         RuleEvalOptions {
             include_default_allowlist: false,
         },
+        ClassificationMode::LocalFallback,
     );
     assert_eq!(report.total, 4);
-    assert_eq!(report.correct, 4);
+    assert_eq!(report.updates_sub_correct, 2);
     assert_eq!(report.needs_reply_allowlisted, 2);
     assert_eq!(report.needs_reply_non_allowlisted_bulk, 0);
 
-    let output = hearth_classify::eval::format_eval_output(&report, None, None);
+    let output = hearth_classify::eval::format_eval_output(&report, None, None, None);
     assert!(!output.contains("Secret Synthetic Subject"));
     assert!(!output.contains("billing@shop.example"));
     assert!(!output.contains("no-reply@swappa.com"));
@@ -1611,8 +1659,8 @@ async fn cloud_classifier_without_api_key_makes_zero_http_requests_and_zero_netw
                 "answers": {
                     "category": {
                         "type": "choice",
-                        "choice": "needs-reply",
-                        "probabilities": { "needs-reply": 0.94, "notifications": 0.06 },
+                        "choice": "primary",
+                        "probabilities": { "primary": 0.94, "updates": 0.06 },
                         "confidence": 0.94
                     }
                 }
@@ -1666,13 +1714,43 @@ async fn cloud_classifier_without_api_key_makes_zero_http_requests_and_zero_netw
         .classify_with_rules(&human_input, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(rule_res.category, CAT_NOTIFICATIONS);
+    assert_eq!(rule_res.category, CAT_PRIMARY);
+    assert!(rule_res.needs_reply);
     assert_eq!(rule_res.source, ClassificationSource::Fallback);
     assert!(!rule_res.called_model);
     assert!(!rule_res.leaves_device);
     let tc = router_no_key.test_connection_detailed("jev").await.unwrap();
     assert_eq!(tc.health.status, HealthStatus::Unavailable);
     assert!(tc.sample_response.is_none());
+
+    // 1b. Gmail categories-on mode with undecided Updates thread & NO API key -> falls back to
+    //     `updates` / `notifications` with ZERO HTTP requests (AC 16).
+    let undecided_update = RuleInput {
+        from_address: "noreply@unknown-vendor.example".to_string(),
+        subject: "Monthly summary".to_string(),
+        body_excerpt: "Your receipt total is $29.00.".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let gmail_no_key_res = router_no_key
+        .classify_thread(
+            &undecided_update,
+            &[],
+            ClassifyThreadOptions {
+                mode: ClassificationMode::GmailCategories,
+                include_default_allowlist: true,
+                latest_message_label_ids: None,
+                resolved_gmail_category: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(gmail_no_key_res.category, CAT_UPDATES);
+    assert_eq!(gmail_no_key_res.sub_category.as_deref(), Some(CAT_NOTIFICATIONS));
+    assert_eq!(gmail_no_key_res.sub_source, Some(ClassificationSource::Fallback));
+    assert!(!gmail_no_key_res.called_model);
+    assert!(!gmail_no_key_res.leaves_device);
 
     // 2. Whitespace-only API key also makes 0 HTTP requests and 0 network logs.
     secrets.set_secret("hearth.jev", "   \t\n  ").unwrap();
@@ -1685,7 +1763,7 @@ async fn cloud_classifier_without_api_key_makes_zero_http_requests_and_zero_netw
         .classify_with_rules(&human_input, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(rule_res_blank.category, CAT_NOTIFICATIONS);
+    assert_eq!(rule_res_blank.category, CAT_PRIMARY);
     assert!(!rule_res_blank.called_model);
 
     // 3. Cloud `jev_compatible` with `keychain_item: None` AND with missing secret -> 0 HTTP requests.
@@ -1753,7 +1831,8 @@ async fn cloud_classifier_without_api_key_makes_zero_http_requests_and_zero_netw
         .classify_with_rules(&human_input, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(authed_res.category, CAT_NEEDS_REPLY);
+    assert_eq!(authed_res.category, CAT_PRIMARY);
+    assert!(authed_res.needs_reply);
     assert_eq!(authed_res.source, ClassificationSource::Model);
     assert!(authed_res.called_model);
     assert!(authed_res.leaves_device);
@@ -1779,11 +1858,11 @@ async fn cloud_fallback_without_api_key_is_skipped_with_zero_cloud_requests() {
     let failing_local =
         MockServer::start(|_| MockResponseSpec::json(500, json!({ "error": "local down" }))).await;
     let healthy_local = MockServer::start(|_| {
-        MockResponseSpec::json(200, json!({ "label": "needs-reply", "confidence": 0.91 }))
+        MockResponseSpec::json(200, json!({ "label": "primary", "confidence": 0.91 }))
     })
     .await;
     let cloud_server = MockServer::start(|_| {
-        MockResponseSpec::json(200, json!({ "label": "needs-reply", "confidence": 0.99 }))
+        MockResponseSpec::json(200, json!({ "label": "primary", "confidence": 0.99 }))
     })
     .await;
 
@@ -1833,7 +1912,8 @@ async fn cloud_fallback_without_api_key_is_skipped_with_zero_cloud_requests() {
         .classify_with_rules(&human, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(res.category, CAT_NOTIFICATIONS);
+    assert_eq!(res.category, CAT_PRIMARY);
+    assert!(res.needs_reply);
     assert_eq!(res.source, ClassificationSource::Fallback);
     assert!(cloud_server.requests().is_empty());
     let logs = db.list_network_log(20).unwrap();
@@ -1873,9 +1953,369 @@ async fn cloud_fallback_without_api_key_is_skipped_with_zero_cloud_requests() {
         .classify_with_rules(&human, &[], RuleEvalOptions::default(), vec![], None)
         .await
         .unwrap();
-    assert_eq!(res2.category, CAT_NEEDS_REPLY);
+    assert_eq!(res2.category, CAT_PRIMARY);
+    assert!(res2.needs_reply);
     assert_eq!(res2.provider_id, "local");
     assert!(!res2.leaves_device);
     assert!(cloud_server.requests().is_empty());
     assert!(db.list_network_log(20).unwrap().iter().all(|l| l.provider_id == "local"));
+}
+
+#[tokio::test]
+async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restricts_updates_model_to_4_sub_labels() {
+    let server = MockServer::start(|_| {
+        MockResponseSpec::json(
+            200,
+            json!({
+                "model": "jev-1.13.0",
+                "answers": {
+                    "category": {
+                        "type": "choice",
+                        "choice": "receipts",
+                        "probabilities": {
+                            "receipts": 0.91,
+                            "shipping": 0.03,
+                            "security": 0.02,
+                            "notifications": 0.04
+                        },
+                        "confidence": 0.91
+                    }
+                }
+            }),
+        )
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.jev", "synthetic-tok").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let cfg = base_config(
+        "jev",
+        vec![],
+        vec![(
+            "jev",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Jev,
+                base_url: Some(server.base_url()),
+                model: Some("jev-latest".to_string()),
+                keychain_item: Some("hearth.jev".to_string()),
+            },
+        )],
+    );
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+
+    struct NonUpdatesCase {
+        input: RuleInput,
+        latest_labels: Option<Vec<String>>,
+        expected_tab: &'static str,
+        expected_src: ClassificationSource,
+        expected_nr: bool,
+    }
+
+    // AC 4: Primary, Social, Promotions, Forums, and missing-CATEGORY fallback MUST trigger
+    // ZERO classifier model calls and ZERO network_log entries!
+    let non_updates_cases = vec![
+        NonUpdatesCase {
+            input: RuleInput {
+                from_address: "alex@studio.example".to_string(),
+                subject: "Thursday design review time?".to_string(),
+                body_excerpt: "Can we meet at 3pm?".to_string(),
+                label_ids: vec!["INBOX".to_string(), "CATEGORY_PERSONAL".to_string()],
+                ..RuleInput::default()
+            },
+            latest_labels: None,
+            expected_tab: CAT_PRIMARY,
+            expected_src: ClassificationSource::GmailCategory,
+            expected_nr: true,
+        },
+        // Multi-message thread: older message was CATEGORY_UPDATES, latest message is CATEGORY_PERSONAL -> latest wins!
+        NonUpdatesCase {
+            input: RuleInput {
+                from_address: "maya@partner.example".to_string(),
+                subject: "Re: Order follow-up".to_string(),
+                body_excerpt: "Could you confirm the shipping date?".to_string(),
+                label_ids: vec!["CATEGORY_UPDATES".to_string(), "CATEGORY_PERSONAL".to_string()],
+                ..RuleInput::default()
+            },
+            latest_labels: Some(vec!["INBOX".to_string(), "CATEGORY_PERSONAL".to_string()]),
+            expected_tab: CAT_PRIMARY,
+            expected_src: ClassificationSource::GmailCategory,
+            expected_nr: true,
+        },
+        NonUpdatesCase {
+            input: RuleInput {
+                from_address: "messages-noreply@linkedin.com".to_string(),
+                subject: "Jordan messaged you on LinkedIn".to_string(),
+                label_ids: vec!["CATEGORY_SOCIAL".to_string()],
+                ..RuleInput::default()
+            },
+            latest_labels: None,
+            expected_tab: CAT_SOCIAL,
+            expected_src: ClassificationSource::GmailCategory,
+            expected_nr: false,
+        },
+        NonUpdatesCase {
+            input: RuleInput {
+                from_address: "hello@saas-vendor.example".to_string(),
+                subject: "Quick question for you?".to_string(),
+                headers: [("List-Unsubscribe".to_string(), "<https://saas-vendor.example/u>".to_string())]
+                    .into_iter()
+                    .collect(),
+                label_ids: vec!["CATEGORY_PROMOTIONS".to_string()],
+                ..RuleInput::default()
+            },
+            latest_labels: None,
+            expected_tab: CAT_PROMOTIONS,
+            expected_src: ClassificationSource::GmailCategory,
+            expected_nr: false,
+        },
+        NonUpdatesCase {
+            input: RuleInput {
+                from_address: "rust-users@googlegroups.com".to_string(),
+                subject: "[rust-users] Async discussion".to_string(),
+                headers: [
+                    ("List-Id".to_string(), "<rust-users.googlegroups.com>".to_string()),
+                    ("Precedence".to_string(), "list".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+                label_ids: vec!["CATEGORY_FORUMS".to_string()],
+                ..RuleInput::default()
+            },
+            latest_labels: None,
+            expected_tab: CAT_FORUMS,
+            expected_src: ClassificationSource::GmailCategory,
+            expected_nr: false,
+        },
+        // No CATEGORY_* label -> falls back to `primary` with source `fallback`, ZERO model calls!
+        NonUpdatesCase {
+            input: RuleInput {
+                from_address: "sam@friend.example".to_string(),
+                subject: "Quick hello".to_string(),
+                body_excerpt: "Hope your week is going well.".to_string(),
+                label_ids: vec!["INBOX".to_string()],
+                ..RuleInput::default()
+            },
+            latest_labels: None,
+            expected_tab: CAT_PRIMARY,
+            expected_src: ClassificationSource::Fallback,
+            expected_nr: false,
+        },
+    ];
+
+    for case in non_updates_cases {
+        let res = router
+            .classify_thread(
+                &case.input,
+                &[],
+                ClassifyThreadOptions {
+                    mode: ClassificationMode::GmailCategories,
+                    include_default_allowlist: true,
+                    latest_message_label_ids: case.latest_labels,
+                    resolved_gmail_category: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.category, case.expected_tab);
+        assert_eq!(res.source, case.expected_src);
+        assert_eq!(res.sub_category, None);
+        assert_eq!(res.needs_reply, case.expected_nr);
+        assert!(!res.called_model);
+        assert!(!res.leaves_device);
+    }
+
+    assert!(
+        server.requests().is_empty(),
+        "AC 4 violated: model was called for non-Updates Gmail threads!"
+    );
+    assert!(
+        db.list_network_log(50).unwrap().is_empty(),
+        "AC 4 violated: network_log had entries for non-Updates Gmail threads!"
+    );
+
+    // AC 5: Allowlisted Swappa buyer comment in Gmail CATEGORY_UPDATES keeps `updates`/`notifications`
+    // AND sets `needs_reply = true` with ZERO model calls!
+    let swappa_update = RuleInput {
+        from_address: "no-reply@swappa.com".to_string(),
+        subject: "New comment on your Swappa listing #SW-123".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let swappa_res = router
+        .classify_thread(
+            &swappa_update,
+            &[],
+            ClassifyThreadOptions {
+                mode: ClassificationMode::GmailCategories,
+                include_default_allowlist: true,
+                latest_message_label_ids: None,
+                resolved_gmail_category: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(swappa_res.category, CAT_UPDATES);
+    assert_eq!(swappa_res.source, ClassificationSource::GmailCategory);
+    assert_eq!(swappa_res.sub_category.as_deref(), Some(CAT_NOTIFICATIONS));
+    assert!(swappa_res.needs_reply);
+    assert_eq!(swappa_res.needs_reply_source, Some(ClassificationSource::Allowlist));
+    assert!(!swappa_res.called_model);
+    assert!(server.requests().is_empty());
+
+    // AC 3: Ambiguous thread INSIDE `CATEGORY_UPDATES` invokes model with STRICTLY the 4 Updates sub-labels!
+    let ambiguous_update = RuleInput {
+        from_address: "noreply@artisan-studio.example".to_string(),
+        subject: "Monthly summary from Artisan Studio".to_string(),
+        body_excerpt: "Total paid: $75.00 for your custom print.".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let upd_res = router
+        .classify_thread(
+            &ambiguous_update,
+            &[],
+            ClassifyThreadOptions {
+                mode: ClassificationMode::GmailCategories,
+                include_default_allowlist: true,
+                latest_message_label_ids: None,
+                resolved_gmail_category: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd_res.category, CAT_UPDATES);
+    assert_eq!(upd_res.source, ClassificationSource::GmailCategory);
+    assert_eq!(upd_res.sub_category.as_deref(), Some(CAT_RECEIPTS));
+    assert_eq!(upd_res.sub_source, Some(ClassificationSource::Model));
+    assert!(!upd_res.needs_reply);
+    assert!(upd_res.called_model);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    let sent: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let criteria = sent["questions"]["category"]["criteria"].as_object().unwrap();
+    let mut keys: Vec<&str> = criteria.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let mut expected_keys = UPDATES_SUB_LABELS.to_vec();
+    expected_keys.sort_unstable();
+    assert_eq!(
+        keys, expected_keys,
+        "Updates model call MUST choose ONLY among the 4 Updates sub-labels"
+    );
+}
+
+#[tokio::test]
+async fn updates_sub_label_precedence_and_out_of_set_model_guard_in_gmail_mode() {
+    let server = MockServer::start(|_| {
+        // Simulate a misbehaving model proposing retired `newsletters` for an Updates thread.
+        MockResponseSpec::json(
+            200,
+            json!({
+                "label": "newsletters",
+                "confidence": 0.99
+            }),
+        )
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+    let cfg = base_config(
+        "local",
+        vec![],
+        vec![(
+            "local",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(server.base_url()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        )],
+    );
+    let router = ClassifierRouter::from_database(cfg, secrets, db).unwrap();
+
+    let gmail_opts = || ClassifyThreadOptions {
+        mode: ClassificationMode::GmailCategories,
+        include_default_allowlist: true,
+        latest_message_label_ids: None,
+        resolved_gmail_category: None,
+    };
+
+    // 1. User correction for an Updates sub-label beats Security/Shipping/Receipts rules.
+    let sub_rule = SenderRuleSpec {
+        id: "rule-sub-1".to_string(),
+        account_id: Some("acc-1".to_string()),
+        sender_key: "alerts@bank.example".to_string(),
+        subject_pattern: None,
+        category_id: "cat-receipts".to_string(),
+        source: "correction".to_string(),
+    };
+    let sec_override_input = RuleInput {
+        account_id: Some("acc-1".to_string()),
+        from_address: "alerts@bank.example".to_string(),
+        subject: "Security alert: New sign-in".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let res_corr = router
+        .classify_thread(&sec_override_input, &[sub_rule], gmail_opts(), None)
+        .await
+        .unwrap();
+    assert_eq!(res_corr.category, CAT_UPDATES);
+    assert_eq!(res_corr.sub_category.as_deref(), Some(CAT_RECEIPTS));
+    assert_eq!(res_corr.sub_source, Some(ClassificationSource::SenderRule));
+    assert_eq!(res_corr.sub_matched_rule_id.as_deref(), Some("rule-sub-1"));
+    assert!(!res_corr.called_model);
+
+    // 2. Security beats Shipping & Receipts inside Updates.
+    let sec_vs_rcpt = RuleInput {
+        from_address: "no-reply@cardbank.example".to_string(),
+        subject: "Fraud Alert: Confirm this transaction receipt of $489.00".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let res_sec = router
+        .classify_thread(&sec_vs_rcpt, &[], gmail_opts(), None)
+        .await
+        .unwrap();
+    assert_eq!(res_sec.sub_category.as_deref(), Some(CAT_SECURITY));
+    assert!(!res_sec.called_model);
+
+    // 3. Shipping beats Receipts inside Updates (e.g. "Shipped" from billing/receipts sender).
+    let ship_input = RuleInput {
+        from_address: "Receipts@united.com".to_string(),
+        subject: "Flight confirmation: SFO to ORD".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let res_ship = router
+        .classify_thread(&ship_input, &[], gmail_opts(), None)
+        .await
+        .unwrap();
+    assert_eq!(res_ship.sub_category.as_deref(), Some(CAT_SHIPPING));
+    assert!(!res_ship.called_model);
+
+    // 4. Undecided Updates thread where model returns an invalid/retired label (`newsletters`)
+    //    is coerced safely to `notifications` with `Fallback` source.
+    let ambiguous = RuleInput {
+        from_address: "noreply@unknown-svc.example".to_string(),
+        subject: "Account notice".to_string(),
+        body_excerpt: "General update on your profile.".to_string(),
+        label_ids: vec!["CATEGORY_UPDATES".to_string()],
+        ..RuleInput::default()
+    };
+    let res_guard = router
+        .classify_thread(&ambiguous, &[], gmail_opts(), None)
+        .await
+        .unwrap();
+    assert_eq!(res_guard.category, CAT_UPDATES);
+    assert_eq!(res_guard.sub_category.as_deref(), Some(CAT_NOTIFICATIONS));
+    assert_eq!(res_guard.sub_source, Some(ClassificationSource::Fallback));
+    assert!(res_guard.called_model);
+    assert_eq!(server.requests().len(), 1);
 }

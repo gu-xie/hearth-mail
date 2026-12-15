@@ -39,6 +39,26 @@ pub fn label_criterion_description(label: &str, context: Option<&Value>) -> Stri
     }
 
     match label.trim().to_ascii_lowercase().as_str() {
+        "primary" | "cat-primary" => {
+            "Primary — direct personal conversations, one-to-one messages from people, work discussions, and correspondence that does not belong in Social, Promotions, Updates, or Forums."
+                .to_string()
+        }
+        "social" | "cat-social" => {
+            "Social — Reddit digests and notifications, LinkedIn activity including 'messaged you' emails (excluding security alerts and LinkedIn Editors newsletters), and social network notifications."
+                .to_string()
+        }
+        "promotions" | "cat-promotions" => {
+            "Promotions — marketing mail, sales, discounts, coupons, credit card offers, surveys, feedback requests, promotional outreach, and subscribed newsletters or editorial digests."
+                .to_string()
+        }
+        "updates" | "cat-updates" => {
+            "Updates — automated transactional and account updates: receipts, invoices, order confirmations, package shipping and travel confirmations, security alerts, trading alerts, and system notifications."
+                .to_string()
+        }
+        "forums" | "cat-forums" => {
+            "Forums — mailing lists, discussion groups, Google Groups, Mailman lists, and online forum threads."
+                .to_string()
+        }
         "needs-reply" | "cat-needs-reply" => {
             "Needs Reply — a real person (or an allowlisted marketplace buyer or e-signature request) is directly waiting on your reply or action. Calendar 'Accepted:' replies, brief thank-you notes, and bulk/automated mail do NOT qualify."
                 .to_string()
@@ -55,28 +75,12 @@ pub fn label_criterion_description(label: &str, context: Option<&Value>) -> Stri
             "Security & Account — sign-in alerts, new device logins, verification/2FA/OTP codes, password changes or resets, suspicious activity, data breaches, account access grants, and card fraud alerts."
                 .to_string()
         }
-        "newsletters" | "cat-newsletters" => {
-            "Newsletters — opted-in editorial reading, essays, curated digests, and publications you subscribed to (never marketing sales, promotions, or surveys)."
-                .to_string()
-        }
-        "promotions" | "cat-promotions" => {
-            "Promotions — marketing mail, sales, discounts, coupons, credit card offers, surveys, feedback requests, and promotional outreach."
-                .to_string()
-        }
-        "social" | "cat-social" => {
-            "Social — Reddit digests and notifications, LinkedIn activity including 'messaged you' emails (excluding security alerts and LinkedIn Editors newsletters), and social network notifications."
-                .to_string()
-        }
         "notifications" | "cat-notifications" => {
-            "Notifications — automated status updates, trading/brokerage order alerts, CI/dev/app alerts, completed e-signature notices, calendar RSVP replies, and service notices that do not fit any category above."
+            "Notifications — automated status updates, trading/brokerage order alerts, CI/dev/app alerts, completed e-signature notices, calendar RSVP replies, and service notices that do not fit Receipts, Shipping, or Security."
                 .to_string()
         }
         "spam" | "cat-spam" => {
             "Spam — unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam that should be quarantined out of the inbox"
-                .to_string()
-        }
-        "important" | "cat-important" => {
-            "Important — legacy hidden category; prefer one of the 9 active categories instead"
                 .to_string()
         }
         _ => label.to_string(),

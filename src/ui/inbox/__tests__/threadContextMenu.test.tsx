@@ -260,16 +260,15 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
     expect(menu?.textContent).toContain("Mark as Read");
     expect(menu?.textContent).toContain("Star");
     expect(menu?.textContent).toContain("Move…");
-    expect(menu?.textContent).toContain("Move to Category");
+    expect(menu?.textContent).toContain("Move to Tab");
     expect(menu?.textContent).not.toContain("Important");
+    expect(menu?.textContent).not.toContain("Newsletters");
     expect(menu?.textContent).toContain("Needs Reply");
-    expect(menu?.textContent).toContain("Receipts & Purchases");
-    expect(menu?.textContent).toContain("Shipping & Deliveries");
-    expect(menu?.textContent).toContain("Security & Account");
-    expect(menu?.textContent).toContain("Newsletters");
-    expect(menu?.textContent).toContain("Promotions");
+    expect(menu?.textContent).toContain("Primary");
     expect(menu?.textContent).toContain("Social");
-    expect(menu?.textContent).toContain("Notifications");
+    expect(menu?.textContent).toContain("Promotions");
+    expect(menu?.textContent).toContain("Updates");
+    expect(menu?.textContent).toContain("Forums");
     expect(menu?.textContent).toContain("Select thread");
     expect(menu?.textContent).toContain("Select all in view");
 
@@ -395,15 +394,15 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
       payload_json: null,
     });
 
-    // Move to Category (Receipts & Purchases)
+    // Move to Tab (Updates)
     dispatchContextMenu(getRow("t-3"));
-    await act(async () => { findMenuItem("Receipts & Purchases").click(); });
+    await act(async () => { findMenuItem("Updates").click(); });
     expect(api.enqueueOp).toHaveBeenCalledWith({
       account_id: "acc-1",
       thread_id: "t-3",
       kind: "move_category",
       payload_json: expect.objectContaining({
-        category_id: "receipts",
+        category_id: "updates",
         create_sender_rule: true,
         sender_key: "carol@example.com",
       }),
@@ -600,18 +599,18 @@ describe("Multi-select & bulk triage", () => {
     act(() => {
       moveBtn.click();
     });
-    const newslettersOption = Array.from(
+    const promotionsOption = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-label="Move to Category"] [role="option"]'),
-    ).find((opt) => opt.textContent?.includes("Newsletters"))!;
+    ).find((opt) => opt.textContent?.includes("Promotions"))!;
     await act(async () => {
-      newslettersOption.click();
+      promotionsOption.click();
     });
     expect(api.enqueueOp).toHaveBeenCalledWith({
       account_id: "acc-1",
       thread_id: "t-1",
       kind: "move_category",
       payload_json: expect.objectContaining({
-        category_id: "newsletters",
+        category_id: "promotions",
         create_sender_rule: true,
         sender_key: "alice@example.com",
       }),
@@ -621,7 +620,7 @@ describe("Multi-select & bulk triage", () => {
       thread_id: "t-2",
       kind: "move_category",
       payload_json: expect.objectContaining({
-        category_id: "newsletters",
+        category_id: "promotions",
         create_sender_rule: true,
         sender_key: "bob@example.com",
       }),

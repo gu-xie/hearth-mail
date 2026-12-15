@@ -27,6 +27,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(ALLOWED_OP_KINDS).toContain("move_category");
     expect(ALLOWED_OP_KINDS).toContain("mark_spam");
     expect(ALLOWED_OP_KINDS).toContain("unmark_spam");
+    expect(ALLOWED_OP_KINDS).toContain("set_needs_reply");
   });
 
   it("rejects sendMessage unless user_confirmed_send is explicitly true", async () => {
@@ -285,6 +286,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
   });
 
   it("exposes sender-rule and notification-bundling commands and contracts", () => {
+    expect(HEARTH_COMMANDS.LIST_ACCOUNT_TAB_SOURCES).toBe("list_account_tab_sources");
+    expect(typeof hearthApi.listAccountTabSources).toBe("function");
     expect(HEARTH_COMMANDS.LIST_SENDER_RULES).toBe("list_sender_rules");
     expect(HEARTH_COMMANDS.UPSERT_SENDER_RULE).toBe("upsert_sender_rule");
     expect(HEARTH_COMMANDS.DELETE_SENDER_RULE).toBe("delete_sender_rule");

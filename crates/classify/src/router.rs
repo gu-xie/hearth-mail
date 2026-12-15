@@ -19,11 +19,14 @@ use crate::http::{with_call_context, ClassifyCallContext};
 use crate::network_log::{DatabaseNetworkLogSink, NetworkLogSink};
 use crate::providers::{build_provider, DEFAULT_JEV_KEYCHAIN_ITEM};
 use crate::rule_config::{
-    category_id_for_slug, ALL_CATEGORIES, CAT_NOTIFICATIONS,
+    category_id_for_slug, gmail_category_label_to_tab, normalize_category_slug,
+    normalize_top_level_tab, normalize_updates_sub_label, CAT_NOTIFICATIONS, CAT_PRIMARY, CAT_SPAM,
+    CAT_UPDATES, FALLBACK_MODEL_LABELS, UPDATES_SUB_LABELS,
 };
 use crate::rules::{
-    apply_bulk_guard, build_model_input, evaluate_rules_with_options, ClassificationSource,
-    RuleEvalOptions, RuleInput, SenderRuleSpec,
+    build_model_input, evaluate_fallback_tab_rules, evaluate_needs_reply,
+    evaluate_updates_sub_label_rules, resolve_gmail_category_for_input, ClassificationMode,
+    ClassificationSource, RuleEvalOptions, RuleInput, SenderRuleSpec,
 };
 
 /// Context passed to `CloudFallbackApprover` when falling back from a non-cloud
@@ -93,20 +96,76 @@ where
     }
 }
 
-/// Full pipeline result from [`ClassifierRouter::classify_with_rules`].
+/// Options for [`ClassifierRouter::classify_thread`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifyThreadOptions {
+    /// Per-account classification mode (`GmailCategories` vs `LocalFallback`).
+    pub mode: ClassificationMode,
+    /// Whether built-in default relay allowlist entries (Swappa + e-signature) are evaluated
+    /// in addition to explicit `"allowlist"` entries in `sender_rules`.
+    /// Set to `false` when `sender_rules` comes from an authoritative DB table.
+    pub include_default_allowlist: bool,
+    /// Optional provider label IDs from the LATEST message in the thread.
+    /// Used first in `GmailCategories` mode when a multi-message thread carries multiple
+    /// `CATEGORY_*` labels across messages.
+    pub latest_message_label_ids: Option<Vec<String>>,
+    /// Optional pre-resolved Gmail category tab slug (`primary`, `social`, `promotions`,
+    /// `updates`, `forums`) or `CATEGORY_*` label ID (e.g. from `Database::resolve_gmail_category_for_thread`).
+    pub resolved_gmail_category: Option<String>,
+}
+
+impl Default for ClassifyThreadOptions {
+    fn default() -> Self {
+        Self {
+            mode: ClassificationMode::LocalFallback,
+            include_default_allowlist: true,
+            latest_message_label_ids: None,
+            resolved_gmail_category: None,
+        }
+    }
+}
+
+/// Full pipeline result from [`ClassifierRouter::classify_thread`] and
+/// [`ClassifierRouter::classify_with_rules`].
 ///
-/// Deterministic rule/guard decisions return before any HTTP provider call (zero `network_log`
-/// entries). Undecided messages reach the AI model with sender domain + bulk flag, are verified
-/// by the Bulk Guard, and fall back to `notifications` (never `Other`/NULL) when local-only or
-/// below `min_confidence`.
+/// - Top-level tab (`category` / `category_id` / `source`): one of the 5 tabs
+///   (`primary`, `social`, `promotions`, `updates`, `forums`) or `spam`.
+/// - Updates sub-label (`sub_category` / `sub_category_id` / `sub_source`): populated ONLY
+///   when `category == "updates"`, strictly one of `receipts`, `shipping`, `security`, `notifications`.
+/// - Cross-category Needs Reply flag (`needs_reply` / `needs_reply_source`): runs on every
+///   inbox thread in every tab without replacing `category`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThreadClassificationResult {
-    /// Canonical assigned category slug (always one of the 9 active categories).
+    /// Canonical assigned top-level tab slug (`primary`, `social`, `promotions`, `updates`, `forums`, or `spam`).
     pub category: String,
-    /// Canonical database category ID (`cat-<slug>`).
+    /// Canonical database top-level category ID (`cat-<slug>`).
     pub category_id: String,
-    /// How the decision was made (`gmail_spam`, `sender_rule`, `allowlist`, `rule`, `bulk_guard`, `model`, `fallback`).
+    /// How the top-level tab was decided (`gmail_spam`, `gmail_category`, `sender_rule`, `rule`, `model`, `fallback`).
     pub source: ClassificationSource,
+    /// Updates sub-label slug (`receipts`, `shipping`, `security`, `notifications`) when `category == "updates"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_category: Option<String>,
+    /// Updates sub-label DB category ID (`cat-<sub_category>`) when `category == "updates"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_category_id: Option<String>,
+    /// Provenance of `sub_category` (`sender_rule`, `rule`, `model`, `fallback`), or `None` outside `updates`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_source: Option<ClassificationSource>,
+    /// Cross-category Needs Reply flag (runs on every inbox thread in every tab; always `false` for `spam`).
+    #[serde(default)]
+    pub needs_reply: bool,
+    /// Provenance of `needs_reply` (`sender_rule`, `allowlist`, `rule`, `bulk_guard`, or `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_reply_source: Option<ClassificationSource>,
+    /// Machine-readable reason for the `needs_reply` evaluation.
+    #[serde(default)]
+    pub needs_reply_reason: String,
+    /// Matched `sender_rules.id` for `sub_category`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_matched_rule_id: Option<String>,
+    /// Matched `sender_rules.id` for `needs_reply`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_reply_matched_rule_id: Option<String>,
     pub confidence: f64,
     pub provider_id: String,
     pub matched_rule_id: Option<String>,
@@ -328,35 +387,486 @@ impl ClassifierRouter {
         self.get_profile(profile_id).map(|p| p.badge.clone())
     }
 
-    /// Runs the complete classification pipeline for a thread:
-    /// 1. Deterministic pre-model rules (Gmail Spam -> user correction -> relay allowlist ->
-    ///    Security -> Shipping -> Receipts -> Social -> Trading alerts -> Newsletters/Promotions/Notifications).
-    ///    Rule-decided threads return immediately with ZERO network calls and ZERO `network_log` entries.
-    /// 2. Privacy-safe model call (Subject, Sender-Domain ONLY, Bulk flag, User-Replied flag,
-    ///    up to 1,200 body chars) for undecided human/ambiguous threads.
-    /// 3. Bulk Guard enforcement (non-allowlisted bulk/no-reply can NEVER land in `needs-reply`).
-    /// 4. Local-only / `Off` / low-confidence fallback to `notifications` (never `Other`/NULL).
-    pub async fn classify_with_rules(
+    /// Runs the complete two-mode classification pipeline (GitHub issue #112):
+    ///
+    /// - **`ClassificationMode::GmailCategories` (Gmail categories-on)**:
+    ///   - `SPAM` -> `spam` (`gmail_spam`), zero model calls.
+    ///   - Top-level tab comes directly from the thread's stored Gmail `CATEGORY_*` label
+    ///     (latest message wins; falls back to `primary` with source `fallback` if none).
+    ///     ZERO classifier rules and ZERO classifier model calls run for top-level tabs!
+    ///   - Cross-category `needs_reply` flag runs deterministically on EVERY inbox thread in
+    ///     EVERY tab (relay allowlist + bulk guard, zero model calls).
+    ///   - Inside `updates` ONLY: runs the Updates sub-label pipeline restricted strictly to
+    ///     `["receipts", "shipping", "security", "notifications"]` (`sender_rule` -> Security ->
+    ///     Shipping -> Receipts -> deterministic Notifications -> model -> `notifications` fallback).
+    ///   - ZERO classifier model calls ever occur for `primary`, `social`, `promotions`, or `forums`.
+    ///
+    /// - **`ClassificationMode::LocalFallback` (non-Gmail IMAP or Gmail with categories off)**:
+    ///   - Maps into the 5 top-level tabs (`primary`, `social`, `promotions`, `updates`, `forums`),
+    ///     remapping `newsletters` -> `promotions`, mailing lists -> `forums`, and security/
+    ///     shipping/receipts/trading/automated -> `updates`.
+    ///   - Splits `updates` into the same 4 sub-labels (`receipts`, `shipping`, `security`, `notifications`).
+    ///   - Evaluates cross-category `needs_reply` deterministically on EVERY inbox thread in EVERY tab.
+    pub async fn classify_thread(
         &self,
         input: &RuleInput,
         sender_rules: &[SenderRuleSpec],
-        options: RuleEvalOptions,
-        labels: Vec<String>,
+        options: ClassifyThreadOptions,
         context: Option<Value>,
     ) -> ClassifyResult<ThreadClassificationResult> {
-        if let Some(decision) = evaluate_rules_with_options(input, sender_rules, options) {
-            let provider_id = match decision.source {
-                ClassificationSource::GmailSpam => "gmail-spam",
-                _ => "rules",
-            };
+        let rule_opts = RuleEvalOptions {
+            include_default_allowlist: options.include_default_allowlist,
+        };
+
+        // 0. Provider/Gmail Spam always wins with zero model calls and `needs_reply = false`.
+        if input.has_label("SPAM") {
             return Ok(ThreadClassificationResult {
-                category: decision.category,
-                category_id: decision.category_id,
-                source: decision.source,
+                category: CAT_SPAM.to_string(),
+                category_id: category_id_for_slug(CAT_SPAM),
+                source: ClassificationSource::GmailSpam,
+                sub_category: None,
+                sub_category_id: None,
+                sub_source: None,
+                needs_reply: false,
+                needs_reply_source: None,
+                needs_reply_reason: "needs_reply:spam_excluded".to_string(),
+                sub_matched_rule_id: None,
+                needs_reply_matched_rule_id: None,
                 confidence: 1.0,
-                provider_id: provider_id.to_string(),
-                matched_rule_id: decision.matched_rule_id,
-                reason: decision.reason,
+                provider_id: "gmail-spam".to_string(),
+                matched_rule_id: None,
+                reason: "gmail_spam".to_string(),
+                called_model: false,
+                leaves_device: false,
+                model_outcome: None,
+            });
+        }
+
+        match options.mode {
+            ClassificationMode::GmailCategories => {
+                // 1. Top-level tab strictly from Gmail CATEGORY_* labels (latest message wins).
+                let gmail_tab = options
+                    .resolved_gmail_category
+                    .as_deref()
+                    .and_then(|raw| {
+                        gmail_category_label_to_tab(raw).or_else(|| normalize_top_level_tab(raw))
+                    })
+                    .or_else(|| {
+                        resolve_gmail_category_for_input(
+                            options.latest_message_label_ids.as_deref(),
+                            &input.label_ids,
+                        )
+                    });
+
+                let (tab_slug, tab_source, tab_reason, tab_conf, tab_provider) = match gmail_tab {
+                    Some(tab) => (
+                        tab,
+                        ClassificationSource::GmailCategory,
+                        format!("gmail_category:{tab}"),
+                        1.0,
+                        "gmail-category",
+                    ),
+                    None => (
+                        CAT_PRIMARY,
+                        ClassificationSource::Fallback,
+                        "gmail_category:missing_fallback_primary".to_string(),
+                        0.0,
+                        "gmail-category-fallback",
+                    ),
+                };
+
+                // 2. Cross-category Needs Reply flag runs on EVERY inbox thread in EVERY tab (0 model calls).
+                let nr = evaluate_needs_reply(input, sender_rules, rule_opts);
+
+                // 3. Outside `updates`, return immediately with ZERO classifier rules & ZERO model calls.
+                if tab_slug != CAT_UPDATES {
+                    return Ok(ThreadClassificationResult {
+                        category: tab_slug.to_string(),
+                        category_id: category_id_for_slug(tab_slug),
+                        source: tab_source,
+                        sub_category: None,
+                        sub_category_id: None,
+                        sub_source: None,
+                        needs_reply: nr.needs_reply,
+                        needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                        needs_reply_reason: nr.reason,
+                        sub_matched_rule_id: None,
+                        needs_reply_matched_rule_id: nr.matched_rule_id.clone(),
+                        confidence: tab_conf,
+                        provider_id: tab_provider.to_string(),
+                        matched_rule_id: nr.matched_rule_id,
+                        reason: tab_reason,
+                        called_model: false,
+                        leaves_device: false,
+                        model_outcome: None,
+                    });
+                }
+
+                // 4. Inside `updates` ONLY: run the 4-sub-label pipeline.
+                let sub = self
+                    .classify_updates_sub_label(input, sender_rules, context)
+                    .await?;
+                let matched = sub
+                    .matched_rule_id
+                    .clone()
+                    .or_else(|| nr.matched_rule_id.clone());
+
+                Ok(ThreadClassificationResult {
+                    category: CAT_UPDATES.to_string(),
+                    category_id: category_id_for_slug(CAT_UPDATES),
+                    source: tab_source,
+                    sub_category: Some(sub.sub_category.clone()),
+                    sub_category_id: Some(category_id_for_slug(&sub.sub_category)),
+                    sub_source: Some(sub.source),
+                    needs_reply: nr.needs_reply,
+                    needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                    needs_reply_reason: nr.reason,
+                    sub_matched_rule_id: sub.matched_rule_id,
+                    needs_reply_matched_rule_id: nr.matched_rule_id,
+                    confidence: sub.confidence,
+                    provider_id: sub.provider_id,
+                    matched_rule_id: matched,
+                    reason: format!("{tab_reason};{}", sub.reason),
+                    called_model: sub.called_model,
+                    leaves_device: sub.leaves_device,
+                    model_outcome: sub.model_outcome,
+                })
+            }
+
+            ClassificationMode::LocalFallback => {
+                // 1. Deterministic 5-tab fallback rules.
+                if let Some(dec) = evaluate_fallback_tab_rules(input, sender_rules) {
+                    if dec.tab == CAT_SPAM {
+                        return Ok(ThreadClassificationResult {
+                            category: CAT_SPAM.to_string(),
+                            category_id: category_id_for_slug(CAT_SPAM),
+                            source: dec.source,
+                            sub_category: None,
+                            sub_category_id: None,
+                            sub_source: None,
+                            needs_reply: false,
+                            needs_reply_source: None,
+                            needs_reply_reason: "needs_reply:spam_excluded".to_string(),
+                            sub_matched_rule_id: None,
+                            needs_reply_matched_rule_id: None,
+                            confidence: 1.0,
+                            provider_id: if dec.source == ClassificationSource::GmailSpam {
+                                "gmail-spam".to_string()
+                            } else {
+                                "rules".to_string()
+                            },
+                            matched_rule_id: dec.matched_rule_id,
+                            reason: dec.reason,
+                            called_model: false,
+                            leaves_device: false,
+                            model_outcome: None,
+                        });
+                    }
+
+                    let nr = evaluate_needs_reply(input, sender_rules, rule_opts);
+
+                    if dec.tab != CAT_UPDATES {
+                        let matched = dec
+                            .matched_rule_id
+                            .clone()
+                            .or_else(|| nr.matched_rule_id.clone());
+                        return Ok(ThreadClassificationResult {
+                            category: dec.tab,
+                            category_id: dec.tab_id,
+                            source: dec.source,
+                            sub_category: None,
+                            sub_category_id: None,
+                            sub_source: None,
+                            needs_reply: nr.needs_reply,
+                            needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                            needs_reply_reason: nr.reason,
+                            sub_matched_rule_id: None,
+                            needs_reply_matched_rule_id: nr.matched_rule_id,
+                            confidence: 1.0,
+                            provider_id: "rules".to_string(),
+                            matched_rule_id: matched,
+                            reason: dec.reason,
+                            called_model: false,
+                            leaves_device: false,
+                            model_outcome: None,
+                        });
+                    }
+
+                    // Tab is `updates`: if sub-label was already decided by rule/correction, return immediately.
+                    if let Some(sub_slug) = dec.sub_category {
+                        let sub_matched = if dec.sub_source == Some(ClassificationSource::SenderRule)
+                        {
+                            dec.matched_rule_id.clone()
+                        } else {
+                            None
+                        };
+                        let matched = dec
+                            .matched_rule_id
+                            .clone()
+                            .or_else(|| nr.matched_rule_id.clone());
+                        return Ok(ThreadClassificationResult {
+                            category: CAT_UPDATES.to_string(),
+                            category_id: category_id_for_slug(CAT_UPDATES),
+                            source: dec.source,
+                            sub_category: Some(sub_slug.clone()),
+                            sub_category_id: Some(category_id_for_slug(&sub_slug)),
+                            sub_source: dec.sub_source,
+                            needs_reply: nr.needs_reply,
+                            needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                            needs_reply_reason: nr.reason,
+                            sub_matched_rule_id: sub_matched,
+                            needs_reply_matched_rule_id: nr.matched_rule_id,
+                            confidence: 1.0,
+                            provider_id: "rules".to_string(),
+                            matched_rule_id: matched,
+                            reason: dec.reason,
+                            called_model: false,
+                            leaves_device: false,
+                            model_outcome: None,
+                        });
+                    }
+
+                    // Tab is `updates` (e.g., sender rule targeting `updates`) without sub-label yet.
+                    let sub = self
+                        .classify_updates_sub_label(input, sender_rules, context)
+                        .await?;
+                    let matched = dec
+                        .matched_rule_id
+                        .clone()
+                        .or_else(|| sub.matched_rule_id.clone())
+                        .or_else(|| nr.matched_rule_id.clone());
+                    return Ok(ThreadClassificationResult {
+                        category: CAT_UPDATES.to_string(),
+                        category_id: category_id_for_slug(CAT_UPDATES),
+                        source: dec.source,
+                        sub_category: Some(sub.sub_category.clone()),
+                        sub_category_id: Some(category_id_for_slug(&sub.sub_category)),
+                        sub_source: Some(sub.source),
+                        needs_reply: nr.needs_reply,
+                        needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                        needs_reply_reason: nr.reason,
+                        sub_matched_rule_id: sub.matched_rule_id,
+                        needs_reply_matched_rule_id: nr.matched_rule_id,
+                        confidence: sub.confidence,
+                        provider_id: sub.provider_id,
+                        matched_rule_id: matched,
+                        reason: format!("{};{}", dec.reason, sub.reason),
+                        called_model: sub.called_model,
+                        leaves_device: sub.leaves_device,
+                        model_outcome: sub.model_outcome,
+                    });
+                }
+
+                // 2. Undecided human/ambiguous thread in fallback mode.
+                let nr = evaluate_needs_reply(input, sender_rules, rule_opts);
+
+                let active_id = self.config.classifier.active.clone();
+                let active_profile = self.get_profile(&active_id)?;
+
+                if active_profile.kind == ClassifierProfileKind::Off {
+                    return Ok(primary_fallback(
+                        "off",
+                        "fallback:provider_off",
+                        false,
+                        false,
+                        None,
+                        nr,
+                    ));
+                }
+                if self.config.privacy.local_only_mode && active_profile.badge.is_cloud {
+                    return Ok(primary_fallback(
+                        "local-only",
+                        "fallback:local_only_mode",
+                        false,
+                        false,
+                        None,
+                        nr,
+                    ));
+                }
+
+                let req = DecisionRequest {
+                    request_id: Uuid::new_v4().to_string(),
+                    task: DecisionTaskKind::Choice,
+                    question: "Which inbox tab best matches this thread? Choose one of: primary, social, promotions, updates, forums, or spam (use 'spam' only for unsolicited bulk junk, phishing, scams, or spoofed senders).".to_string(),
+                    input_text: build_model_input(input),
+                    labels: FALLBACK_MODEL_LABELS
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                    context: context.clone(),
+                };
+
+                let outcome = match self.classify(req).await {
+                    Ok(outcome) => outcome,
+                    Err(ClassifyError::LocalOnlyModeBlocked { .. }) => {
+                        return Ok(primary_fallback(
+                            "local-only",
+                            "fallback:local_only_mode",
+                            false,
+                            false,
+                            None,
+                            nr,
+                        ));
+                    }
+                    Err(ClassifyError::CloudApiKeyRequired { .. }) => {
+                        return Ok(primary_fallback(
+                            "no-api-key",
+                            "fallback:cloud_api_key_missing",
+                            false,
+                            false,
+                            None,
+                            nr,
+                        ));
+                    }
+                    Err(err) => return Err(err),
+                };
+
+                let leaves_device = outcome.response.leaves_device;
+                let provider_id = outcome.response.provider_id.clone();
+                let confidence = outcome.response.confidence;
+
+                let Some(proposed_label) = outcome.assigned_category.clone() else {
+                    return Ok(primary_fallback(
+                        &provider_id,
+                        "fallback:below_min_confidence",
+                        true,
+                        leaves_device,
+                        Some(outcome),
+                        nr,
+                    ));
+                };
+
+                if normalize_category_slug(&proposed_label) == Some(CAT_SPAM) {
+                    return Ok(ThreadClassificationResult {
+                        category: CAT_SPAM.to_string(),
+                        category_id: category_id_for_slug(CAT_SPAM),
+                        source: ClassificationSource::Model,
+                        sub_category: None,
+                        sub_category_id: None,
+                        sub_source: None,
+                        needs_reply: false,
+                        needs_reply_source: None,
+                        needs_reply_reason: "needs_reply:spam_excluded".to_string(),
+                        sub_matched_rule_id: None,
+                        needs_reply_matched_rule_id: None,
+                        confidence,
+                        provider_id,
+                        matched_rule_id: None,
+                        reason: "model".to_string(),
+                        called_model: true,
+                        leaves_device,
+                        model_outcome: Some(outcome),
+                    });
+                }
+
+                // Coerce into one of the 5 valid top-level tabs (if model returned an Updates
+                // sub-label directly, map to `updates` + that sub-label; if retired/invalid, map safely).
+                if let Some(direct_sub) = normalize_updates_sub_label(&proposed_label) {
+                    return Ok(ThreadClassificationResult {
+                        category: CAT_UPDATES.to_string(),
+                        category_id: category_id_for_slug(CAT_UPDATES),
+                        source: ClassificationSource::Model,
+                        sub_category: Some(direct_sub.to_string()),
+                        sub_category_id: Some(category_id_for_slug(direct_sub)),
+                        sub_source: Some(ClassificationSource::Model),
+                        needs_reply: nr.needs_reply,
+                        needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                        needs_reply_reason: nr.reason,
+                        sub_matched_rule_id: None,
+                        needs_reply_matched_rule_id: nr.matched_rule_id.clone(),
+                        confidence,
+                        provider_id,
+                        matched_rule_id: nr.matched_rule_id,
+                        reason: "model".to_string(),
+                        called_model: true,
+                        leaves_device,
+                        model_outcome: Some(outcome),
+                    });
+                }
+
+                let (final_tab, tab_source, tab_reason) =
+                    match normalize_top_level_tab(&proposed_label) {
+                        Some(tab) => (tab, ClassificationSource::Model, "model"),
+                        None => (
+                            CAT_PRIMARY,
+                            ClassificationSource::Fallback,
+                            "fallback:unrecognized_model_label",
+                        ),
+                    };
+
+                if final_tab == CAT_UPDATES {
+                    let sub = self
+                        .classify_updates_sub_label(input, sender_rules, context)
+                        .await?;
+                    let matched = sub
+                        .matched_rule_id
+                        .clone()
+                        .or_else(|| nr.matched_rule_id.clone());
+                    return Ok(ThreadClassificationResult {
+                        category: CAT_UPDATES.to_string(),
+                        category_id: category_id_for_slug(CAT_UPDATES),
+                        source: tab_source,
+                        sub_category: Some(sub.sub_category.clone()),
+                        sub_category_id: Some(category_id_for_slug(&sub.sub_category)),
+                        sub_source: Some(sub.source),
+                        needs_reply: nr.needs_reply,
+                        needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                        needs_reply_reason: nr.reason,
+                        sub_matched_rule_id: sub.matched_rule_id,
+                        needs_reply_matched_rule_id: nr.matched_rule_id,
+                        confidence,
+                        provider_id,
+                        matched_rule_id: matched,
+                        reason: format!("{tab_reason};{}", sub.reason),
+                        called_model: true,
+                        leaves_device: leaves_device || sub.leaves_device,
+                        model_outcome: sub.model_outcome.or(Some(outcome)),
+                    });
+                }
+
+                Ok(ThreadClassificationResult {
+                    category: final_tab.to_string(),
+                    category_id: category_id_for_slug(final_tab),
+                    source: tab_source,
+                    sub_category: None,
+                    sub_category_id: None,
+                    sub_source: None,
+                    needs_reply: nr.needs_reply,
+                    needs_reply_source: if nr.needs_reply { nr.source } else { None },
+                    needs_reply_reason: nr.reason,
+                    sub_matched_rule_id: None,
+                    needs_reply_matched_rule_id: nr.matched_rule_id.clone(),
+                    confidence,
+                    provider_id,
+                    matched_rule_id: nr.matched_rule_id,
+                    reason: tab_reason.to_string(),
+                    called_model: true,
+                    leaves_device,
+                    model_outcome: Some(outcome),
+                })
+            }
+        }
+    }
+
+    /// Runs the Updates sub-label pipeline strictly restricted to the 4 Updates sub-labels:
+    /// `receipts`, `shipping`, `security`, `notifications`.
+    ///
+    /// Precedence: user correction (`sender_rules`) -> Security -> Shipping -> Receipts ->
+    /// deterministic Notifications -> model (choosing ONLY among those 4 sub-labels) -> Notifications fallback.
+    async fn classify_updates_sub_label(
+        &self,
+        input: &RuleInput,
+        sender_rules: &[SenderRuleSpec],
+        context: Option<Value>,
+    ) -> ClassifyResult<UpdatesSubLabelOutcome> {
+        if let Some(dec) = evaluate_updates_sub_label_rules(input, sender_rules) {
+            return Ok(UpdatesSubLabelOutcome {
+                sub_category: dec.category,
+                source: dec.source,
+                confidence: 1.0,
+                provider_id: "rules".to_string(),
+                matched_rule_id: dec.matched_rule_id,
+                reason: dec.reason,
                 called_model: false,
                 leaves_device: false,
                 model_outcome: None,
@@ -366,10 +876,8 @@ impl ClassifierRouter {
         let active_id = self.config.classifier.active.clone();
         let active_profile = self.get_profile(&active_id)?;
 
-        // In `Off` mode or when `local_only_mode` blocks all configured profiles,
-        // fall back cleanly to `notifications` without making any network request.
         if active_profile.kind == ClassifierProfileKind::Off {
-            return Ok(notifications_fallback(
+            return Ok(UpdatesSubLabelOutcome::notifications_fallback(
                 "off",
                 "fallback:provider_off",
                 false,
@@ -378,7 +886,7 @@ impl ClassifierRouter {
             ));
         }
         if self.config.privacy.local_only_mode && active_profile.badge.is_cloud {
-            return Ok(notifications_fallback(
+            return Ok(UpdatesSubLabelOutcome::notifications_fallback(
                 "local-only",
                 "fallback:local_only_mode",
                 false,
@@ -387,25 +895,22 @@ impl ClassifierRouter {
             ));
         }
 
-        let resolved_labels = if labels.is_empty() {
-            ALL_CATEGORIES.iter().map(|s| (*s).to_string()).collect()
-        } else {
-            labels
-        };
-
         let req = DecisionRequest {
             request_id: Uuid::new_v4().to_string(),
             task: DecisionTaskKind::Choice,
-            question: "Which split-inbox category best matches this thread? Use 'needs-reply' ONLY when a real person is directly waiting on a reply (never for bulk/automated mail, calendar 'Accepted:' replies, or brief thank-you notes). Use 'spam' only for unsolicited bulk junk, phishing, scams, or spoofed senders.".to_string(),
+            question: "Which Updates sub-label best matches this automated update thread? Choose ONLY one of: receipts, shipping, security, notifications.".to_string(),
             input_text: build_model_input(input),
-            labels: resolved_labels,
+            labels: UPDATES_SUB_LABELS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             context,
         };
 
         let outcome = match self.classify(req).await {
             Ok(outcome) => outcome,
             Err(ClassifyError::LocalOnlyModeBlocked { .. }) => {
-                return Ok(notifications_fallback(
+                return Ok(UpdatesSubLabelOutcome::notifications_fallback(
                     "local-only",
                     "fallback:local_only_mode",
                     false,
@@ -414,7 +919,7 @@ impl ClassifierRouter {
                 ));
             }
             Err(ClassifyError::CloudApiKeyRequired { .. }) => {
-                return Ok(notifications_fallback(
+                return Ok(UpdatesSubLabelOutcome::notifications_fallback(
                     "no-api-key",
                     "fallback:cloud_api_key_missing",
                     false,
@@ -430,7 +935,7 @@ impl ClassifierRouter {
         let confidence = outcome.response.confidence;
 
         let Some(proposed_label) = outcome.assigned_category.clone() else {
-            return Ok(notifications_fallback(
+            return Ok(UpdatesSubLabelOutcome::notifications_fallback(
                 &provider_id,
                 "fallback:below_min_confidence",
                 true,
@@ -439,30 +944,51 @@ impl ClassifierRouter {
             ));
         };
 
-        // Allowlist matches already returned above, so any bulk message reaching the model
-        // is non-allowlisted and MUST NOT land in `needs-reply`.
-        let (final_slug, remapped_by_guard) = apply_bulk_guard(input, &proposed_label, false);
-        let (source, reason) = if remapped_by_guard {
-            (
-                ClassificationSource::BulkGuard,
-                "bulk_guard:remapped_needs_reply".to_string(),
-            )
-        } else {
-            (ClassificationSource::Model, "model".to_string())
-        };
+        match normalize_updates_sub_label(&proposed_label) {
+            Some(sub) => Ok(UpdatesSubLabelOutcome {
+                sub_category: sub.to_string(),
+                source: ClassificationSource::Model,
+                confidence,
+                provider_id,
+                matched_rule_id: None,
+                reason: "model:updates_sub_label".to_string(),
+                called_model: true,
+                leaves_device,
+                model_outcome: Some(outcome),
+            }),
+            None => Ok(UpdatesSubLabelOutcome::notifications_fallback(
+                &provider_id,
+                "fallback:invalid_updates_sub_label",
+                true,
+                leaves_device,
+                Some(outcome),
+            )),
+        }
+    }
 
-        Ok(ThreadClassificationResult {
-            category_id: category_id_for_slug(&final_slug),
-            category: final_slug,
-            source,
-            confidence,
-            provider_id,
-            matched_rule_id: None,
-            reason,
-            called_model: true,
-            leaves_device,
-            model_outcome: Some(outcome),
-        })
+    /// Backwards-compatible wrapper around [`ClassifierRouter::classify_thread`] running in
+    /// [`ClassificationMode::LocalFallback`]. Callers with per-account `AccountTabSource`
+    /// should prefer [`ClassifierRouter::classify_thread`].
+    pub async fn classify_with_rules(
+        &self,
+        input: &RuleInput,
+        sender_rules: &[SenderRuleSpec],
+        options: RuleEvalOptions,
+        _labels: Vec<String>,
+        context: Option<Value>,
+    ) -> ClassifyResult<ThreadClassificationResult> {
+        self.classify_thread(
+            input,
+            sender_rules,
+            ClassifyThreadOptions {
+                mode: ClassificationMode::LocalFallback,
+                include_default_allowlist: options.include_default_allowlist,
+                latest_message_label_ids: None,
+                resolved_gmail_category: None,
+            },
+            context,
+        )
+        .await
     }
 
     /// Classifies a `DecisionRequest` using `classifier.active` and `classifier.fallback`,
@@ -936,23 +1462,69 @@ impl ClassifierRouter {
     }
 }
 
-fn notifications_fallback(
+struct UpdatesSubLabelOutcome {
+    sub_category: String,
+    source: ClassificationSource,
+    confidence: f64,
+    provider_id: String,
+    matched_rule_id: Option<String>,
+    reason: String,
+    called_model: bool,
+    leaves_device: bool,
+    model_outcome: Option<ClassificationOutcome>,
+}
+
+impl UpdatesSubLabelOutcome {
+    fn notifications_fallback(
+        provider_id: &str,
+        reason: &str,
+        called_model: bool,
+        leaves_device: bool,
+        model_outcome: Option<ClassificationOutcome>,
+    ) -> Self {
+        Self {
+            sub_category: CAT_NOTIFICATIONS.to_string(),
+            source: ClassificationSource::Fallback,
+            confidence: model_outcome
+                .as_ref()
+                .map(|o| o.response.confidence)
+                .unwrap_or(0.0),
+            provider_id: provider_id.to_string(),
+            matched_rule_id: None,
+            reason: reason.to_string(),
+            called_model,
+            leaves_device,
+            model_outcome,
+        }
+    }
+}
+
+fn primary_fallback(
     provider_id: &str,
     reason: &str,
     called_model: bool,
     leaves_device: bool,
     model_outcome: Option<ClassificationOutcome>,
+    nr: crate::rules::NeedsReplyDecision,
 ) -> ThreadClassificationResult {
     ThreadClassificationResult {
-        category: CAT_NOTIFICATIONS.to_string(),
-        category_id: category_id_for_slug(CAT_NOTIFICATIONS),
+        category: CAT_PRIMARY.to_string(),
+        category_id: category_id_for_slug(CAT_PRIMARY),
         source: ClassificationSource::Fallback,
+        sub_category: None,
+        sub_category_id: None,
+        sub_source: None,
+        needs_reply: nr.needs_reply,
+        needs_reply_source: if nr.needs_reply { nr.source } else { None },
+        needs_reply_reason: nr.reason,
+        sub_matched_rule_id: None,
+        needs_reply_matched_rule_id: nr.matched_rule_id.clone(),
         confidence: model_outcome
             .as_ref()
             .map(|o| o.response.confidence)
             .unwrap_or(0.0),
         provider_id: provider_id.to_string(),
-        matched_rule_id: None,
+        matched_rule_id: nr.matched_rule_id,
         reason: reason.to_string(),
         called_model,
         leaves_device,
@@ -964,9 +1536,9 @@ fn synthetic_connection_test_request() -> DecisionRequest {
     DecisionRequest {
         request_id: format!("healthcheck-{}", Uuid::new_v4()),
         task: DecisionTaskKind::Choice,
-        question: "Which inbox category fits this synthetic connection check?".to_string(),
+        question: "Which Updates sub-label fits this synthetic connection check?".to_string(),
         input_text: "Subject: Synthetic Invoice #1001\nSender-Domain: example.invalid\nBulk: true\nUser-Replied: false\n\nSynthetic invoice receipt.".to_string(),
-        labels: ALL_CATEGORIES.iter().map(|s| (*s).to_string()).collect(),
+        labels: UPDATES_SUB_LABELS.iter().map(|s| (*s).to_string()).collect(),
         context: None,
     }
 }

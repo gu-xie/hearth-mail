@@ -215,13 +215,13 @@ it("hydrates hearthApi.listCategories() and passes resolved category names to Re
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const sqliteCategories: Category[] = [
     {
-      id: "cat-newsletters",
-      slug: "newsletters",
-      name: "Newsletters",
-      description: "Subscriptions and recurring digests",
+      id: "cat-promotions",
+      slug: "promotions",
+      name: "Promotions",
+      description: "Deals and marketing updates",
       sort_order: 3,
       is_system: true,
-      color: "#38bdf8",
+      color: "#ec4899",
       icon: null,
     },
     {
@@ -237,8 +237,8 @@ it("hydrates hearthApi.listCategories() and passes resolved category names to Re
   ];
   const baseThread = {
     ...BROWSER_DEMO_THREADS[3],
-    id: "thr-sqlite-nl",
-    category_id: "cat-newsletters",
+    id: "thr-sqlite-promo",
+    category_id: "cat-promotions",
   };
   let onThreadUpdated: ((event: { thread_id: string; category_id?: string | null }) => void) | undefined;
   vi.mocked(listenHearthEvent).mockImplementation(((name: unknown, cb: (event: never) => void) => {
@@ -275,7 +275,7 @@ it("hydrates hearthApi.listCategories() and passes resolved category names to Re
     expect(hearthApi.listCategories).toHaveBeenCalledTimes(1);
     expect(replyDraftCardSpy).toHaveBeenCalled();
     const initialProps = replyDraftCardSpy.mock.calls[replyDraftCardSpy.mock.calls.length - 1][0];
-    expect(initialProps.threadCategory).toBe("Newsletters");
+    expect(initialProps.threadCategory).toBe("Promotions");
 
     await act(async () => {
       onThreadUpdated?.({ thread_id: baseThread.id, category_id: "cat-custom-digest" });

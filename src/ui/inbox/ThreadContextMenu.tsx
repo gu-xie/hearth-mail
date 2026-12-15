@@ -2,7 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { isHiddenCategory, isSpamCategory, isSpamThread } from "./inboxState";
+import {
+  isNeedsReplyCategory,
+  isSpamThread,
+  isThreadNeedsReply,
+  isUpdatesThread,
+  normalizeCategorySlug,
+  resolveCategories,
+  resolveThreadSubCategorySlug,
+  resolveUpdatesSubCategories,
+} from "./inboxState";
 import "./threadContextMenu.css";
 
 export interface ThreadContextMenuProps {
@@ -25,6 +34,7 @@ export interface ThreadContextMenuProps {
   onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkUnread: (threads: Thread[], unread: boolean) => void;
   onStar: (threads: Thread[], starred: boolean) => void;
+  onToggleNeedsReply?: (threads: Thread[], needsReply: boolean) => void;
   onMoveCategory: (threads: Thread[], categoryId: string) => void;
   onToggleSelectThread: (thread: Thread) => void;
   onSelectAll: () => void;
@@ -53,6 +63,7 @@ export function ThreadContextMenu({
   onOpenMovePicker,
   onMarkUnread,
   onStar,
+  onToggleNeedsReply,
   onMoveCategory,
   onToggleSelectThread,
   onSelectAll,
@@ -72,9 +83,12 @@ export function ThreadContextMenu({
   const anyUnread = targets.some((t) => t.is_unread);
   const allStarred = targets.every((t) => t.is_starred);
   const allSpam = targets.every((t) => isSpamThread(t));
-  const assignableCategories = categories.filter(
-    (c) => !isHiddenCategory(c) && !isSpamCategory(c),
+  const allNeedsReply = targets.every((t) => isThreadNeedsReply(t));
+  const allInUpdates = targets.every((t) => isUpdatesThread(t));
+  const assignableCategories = resolveCategories(categories).filter(
+    (c) => !isNeedsReplyCategory(c),
   );
+  const updatesSubCategories = resolveUpdatesSubCategories(categories);
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -407,6 +421,31 @@ export function ThreadContextMenu({
         <KeyboardHint subtle>S</KeyboardHint>
       </button>
 
+      {onToggleNeedsReply && !allSpam && (
+        <button
+          type="button"
+          role="menuitem"
+          className="thread-context-item"
+          onClick={() => {
+            onToggleNeedsReply(targets, !allNeedsReply);
+            onClose();
+          }}
+        >
+          <span className="thread-context-item-left">
+            <Icon name="reply" />
+            <span className="thread-context-item-label">
+              {allNeedsReply
+                ? isBulkTarget
+                  ? `Remove Needs Reply (${targetCount})`
+                  : "Remove Needs Reply"
+                : isBulkTarget
+                  ? `Flag ${targetCount} as Needs Reply`
+                  : "Flag as Needs Reply"}
+            </span>
+          </span>
+        </button>
+      )}
+
       {onOpenMovePicker && assignableCategories.length > 0 && (
         <button
           type="button"
@@ -427,16 +466,65 @@ export function ThreadContextMenu({
         </button>
       )}
 
+      {allInUpdates && updatesSubCategories.length > 0 && (
+        <>
+          <div className="thread-context-section-label">
+            {isBulkTarget
+              ? `Move ${targetCount} Updates Sub-label`
+              : "Updates Sub-label"}
+          </div>
+          <div
+            className="thread-context-cat-list"
+            role="group"
+            aria-label="Updates Sub-label"
+          >
+            {updatesSubCategories.map((sub) => {
+              const isCurrent =
+                !isBulkTarget &&
+                resolveThreadSubCategorySlug(thread) ===
+                  normalizeCategorySlug(sub.slug || sub.id);
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  role="menuitem"
+                  className="thread-context-item thread-context-cat-item"
+                  onClick={() => {
+                    onMoveCategory(targets, sub.id);
+                    onClose();
+                  }}
+                >
+                  <span className="thread-context-item-left">
+                    <span
+                      className="thread-context-cat-dot"
+                      style={{ background: sub.color ?? "var(--text-muted)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="thread-context-item-label">{sub.name}</span>
+                  </span>
+                  {isCurrent && (
+                    <span className="thread-context-check" aria-hidden="true">
+                      <Icon name="check" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       {assignableCategories.length > 0 && (
         <>
           <div className="thread-context-section-label">
-            {isBulkTarget ? `Move ${targetCount} to Category` : "Move to Category"}
+            {isBulkTarget ? `Move ${targetCount} to Tab` : "Move to Tab"}
           </div>
-          <div className="thread-context-cat-list" role="group" aria-label="Move to Category">
+          <div className="thread-context-cat-list" role="group" aria-label="Move to Tab">
             {assignableCategories.map((cat) => {
               const isCurrent =
                 !isBulkTarget &&
-                (thread.category_id === cat.id || thread.category_id === cat.slug);
+                normalizeCategorySlug(thread.category_id) ===
+                  normalizeCategorySlug(cat.slug || cat.id);
               return (
                 <button
                   key={cat.id}

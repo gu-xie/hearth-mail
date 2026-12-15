@@ -4,10 +4,12 @@ import { noteNavigation } from "./navigationMotion";
 import {
   resolveAccountByShortcutDigit,
   resolveCategoryByShortcutDigit,
+  resolveUpdatesSubCategoryByShortcutDigit,
 } from "./inboxState";
 
 export interface ShortcutEventLike {
   key: string;
+  code?: string;
   metaKey?: boolean;
   ctrlKey?: boolean;
   altKey?: boolean;
@@ -41,6 +43,9 @@ export type InboxShortcutAction =
   | { type: "toggle_shortcuts_hud" }
   | { type: "sync_now" }
   | { type: "switch_category"; categoryId: string }
+  | { type: "switch_updates_sub_category"; subCategoryId: string }
+  | { type: "prev_updates_sub_category" }
+  | { type: "next_updates_sub_category" }
   | { type: "prev_category" }
   | { type: "next_category" }
   | { type: "switch_account"; accountId: string };
@@ -172,6 +177,7 @@ export interface ResolveShortcutContext {
   paletteOpen: boolean;
   categories: Category[];
   accounts: Account[];
+  updatesSubCategoriesActive?: boolean;
   activeElement?: EventTarget | null;
 }
 
@@ -238,6 +244,18 @@ export function resolveInboxShortcut(
     const accountId = resolveAccountByShortcutDigit(key, ctx.accounts);
     if (!accountId) return null;
     return { type: "switch_account", accountId };
+  }
+
+  // Option/Alt+0..4 switches Updates sub-labels (All / Receipts / Shipping / Security / Notifications)
+  // when the Updates tab is active. Check event.code as well because macOS Option+digit produces symbols.
+  if (ctx.updatesSubCategoriesActive && hasAlt && !hasCmdOrCtrl && !hasShift) {
+    const codeMatch = event.code?.match(/^Digit([0-4])$/);
+    const digit = /^[0-4]$/.test(key) ? key : codeMatch?.[1] ?? null;
+    if (digit !== null) {
+      const subCategoryId = resolveUpdatesSubCategoryByShortcutDigit(digit, ctx.categories);
+      if (!subCategoryId) return null;
+      return { type: "switch_updates_sub_category", subCategoryId };
+    }
   }
 
   // Ignore remaining modifier combos (Cmd+C, Cmd+R, Ctrl+Z, etc.)
@@ -329,6 +347,12 @@ export function resolveInboxShortcut(
   if (key === "/") {
     return { type: "open_search" };
   }
+  if (ctx.updatesSubCategoriesActive && key === "[") {
+    return { type: "prev_updates_sub_category" };
+  }
+  if (ctx.updatesSubCategoriesActive && key === "]") {
+    return { type: "next_updates_sub_category" };
+  }
   if (/^[0-9]$/.test(key)) {
     const categoryId = resolveCategoryByShortcutDigit(key, ctx.categories);
     if (!categoryId) return null;
@@ -344,6 +368,7 @@ export interface UseInboxShortcutsOptions {
   categories: Category[];
   accounts: Account[];
   selectedThread: Thread | null;
+  updatesSubCategoriesActive?: boolean;
   onMoveSelection: (delta: 1 | -1) => void;
   onExtendSelection?: (delta: 1 | -1) => void;
   onToggleSelect?: (thread: Thread) => void;
@@ -361,6 +386,9 @@ export interface UseInboxShortcutsOptions {
   onToggleUnread: (thread: Thread) => void;
   onScrollReader?: (direction: 1 | -1) => void;
   onSwitchCategory: (categoryId: string) => void;
+  onSwitchUpdatesSubCategory?: (subCategoryId: string) => void;
+  onPrevUpdatesSubCategory?: () => void;
+  onNextUpdatesSubCategory?: () => void;
   onPrevCategory?: () => void;
   onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
@@ -381,6 +409,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     categories,
     accounts,
     selectedThread,
+    updatesSubCategoriesActive = false,
     onMoveSelection,
     onExtendSelection,
     onToggleSelect,
@@ -398,6 +427,9 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onToggleUnread,
     onScrollReader,
     onSwitchCategory,
+    onSwitchUpdatesSubCategory,
+    onPrevUpdatesSubCategory,
+    onNextUpdatesSubCategory,
     onPrevCategory,
     onNextCategory,
     onSwitchAccount,
@@ -419,6 +451,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
         paletteOpen,
         categories,
         accounts,
+        updatesSubCategoriesActive,
         activeElement: document.activeElement,
       });
 
@@ -544,6 +577,18 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onSwitchCategory(action.categoryId);
           break;
+        case "switch_updates_sub_category":
+          event.preventDefault();
+          onSwitchUpdatesSubCategory?.(action.subCategoryId);
+          break;
+        case "prev_updates_sub_category":
+          event.preventDefault();
+          onPrevUpdatesSubCategory?.();
+          break;
+        case "next_updates_sub_category":
+          event.preventDefault();
+          onNextUpdatesSubCategory?.();
+          break;
         case "prev_category":
           event.preventDefault();
           onPrevCategory?.();
@@ -567,6 +612,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     categories,
     accounts,
     selectedThread,
+    updatesSubCategoriesActive,
     onMoveSelection,
     onExtendSelection,
     onToggleSelect,
@@ -584,6 +630,9 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onToggleUnread,
     onScrollReader,
     onSwitchCategory,
+    onSwitchUpdatesSubCategory,
+    onPrevUpdatesSubCategory,
+    onNextUpdatesSubCategory,
     onPrevCategory,
     onNextCategory,
     onSwitchAccount,

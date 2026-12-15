@@ -1,4 +1,4 @@
-//! Hearth Mail classifier evaluation CLI.
+//! Hearth Mail classifier evaluation CLI (GitHub issue #112 AC 14).
 //!
 //! Usage:
 //!   cargo run -p hearth-classify --bin eval -- --synthetic --compare-baseline --gate
@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use hearth_classify::eval::{
-    evaluate_current_pipeline, evaluate_ship_gate, evaluate_v011_baseline, format_eval_output,
-    load_eval_cases_from_db, synthetic_eval_dataset,
+    evaluate_legacy_8cat_baseline, evaluate_ship_gate, evaluate_simple_labels_pipeline,
+    format_eval_output, load_eval_cases_from_db, synthetic_eval_dataset,
 };
-use hearth_classify::RuleEvalOptions;
+use hearth_classify::{ClassificationMode, RuleEvalOptions};
 
 struct CliArgs {
     synthetic: bool,
@@ -77,7 +77,7 @@ fn parse_args() -> Result<CliArgs, String> {
 
 fn print_usage() {
     eprintln!(
-        "Hearth Mail Classifier Eval Harness (counts & metrics only)\n\
+        "Hearth Mail Classifier Eval Harness — Issue #112 (counts & metrics only)\n\
          \n\
          USAGE:\n\
          \tcargo run -p hearth-classify --bin eval -- --synthetic [--compare-baseline] [--gate] [--json]\n\
@@ -126,22 +126,38 @@ fn main() -> ExitCode {
         }
     };
 
-    let current = evaluate_current_pipeline(&cases, &sender_rules, options);
-    let baseline = if args.compare_baseline || args.gate {
-        Some(evaluate_v011_baseline(&cases))
+    let gmail_report = evaluate_simple_labels_pipeline(
+        &cases,
+        &sender_rules,
+        options,
+        ClassificationMode::GmailCategories,
+    );
+    let fallback_report = evaluate_simple_labels_pipeline(
+        &cases,
+        &sender_rules,
+        options,
+        ClassificationMode::LocalFallback,
+    );
+    let legacy_baseline = if args.compare_baseline || args.gate {
+        Some(evaluate_legacy_8cat_baseline(&cases, &sender_rules, options))
     } else {
         None
     };
     let gate = if args.gate {
-        Some(evaluate_ship_gate(&current, baseline.as_ref()))
+        Some(evaluate_ship_gate(
+            &gmail_report,
+            Some(&fallback_report),
+            legacy_baseline.as_ref(),
+        ))
     } else {
         None
     };
 
     if args.json_output {
         let payload = serde_json::json!({
-            "current": current,
-            "baseline": baseline,
+            "gmail_categories_mode": gmail_report,
+            "local_fallback_mode": fallback_report,
+            "legacy_8cat_baseline": legacy_baseline,
             "gate": gate,
         });
         println!(
@@ -151,7 +167,12 @@ fn main() -> ExitCode {
     } else {
         print!(
             "{}",
-            format_eval_output(&current, baseline.as_ref(), gate.as_ref())
+            format_eval_output(
+                &gmail_report,
+                Some(&fallback_report),
+                legacy_baseline.as_ref(),
+                gate.as_ref(),
+            )
         );
     }
 

@@ -1,4 +1,11 @@
 import type { Account, AppConfig, Category } from "../../contracts";
+import {
+  isHiddenCategory,
+  isSpamCategory,
+  isUpdatesSubCategory,
+  resolveCategories,
+  resolveUpdatesSubCategories,
+} from "../inbox/inboxState";
 import { DEFAULT_CATEGORIES } from "./configUtils";
 
 export interface NotificationsSettingsProps {
@@ -14,13 +21,31 @@ export function NotificationsSettings({
   categories,
   onChange,
 }: NotificationsSettingsProps) {
-  const visibleCategories = categories?.filter(
-    (c) => !c.is_hidden && c.slug !== "important" && c.slug !== "spam" && c.id !== "cat-spam",
-  );
-  const categoryOptions =
-    visibleCategories && visibleCategories.length > 0
-      ? visibleCategories.map((c) => ({ slug: c.slug, name: c.name }))
-      : [...DEFAULT_CATEGORIES];
+  const categoryOptions = (() => {
+    if (!categories || categories.length === 0) {
+      return [...DEFAULT_CATEGORIES];
+    }
+    const clean = categories.filter(
+      (c) => !isHiddenCategory(c) && !isSpamCategory(c),
+    );
+    const topLevel = resolveCategories(clean).map((c) => ({
+      slug: c.slug,
+      name: c.name,
+    }));
+    const subLabels = resolveUpdatesSubCategories(clean).map((c) => ({
+      slug: c.slug,
+      name: isUpdatesSubCategory(c) ? `Updates › ${c.name}` : c.name,
+    }));
+    const seen = new Set<string>();
+    const combined: Array<{ slug: string; name: string }> = [];
+    for (const item of [...topLevel, ...subLabels]) {
+      if (!seen.has(item.slug)) {
+        seen.add(item.slug);
+        combined.push(item);
+      }
+    }
+    return combined.length > 0 ? combined : [...DEFAULT_CATEGORIES];
+  })();
 
   const selectedAccounts = config.notifications.accounts;
   const selectedCategories = config.notifications.categories;

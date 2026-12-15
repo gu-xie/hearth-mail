@@ -10,16 +10,19 @@ pub mod types;
 
 pub use config::{
     classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
-    load_config, load_or_default_config, parse_config, save_config, serialize_config,
-    validate_config, AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
-    ClassifierProfileKind, ColorPalette, DraftProfile, DraftProfileKind, DraftingConfig,
-    LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig,
-    QuietHoursConfig, ThemeMode, UpdatesConfig, APP_SUPPORT_DIR_NAME,
+    load_config, load_or_default_config, normalize_notification_categories, parse_config,
+    save_config, serialize_config, validate_config, AppConfig, ClassifierCompareConfig,
+    ClassifierConfig, ClassifierProfile, ClassifierProfileKind, ColorPalette, DraftProfile,
+    DraftProfileKind, DraftingConfig, LayoutConfig, LayoutDensity, NotificationsConfig,
+    OnboardingConfig, PrivacyConfig, QuietHoursConfig, ThemeMode, UpdatesConfig,
+    APP_SUPPORT_DIR_NAME,
 };
 pub use db::{
-    delete_sender_rule_conn, extract_primary_sender_for_thread_conn,
-    refile_inbox_threads_for_sender_rule_conn, resolve_visible_category_id_conn,
-    restore_sender_rule_conn, upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY,
+    delete_sender_rule_conn, detect_and_persist_account_tab_source_conn,
+    extract_primary_sender_for_thread_conn, get_account_tab_source_conn,
+    refile_inbox_threads_for_sender_rule_conn, resolve_gmail_category_for_thread_conn,
+    resolve_visible_category_id_conn, restore_sender_rule_conn, set_account_tab_source_conn,
+    upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
 };
 pub use error::{HearthError, Result};
 pub use outbox::{
@@ -35,24 +38,33 @@ pub use secrets::{
 };
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{
-    all_imap_presets, extract_email_domain, imap_preset_defaults, is_spam_category_ref,
-    matches_sender_key, matches_subject_pattern, normalize_sender_key, Account, AttachmentInfo,
-    Category, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftReplyMode, DraftRequest,
-    DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread, HealthStatus,
-    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapDiscoveredFolders,
-    ImapPreset, ImapPresetDefaults, ImapTestStep, ImapTestStepResult, ImapTlsMode, Label,
-    LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind,
-    OpStatus, Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SenderBundlePref,
-    SenderRule, SenderRuleSource, SiblingThreadSnapshot, SyncResult, Thread, UpsertSenderRule,
-    UpsertSenderRuleOutcome, UserInitiatedSend, CLASSIFICATION_SOURCE_ALLOWLIST,
-    CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
-    CLASSIFICATION_SOURCE_MODEL, CLASSIFICATION_SOURCE_RULE, CLASSIFICATION_SOURCE_SENDER_RULE,
-    GMAIL_SPAM_LABEL, IMPORTANT_CATEGORY_ID, IMPORTANT_CATEGORY_SLUG, NEEDS_REPLY_CATEGORY_ID,
+    all_imap_presets, extract_email_domain, gmail_category_label_to_category_id,
+    gmail_category_label_to_slug, imap_preset_defaults, is_needs_reply_category_ref,
+    is_spam_category_ref, is_top_level_tab_ref, is_updates_sub_category_ref, matches_sender_key,
+    matches_subject_pattern, normalize_sender_key, resolve_latest_gmail_category_from_messages,
+    Account, AccountTabSource, AttachmentInfo, Category, CategoryKind, DecisionRequest,
+    DecisionResponse, DecisionTaskKind, DraftReplyMode, DraftRequest, DraftResponse,
+    DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread, HealthStatus, ImapAccountConfig,
+    ImapConnectionParams, ImapConnectionTestResult, ImapDiscoveredFolders, ImapPreset,
+    ImapPresetDefaults, ImapTestStep, ImapTestStepResult, ImapTlsMode, Label, LabelKind,
+    LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind, OpStatus,
+    Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SenderBundlePref,
+    SenderRule, SenderRuleSource, SiblingThreadSnapshot, SyncResult, Thread,
+    ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome, UserInitiatedSend,
+    CLASSIFICATION_SOURCE_ALLOWLIST, CLASSIFICATION_SOURCE_BULK_GUARD,
+    CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
+    CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_MODEL,
+    CLASSIFICATION_SOURCE_RULE, CLASSIFICATION_SOURCE_SENDER_RULE, FORUMS_CATEGORY_ID,
+    FORUMS_CATEGORY_SLUG, GMAIL_CATEGORY_FORUMS, GMAIL_CATEGORY_LABELS, GMAIL_CATEGORY_PERSONAL,
+    GMAIL_CATEGORY_PROMOTIONS, GMAIL_CATEGORY_SOCIAL, GMAIL_CATEGORY_UPDATES, GMAIL_SPAM_LABEL,
+    IMPORTANT_CATEGORY_ID, IMPORTANT_CATEGORY_SLUG, NEEDS_REPLY_CATEGORY_ID,
     NEEDS_REPLY_CATEGORY_SLUG, NEWSLETTERS_CATEGORY_ID, NEWSLETTERS_CATEGORY_SLUG,
-    NOTIFICATIONS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_SLUG, PROMOTIONS_CATEGORY_ID,
-    PROMOTIONS_CATEGORY_SLUG, RECEIPTS_CATEGORY_ID, RECEIPTS_CATEGORY_SLUG, SECURITY_CATEGORY_ID,
-    SECURITY_CATEGORY_SLUG, SHIPPING_CATEGORY_ID, SHIPPING_CATEGORY_SLUG, SOCIAL_CATEGORY_ID,
-    SOCIAL_CATEGORY_SLUG, SPAM_CATEGORY_ID, SPAM_CATEGORY_SLUG,
+    NOTIFICATIONS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_SLUG, PRIMARY_CATEGORY_ID,
+    PRIMARY_CATEGORY_SLUG, PROMOTIONS_CATEGORY_ID, PROMOTIONS_CATEGORY_SLUG, RECEIPTS_CATEGORY_ID,
+    RECEIPTS_CATEGORY_SLUG, SECURITY_CATEGORY_ID, SECURITY_CATEGORY_SLUG, SHIPPING_CATEGORY_ID,
+    SHIPPING_CATEGORY_SLUG, SOCIAL_CATEGORY_ID, SOCIAL_CATEGORY_SLUG, SPAM_CATEGORY_ID,
+    SPAM_CATEGORY_SLUG, TOP_LEVEL_TAB_SLUGS, UPDATES_CATEGORY_ID, UPDATES_CATEGORY_SLUG,
+    UPDATES_SUB_CATEGORY_SLUGS,
 };
 
 #[cfg(test)]
