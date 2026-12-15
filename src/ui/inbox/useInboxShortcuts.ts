@@ -33,6 +33,7 @@ export type InboxShortcutAction =
   | { type: "move_selection"; delta: 1 | -1 }
   | { type: "extend_selection"; delta: 1 | -1 }
   | { type: "toggle_select" }
+  | { type: "select_all" }
   | { type: "open_thread" }
   | { type: "archive" }
   | { type: "trash" }
@@ -360,6 +361,13 @@ export function resolveInboxShortcut(
     return null;
   }
 
+  // Cmd+A (macOS) / Ctrl+A (elsewhere) selects all threads in the current view.
+  // Evaluated after editable and modal/popover guards so native select-all-text
+  // keeps working inside inputs, textareas, contenteditable, search, compose, and menus.
+  if (hasCmdOrCtrl && !hasAlt && !hasShift && lower === "a") {
+    return { type: "select_all" };
+  }
+
   // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5)
   if (event.ctrlKey && !event.metaKey && !hasAlt && /^[0-9]$/.test(key)) {
     const accountId = resolveAccountByShortcutDigit(key, ctx.accounts);
@@ -496,6 +504,7 @@ export interface UseInboxShortcutsOptions {
   onMoveSelection: (delta: 1 | -1) => void;
   onExtendSelection?: (delta: 1 | -1) => void;
   onToggleSelect?: (thread: Thread) => void;
+  onSelectAll?: () => void;
   onActivateFocused?: () => boolean;
   onOpenThread: (thread: Thread) => void;
   onArchive: (thread: Thread) => void;
@@ -540,6 +549,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onMoveSelection,
     onExtendSelection,
     onToggleSelect,
+    onSelectAll,
     onActivateFocused,
     onOpenThread,
     onArchive,
@@ -708,6 +718,12 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
             onToggleSelect?.(selectedThread);
           }
           break;
+        case "select_all":
+          if (onSelectAll) {
+            event.preventDefault();
+            onSelectAll();
+          }
+          break;
         case "open_thread":
           if (onActivateFocused?.()) {
             event.preventDefault();
@@ -843,6 +859,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onMoveSelection,
     onExtendSelection,
     onToggleSelect,
+    onSelectAll,
     onActivateFocused,
     onOpenThread,
     onArchive,

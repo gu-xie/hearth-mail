@@ -59,7 +59,6 @@ export interface VirtualizedThreadListProps {
   onSelectThread: (thread: Thread) => void;
   onToggleMultiSelect?: (thread: Thread) => void;
   onRangeSelect?: (thread: Thread) => void;
-  onSelectAll?: () => void;
   onClearSelection?: () => void;
   onPopoutThread?: (thread: Thread) => void;
   onArchiveThread: (thread: Thread) => void;
@@ -232,7 +231,6 @@ export function VirtualizedThreadList({
   onSelectThread,
   onToggleMultiSelect,
   onRangeSelect,
-  onSelectAll,
   onClearSelection,
   onPopoutThread,
   onArchiveThread,
@@ -647,7 +645,6 @@ export function VirtualizedThreadList({
         x={context.x}
         y={context.y}
         categories={categories}
-        isThreadSelected={Boolean(selectedThreadIds?.has(context.thread.id))}
         selectedCount={selectedThreadIds?.size ?? 0}
         onClose={closeContext}
         onReply={onReplyThread}
@@ -682,8 +679,6 @@ export function VirtualizedThreadList({
         onMoveCategory={(targets, categoryId) => {
           onMoveThreadsToCategory?.(targets, categoryId);
         }}
-        onToggleSelectThread={(target) => onToggleMultiSelect?.(target)}
-        onSelectAll={() => onSelectAll?.()}
         onClearSelection={() => onClearSelection?.()}
       />
     )}
