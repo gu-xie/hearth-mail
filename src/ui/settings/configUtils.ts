@@ -73,7 +73,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   notifications: {
     enabled: true,
     accounts: [],
-    categories: ["important", "needs-reply"],
+    categories: ["needs-reply", "security"],
     quiet_hours: {
       enabled: false,
       start: "22:00",
@@ -101,10 +101,13 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
 };
 
 export const DEFAULT_CATEGORIES = [
-  { slug: "important", name: "Important" },
   { slug: "needs-reply", name: "Needs Reply" },
+  { slug: "receipts", name: "Receipts & Purchases" },
+  { slug: "shipping", name: "Shipping & Deliveries" },
+  { slug: "security", name: "Security & Account" },
   { slug: "newsletters", name: "Newsletters" },
-  { slug: "receipts", name: "Receipts" },
+  { slug: "promotions", name: "Promotions" },
+  { slug: "social", name: "Social" },
   { slug: "notifications", name: "Notifications" },
 ] as const;
 

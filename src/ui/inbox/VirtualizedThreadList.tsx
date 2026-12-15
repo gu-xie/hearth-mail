@@ -10,6 +10,7 @@ import "./navigationMotion.css";
 import "./mailArrivals.css";
 import "./ambientMotion.css";
 import { mailArrivals } from "./mailArrivals";
+import type { NotificationBundle, ThreadListItem } from "./notificationBundles";
 import {
   COMPACT_ROW_HEIGHT,
   DEFAULT_OVERSCAN,
@@ -20,6 +21,17 @@ import {
 
 export interface VirtualizedThreadListProps {
   threads: Thread[];
+  /** Optional pre-built flat rows (threads + notification bundle headers/children). */
+  items?: ThreadListItem[];
+  focusedItemId?: string | null;
+  expandedBundleIds?: ReadonlySet<string>;
+  showBundleToggle?: boolean;
+  onToggleBundleExpanded?: (bundle: NotificationBundle) => void;
+  onToggleSenderBundle?: (
+    senderKey: string,
+    enabled: boolean,
+    displayName?: string | null,
+  ) => void;
   arrivals?: ReadonlySet<string>;
   inboxEmpty?: boolean;
   canUndo?: boolean;
@@ -127,6 +139,12 @@ export function getAccountColor(account: Account | undefined, index: number): st
 
 export function VirtualizedThreadList({
   threads,
+  items,
+  focusedItemId,
+  expandedBundleIds,
+  showBundleToggle = false,
+  onToggleBundleExpanded,
+  onToggleSenderBundle,
   arrivals,
   inboxEmpty = false,
   canUndo = false,
@@ -167,9 +185,20 @@ export function VirtualizedThreadList({
   onContextMenuOpenChange,
   onVisibleThreadsChange,
 }: VirtualizedThreadListProps) {
+  const listItems: ThreadListItem[] = useMemo(
+    () =>
+      items ??
+      threads.map((thread) => ({
+        kind: "thread" as const,
+        id: thread.id,
+        thread,
+      })),
+    [items, threads],
+  );
+  const activeFocusedId = focusedItemId ?? selectedThreadId;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const markerRef = useRef<HTMLSpanElement | null>(null);
-  const previousSelection = useRef<{ index: number; threads: Thread[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
+  const previousSelection = useRef<{ index: number; items: ThreadListItem[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
   const [context, setContext] = useState<{ thread: Thread; x: number; y: number } | null>(null);
   const closeContext = useCallback(() => setContext(null), []);
 
@@ -292,12 +321,12 @@ export function VirtualizedThreadList({
 
   useLayoutEffect(() => {
     const list = containerRef.current;
-    const max = Math.max(0, threads.length * rowHeight - (list?.clientHeight || viewportHeight));
+    const max = Math.max(0, listItems.length * rowHeight - (list?.clientHeight || viewportHeight));
     if (list && list.scrollTop > max) {
       list.scrollTop = max;
     }
     setScrollTop((prev) => (prev > max ? max : prev));
-  }, [threads.length, rowHeight, viewportHeight]);
+  }, [listItems.length, rowHeight, viewportHeight]);
 
   // Play once on mounted rows only. Scrolling, switching splits and recycling
   // virtual rows must not replay an old delivery.
@@ -349,11 +378,11 @@ export function VirtualizedThreadList({
   }, []);
 
   const selectedIndex = useMemo(() => {
-    if (!selectedThreadId) return -1;
-    return threads.findIndex((t) => t.id === selectedThreadId);
-  }, [threads, selectedThreadId]);
+    if (!activeFocusedId) return -1;
+    return listItems.findIndex((item) => item.id === activeFocusedId);
+  }, [listItems, activeFocusedId]);
 
-  const hasThreads = threads.length > 0;
+  const hasThreads = listItems.length > 0;
   useLayoutEffect(() => {
     const marker = markerRef.current;
     if (marker) {
@@ -374,24 +403,24 @@ export function VirtualizedThreadList({
     const scrollNeeded = computeScrollTopForIndex({ index: selectedIndex, scrollTop: list.scrollTop, viewportHeight: height, itemHeight: rowHeight }) !== null;
     const animate = previous && shouldAnimateSelection({
       previousIndex: previous.index, nextIndex: selectedIndex,
-      sameThreads: previous.threads === threads,
+      sameThreads: previous.items === listItems,
       sameGeometry: previous.rowHeight === rowHeight && previous.scrollTop === list.scrollTop && previous.viewportHeight === height,
       scrollNeeded, hint,
     });
     marker.style.transition = animate ? "" : "none";
     marker.style.transform = `translateY(${Math.max(0, selectedIndex) * rowHeight}px)`;
     marker.style.visibility = selectedIndex < 0 ? "hidden" : "visible";
-    previousSelection.current = { index: selectedIndex, threads, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
-  }, [selectedIndex, threads, rowHeight, scrollTop, viewportHeight, isLoading]);
+    previousSelection.current = { index: selectedIndex, items: listItems, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
+  }, [selectedIndex, listItems, rowHeight, scrollTop, viewportHeight, isLoading]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el || selectedIndex < 0) {
-      lastScrolledSelection.current = selectedThreadId;
+      lastScrolledSelection.current = activeFocusedId;
       return;
     }
-    if (lastScrolledSelection.current === selectedThreadId) return;
-    lastScrolledSelection.current = selectedThreadId;
+    if (lastScrolledSelection.current === activeFocusedId) return;
+    lastScrolledSelection.current = activeFocusedId;
 
     const nextScrollTop = computeScrollTopForIndex({
       index: selectedIndex,
@@ -404,9 +433,9 @@ export function VirtualizedThreadList({
       el.scrollTop = nextScrollTop;
       setScrollTop(nextScrollTop);
     }
-  }, [selectedIndex, selectedThreadId, rowHeight, viewportHeight]);
+  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight]);
 
-  const maxScrollTop = Math.max(0, threads.length * rowHeight - viewportHeight);
+  const maxScrollTop = Math.max(0, listItems.length * rowHeight - viewportHeight);
   const effectiveScrollTop = viewChanged
     ? 0
     : Math.min(Math.max(0, scrollTop), maxScrollTop);
@@ -414,19 +443,31 @@ export function VirtualizedThreadList({
   const virtualWindow = useMemo(
     () =>
       computeVirtualWindow({
-        totalCount: threads.length,
+        totalCount: listItems.length,
         scrollTop: effectiveScrollTop,
         viewportHeight,
         itemHeight: rowHeight,
         overscan: DEFAULT_OVERSCAN,
       }),
-    [threads.length, effectiveScrollTop, viewportHeight, rowHeight],
+    [listItems.length, effectiveScrollTop, viewportHeight, rowHeight],
   );
 
-  const visibleSlice = useMemo(
-    () => threads.slice(virtualWindow.startIndex, virtualWindow.endIndex),
-    [threads, virtualWindow.startIndex, virtualWindow.endIndex],
+  const visibleItems = useMemo(
+    () => listItems.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [listItems, virtualWindow.startIndex, virtualWindow.endIndex],
   );
+
+  const visibleSlice = useMemo(() => {
+    const out: Thread[] = [];
+    for (const item of visibleItems) {
+      if (item.kind === "thread") {
+        out.push(item.thread);
+      } else {
+        out.push(...item.bundle.threads);
+      }
+    }
+    return out;
+  }, [visibleItems]);
 
   useEffect(() => {
     if (!onVisibleThreadsChange) return;
@@ -627,8 +668,95 @@ export function VirtualizedThreadList({
             transform: `translateY(${virtualWindow.offsetTop}px)`,
           }}
         >
-          {visibleSlice.map((thread) => {
-            const isSelected = thread.id === selectedThreadId;
+          {visibleItems.map((item) => {
+            if (item.kind === "bundle") {
+              const { bundle } = item;
+              const isSelected = activeFocusedId === bundle.id;
+              const isExpanded = Boolean(expandedBundleIds?.has(bundle.id));
+              const hasUnread = bundle.unreadCount > 0;
+              return (
+                <div
+                  key={bundle.id}
+                  role="option"
+                  aria-selected={isSelected}
+                  aria-expanded={isExpanded}
+                  data-bundle-id={bundle.id}
+                  data-sender-key={bundle.senderKey}
+                  style={{ height: `${rowHeight}px` }}
+                  className={`thread-row bundle-row ${hasUnread ? "unread" : ""} ${
+                    isSelected ? "selected" : ""
+                  } ${isExpanded ? "is-expanded" : ""}`}
+                  onClick={() => {
+                    setContext(null);
+                    onToggleBundleExpanded?.(bundle);
+                  }}
+                >
+                  <div className="row-line-1">
+                    <div className="row-sender-wrap">
+                      <span
+                        className={`unread-dot ${hasUnread ? "" : "read"}`}
+                        aria-hidden="true"
+                      />
+                      <span className="bundle-chevron" aria-hidden="true">
+                        <Icon
+                          name={isExpanded ? "chevronDown" : "chevronRight"}
+                          size={14}
+                        />
+                      </span>
+                      <span className="row-sender">{bundle.displayName}</span>
+                      <span
+                        className="bundle-count-pill tabular"
+                        aria-label={`${bundle.count} alerts`}
+                      >
+                        {bundle.count}
+                      </span>
+                    </div>
+                    <div className="row-meta-right">
+                      {onToggleSenderBundle && (
+                        <button
+                          type="button"
+                          className="btn-bundle-toggle active"
+                          data-testid={`bundle-toggle-${bundle.senderKey}`}
+                          aria-label={`Turn off bundling for ${bundle.displayName}`}
+                          title={`Unbundle alerts from ${bundle.displayName}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleSenderBundle(
+                              bundle.senderKey,
+                              false,
+                              bundle.displayName,
+                            );
+                          }}
+                        >
+                          <Icon name="layers" size={14} />
+                          <span>Unbundle</span>
+                        </button>
+                      )}
+                      <span className="row-time bundle-row-time tabular">
+                        {formatTimestamp(bundle.latestMessageAt)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="row-line-2">
+                    <span className="row-subject bundle-summary">
+                      {bundle.summary}
+                    </span>
+                  </div>
+
+                  <div className="row-line-3">
+                    <span className="row-snippet">
+                      {isExpanded
+                        ? `Showing all ${bundle.count} alerts · Press Enter to collapse`
+                        : `${bundle.dayKey} · Press Enter to expand ${bundle.count} alerts`}
+                    </span>
+                  </div>
+                </div>
+              );
+            }
+
+            const thread = item.thread;
+            const isSelected = activeFocusedId === thread.id;
             const isMultiSelected = Boolean(selectedThreadIds?.has(thread.id));
             const sender = thread.participants[0]
               ? formatSenderShort(thread.participants[0])
@@ -637,6 +765,11 @@ export function VirtualizedThreadList({
               ? categoryById.get(thread.category_id)
               : undefined;
             const acctMeta = accountLookup.get(thread.account_id);
+            const canToggleRowBundle =
+              showBundleToggle &&
+              !item.inBundleId &&
+              Boolean(item.senderBundleKey) &&
+              Boolean(onToggleSenderBundle);
 
             return (
               <div
@@ -644,6 +777,7 @@ export function VirtualizedThreadList({
                 role="option"
                 aria-selected={isSelected || isMultiSelected}
                 data-thread-id={thread.id}
+                data-bundle-child={item.inBundleId || undefined}
                 data-multi-selected={isMultiSelected || undefined}
                 onAnimationEnd={(event) => {
                   if (event.animationName === "mail-arrival-glow") {
@@ -651,9 +785,11 @@ export function VirtualizedThreadList({
                   }
                 }}
                 style={{ height: `${rowHeight}px` }}
-                className={`thread-row ${thread.is_unread ? "unread" : ""} ${
-                  isSelected ? "selected" : ""
-                } ${isMultiSelected ? "multi-selected" : ""}`}
+                className={`thread-row ${item.inBundleId ? "bundle-child" : ""} ${
+                  thread.is_unread ? "unread" : ""
+                } ${isSelected ? "selected" : ""} ${
+                  isMultiSelected ? "multi-selected" : ""
+                }`}
                 onClick={(event) => {
                   setContext(null);
                   if ((event.metaKey || event.ctrlKey) && onToggleMultiSelect) {
@@ -711,6 +847,33 @@ export function VirtualizedThreadList({
                       className="row-actions-hover"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {canToggleRowBundle && item.senderBundleKey && (
+                        <button
+                          type="button"
+                          className={`btn-bundle-toggle ${item.senderBundleEnabled ? "active" : ""}`}
+                          data-testid={`row-bundle-toggle-${item.senderBundleKey}`}
+                          aria-label={
+                            item.senderBundleEnabled
+                              ? `Turn off bundling for ${item.senderDisplayName ?? sender}`
+                              : `Bundle notifications from ${item.senderDisplayName ?? sender}`
+                          }
+                          title={
+                            item.senderBundleEnabled
+                              ? `Unbundle ${item.senderDisplayName ?? sender}`
+                              : `Bundle ${item.senderDisplayName ?? sender} by day`
+                          }
+                          onClick={() =>
+                            onToggleSenderBundle?.(
+                              item.senderBundleKey!,
+                              !item.senderBundleEnabled,
+                              item.senderDisplayName ?? sender,
+                            )
+                          }
+                        >
+                          <Icon name="layers" size={14} />
+                          <span>{item.senderBundleEnabled ? "Unbundle" : "Bundle"}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="mini-act"

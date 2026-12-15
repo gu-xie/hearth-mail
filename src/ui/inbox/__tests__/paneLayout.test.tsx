@@ -8,7 +8,7 @@ import { DEFAULT_SPLIT_CATEGORIES } from "../index";
 
 const thread: Thread = {
   id: "one", account_id: "a", provider_thread_id: "p", subject: "A message", snippet: "Hello",
-  participants: [{ name: "Sender", email: "sender@example.com" }], category_id: "important",
+  participants: [{ name: "Sender", email: "sender@example.com" }], category_id: "needs-reply",
   is_unread: true, is_starred: false, is_archived: false, is_trashed: false, snoozed_until: null,
   last_message_at: "2026-01-01T00:00:00Z", message_count: 1, label_ids: [], ai_confidence: null,
   ai_provider_id: null, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
@@ -134,7 +134,7 @@ it("expands and collapses sidebar inbox categories and switches active list titl
   const chevron = document.querySelector<HTMLButtonElement>('button[aria-label="Toggle inbox categories"]')!;
   expect(chevron.getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector("#inbox-category-list")).not.toBeNull();
-  expect(document.querySelector(".list-title")?.textContent).toBe("Important");
+  expect(document.querySelector(".list-title")?.textContent).toBe("Needs Reply");
 
   // Collapse category list
   act(() => chevron.click());
@@ -147,13 +147,13 @@ it("expands and collapses sidebar inbox categories and switches active list titl
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
   expect(inboxBtn.getAttribute("aria-current")).toBe("page");
 
-  // Expand again and pick Needs Reply via click, then return via keyboard 0
+  // Expand again and pick Receipts & Purchases via click, then return via keyboard 0
   act(() => chevron.click());
-  const needsReplyBtn = [...document.querySelectorAll<HTMLButtonElement>(".nav-category-item")]
-    .find((btn) => btn.textContent?.includes("Needs Reply"))!;
-  act(() => needsReplyBtn.click());
-  expect(document.querySelector(".list-title")?.textContent).toBe("Needs Reply");
-  expect(needsReplyBtn.getAttribute("aria-current")).toBe("page");
+  const receiptsBtn = [...document.querySelectorAll<HTMLButtonElement>(".nav-category-item")]
+    .find((btn) => btn.textContent?.includes("Receipts & Purchases"))!;
+  act(() => receiptsBtn.click());
+  expect(document.querySelector(".list-title")?.textContent).toBe("Receipts & Purchases");
+  expect(receiptsBtn.getAttribute("aria-current")).toBe("page");
 
   key(document, "0");
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");

@@ -261,11 +261,11 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
   const baseFetched = BROWSER_DEMO_FETCHED[BROWSER_DEMO_THREADS[3].id];
   const baseCategories: Category[] = [
     {
-      id: "cat-important",
-      slug: "important",
-      name: "Important",
-      description: "High-priority messages",
-      sort_order: 1,
+      id: "cat-security",
+      slug: "security",
+      name: "Security & Account",
+      description: "Sign-ins, codes, password changes, and fraud alerts",
+      sort_order: 4,
       is_system: true,
       color: "#f43f5e",
       icon: null,
@@ -368,24 +368,24 @@ it("resolves real SQLite cat-* category pills without Uncategorized flash and sy
     expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Newsletters");
     expect(host.textContent).not.toContain("Uncategorized");
 
-    // (a) THREAD_UPDATED moves thread to "cat-important" -> immediately renders "Important".
+    // (a) THREAD_UPDATED moves thread to "cat-security" -> immediately renders "Security & Account".
     currentFetched = {
       ...currentFetched,
-      thread: { ...currentFetched.thread, category_id: "cat-important" },
+      thread: { ...currentFetched.thread, category_id: "cat-security" },
     };
     await act(async () => {
       for (const listener of threadUpdatedListeners) {
         listener({
           account_id: currentFetched.thread.account_id,
           thread_id: currentFetched.thread.id,
-          category_id: "cat-important",
+          category_id: "cat-security",
           reason: "moved",
         });
       }
     });
-    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Important");
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Security & Account");
     await settle();
-    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Important");
+    expect(host.querySelector(".thread-ai-pill")?.textContent).toBe("Security & Account");
 
     // (b) THREAD_UPDATED assigns a newly added custom category -> refreshes categories and shows "Reading List".
     activeCategories = [...baseCategories, readingCategory];

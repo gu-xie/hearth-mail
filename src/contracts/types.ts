@@ -36,8 +36,47 @@ export interface Category {
   description?: string | null;
   sort_order: number;
   is_system: boolean;
+  is_hidden?: boolean;
   color?: string | null;
   icon?: string | null;
+}
+
+export type ClassificationSource =
+  | "manual"
+  | "sender_rule"
+  | "allowlist"
+  | "rule"
+  | "model"
+  | "gmail_spam"
+  | "fallback";
+
+export type SenderRuleSource = "correction" | "allowlist";
+
+export interface SenderRule {
+  id: string;
+  account_id?: string | null;
+  sender_key: string;
+  subject_pattern?: string | null;
+  category_id: string;
+  source: SenderRuleSource;
+  hit_count: number;
+  last_used_at?: number | null;
+  created_at: number;
+}
+
+export interface UpsertSenderRuleRequest {
+  account_id?: string | null;
+  sender_key: string;
+  subject_pattern?: string | null;
+  category_id: string;
+  source: SenderRuleSource;
+}
+
+export interface SenderBundlePref {
+  sender_key: string;
+  display_name?: string | null;
+  enabled: boolean;
+  updated_at: number;
 }
 
 export interface Thread {
@@ -48,6 +87,7 @@ export interface Thread {
   snippet: string;
   participants: EmailAddress[];
   category_id?: string | null;
+  classification_source?: ClassificationSource | string | null;
   is_unread: boolean;
   is_starred: boolean;
   is_archived: boolean;

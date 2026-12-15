@@ -16,18 +16,23 @@ import {
   type Message,
   type NetworkLogEntry,
   type PrivacyBadge,
+  type SenderBundlePref,
+  type SenderRule,
   type SendMessageRequest,
   type SendResult,
   type Thread,
   type ListThreadsRequest,
   type UpdateCheckResult,
+  type UpsertSenderRuleRequest,
 } from "./contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
+  BROWSER_DEMO_BUNDLE_PREFS,
   BROWSER_DEMO_CATEGORIES,
   BROWSER_DEMO_CONFIG,
   BROWSER_DEMO_FETCHED,
   BROWSER_DEMO_NETWORK_LOG,
+  BROWSER_DEMO_SENDER_RULES,
   BROWSER_DEMO_THREADS,
   browserFallbackCancelDraftRequest,
   browserFallbackGenerateDraft,
@@ -55,7 +60,7 @@ import {
   type InboxTheme,
 } from "./ui/inbox";
 import {
-  OTHER_CATEGORY_ID,
+  extractPrimarySenderEmail,
   isSpamThread,
   isUnclassifiedInboxThread,
   resolveCategories,
@@ -186,6 +191,19 @@ function MainApp() {
   );
   const [spamThreads, setSpamThreads] = useState<Thread[]>([]);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
+  const [senderRules, setSenderRules] = useState<SenderRule[]>(() =>
+    tauri ? [] : BROWSER_DEMO_SENDER_RULES,
+  );
+  const [demoSenderRules, setDemoSenderRules] = useState<SenderRule[]>(
+    () => BROWSER_DEMO_SENDER_RULES,
+  );
+  const [senderBundlePrefs, setSenderBundlePrefs] = useState<SenderBundlePref[]>(() =>
+    tauri ? BROWSER_DEMO_BUNDLE_PREFS : BROWSER_DEMO_BUNDLE_PREFS,
+  );
+  const [demoBundlePrefs, setDemoBundlePrefs] = useState<SenderBundlePref[]>(
+    () => BROWSER_DEMO_BUNDLE_PREFS,
+  );
+  const demoRuleSeqRef = useRef(0);
   const [hasOlderThreads, setHasOlderThreads] = useState(false);
   const [loadingOlderThreads, setLoadingOlderThreads] = useState(false);
   const [olderThreadsError, setOlderThreadsError] = useState(false);
@@ -362,9 +380,115 @@ function MainApp() {
     void updater.installAndRestart();
   }, [tauri, demoUpdateMode, updater]);
 
+  const handleUpsertSenderRule = useCallback(
+    async (req: UpsertSenderRuleRequest): Promise<SenderRule> => {
+      if (!showDemoData) {
+        const saved = await hearthApi.upsertSenderRule(req);
+        setSenderRules((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+        return saved;
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const normalizedKey = req.sender_key.trim().toLowerCase();
+      const normalizedPattern = req.subject_pattern?.trim() || null;
+      const created: SenderRule = {
+        id: `rule-demo-${++demoRuleSeqRef.current}`,
+        account_id: req.account_id ?? null,
+        sender_key: normalizedKey,
+        subject_pattern: normalizedPattern,
+        category_id: req.category_id,
+        source: req.source,
+        hit_count: 0,
+        last_used_at: null,
+        created_at: now,
+      };
+      const updater = (prev: SenderRule[]) => [
+        created,
+        ...prev.filter(
+          (r) =>
+            !(
+              r.source === created.source &&
+              (r.account_id ?? "") === (created.account_id ?? "") &&
+              r.sender_key.toLowerCase() === created.sender_key &&
+              (r.subject_pattern ?? "") === (created.subject_pattern ?? "")
+            ),
+        ),
+      ];
+      if (demoInbox) setDemoSenderRules(updater);
+      else setSenderRules(updater);
+      return created;
+    },
+    [showDemoData, demoInbox],
+  );
+
+  const handleDeleteSenderRule = useCallback(
+    async (ruleId: string): Promise<void> => {
+      if (!showDemoData) {
+        await hearthApi.deleteSenderRule(ruleId);
+        setSenderRules((prev) => prev.filter((r) => r.id !== ruleId));
+        return;
+      }
+      if (demoInbox) {
+        setDemoSenderRules((prev) => prev.filter((r) => r.id !== ruleId));
+      } else {
+        setSenderRules((prev) => prev.filter((r) => r.id !== ruleId));
+      }
+    },
+    [showDemoData, demoInbox],
+  );
+
+  const handleSetSenderBundleEnabled = useCallback(
+    async (
+      senderKey: string,
+      enabled: boolean,
+      displayName?: string | null,
+    ): Promise<SenderBundlePref> => {
+      const normalized = senderKey.trim().toLowerCase();
+      if (!showDemoData) {
+        const saved = await hearthApi.setSenderBundleEnabled(
+          normalized,
+          enabled,
+          displayName ?? null,
+        );
+        setSenderBundlePrefs((prev) => [
+          ...prev.filter((p) => p.sender_key.toLowerCase() !== normalized),
+          saved,
+        ]);
+        return saved;
+      }
+      const saved: SenderBundlePref = {
+        sender_key: normalized,
+        display_name: displayName ?? null,
+        enabled,
+        updated_at: Math.floor(Date.now() / 1000),
+      };
+      const updater = (prev: SenderBundlePref[]) => [
+        ...prev.filter((p) => p.sender_key.toLowerCase() !== normalized),
+        saved,
+      ];
+      if (demoInbox) setDemoBundlePrefs(updater);
+      else setSenderBundlePrefs(updater);
+      return saved;
+    },
+    [showDemoData, demoInbox],
+  );
+
+  const refreshSenderRules = useCallback(() => {
+    if (!tauri || demoInbox) return;
+    void hearthApi
+      .listSenderRules()
+      .then((rows) => setSenderRules(rows))
+      .catch(() => {});
+  }, [tauri, demoInbox]);
+
   const browserInboxApi = useMemo(
-    () => (showDemoData ? createBrowserFallbackInboxApi() : defaultInboxApi),
-    [showDemoData],
+    () =>
+      showDemoData
+        ? createBrowserFallbackInboxApi({
+            onUpsertRule: handleUpsertSenderRule,
+            onDeleteRule: handleDeleteSenderRule,
+          })
+        : defaultInboxApi,
+    [showDemoData, handleUpsertSenderRule, handleDeleteSenderRule],
   );
 
   const refreshInboxData = useCallback(async () => {
@@ -406,6 +530,12 @@ function MainApp() {
     }).catch(() => {});
     void hearthApi.listNetworkLog(200).then((logs) => {
       if (active) setNetworkEntries(logs);
+    }).catch(() => {});
+    void hearthApi.listSenderRules().then((rows) => {
+      if (active) setSenderRules(rows);
+    }).catch(() => {});
+    void hearthApi.listSenderBundlePrefs().then((rows) => {
+      if (active && rows.length > 0) setSenderBundlePrefs(rows);
     }).catch(() => {});
 
     const unlisteners: Array<() => void> = [];
@@ -746,6 +876,8 @@ function MainApp() {
   const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
   const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
   const shownThreads = demoInbox ? demoThreads : threads;
+  const shownSenderRules = demoInbox ? demoSenderRules : senderRules;
+  const shownBundlePrefs = demoInbox ? demoBundlePrefs : senderBundlePrefs;
   const combinedShownThreads = useMemo(() => {
     if (showDemoData || spamThreads.length === 0) return shownThreads;
     const seen = new Set(shownThreads.map((t) => t.id));
@@ -798,18 +930,16 @@ function MainApp() {
             opts?.threadIds && opts.threadIds.length > 0
               ? new Set(opts.threadIds)
               : null;
-          const knownIds = new Set(
-            resolvedShownCategories
-              .filter((c) => c.id !== OTHER_CATEGORY_ID)
-              .map((c) => c.id),
-          );
+          const knownIds = new Set(resolvedShownCategories.map((c) => c.id));
           let totalCandidates = 0;
           let classified = 0;
           let categorized = 0;
           let leftInOther = 0;
           const source = demoInbox ? demoThreads : threads;
+          const activeRules = demoInbox ? demoSenderRules : senderRules;
           const next = source.map((thread) => {
             if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) return thread;
+            if (thread.classification_source === "manual") return thread;
             if (targetAccountId && thread.account_id !== targetAccountId) return thread;
             if (targetThreadIds && !targetThreadIds.has(thread.id)) return thread;
             const isUnclassified = isUnclassifiedInboxThread(thread);
@@ -817,22 +947,49 @@ function MainApp() {
 
             totalCandidates += 1;
             classified += 1;
+            const senderEmail = extractPrimarySenderEmail(thread) ?? "";
             const text = `${thread.subject} ${thread.snippet}`.toLowerCase();
-            let nextCat: string | null = null;
-            if (/receipt|invoice|order|charged|billing/.test(text)) nextCat = "receipts";
-            else if (/newsletter|weekly|digest|subscription/.test(text)) nextCat = "newsletters";
-            else if (/\[ci\]|alert|notification|build|passed/.test(text)) nextCat = "notifications";
-            else if (/\?|confirm|reply|review|please/.test(text)) nextCat = "needs-reply";
-            else if (/urgent|sign-off|release|deadline|important/.test(text)) nextCat = "important";
+            const correction = activeRules.find(
+              (r) =>
+                r.source === "correction" &&
+                (senderEmail === r.sender_key || senderEmail.endsWith(`@${r.sender_key}`)),
+            );
+            let nextCat = "notifications";
+            let nextSource: Thread["classification_source"] = "rule";
+            if (correction) {
+              nextCat = correction.category_id;
+              nextSource = "sender_rule";
+            } else if (/security|sign-in|verification code|password|fraud/.test(text)) {
+              nextCat = "security";
+            } else if (/delivered|out for delivery|shipped|tracking|flight confirmation|usps/.test(text)) {
+              nextCat = "shipping";
+            } else if (/receipt|invoice|refund|payment|statement|bill|charged/.test(text)) {
+              nextCat = "receipts";
+            } else if (/reddit|linkedin/.test(senderEmail) || /messaged you|r\//.test(text)) {
+              nextCat = "social";
+            } else if (/robinhood\.com$/.test(senderEmail) || /\[ci\]|alert|notification|build|passed/.test(text)) {
+              nextCat = "notifications";
+            } else if (/sale|% off|coupon|promo|deal/.test(text)) {
+              nextCat = "promotions";
+            } else if (/newsletter|weekly|digest/.test(text)) {
+              nextCat = "newsletters";
+            } else if (!/noreply|no-reply/.test(senderEmail) && /\?|confirm|reply|review/.test(text)) {
+              nextCat = "needs-reply";
+              nextSource = "model";
+            } else {
+              nextCat = "notifications";
+              nextSource = "fallback";
+            }
 
-            if (nextCat && knownIds.has(nextCat)) categorized += 1;
+            if (knownIds.has(nextCat)) categorized += 1;
             else leftInOther += 1;
 
             return {
               ...thread,
               category_id: nextCat,
-              ai_provider_id: activeClassifierId,
-              ai_confidence: nextCat ? 0.91 : null,
+              classification_source: nextSource,
+              ai_provider_id: nextSource === "model" ? activeClassifierId : "rules",
+              ai_confidence: nextSource === "fallback" ? 0.5 : 0.94,
             };
           });
           if (demoInbox) setDemoThreads(next);
@@ -895,6 +1052,8 @@ function MainApp() {
       demoInbox,
       demoThreads,
       threads,
+      demoSenderRules,
+      senderRules,
       resolvedShownCategories,
       activeClassifierId,
       refreshInboxData,
@@ -914,6 +1073,8 @@ function MainApp() {
         onExploreDemo={() => {
           if (tauri) {
             setDemoThreads(BROWSER_DEMO_THREADS);
+            setDemoSenderRules(BROWSER_DEMO_SENDER_RULES);
+            setDemoBundlePrefs(BROWSER_DEMO_BUNDLE_PREFS);
             setDemoInbox(true);
           }
           setView("inbox");
@@ -945,6 +1106,9 @@ function MainApp() {
         classifyError={classifyError}
         unclassifiedInboxCount={unclassifiedInboxCount}
         onClassifyBacklog={handleClassifyBacklog}
+        senderRules={shownSenderRules}
+        onUpsertSenderRule={handleUpsertSenderRule}
+        onDeleteSenderRule={handleDeleteSenderRule}
       />
   ) : null;
 
@@ -989,6 +1153,9 @@ function MainApp() {
         classifyError={classifyError}
         onClassifyBacklog={(opts) => void handleClassifyBacklog(opts)}
         onDismissClassifyNotice={() => setClassifyNotice(null)}
+        senderBundlePrefs={shownBundlePrefs}
+        onSetSenderBundleEnabled={handleSetSenderBundleEnabled}
+        onSenderRulesChanged={refreshSenderRules}
         onOpenAiSettings={() => {
           setSettingsInitialTab("ai");
           setView("settings");

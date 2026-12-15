@@ -26,6 +26,8 @@ beforeEach(() => {
   vi.spyOn(hearthApi, "listThreads").mockResolvedValue(BROWSER_DEMO_THREADS);
   vi.spyOn(hearthApi, "getConfig").mockResolvedValue(BROWSER_DEMO_CONFIG);
   vi.spyOn(hearthApi, "listNetworkLog").mockRejectedValue(new Error("log unavailable"));
+  vi.spyOn(hearthApi, "listSenderRules").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "listSenderBundlePrefs").mockResolvedValue([]);
   vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
 });
 afterEach(() => { act(() => root.unmount()); delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -37,11 +39,11 @@ it("loads mail despite a failed network log and preserves successful accounts wh
   });
   await act(async () => { root.render(<App />); });
   expect(document.body.textContent).toContain(BROWSER_DEMO_ACCOUNTS[0].display_name!);
-  expect(document.body.textContent).toContain("Release Sign-Off: Mac Build v0.1.0 Checklist");
+  expect(document.body.textContent).toContain("Q4 Architecture Review — Sync Latency Budget");
   await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Sync now"]')!.click(); });
   expect(trigger).toHaveBeenCalledTimes(BROWSER_DEMO_ACCOUNTS.length);
   expect(document.body.textContent).toContain("Sync failed · showing cached mail");
-  expect(document.body.textContent).toContain("Release Sign-Off: Mac Build v0.1.0 Checklist");
+  expect(document.body.textContent).toContain("Q4 Architecture Review — Sync Latency Budget");
 });
 
 it("clears a failed background sync without dropping mail and recovers on success", async () => {

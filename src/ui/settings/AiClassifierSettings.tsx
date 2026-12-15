@@ -1,14 +1,23 @@
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import "./connectionMotion.css";
 import {
   hearthApi,
   type AppConfig,
+  type Category,
   type ClassifierProfile,
   type ClassifierProfileKind,
   type ClassifyBacklogResult,
   type DecisionResponse,
   type ProviderHealth,
+  type SenderRule,
+  type UpsertSenderRuleRequest,
 } from "../../contracts";
+import {
+  DEFAULT_SPLIT_CATEGORIES,
+  SPAM_CATEGORY,
+  resolveCategories,
+  resolveThreadCategory,
+} from "../inbox/inboxState";
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
 import {
   DEFAULT_JEV_BASE_URL,
@@ -44,6 +53,10 @@ export interface ClassifierBackfillContextValue {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
   onOpenNetworkLog?: () => void;
+  categories?: readonly Category[];
+  senderRules?: readonly SenderRule[];
+  onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
+  onDeleteSenderRule?: (ruleId: string) => Promise<void>;
 }
 
 export const ClassifierBackfillContext =
@@ -67,6 +80,10 @@ export interface AiClassifierSettingsProps {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
   onOpenNetworkLog?: () => void;
+  categories?: readonly Category[];
+  senderRules?: readonly SenderRule[];
+  onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
+  onDeleteSenderRule?: (ruleId: string) => Promise<void>;
 }
 
 interface EditorState {
@@ -89,6 +106,17 @@ const CLASSIFIER_KINDS: ReadonlyArray<{
   { value: "off", label: "off (Local Rule Fallback)" },
 ];
 
+function formatRuleTimestamp(epochSeconds: number | null | undefined): string {
+  if (!epochSeconds || !Number.isFinite(epochSeconds)) return "Never";
+  const ms = epochSeconds > 1e12 ? epochSeconds : epochSeconds * 1000;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "Never";
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export function AiClassifierSettings({
   config,
   onChange,
@@ -101,6 +129,10 @@ export function AiClassifierSettings({
   unclassifiedCount,
   onClassifyBacklog,
   onOpenNetworkLog,
+  categories,
+  senderRules,
+  onUpsertSenderRule,
+  onDeleteSenderRule,
 }: AiClassifierSettingsProps) {
   const backfillCtx = useContext(ClassifierBackfillContext);
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -117,6 +149,14 @@ export function AiClassifierSettings({
   const [showCompareAdvanced, setShowCompareAdvanced] = useState<boolean>(
     Boolean(config.classifier.compare?.enabled),
   );
+  const [localRules, setLocalRules] = useState<SenderRule[]>([]);
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+  const [allowlistSender, setAllowlistSender] = useState("");
+  const [allowlistPattern, setAllowlistPattern] = useState("");
+  const [allowlistCategoryId, setAllowlistCategoryId] = useState("needs-reply");
+  const [allowlistError, setAllowlistError] = useState<string | null>(null);
+  const [savingAllowlist, setSavingAllowlist] = useState(false);
 
   const effectiveOnClassify = onClassifyBacklog ?? backfillCtx?.onClassifyBacklog;
   const effectiveIsClassifying =
@@ -130,6 +170,106 @@ export function AiClassifierSettings({
     unclassifiedCount ?? backfillCtx?.unclassifiedCount;
   const effectiveOpenNetworkLog =
     onOpenNetworkLog ?? backfillCtx?.onOpenNetworkLog;
+
+  const providedRules = senderRules ?? backfillCtx?.senderRules;
+  const effectiveRules = providedRules ?? localRules;
+  const effectiveUpsertRule =
+    onUpsertSenderRule ?? backfillCtx?.onUpsertSenderRule;
+  const effectiveDeleteRule =
+    onDeleteSenderRule ?? backfillCtx?.onDeleteSenderRule;
+
+  const visibleCategories = useMemo(() => {
+    const raw = categories ?? backfillCtx?.categories;
+    return resolveCategories(raw && raw.length > 0 ? [...raw] : DEFAULT_SPLIT_CATEGORIES);
+  }, [categories, backfillCtx?.categories]);
+
+  const allDisplayCategories = useMemo(
+    () => [...visibleCategories, SPAM_CATEGORY],
+    [visibleCategories],
+  );
+
+  useEffect(() => {
+    if (providedRules !== undefined) return;
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return;
+    }
+    let active = true;
+    void hearthApi
+      .listSenderRules()
+      .then((rows) => {
+        if (active) setLocalRules(rows);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [providedRules]);
+
+  const learnedRules = useMemo(
+    () => effectiveRules.filter((rule) => rule.source === "correction"),
+    [effectiveRules],
+  );
+  const allowlistRules = useMemo(
+    () => effectiveRules.filter((rule) => rule.source === "allowlist"),
+    [effectiveRules],
+  );
+
+  async function handleDeleteRule(ruleId: string) {
+    setDeletingRuleId(ruleId);
+    setRuleError(null);
+    try {
+      if (effectiveDeleteRule) {
+        await effectiveDeleteRule(ruleId);
+      } else {
+        await hearthApi.deleteSenderRule(ruleId);
+        setLocalRules((prev) => prev.filter((r) => r.id !== ruleId));
+      }
+    } catch (err) {
+      setRuleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingRuleId(null);
+    }
+  }
+
+  async function handleAddAllowlist(e: React.FormEvent) {
+    e.preventDefault();
+    setAllowlistError(null);
+    const senderKey = allowlistSender.trim().toLowerCase();
+    const subjectPattern = allowlistPattern.trim();
+    if (!senderKey) {
+      setAllowlistError("Enter a sender address or domain (e.g. no-reply@swappa.com or docusign.net).");
+      return;
+    }
+    if (!subjectPattern) {
+      setAllowlistError("Enter a subject pattern so only matching relay messages are allowlisted.");
+      return;
+    }
+    setSavingAllowlist(true);
+    try {
+      const req: UpsertSenderRuleRequest = {
+        account_id: null,
+        sender_key: senderKey,
+        subject_pattern: subjectPattern,
+        category_id: allowlistCategoryId || "needs-reply",
+        source: "allowlist",
+      };
+      if (effectiveUpsertRule) {
+        await effectiveUpsertRule(req);
+      } else {
+        const created = await hearthApi.upsertSenderRule(req);
+        setLocalRules((prev) => [
+          created,
+          ...prev.filter((r) => r.id !== created.id),
+        ]);
+      }
+      setAllowlistSender("");
+      setAllowlistPattern("");
+    } catch (err) {
+      setAllowlistError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingAllowlist(false);
+    }
+  }
 
   const activeProfile = config.classifier.profiles[config.classifier.active];
 
@@ -267,11 +407,15 @@ export function AiClassifierSettings({
             subject: "Your receipt from Hearth Cloud #1042",
             body_excerpt: "Total charged: $12.00. View your invoice online.",
             labels: [
-              "important",
               "needs-reply",
-              "newsletters",
               "receipts",
+              "shipping",
+              "security",
+              "newsletters",
+              "promotions",
+              "social",
               "notifications",
+              "spam",
             ],
             profile_id: profileId,
           });
@@ -462,9 +606,10 @@ export function AiClassifierSettings({
         </div>
 
         <p className="hearth-section-copy">
-          New mail is classified automatically during sync. Run a backfill to
-          triage older unclassified conversations or re-run your active model
-          across loaded mail.
+          New mail is classified automatically during sync using deterministic
+          local rules first and your active model for ambiguous messages.{" "}
+          <strong>Manually moved threads are always preserved</strong> when you
+          re-classify loaded mail.
         </p>
 
         <div className="hearth-btn-row hearth-section-gap">
@@ -520,10 +665,10 @@ export function AiClassifierSettings({
           <strong>Verify it is working:</strong>{" "}
           1) Run <em>Test connection</em> below for a live{" "}
           <code className="hearth-mono">DecisionResponse</code>. 2) Check Split
-          Inbox category counts and pills update out of{" "}
-          <code className="hearth-mono">Other</code>. 3) Inspect every{" "}
-          <code className="hearth-mono">classify</code> request in{" "}
-          <em>What Left My Mac</em>
+          Inbox category counts update across all 9 categories (undecided mail
+          falls back to <code className="hearth-mono">Notifications</code>). 3)
+          Inspect every <code className="hearth-mono">classify</code> request in{" "}
+          <em>What Left My Mac</em> (rule-decided mail makes zero network calls)
           {effectiveOpenNetworkLog && (
             <>
               {" "}
@@ -537,6 +682,260 @@ export function AiClassifierSettings({
             </>
           )}
           .
+        </div>
+      </div>
+
+      <div className="hearth-section-card" data-testid="learned-sender-rules-section">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">
+            Learned Sender Rules ({learnedRules.length})
+          </span>
+          <span className="hearth-section-meta">Local SQLite · beats AI &amp; rules</span>
+        </div>
+        <p className="hearth-section-copy">
+          Moving a thread with <code className="hearth-mono">V</code> teaches
+          Hearth Mail a local sender rule so future mail from that sender is
+          filed immediately without calling a model. Delete any rule that goes
+          stale.
+        </p>
+
+        {ruleError && (
+          <div className="hearth-alert-banner red hearth-section-gap-sm" role="alert">
+            {ruleError}
+          </div>
+        )}
+
+        {learnedRules.length === 0 ? (
+          <div className="hearth-chain-empty">
+            No learned sender rules yet. Press <code className="hearth-mono">V</code>{" "}
+            followed by a category key in the inbox to teach Hearth Mail where a
+            sender belongs.
+          </div>
+        ) : (
+          <div className="hearth-rule-list" role="list" aria-label="Learned sender rules">
+            {learnedRules.map((rule) => {
+              const cat = resolveThreadCategory(rule.category_id, visibleCategories);
+              return (
+                <div
+                  key={rule.id}
+                  role="listitem"
+                  className="hearth-rule-row"
+                  data-testid={`learned-rule-${rule.id}`}
+                >
+                  <div className="hearth-rule-info">
+                    <div className="hearth-rule-primary">
+                      <code className="hearth-mono hearth-rule-sender">
+                        {rule.sender_key}
+                      </code>
+                      <span className="hearth-badge hearth-badge-neutral">
+                        {cat && (
+                          <span
+                            className="hearth-rule-cat-dot"
+                            style={{ background: cat.color ?? "var(--accent)" }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        {cat?.name ?? rule.category_id}
+                      </span>
+                    </div>
+                    <div className="hearth-rule-meta">
+                      {rule.subject_pattern && (
+                        <span>
+                          Subject: <code className="hearth-mono">{rule.subject_pattern}</code>
+                        </span>
+                      )}
+                      <span className="hearth-tabular">
+                        {rule.hit_count} {rule.hit_count === 1 ? "hit" : "hits"}
+                      </span>
+                      <span>Last used: {formatRuleTimestamp(rule.last_used_at)}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="hearth-btn small danger"
+                    disabled={deletingRuleId === rule.id}
+                    aria-label={`Delete sender rule for ${rule.sender_key}`}
+                    onClick={() => void handleDeleteRule(rule.id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="hearth-section-card" data-testid="relay-allowlist-section">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">
+            Relay Allowlist ({allowlistRules.length})
+          </span>
+          <span className="hearth-section-meta">Bulk / no-reply exceptions</span>
+        </div>
+        <p className="hearth-section-copy">
+          Automated and no-reply senders are blocked from <em>Needs Reply</em>{" "}
+          unless an allowlist entry matches both the sender address/domain and
+          subject pattern (for example Swappa buyer comments or e-signature
+          requests).
+        </p>
+
+        {allowlistRules.length === 0 ? (
+          <div className="hearth-chain-empty">
+            No relay allowlist entries configured.
+          </div>
+        ) : (
+          <div className="hearth-rule-list hearth-section-gap" role="list" aria-label="Relay allowlist entries">
+            {allowlistRules.map((rule) => {
+              const cat = resolveThreadCategory(rule.category_id, visibleCategories);
+              return (
+                <div
+                  key={rule.id}
+                  role="listitem"
+                  className="hearth-rule-row"
+                  data-testid={`allowlist-rule-${rule.id}`}
+                >
+                  <div className="hearth-rule-info">
+                    <div className="hearth-rule-primary">
+                      <code className="hearth-mono hearth-rule-sender">
+                        {rule.sender_key}
+                      </code>
+                      <span className="hearth-badge hearth-badge-neutral">
+                        {cat && (
+                          <span
+                            className="hearth-rule-cat-dot"
+                            style={{ background: cat.color ?? "var(--accent)" }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        {cat?.name ?? rule.category_id}
+                      </span>
+                    </div>
+                    <div className="hearth-rule-meta">
+                      {rule.subject_pattern && (
+                        <span>
+                          Pattern: <code className="hearth-mono">{rule.subject_pattern}</code>
+                        </span>
+                      )}
+                      <span className="hearth-tabular">
+                        {rule.hit_count} {rule.hit_count === 1 ? "hit" : "hits"}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="hearth-btn small danger"
+                    disabled={deletingRuleId === rule.id}
+                    aria-label={`Delete allowlist entry for ${rule.sender_key}`}
+                    onClick={() => void handleDeleteRule(rule.id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <form className="hearth-allowlist-form" onSubmit={(e) => void handleAddAllowlist(e)}>
+          <div className="hearth-config-grid hearth-section-gap-sm">
+            <div className="hearth-config-field">
+              <label
+                htmlFor="allowlist-sender-input"
+                className="hearth-config-field-label"
+              >
+                Sender address or domain
+              </label>
+              <input
+                id="allowlist-sender-input"
+                type="text"
+                className="hearth-input hearth-mono"
+                placeholder="no-reply@swappa.com or docusign.net"
+                value={allowlistSender}
+                onChange={(e) => setAllowlistSender(e.target.value)}
+              />
+            </div>
+
+            <div className="hearth-config-field">
+              <label
+                htmlFor="allowlist-pattern-input"
+                className="hearth-config-field-label"
+              >
+                Subject pattern (| for OR, ! to exclude)
+              </label>
+              <input
+                id="allowlist-pattern-input"
+                type="text"
+                className="hearth-input hearth-mono"
+                placeholder="buyer comment|please sign|!completed"
+                value={allowlistPattern}
+                onChange={(e) => setAllowlistPattern(e.target.value)}
+              />
+            </div>
+
+            <div className="hearth-config-field hearth-config-field-full">
+              <label
+                htmlFor="allowlist-category-select"
+                className="hearth-config-field-label"
+              >
+                Target category
+              </label>
+              <select
+                id="allowlist-category-select"
+                className="hearth-select"
+                value={allowlistCategoryId}
+                onChange={(e) => setAllowlistCategoryId(e.target.value)}
+              >
+                {visibleCategories.map((cat) => (
+                  <option key={cat.id} value={cat.slug}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {allowlistError && (
+            <div className="hearth-alert-banner red hearth-section-gap-sm" role="alert">
+              {allowlistError}
+            </div>
+          )}
+
+          <div className="hearth-btn-row-end">
+            <button
+              type="submit"
+              className="hearth-btn primary"
+              disabled={savingAllowlist}
+            >
+              {savingAllowlist ? "Adding…" : "Add Allowlist Entry"}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="hearth-section-card" data-testid="classifier-categories-card">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">
+            Split Inbox Categories ({allDisplayCategories.length})
+          </span>
+          <span className="hearth-section-meta">Deterministic rules + AI criteria</span>
+        </div>
+        <div className="hearth-cat-criteria-list">
+          {allDisplayCategories.map((cat) => (
+            <div key={cat.id} className="hearth-cat-criteria-row">
+              <span className="hearth-cat-criteria-name">
+                <span
+                  className="hearth-rule-cat-dot"
+                  style={{ background: cat.color ?? "var(--text-muted)" }}
+                  aria-hidden="true"
+                />
+                <span>{cat.name}</span>
+              </span>
+              <span className="hearth-cat-criteria-desc">
+                {cat.description ?? ""}
+              </span>
+            </div>
+          ))}
         </div>
       </div>
 

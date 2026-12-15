@@ -36,7 +36,7 @@ function makeThread(index: number, overrides: Partial<Thread> = {}): Thread {
     subject: `Thread Subject ${padded}`,
     snippet: `Snippet ${padded}`,
     participants: [{ name: `Sender ${padded}`, email: `sender${padded}@example.com` }],
-    category_id: "important",
+    category_id: "needs-reply",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -317,8 +317,8 @@ describe("Async optimistic auto-mark-as-read on fast navigation", () => {
 describe("ArrowLeft / ArrowRight category cycling", () => {
   it("cycles through Inbox and sidebar label categories with wrap-around and respects modal/input guards", async () => {
     const threads = [
-      makeThread(0, { category_id: "important" }),
-      makeThread(1, { category_id: "needs-reply" }),
+      makeThread(0, { category_id: "needs-reply" }),
+      makeThread(1, { category_id: "receipts" }),
     ];
 
     await act(async () => {
@@ -335,32 +335,38 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
     const title = () => container.querySelector(".list-title")?.textContent;
     expect(title()).toBe("Inbox");
 
-    // ArrowRight: Inbox -> Important -> Needs Reply -> Newsletters -> Receipts -> Notifications -> Inbox (wrap)
-    await press("ArrowRight");
-    expect(title()).toBe("Important");
+    // ArrowRight: Inbox -> Needs Reply -> Receipts & Purchases -> Shipping & Deliveries -> Security & Account -> Newsletters -> Promotions -> Social -> Notifications -> Inbox (wrap)
     await press("ArrowRight");
     expect(title()).toBe("Needs Reply");
     await press("ArrowRight");
+    expect(title()).toBe("Receipts & Purchases");
+    await press("ArrowRight");
+    expect(title()).toBe("Shipping & Deliveries");
+    await press("ArrowRight");
+    expect(title()).toBe("Security & Account");
+    await press("ArrowRight");
     expect(title()).toBe("Newsletters");
     await press("ArrowRight");
-    expect(title()).toBe("Receipts");
+    expect(title()).toBe("Promotions");
+    await press("ArrowRight");
+    expect(title()).toBe("Social");
     await press("ArrowRight");
     expect(title()).toBe("Notifications");
     await press("ArrowRight");
     expect(title()).toBe("Inbox");
 
-    // ArrowLeft wraps cleanly from Inbox -> Notifications -> Receipts
+    // ArrowLeft wraps cleanly from Inbox -> Notifications -> Social
     await press("ArrowLeft");
     expect(title()).toBe("Notifications");
     await press("ArrowLeft");
-    expect(title()).toBe("Receipts");
+    expect(title()).toBe("Social");
 
     // Modifier keys must be ignored
     await press("ArrowRight", { metaKey: true });
     await press("ArrowRight", { ctrlKey: true });
     await press("ArrowRight", { altKey: true });
     await press("ArrowRight", { shiftKey: true });
-    expect(title()).toBe("Receipts");
+    expect(title()).toBe("Social");
 
     // When Shortcuts HUD (?) is open, ArrowLeft/ArrowRight are ignored AND HUD documents ← / →
     await press("?", { shiftKey: true });
@@ -370,14 +376,14 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
     expect(hud?.textContent).toContain("←");
     expect(hud?.textContent).toContain("→");
     await press("ArrowRight");
-    expect(title()).toBe("Receipts");
+    expect(title()).toBe("Social");
     await press("Escape");
 
     // When Spotlight Search (/) is open, ArrowLeft/ArrowRight do NOT switch categories
     await press("/");
     const searchInput = container.querySelector<HTMLInputElement>(".mail-search-main-input")!;
     await press("ArrowRight", {}, searchInput);
-    expect(title()).toBe("Receipts");
+    expect(title()).toBe("Social");
     await press("Escape", {}, searchInput);
   });
 });
@@ -385,7 +391,7 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
 describe("Duplicative account/category labels, HTML entity decoding, sync feedback, and auto-load-on-scroll", () => {
   it("shows account badges ONLY in multi-account All Accounts view and hides them when scoped to one account or with a single account", async () => {
     const threads = [
-      makeThread(0, { account_id: "acc-personal", category_id: "important" }),
+      makeThread(0, { account_id: "acc-personal", category_id: "needs-reply" }),
       makeThread(1, { account_id: "acc-work", category_id: "receipts" }),
     ];
 
@@ -1059,32 +1065,32 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
 
 describe("List scroll and triage motion reset across category, account, and folder switches (Fix 5)", () => {
   it("resets scrollTop, virtual-window translateY(0px), and clears triage motion artifacts on category, account, and folder switches", async () => {
-    const importantThreads = Array.from({ length: 40 }, (_, i) =>
+    const needsReplyThreads = Array.from({ length: 40 }, (_, i) =>
       makeThread(i, {
         id: `imp-${String(i).padStart(2, "0")}`,
         account_id: i % 2 === 0 ? "acc-personal" : "acc-work",
-        category_id: "important",
-        subject: `Important ${i}`,
+        category_id: "needs-reply",
+        subject: `Needs Reply ${i}`,
       }),
     );
-    const otherThreads = Array.from({ length: 3 }, (_, i) =>
+    const receiptsThreads = Array.from({ length: 3 }, (_, i) =>
       makeThread(50 + i, {
-        id: `oth-${i}`,
+        id: `rcp-${i}`,
         account_id: "acc-personal",
-        category_id: null,
-        subject: `Other ${i}`,
+        category_id: "receipts",
+        subject: `Receipt ${i}`,
       }),
     );
     const archivedThreads = Array.from({ length: 4 }, (_, i) =>
       makeThread(70 + i, {
         id: `arch-${i}`,
         account_id: "acc-personal",
-        category_id: "important",
+        category_id: "needs-reply",
         is_archived: true,
         subject: `Archived ${i}`,
       }),
     );
-    const allThreads = [...importantThreads, ...otherThreads, ...archivedThreads];
+    const allThreads = [...needsReplyThreads, ...receiptsThreads, ...archivedThreads];
     const api: InboxApiAdapter = {
       enqueueOp: vi.fn(async (req) => makeOp(req.thread_id, req.kind, 1)),
       undoOp: vi.fn(async () => makeOp("imp-00", "unarchive", 2)),
@@ -1096,7 +1102,7 @@ describe("List scroll and triage motion reset across category, account, and fold
           categories={DEFAULT_SPLIT_CATEGORIES}
           threads={allThreads}
           accounts={ACCOUNTS}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
         />,
       );
@@ -1133,7 +1139,7 @@ describe("List scroll and triage motion reset across category, account, and fold
       }
     };
 
-    // 1. Scroll down in Important (40 threads) -> non-zero translateY, then switch to Other (__other__)
+    // 1. Scroll down in Needs Reply (40 threads) -> non-zero translateY, then switch to Receipts & Purchases
     const list1 = getListEl();
     Object.defineProperty(list1, "clientHeight", { value: 600, configurable: true });
     list1.scrollTop = 1200;
@@ -1145,22 +1151,22 @@ describe("List scroll and triage motion reset across category, account, and fold
 
     seedTriageArtifacts();
 
-    const otherBtn = Array.from(
+    const receiptsBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>(".nav-category-item"),
-    ).find((btn) => btn.textContent?.includes("Other"))!;
-    expect(otherBtn).toBeDefined();
+    ).find((btn) => btn.textContent?.includes("Receipts & Purchases"))!;
+    expect(receiptsBtn).toBeDefined();
     await act(async () => {
-      otherBtn.click();
+      receiptsBtn.click();
     });
-    expect(container.querySelector(".list-title")?.textContent).toBe("Other");
-    assertZeroedAtTop("oth-0");
+    expect(container.querySelector(".list-title")?.textContent).toBe("Receipts & Purchases");
+    assertZeroedAtTop("rcp-0");
 
-    // 2. Switch back to Important, scroll down again, then switch Account (Ctrl+1 -> Personal Gmail)
-    const importantBtn = Array.from(
+    // 2. Switch back to Needs Reply, scroll down again, then switch Account (Ctrl+1 -> Personal Gmail)
+    const needsReplyBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>(".nav-category-item"),
-    ).find((btn) => btn.textContent?.includes("Important"))!;
+    ).find((btn) => btn.textContent?.includes("Needs Reply"))!;
     await act(async () => {
-      importantBtn.click();
+      needsReplyBtn.click();
     });
     const list2 = getListEl();
     Object.defineProperty(list2, "clientHeight", { value: 600, configurable: true });
@@ -1175,7 +1181,7 @@ describe("List scroll and triage motion reset across category, account, and fold
     await press("1", { ctrlKey: true });
     assertZeroedAtTop("imp-00");
 
-    // 3. Scroll down inside Personal Gmail Important (20 threads), then switch Folder -> Archived
+    // 3. Scroll down inside Personal Gmail Needs Reply (20 threads), then switch Folder -> Archived
     const list3 = getListEl();
     Object.defineProperty(list3, "clientHeight", { value: 600, configurable: true });
     list3.scrollTop = 760;
@@ -1219,7 +1225,7 @@ describe("List scroll and triage motion reset across category, account, and fold
     expect(queuedFrames.size).toBe(1);
 
     await act(async () => {
-      importantBtn.click();
+      needsReplyBtn.click();
     });
     expect(queuedFrames.size).toBe(0);
     expect(container.querySelector(".triage-return")).toBeNull();

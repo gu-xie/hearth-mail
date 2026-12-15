@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { OTHER_CATEGORY_ID } from "./inboxState";
+import { isHiddenCategory, isSpamCategory, SPAM_CATEGORY } from "./inboxState";
 import "./moveCategoryPicker.css";
 
 export interface MoveCategoryPickerProps {
@@ -10,6 +10,7 @@ export interface MoveCategoryPickerProps {
   targetThreads: Thread[];
   categories: Category[];
   onMove: (threads: Thread[], categoryId: string) => void;
+  onMarkSpam?: (threads: Thread[]) => void;
   onClose: () => void;
 }
 
@@ -18,12 +19,15 @@ export function MoveCategoryPicker({
   targetThreads,
   categories,
   onMove,
+  onMarkSpam,
   onClose,
 }: MoveCategoryPickerProps) {
-  const assignable = useMemo(
-    () => categories.filter((c) => c.id !== OTHER_CATEGORY_ID),
-    [categories],
-  );
+  const assignable = useMemo(() => {
+    const visible = categories.filter(
+      (c) => !isHiddenCategory(c) && !isSpamCategory(c),
+    );
+    return onMarkSpam ? [...visible, SPAM_CATEGORY] : visible;
+  }, [categories, onMarkSpam]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [present, setPresent] = useState(open && targetThreads.length > 0);
   const [renderedThreads, setRenderedThreads] = useState<Thread[]>(targetThreads);
@@ -139,6 +143,10 @@ export function MoveCategoryPicker({
     if (!cat || !isOpen) return;
     restoreFocus();
     onClose();
+    if (isSpamCategory(cat) && onMarkSpam) {
+      onMarkSpam(activeThreads);
+      return;
+    }
     onMove(activeThreads, cat.id);
   };
 
@@ -250,11 +258,15 @@ export function MoveCategoryPicker({
                   onClick={() => commitCategory(cat)}
                 >
                   <span className="move-picker-item-left">
-                    <span
-                      className="move-picker-dot"
-                      style={{ background: cat.color ?? "var(--text-muted)" }}
-                      aria-hidden="true"
-                    />
+                    {isSpamCategory(cat) ? (
+                      <Icon name="shield" size={14} />
+                    ) : (
+                      <span
+                        className="move-picker-dot"
+                        style={{ background: cat.color ?? "var(--text-muted)" }}
+                        aria-hidden="true"
+                      />
+                    )}
                     <span className="move-picker-name">{cat.name}</span>
                     {isCurrent && (
                       <span className="move-picker-current" aria-label="Current category">

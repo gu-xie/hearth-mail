@@ -1,5 +1,5 @@
 import type { InboxApiAdapter } from "./inboxState";
-import type { EnqueueOpRequest } from "../../contracts";
+import type { EnqueueOpRequest, Operation } from "../../contracts";
 
 /** Keeps an undo request alive even when it precedes the enqueue response. */
 export class TriageOperations {
@@ -13,9 +13,14 @@ export class TriageOperations {
 
   constructor(private api: InboxApiAdapter) {}
 
-  enqueue(localId: string, request: EnqueueOpRequest, onFailure: () => void, onSuccess: () => void = () => {}) {
+  enqueue(
+    localId: string,
+    request: EnqueueOpRequest,
+    onFailure: () => void,
+    onSuccess: (op: Operation) => void = () => {},
+  ) {
     const promise = this.api.enqueueOp(request).then((op) => {
-      onSuccess();
+      onSuccess(op);
       return op.id;
     }, () => {
       onFailure();

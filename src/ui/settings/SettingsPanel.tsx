@@ -18,7 +18,9 @@ import {
   type Category,
   type ClassifyBacklogResult,
   type NetworkLogEntry,
+  type SenderRule,
   type UpdateCheckResult,
+  type UpsertSenderRuleRequest,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
 import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
@@ -170,6 +172,9 @@ export interface SettingsPanelProps {
   onClassifyBacklog?: (options?: {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
+  senderRules?: readonly SenderRule[];
+  onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
+  onDeleteSenderRule?: (ruleId: string) => Promise<void>;
 }
 
 export function SettingsPanel({
@@ -199,6 +204,9 @@ export function SettingsPanel({
   classifyError,
   unclassifiedInboxCount,
   onClassifyBacklog,
+  senderRules,
+  onUpsertSenderRule,
+  onDeleteSenderRule,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -531,6 +539,10 @@ export function SettingsPanel({
       unclassifiedCount: unclassifiedInboxCount,
       onClassifyBacklog,
       onOpenNetworkLog: () => setActiveTab("network_log"),
+      categories,
+      senderRules,
+      onUpsertSenderRule,
+      onDeleteSenderRule,
     }),
     [
       isClassifying,
@@ -539,6 +551,10 @@ export function SettingsPanel({
       classifyError,
       unclassifiedInboxCount,
       onClassifyBacklog,
+      categories,
+      senderRules,
+      onUpsertSenderRule,
+      onDeleteSenderRule,
     ],
   );
 

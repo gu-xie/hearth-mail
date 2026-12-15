@@ -74,12 +74,12 @@ it("reverses only the matching archive from its current position", () => {
   expect(row.style.getPropertyValue("--return-opacity")).toBe("0.6");
 });
 
-const first = { ...BROWSER_DEMO_THREADS[0], id: "first", category_id: "important", subject: "Keep reading" };
+const first = { ...BROWSER_DEMO_THREADS[0], id: "first", category_id: "needs-reply", subject: "Keep reading" };
 const second = { ...first, id: "second", subject: "Next message" };
 const api = { enqueueOp: vi.fn(), undoOp: vi.fn() };
 function snapshot(threads: typeof first[]) {
   act(() => root.render(<SplitInboxView threads={threads} categories={DEFAULT_SPLIT_CATEGORIES}
-    initialCategoryId="important" api={api} />));
+    initialCategoryId="needs-reply" api={api} />));
 }
 
 it("keeps the reader open after classification and follows the destination", () => {

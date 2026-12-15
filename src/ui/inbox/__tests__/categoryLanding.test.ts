@@ -14,13 +14,16 @@ describe("category landing and unread counts", () => {
     expect(BROWSER_DEMO_THREADS.find((item) => item.id === state.selectedThreadId)?.is_unread).toBe(true);
   });
 
-  it("keeps null and unknown categories reachable and counts only unread inbox mail", () => {
-    const threads = [thread("unknown", "retired-id"), thread("null", null), thread("read", null, false), thread("known", "important"), { ...thread("archived", null), is_archived: true }];
+  it("hides Important and Other from resolved categories while keeping null/unknown inbox threads reachable in All", () => {
+    expect(categories.some((c) => c.slug === "important" || c.id === OTHER_CATEGORY_ID)).toBe(false);
+    const threads = [thread("unknown", "retired-id"), thread("null", null), thread("read", null, false), thread("known", "needs-reply"), { ...thread("archived", null), is_archived: true }];
+    const allInbox = filterInboxThreads(threads, { accountId: ALL_ACCOUNT_ID, categoryId: ALL_CATEGORY_ID, categories });
+    expect(allInbox.map((item) => item.id)).toEqual(["unknown", "null", "read", "known"]);
     const other = filterInboxThreads(threads, { accountId: ALL_ACCOUNT_ID, categoryId: OTHER_CATEGORY_ID, categories });
     expect(other.map((item) => item.id)).toEqual(["unknown", "null", "read"]);
     const counts = computeCategoryCounts(threads, categories, ALL_ACCOUNT_ID);
     expect(counts[OTHER_CATEGORY_ID]).toBe(2);
-    expect(counts.important).toBe(1);
+    expect(counts["needs-reply"]).toBe(1);
     expect(counts[ALL_CATEGORY_ID]).toBe(3);
     expect(createInitialInboxState({ threads, categories }).categoryId).toBe(ALL_CATEGORY_ID);
   });
@@ -31,7 +34,7 @@ describe("category landing and unread counts", () => {
     const loaded = inboxReducer(initial, { type: "SET_THREADS", threads: incoming, categories });
     expect(loaded.categoryId).toBe("needs-reply");
     expect(loaded.selectedThreadId).toBe("next");
-    const selected = inboxReducer(initial, { type: "SET_CATEGORY", categoryId: "important", categories });
-    expect(inboxReducer(selected, { type: "SET_THREADS", threads: incoming, categories }).categoryId).toBe("important");
+    const selected = inboxReducer(initial, { type: "SET_CATEGORY", categoryId: "receipts", categories });
+    expect(inboxReducer(selected, { type: "SET_THREADS", threads: incoming, categories }).categoryId).toBe("receipts");
   });
 });

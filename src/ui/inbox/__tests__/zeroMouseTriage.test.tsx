@@ -25,7 +25,7 @@ function makeThreads(): Thread[] {
     subject: `Thread ${n}`,
     snippet: `Snippet ${n}`,
     participants: [{ name: `Sender ${n}`, email: `sender${n}@example.com` }],
-    category_id: "important",
+    category_id: "needs-reply",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -146,7 +146,7 @@ describe("Zero-mouse keyboard triage workflow", () => {
           threads={threads}
           accounts={ACCOUNTS}
           fetchedThreadsById={makeFetched(threads)}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
           api={api}
           onReply={onReply}
         />,
@@ -188,14 +188,34 @@ describe("Zero-mouse keyboard triage workflow", () => {
     await press("K", { shiftKey: true });
     expect(document.querySelector(".bulk-triage-bar")?.textContent).toContain("2 selected");
 
-    // 4. V opens Move Category Picker for selected threads; pressing 4 moves them to Receipts
+    // 4. V opens Move Category Picker for selected threads; pressing 2 moves them to Receipts & Purchases
     await press("v");
     const picker = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Move to Category"]');
     expect(picker).not.toBeNull();
     expect(picker?.textContent).toContain("Move 2 conversations");
-    await press("4", {}, picker!);
-    expect(api.enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: "t-1", kind: "move_category", payload_json: { category_id: "receipts" } }));
-    expect(api.enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: "t-2", kind: "move_category", payload_json: { category_id: "receipts" } }));
+    await press("2", {}, picker!);
+    expect(api.enqueueOp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        thread_id: "t-1",
+        kind: "move_category",
+        payload_json: expect.objectContaining({
+          category_id: "receipts",
+          create_sender_rule: true,
+          sender_key: "sender1@example.com",
+        }),
+      }),
+    );
+    expect(api.enqueueOp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        thread_id: "t-2",
+        kind: "move_category",
+        payload_json: expect.objectContaining({
+          category_id: "receipts",
+          create_sender_rule: true,
+          sender_key: "sender2@example.com",
+        }),
+      }),
+    );
     expect(document.querySelector(".move-picker-overlay.is-open")).toBeNull();
     const exitingPicker = document.querySelector<HTMLElement>(".move-picker-overlay");
     if (exitingPicker) {

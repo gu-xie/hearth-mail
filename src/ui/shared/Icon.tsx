@@ -148,6 +148,13 @@ const shapes = {
       <path d="M5 19.5h14" />
     </>
   ),
+  layers: (
+    <>
+      <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
+      <path d="m3 12 9 4.5 9-4.5" />
+      <path d="m3 16.5 9 4.5 9-4.5" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof shapes;

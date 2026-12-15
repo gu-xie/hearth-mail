@@ -4,6 +4,7 @@ import type {
   ColorPalette,
   ListThreadsRequest,
   PrivacyBadge,
+  SenderBundlePref,
 } from "../../contracts";
 import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
@@ -37,25 +38,31 @@ import { CommandPalette } from "./CommandPalette";
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
-  OTHER_CATEGORY_ID,
   computeAccountFolderCounts,
   computeAccountUnreadCounts,
   computeCategoryCounts,
   createInitialInboxState,
   defaultInboxApi,
+  extractPrimarySenderEmail,
   filterInboxThreads,
   formatOpToastLabel,
+  isSpamCategory,
   isSpamThread,
   isUnclassifiedInboxThread,
   type AccountFolder,
+  type MoveRuleToastMeta,
   type UndoEntry,
   inboxReducer,
-  matchesCategory,
   resolveCategories,
   resolveThreadCategory,
   type InboxApiAdapter,
   type InboxTheme,
 } from "./inboxState";
+import {
+  DEFAULT_SENDER_BUNDLE_PREFS,
+  buildNotificationListRows,
+  type NotificationBundle,
+} from "./notificationBundles";
 import { mailArrivals } from "./mailArrivals";
 import { UndoToast } from "./UndoToast";
 import { TriageOperations } from "./triageOperations";
@@ -137,6 +144,13 @@ export interface SplitInboxViewProps {
   }) => void;
   onDismissClassifyNotice?: () => void;
   onOpenAiSettings?: () => void;
+  senderBundlePrefs?: SenderBundlePref[];
+  onSetSenderBundleEnabled?: (
+    senderKey: string,
+    enabled: boolean,
+    displayName?: string | null,
+  ) => Promise<SenderBundlePref | void> | void;
+  onSenderRulesChanged?: () => void;
 }
 
 const ACCOUNT_FOLDERS: ReadonlyArray<{
@@ -308,6 +322,9 @@ export function SplitInboxView({
   onClassifyBacklog,
   onDismissClassifyNotice,
   onOpenAiSettings,
+  senderBundlePrefs,
+  onSetSenderBundleEnabled,
+  onSenderRulesChanged,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const [inboxExpanded, setInboxExpanded] = useState(true);
@@ -328,6 +345,17 @@ export function SplitInboxView({
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [movePickerTargets, setMovePickerTargets] = useState<Thread[] | null>(null);
   const [shortcutsHudOpen, setShortcutsHudOpen] = useState(false);
+  const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(() => new Set());
+  const [focusedBundleId, setFocusedBundleId] = useState<string | null>(null);
+  const [localBundlePrefs, setLocalBundlePrefs] = useState<SenderBundlePref[]>(
+    () => senderBundlePrefs ?? DEFAULT_SENDER_BUNDLE_PREFS,
+  );
+  useEffect(() => {
+    if (senderBundlePrefs) {
+      setLocalBundlePrefs(senderBundlePrefs);
+    }
+  }, [senderBundlePrefs]);
+  const effectiveBundlePrefs = senderBundlePrefs ?? localBundlePrefs;
   const movePickerOpen = movePickerTargets !== null;
   useEffect(() => {
     if (!searchOpen) return;
@@ -526,32 +554,76 @@ export function SplitInboxView({
     [state.threads, resolvedCategories, state.accountId],
   );
 
-  const hasUnclassifiedThreads = useMemo(
-    () =>
-      state.categoryId === OTHER_CATEGORY_ID ||
-      state.threads.some(
-        (t) =>
-          !t.is_archived &&
-          !t.is_trashed &&
-          !isSpamThread(t) &&
-          (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId) &&
-          matchesCategory(t, OTHER_CATEGORY_ID, resolvedCategories),
-      ),
-    [state.threads, state.accountId, state.categoryId, resolvedCategories],
-  );
-
   const sidebarCategories = useMemo(
-    () =>
-      resolvedCategories
-        .map((cat, idx) => ({ cat, shortcutIndex: idx }))
-        .filter(({ cat }) => cat.id !== OTHER_CATEGORY_ID || hasUnclassifiedThreads),
-    [resolvedCategories, hasUnclassifiedThreads],
+    () => resolvedCategories.map((cat, idx) => ({ cat, shortcutIndex: idx })),
+    [resolvedCategories],
   );
 
   const cycleCategoryIds = useMemo(
     () => [ALL_CATEGORY_ID, ...sidebarCategories.map(({ cat }) => cat.id)],
     [sidebarCategories],
   );
+
+  const activeCategoryForBundling = useMemo(
+    () => resolvedCategories.find((c) => c.id === state.categoryId) ?? null,
+    [resolvedCategories, state.categoryId],
+  );
+
+  const isNotificationsCategory =
+    state.folder === "inbox" &&
+    (activeCategoryForBundling?.slug === "notifications" ||
+      state.categoryId === "notifications" ||
+      state.categoryId === "cat-notifications");
+
+  const listItems = useMemo(
+    () =>
+      buildNotificationListRows(visibleThreads, {
+        bundlingActive: isNotificationsCategory,
+        prefs: effectiveBundlePrefs,
+        expandedBundleIds,
+        fetchedThreadsById: fetchedThreadsById ?? loadedFetchedMap,
+      }),
+    [
+      visibleThreads,
+      isNotificationsCategory,
+      effectiveBundlePrefs,
+      expandedBundleIds,
+      fetchedThreadsById,
+      loadedFetchedMap,
+    ],
+  );
+
+  const focusedItemId = useMemo(() => {
+    if (isNotificationsCategory && focusedBundleId) {
+      if (listItems.some((item) => item.id === focusedBundleId)) {
+        return focusedBundleId;
+      }
+    }
+    const selId = selectedThread?.id ?? null;
+    if (selId && listItems.some((item) => item.id === selId)) {
+      return selId;
+    }
+    if (selId && isNotificationsCategory) {
+      const parentBundle = listItems.find(
+        (item) =>
+          item.kind === "bundle" &&
+          item.bundle.threads.some((t) => t.id === selId),
+      );
+      if (parentBundle) return parentBundle.id;
+    }
+    return listItems[0]?.id ?? selId;
+  }, [isNotificationsCategory, focusedBundleId, listItems, selectedThread]);
+
+  const focusedItem = useMemo(
+    () => listItems.find((item) => item.id === focusedItemId) ?? null,
+    [listItems, focusedItemId],
+  );
+
+  useEffect(() => {
+    if (!isNotificationsCategory) {
+      setFocusedBundleId(null);
+    }
+  }, [isNotificationsCategory]);
 
   const accountUnread = useMemo(
     () => computeAccountUnreadCounts(state.threads, accounts),
@@ -647,12 +719,31 @@ export function SplitInboxView({
         undoEntriesRef.current = undoEntriesRef.current.filter((item) => item.localId !== localId);
         triageChannelRef.current?.postMessage({ type: "error", id: localId } satisfies TriageMessage);
         dispatch({ type: "REVERT_LOCAL_OP", localId, errorMessage: `Failed to ${kind.replace("_", " ")} thread` });
-      }, () => {
+      }, (op) => {
+        dispatch({ type: "ATTACH_OP_ID", localId, opId: op.id });
+        const createdRule =
+          op.payload_json && typeof op.payload_json === "object"
+            ? (op.payload_json as Record<string, unknown>).created_sender_rule
+            : null;
+        if (
+          createdRule &&
+          typeof createdRule === "object" &&
+          typeof (createdRule as Record<string, unknown>).id === "string"
+        ) {
+          const ruleId = (createdRule as Record<string, unknown>).id as string;
+          undoEntriesRef.current = undoEntriesRef.current.map((item) =>
+            item.localId === localId ? { ...item, createdRuleId: ruleId } : item,
+          );
+          dispatch({ type: "ATTACH_CREATED_RULE_ID", localId, ruleId });
+          onSenderRulesChanged?.();
+        } else if (kind === "move_category") {
+          onSenderRulesChanged?.();
+        }
         dispatch({ type: "TRIAGE_SETTLED", localId, phase: "enqueue" });
         triageChannelRef.current?.postMessage({ type: "settled", id: localId, threadId: thread.id } satisfies TriageMessage);
       });
     },
-    [operations, resolvedCategories, state.folder, state.categoryId],
+    [operations, resolvedCategories, state.folder, state.categoryId, onSenderRulesChanged],
   );
 
   const handleArchive = useCallback(
@@ -783,6 +874,12 @@ export function SplitInboxView({
     }
     void operations.undo(top.localId).then((result) => {
       if (result !== "failed") {
+        if (top.kind === "move_category") {
+          if (top.createdRuleId && api.deleteSenderRule) {
+            void Promise.resolve(api.deleteSenderRule(top.createdRuleId)).catch(() => {});
+          }
+          onSenderRulesChanged?.();
+        }
         dispatch({ type: "TRIAGE_SETTLED", localId: top.localId, phase: "undo" });
         triageChannelRef.current?.postMessage({ type: "settled", id: top.localId, threadId: top.threadId } satisfies TriageMessage);
         return;
@@ -791,7 +888,102 @@ export function SplitInboxView({
       triageChannelRef.current?.postMessage({ type: "retry", id: top.localId } satisfies TriageMessage);
       dispatch({ type: "UNDO_FAILED", entry: top });
     });
-  }, [operations]);
+  }, [operations, api, onSenderRulesChanged]);
+
+  const handleToggleAlwaysForSender = useCallback(
+    (meta: MoveRuleToastMeta) => {
+      if (meta.ruleActive) {
+        if (meta.ruleId && api.deleteSenderRule) {
+          void Promise.resolve(api.deleteSenderRule(meta.ruleId))
+            .then(() => onSenderRulesChanged?.())
+            .catch(() => {});
+        }
+        undoEntriesRef.current = undoEntriesRef.current.map((entry) =>
+          entry.localId === meta.opLocalId
+            ? { ...entry, createdRuleId: null }
+            : entry,
+        );
+        dispatch({
+          type: "UPDATE_MOVE_RULE_TOAST",
+          localId: meta.opLocalId,
+          ruleActive: false,
+          ruleId: null,
+        });
+        onSenderRulesChanged?.();
+      } else {
+        dispatch({
+          type: "UPDATE_MOVE_RULE_TOAST",
+          localId: meta.opLocalId,
+          ruleActive: true,
+        });
+        if (api.upsertSenderRule) {
+          void Promise.resolve(
+            api.upsertSenderRule({
+              account_id: meta.accountId,
+              sender_key: meta.senderKey,
+              subject_pattern: meta.subjectPattern,
+              category_id: meta.categoryId,
+              source: "correction",
+            }),
+          )
+            .then((created) => {
+              undoEntriesRef.current = undoEntriesRef.current.map((entry) =>
+                entry.localId === meta.opLocalId
+                  ? { ...entry, createdRuleId: created.id }
+                  : entry,
+              );
+              dispatch({
+                type: "ATTACH_CREATED_RULE_ID",
+                localId: meta.opLocalId,
+                ruleId: created.id,
+              });
+              onSenderRulesChanged?.();
+            })
+            .catch(() => {});
+        }
+      }
+    },
+    [api, onSenderRulesChanged],
+  );
+
+  const handleToggleSubjectScope = useCallback(
+    (meta: MoveRuleToastMeta) => {
+      const nextPattern = meta.subjectPattern ? null : meta.suggestedSubjectPattern;
+      dispatch({
+        type: "UPDATE_MOVE_RULE_TOAST",
+        localId: meta.opLocalId,
+        ruleActive: true,
+        subjectPattern: nextPattern,
+      });
+      const replaceRule = async () => {
+        if (meta.ruleId && api.deleteSenderRule) {
+          await Promise.resolve(api.deleteSenderRule(meta.ruleId)).catch(() => {});
+        }
+        if (api.upsertSenderRule) {
+          const created = await api.upsertSenderRule({
+            account_id: meta.accountId,
+            sender_key: meta.senderKey,
+            subject_pattern: nextPattern,
+            category_id: meta.categoryId,
+            source: "correction",
+          });
+          undoEntriesRef.current = undoEntriesRef.current.map((entry) =>
+            entry.localId === meta.opLocalId
+              ? { ...entry, createdRuleId: created.id }
+              : entry,
+          );
+          dispatch({
+            type: "ATTACH_CREATED_RULE_ID",
+            localId: meta.opLocalId,
+            ruleId: created.id,
+          });
+          onSenderRulesChanged?.();
+        }
+      };
+      void replaceRule().catch(() => {});
+    },
+    [api, onSenderRulesChanged],
+  );
 
   useEffect(() => {
     if (!enableWindowTriage) return;
@@ -824,6 +1016,7 @@ export function SplitInboxView({
 
   const handleSelectThread = useCallback(
     (thread: Thread) => {
+      setFocusedBundleId(null);
       setSelectedThreadIds((prev) => (prev.size > 0 ? new Set() : prev));
       selectionAnchorRef.current = thread.id;
       selectedThreadIdRef.current = thread.id;
@@ -1020,14 +1213,31 @@ export function SplitInboxView({
 
   const handleBulkMoveCategory = useCallback(
     (targets: Thread[], categoryId: string) => {
-      const targetCat = resolvedCategories.find((c) => c.id === categoryId);
+      if (isSpamCategory({ id: categoryId, slug: categoryId })) {
+        handleBulkMarkSpam(targets);
+        return;
+      }
+      const targetCat = resolvedCategories.find(
+        (c) => c.id === categoryId || c.slug === categoryId,
+      );
       const movedIds = new Set<string>();
       for (const thread of targets) {
         if (
           thread.category_id !== categoryId &&
           (!targetCat || thread.category_id !== targetCat.slug)
         ) {
-          runOptimisticOp(thread, "move_category", { category_id: categoryId });
+          const senderKey = extractPrimarySenderEmail(thread);
+          runOptimisticOp(thread, "move_category", {
+            category_id: categoryId,
+            ...(senderKey
+              ? {
+                  create_sender_rule: true,
+                  sender_key: senderKey,
+                  subject_pattern: null,
+                  refile_siblings: true,
+                }
+              : {}),
+          });
           movedIds.add(thread.id);
         }
       }
@@ -1040,8 +1250,70 @@ export function SplitInboxView({
         });
       }
     },
-    [runOptimisticOp, resolvedCategories, state.categoryId],
+    [runOptimisticOp, handleBulkMarkSpam, resolvedCategories, state.categoryId],
   );
+
+  const handleToggleBundleExpanded = useCallback((bundle: NotificationBundle) => {
+    setFocusedBundleId(bundle.id);
+    setExpandedBundleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(bundle.id)) next.delete(bundle.id);
+      else next.add(bundle.id);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSenderBundle = useCallback(
+    (senderKey: string, enabled: boolean, displayName?: string | null) => {
+      const normalized = senderKey.trim().toLowerCase();
+      setLocalBundlePrefs((prev) => {
+        const exists = prev.some(
+          (p) => p.sender_key.trim().toLowerCase() === normalized,
+        );
+        const now = Math.floor(Date.now() / 1000);
+        if (exists) {
+          return prev.map((p) =>
+            p.sender_key.trim().toLowerCase() === normalized
+              ? {
+                  ...p,
+                  enabled,
+                  display_name: displayName ?? p.display_name,
+                  updated_at: now,
+                }
+              : p,
+          );
+        }
+        return [
+          ...prev,
+          {
+            sender_key: normalized,
+            display_name: displayName ?? null,
+            enabled,
+            updated_at: now,
+          },
+        ];
+      });
+      if (!enabled) {
+        setFocusedBundleId((curr) =>
+          curr?.startsWith(`bundle:${normalized}:`) ? null : curr,
+        );
+      }
+      if (onSetSenderBundleEnabled) {
+        void Promise.resolve(
+          onSetSenderBundleEnabled(normalized, enabled, displayName ?? null),
+        ).catch(() => {});
+      }
+    },
+    [onSetSenderBundleEnabled],
+  );
+
+  const handleActivateFocused = useCallback((): boolean => {
+    if (isNotificationsCategory && focusedItem?.kind === "bundle") {
+      handleToggleBundleExpanded(focusedItem.bundle);
+      return true;
+    }
+    return false;
+  }, [isNotificationsCategory, focusedItem, handleToggleBundleExpanded]);
 
   const handleOpenSelectedThread = useCallback(
     (thread: Thread) => {
@@ -1075,6 +1347,41 @@ export function SplitInboxView({
         queuedSnapshot.current?.();
         queuedSnapshot.current = null;
       }, 140);
+      const hasBundleRows =
+        isNotificationsCategory &&
+        listItems.some((item) => item.kind === "bundle");
+      if (hasBundleRows && listItems.length > 0) {
+        const currentIdx = listItems.findIndex((item) => item.id === focusedItemId);
+        const nextIdx =
+          currentIdx === -1
+            ? 0
+            : Math.max(0, Math.min(listItems.length - 1, currentIdx + delta));
+        const nextItem = listItems[nextIdx];
+        if (nextItem) {
+          if (nextItem.kind === "bundle") {
+            setFocusedBundleId(nextItem.id);
+            const lead = nextItem.bundle.threads[0];
+            if (lead) {
+              selectedThreadIdRef.current = lead.id;
+              dispatch({ type: "SELECT_THREAD", threadId: lead.id });
+            }
+          } else {
+            setFocusedBundleId(null);
+            if (nextItem.thread.id !== selectedThreadIdRef.current) {
+              selectedThreadIdRef.current = nextItem.thread.id;
+              if (
+                manuallyMarkedUnreadRef.current &&
+                manuallyMarkedUnreadRef.current !== nextItem.thread.id
+              ) {
+                manuallyMarkedUnreadRef.current = null;
+              }
+              autoMarkThreadRead(nextItem.thread);
+            }
+            dispatch({ type: "SELECT_THREAD", threadId: nextItem.thread.id });
+          }
+        }
+        return;
+      }
       const currentId = selectedThreadIdRef.current;
       if (visibleThreads.length > 0) {
         const currentIdx = visibleThreads.findIndex((t) => t.id === currentId);
@@ -1100,7 +1407,14 @@ export function SplitInboxView({
         categories: resolvedCategories,
       });
     },
-    [resolvedCategories, visibleThreads, autoMarkThreadRead],
+    [
+      resolvedCategories,
+      visibleThreads,
+      autoMarkThreadRead,
+      isNotificationsCategory,
+      listItems,
+      focusedItemId,
+    ],
   );
 
   const handleExtendSelection = useCallback(
@@ -1158,6 +1472,16 @@ export function SplitInboxView({
   const handleSwitchCategory = useCallback(
     (categoryId: string) => {
       manuallyMarkedUnreadRef.current = null;
+      if (isSpamCategory({ id: categoryId, slug: categoryId })) {
+        dispatch({
+          type: "SET_ACCOUNT_FOLDER",
+          accountId: state.accountId,
+          folder: "spam",
+          categories: resolvedCategories,
+        });
+        onFolderChange?.("spam", state.accountId);
+        return;
+      }
       dispatch({
         type: "SET_CATEGORY",
         categoryId,
@@ -1354,6 +1678,7 @@ export function SplitInboxView({
     onMoveSelection: handleMoveSelection,
     onExtendSelection: handleExtendSelection,
     onToggleSelect: handleToggleMultiSelect,
+    onActivateFocused: handleActivateFocused,
     onOpenThread: handleOpenSelectedThread,
     onArchive: (thread) => {
       if (selectedThreadsForBulk.length > 0) {
@@ -1561,13 +1886,11 @@ export function SplitInboxView({
       : activeCategory?.name ?? "Inbox";
   const listTitle = folderLabel
     ? folderLabel
-    : state.categoryId === OTHER_CATEGORY_ID
-      ? "Other"
-      : activeCategory && state.categoryId !== ALL_CATEGORY_ID
-        ? activeCategory.name
-        : activeAccount
-          ? activeAccountTitle
-          : "Inbox";
+    : activeCategory && state.categoryId !== ALL_CATEGORY_ID
+      ? activeCategory.name
+      : activeAccount
+        ? activeAccountTitle
+        : "Inbox";
   const threadCountLabel = `${visibleThreads.length} loaded thread${visibleThreads.length === 1 ? "" : "s"}${hasOlderThreads ? " · more available" : ""}`;
 
   const activeFetchedThread: FetchedThread | null = useMemo(() => {
@@ -1610,7 +1933,7 @@ export function SplitInboxView({
   }, [selectedThread, resolveAiPrivacyBadge, aiPrivacyBadge]);
 
   const assignableCategories = useMemo(
-    () => resolvedCategories.filter((c) => c.id !== OTHER_CATEGORY_ID),
+    () => resolvedCategories,
     [resolvedCategories],
   );
 
@@ -1872,6 +2195,9 @@ export function SplitInboxView({
                     <span className="truncate">Spam</span>
                   </span>
                   <span className="nav-item-right">
+                    {sidebarCategories.length === 8 && (
+                      <KeyboardHint subtle>9</KeyboardHint>
+                    )}
                     <span className="count-pill count-pill-muted tabular">
                       {spamCount > 0 ? spamCount : ""}
                     </span>
@@ -2306,6 +2632,12 @@ export function SplitInboxView({
             <div className="empty-state" role="status">Inbox data is incomplete. Retry sync to check for mail.</div>
           ) : <VirtualizedThreadList
             threads={visibleThreads}
+            items={isNotificationsCategory ? listItems : undefined}
+            focusedItemId={isNotificationsCategory ? focusedItemId : undefined}
+            expandedBundleIds={expandedBundleIds}
+            showBundleToggle={isNotificationsCategory}
+            onToggleBundleExpanded={handleToggleBundleExpanded}
+            onToggleSenderBundle={handleToggleSenderBundle}
             arrivals={arrivals}
             canUndo={state.undoStack.length > 0}
             hasOlderThreads={hasOlderThreads}
@@ -2374,8 +2706,8 @@ export function SplitInboxView({
           <div className="classification-move" role="status">
             Conversation moved.
             <button type="button" className="btn-triage"
-              onClick={() => handleSwitchCategory(selectedThreadCategory?.id ?? OTHER_CATEGORY_ID)}>
-              Show in {selectedThreadCategory?.name ?? "Other"}
+              onClick={() => handleSwitchCategory(selectedThreadCategory?.id ?? ALL_CATEGORY_ID)}>
+              Show in {selectedThreadCategory?.name ?? "Inbox"}
             </button>
           </div>
         )}
@@ -2439,6 +2771,7 @@ export function SplitInboxView({
         targetThreads={movePickerTargets ?? []}
         categories={assignableCategories}
         onMove={handleBulkMoveCategory}
+        onMarkSpam={handleBulkMarkSpam}
         onClose={() => setMovePickerTargets(null)}
       />
 
@@ -2451,6 +2784,8 @@ export function SplitInboxView({
         toast={state.toast}
         onUndo={() => handleUndo(state.toast?.canUndo ? state.toast.localId : undefined)}
         onDismiss={() => dispatch({ type: "DISMISS_TOAST" })}
+        onToggleAlwaysForSender={handleToggleAlwaysForSender}
+        onToggleSubjectScope={handleToggleSubjectScope}
       />
     </div>
   );
