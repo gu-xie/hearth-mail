@@ -15,8 +15,13 @@ import {
   formatNetworkTimestamp,
   formatPurposeDisplayName,
   groupNetworkLogByDestination,
+  isEntryRepair,
+  isEntryRetried,
+  isEntryThrottled,
   mergeNetworkLogEntry,
+  summarizeQuotaAndRepair,
   summarizeTrafficDistribution,
+  type NetworkEventFilter,
   type NetworkPurposeFilter,
   type NetworkScopeFilter,
 } from "./networkLogUtils";
@@ -58,6 +63,7 @@ export function NetworkLogView({
     useState<NetworkScopeFilter>(defaultScopeFilter);
   const [purposeFilter, setPurposeFilter] =
     useState<NetworkPurposeFilter>(defaultPurposeFilter);
+  const [eventFilter, setEventFilter] = useState<NetworkEventFilter>("all");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -134,6 +140,10 @@ export function NetworkLogView({
     () => summarizeTrafficDistribution(scopeEntries),
     [scopeEntries],
   );
+  const quotaRepair = useMemo(
+    () => summarizeQuotaAndRepair(scopeEntries),
+    [scopeEntries],
+  );
 
   // Overall distribution bar always shows full traffic breakdown across all entries
   // so users can immediately see how traffic splits across Mac / LAN / External Cloud.
@@ -153,17 +163,22 @@ export function NetworkLogView({
       filterNetworkLog(entries, {
         scope: scopeFilter,
         purpose: purposeFilter,
+        event: eventFilter,
         search,
       }),
-    [entries, scopeFilter, purposeFilter, search],
+    [entries, scopeFilter, purposeFilter, eventFilter, search],
   );
 
   const hasActiveRawFilters =
-    scopeFilter !== "all" || purposeFilter !== "all" || search.trim() !== "";
+    scopeFilter !== "all" ||
+    purposeFilter !== "all" ||
+    eventFilter !== "all" ||
+    search.trim() !== "";
 
   function resetFilters() {
     setScopeFilter("all");
     setPurposeFilter("all");
+    setEventFilter("all");
     setSearch("");
   }
 
@@ -273,6 +288,25 @@ export function NetworkLogView({
               <span className="hearth-kpi-sub-ok">All healthy</span>
             ) : (
               <span>No calls recorded</span>
+            )}
+            {(quotaRepair.throttledCount > 0 || quotaRepair.retriedCount > 0) && (
+              <span className="hearth-kpi-sub-warn" data-testid="netlog-kpi-throttled">
+                {" · "}
+                {quotaRepair.throttledCount > 0
+                  ? `${quotaRepair.throttledCount} throttled`
+                  : ""}
+                {quotaRepair.throttledCount > 0 && quotaRepair.retriedCount > 0 ? ", " : ""}
+                {quotaRepair.retriedCount > 0
+                  ? `${quotaRepair.retriedCount} retried`
+                  : ""}
+              </span>
+            )}
+            {quotaRepair.repairRunCount > 0 && (
+              <span className="hearth-kpi-sub-info" data-testid="netlog-kpi-repair">
+                {" · "}
+                {quotaRepair.repairedThreadsCount}{" "}
+                {quotaRepair.repairedThreadsCount === 1 ? "archive repaired" : "archives repaired"}
+              </span>
             )}
           </div>
         </div>
@@ -432,6 +466,21 @@ export function NetworkLogView({
                       {dest.errorCount === 1 ? "error" : "errors"}
                     </span>
                   )}
+                  {(dest.throttledCount > 0 || dest.retriedCount > 0) && (
+                    <span className="hearth-badge hearth-badge-warn hearth-tabular">
+                      {dest.throttledCount > 0
+                        ? `${dest.throttledCount} throttled`
+                        : `${dest.retriedCount} retried`}
+                      {dest.throttledCount > 0 && dest.retriedCount > 0
+                        ? ` · ${dest.retriedCount} retried`
+                        : ""}
+                    </span>
+                  )}
+                  {dest.repairCount > 0 && (
+                    <span className="hearth-badge badge-lan hearth-tabular">
+                      {dest.repairCount} archive{dest.repairCount === 1 ? "" : "s"} repaired
+                    </span>
+                  )}
                   {dest.approvedCount > 0 && (
                     <span className="hearth-badge hearth-badge-neutral">
                       User Approved
@@ -510,6 +559,20 @@ export function NetworkLogView({
                 ))}
               </select>
 
+              <select
+                className="hearth-netlog-select"
+                aria-label="Filter by request event"
+                value={eventFilter}
+                onChange={(e) =>
+                  setEventFilter(e.target.value as NetworkEventFilter)
+                }
+              >
+                <option value="all">All events</option>
+                <option value="throttled">Throttled / Retried</option>
+                <option value="repair">Archive Repair</option>
+                <option value="errors">Errors only</option>
+              </select>
+
               <input
                 type="search"
                 className="hearth-netlog-search"
@@ -558,20 +621,27 @@ export function NetworkLogView({
                 <tbody>
                   {rawFilteredEntries.map((entry) => {
                     const badge = classifyNetworkEntryPrivacy(entry);
+                    const throttled = isEntryThrottled(entry);
+                    const retried = isEntryRetried(entry);
+                    const repair = isEntryRepair(entry);
                     const statusLabel =
                       entry.status_code !== null &&
                       entry.status_code !== undefined
                         ? String(entry.status_code)
-                        : entry.error
-                          ? "ERR"
-                          : "—";
+                        : repair
+                          ? "REPAIR"
+                          : entry.error
+                            ? "ERR"
+                            : "—";
                     const isStatusError =
-                      Boolean(entry.error) ||
-                      (entry.status_code !== null &&
-                        entry.status_code !== undefined &&
-                        entry.status_code >= 400);
+                      !throttled &&
+                      (Boolean(entry.error) ||
+                        (entry.status_code !== null &&
+                          entry.status_code !== undefined &&
+                          entry.status_code >= 400));
                     const isStatusOk =
                       !isStatusError &&
+                      !throttled &&
                       entry.status_code !== null &&
                       entry.status_code !== undefined &&
                       entry.status_code >= 200 &&
@@ -587,7 +657,9 @@ export function NetworkLogView({
                         </td>
                         <td>
                           <span className="hearth-badge hearth-badge-neutral">
-                            {formatPurposeDisplayName(entry.purpose)}
+                            {repair
+                              ? "Archive Repair"
+                              : formatPurposeDisplayName(entry.purpose)}
                           </span>
                         </td>
                         <td className="hearth-net-provider">
@@ -605,6 +677,28 @@ export function NetworkLogView({
                               {entry.path}
                             </span>
                           </div>
+                          {(throttled || retried || repair) && (
+                            <div className="hearth-net-entry-tags">
+                              {throttled && (
+                                <span className="hearth-badge hearth-badge-warn">
+                                  Throttled
+                                </span>
+                              )}
+                              {retried && (
+                                <span className="hearth-badge hearth-badge-warn hearth-tabular">
+                                  Retry #{entry.retry_attempt}
+                                </span>
+                              )}
+                              {repair && (
+                                <span className="hearth-badge badge-lan hearth-tabular">
+                                  {entry.repair_count ?? 0}{" "}
+                                  {(entry.repair_count ?? 0) === 1
+                                    ? "thread repaired"
+                                    : "threads repaired"}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {entry.error && (
                             <div className="hearth-net-error-text">
                               {entry.error}
@@ -614,11 +708,15 @@ export function NetworkLogView({
                         <td className="hearth-tabular hearth-mono">
                           <span
                             className={`hearth-badge ${
-                              isStatusError
-                                ? "hearth-badge-error"
-                                : isStatusOk
-                                  ? "badge-mac"
-                                  : "hearth-badge-neutral"
+                              throttled
+                                ? "hearth-badge-warn"
+                                : isStatusError
+                                  ? "hearth-badge-error"
+                                  : isStatusOk
+                                    ? "badge-mac"
+                                    : repair
+                                      ? "badge-lan"
+                                      : "hearth-badge-neutral"
                             }`}
                           >
                             {statusLabel}

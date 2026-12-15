@@ -29,6 +29,8 @@ pub const METADATA_NEEDS_V6_RECLASSIFY: &str = "needs_v6_reclassify";
 
 /// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v1).
 pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
+/// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v2).
+pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -335,6 +337,24 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0007_simple_labels",
         sql: include_str!("../migrations/0007_simple_labels.sql"),
     },
+    Migration {
+        version: 8,
+        name: "0008_remove_relay_allowlist",
+        sql: "DELETE FROM sender_rules WHERE source = 'allowlist';
+        UPDATE threads
+           SET needs_reply = 0,
+               needs_reply_source = NULL
+         WHERE needs_reply_source = 'allowlist';",
+    },
+    Migration {
+        version: 9,
+        name: "0009_sync_quota_and_reconnect",
+        sql: "ALTER TABLE accounts ADD COLUMN reconnect_required INTEGER NOT NULL DEFAULT 0 CHECK (reconnect_required IN (0, 1));
+        ALTER TABLE accounts ADD COLUMN reconnect_reason TEXT;
+        ALTER TABLE network_log ADD COLUMN throttled INTEGER NOT NULL DEFAULT 0 CHECK (throttled IN (0, 1));
+        ALTER TABLE network_log ADD COLUMN retry_attempt INTEGER;
+        ALTER TABLE network_log ADD COLUMN repair_count INTEGER;",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -430,7 +450,7 @@ impl Database {
                     let _ = conn.pragma_update(None, "foreign_keys", "ON");
                 }
                 step_res?;
-                if rebuilds_fk_parent || migration.version == 7 {
+                if rebuilds_fk_parent || migration.version == 7 || migration.version == 8 {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
                         .query_map([], |row| row.get::<_, String>(0))?
@@ -445,7 +465,7 @@ impl Database {
                 }
             }
         }
-        run_snippet_cleanup_v1_if_needed(&mut conn)?;
+        run_snippet_cleanup_v2_if_needed(&mut conn)?;
         Ok(())
     }
 
@@ -620,6 +640,85 @@ impl Database {
             )
             .optional()
             .map_err(HearthError::from)
+        })
+    }
+
+    /// Reads the persisted `(reconnect_required, reconnect_reason)` state on `accounts`.
+    pub fn get_account_reconnect_state(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<(bool, Option<String>)>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT reconnect_required, reconnect_reason FROM accounts WHERE id = ?1",
+                params![account_id],
+                |row| Ok((row.get::<_, i64>(0)? != 0, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .map_err(HearthError::from)
+        })
+    }
+
+    /// Lists `(reconnect_required, reconnect_reason)` keyed by `account_id` for all accounts.
+    pub fn list_account_reconnect_states(&self) -> Result<HashMap<String, (bool, Option<String>)>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, reconnect_required, reconnect_reason FROM accounts",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            let mut out = HashMap::new();
+            for row in rows {
+                let (id, required, reason) = row?;
+                out.insert(id, (required, reason));
+            }
+            Ok(out)
+        })
+    }
+
+    /// Marks an account (e.g. Gmail OAuth dead refresh token) as needing in-place Reconnect.
+    pub fn mark_account_reconnect_required(
+        &self,
+        account_id: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let trimmed = reason.trim();
+        let reason_opt = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE accounts
+                 SET reconnect_required = 1,
+                     reconnect_reason = ?2,
+                     updated_at = ?3
+                 WHERE id = ?1",
+                params![account_id, reason_opt, now.to_rfc3339()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Clears `reconnect_required` on `accounts` after a successful in-place Reconnect.
+    pub fn clear_account_reconnect_required(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE accounts
+                 SET reconnect_required = 0,
+                     reconnect_reason = NULL,
+                     updated_at = ?2
+                 WHERE id = ?1",
+                params![account_id, now.to_rfc3339()],
+            )?;
+            Ok(())
         })
     }
 
@@ -1035,8 +1134,9 @@ impl Database {
         conn.execute(
             "INSERT INTO network_log (
                 id, purpose, provider_id, method, host, path, status_code,
-                bytes_sent, bytes_received, duration_ms, user_approved, error, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                bytes_sent, bytes_received, duration_ms, user_approved, error,
+                throttled, retry_attempt, repair_count, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 entry.id,
                 purpose,
@@ -1050,6 +1150,9 @@ impl Database {
                 entry.duration_ms as i64,
                 if entry.user_approved { 1 } else { 0 },
                 entry.error,
+                if entry.throttled { 1 } else { 0 },
+                entry.retry_attempt.map(i64::from),
+                entry.repair_count.map(i64::from),
                 entry.created_at.to_rfc3339(),
             ],
         )?;
@@ -1063,7 +1166,8 @@ impl Database {
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(
             "SELECT id, purpose, provider_id, method, host, path, status_code,
-                    bytes_sent, bytes_received, duration_ms, user_approved, error, created_at
+                    bytes_sent, bytes_received, duration_ms, user_approved, error,
+                    throttled, retry_attempt, repair_count, created_at
              FROM network_log
              ORDER BY created_at DESC
              LIMIT ?1",
@@ -1079,7 +1183,9 @@ impl Database {
                     )
                 })?;
             let status_code: Option<i64> = row.get(6)?;
-            let created_at: String = row.get(12)?;
+            let retry_attempt: Option<i64> = row.get(13)?;
+            let repair_count: Option<i64> = row.get(14)?;
+            let created_at: String = row.get(15)?;
             Ok(NetworkLogEntry {
                 id: row.get(0)?,
                 purpose,
@@ -1093,6 +1199,9 @@ impl Database {
                 duration_ms: row.get::<_, i64>(9)? as u64,
                 user_approved: row.get::<_, i64>(10)? != 0,
                 error: row.get(11)?,
+                throttled: row.get::<_, i64>(12)? != 0,
+                retry_attempt: retry_attempt.and_then(|v| u32::try_from(v).ok()),
+                repair_count: repair_count.and_then(|v| u32::try_from(v).ok()),
                 created_at: parse_rfc3339(&created_at)?,
             })
         })?;
@@ -1878,6 +1987,11 @@ pub fn upsert_sender_rule_conn(
             ))
         })?;
     let source_str = input.source.as_str();
+    if source_str != SenderRuleSource::Correction.as_str() {
+        return Err(HearthError::Config(format!(
+            "unsupported sender rule source '{source_str}'"
+        )));
+    }
 
     let replaced_rule: Option<SenderRule> = conn
         .query_row(
@@ -2354,8 +2468,8 @@ fn run_v6_data_migration(tx: &Connection) -> Result<()> {
     }
 
     // 2. Delete obsolete sender_rules for newsletters, promotions, social, and legacy important
-    //    (Gu's decision 2). Rules for receipts, shipping, security, notifications, needs-reply,
-    //    and all allowlist entries carry over untouched.
+    //    (Gu's decision 2). Rules for receipts, shipping, security, notifications, and needs-reply
+    //    carry over untouched.
     tx.execute(
         "DELETE FROM sender_rules
          WHERE LOWER(category_id) IN (
@@ -2702,11 +2816,11 @@ fn run_v6_data_migration(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn run_snippet_cleanup_v1_if_needed(conn: &mut Connection) -> Result<usize> {
+fn run_snippet_cleanup_v2_if_needed(conn: &mut Connection) -> Result<usize> {
     let already_done: Option<String> = conn
         .query_row(
             "SELECT value FROM app_metadata WHERE key = ?1",
-            params![METADATA_SNIPPET_CLEANUP_V1],
+            params![METADATA_SNIPPET_CLEANUP_V2],
             |row| row.get(0),
         )
         .optional()?;
@@ -2716,14 +2830,17 @@ fn run_snippet_cleanup_v1_if_needed(conn: &mut Connection) -> Result<usize> {
 
     let tx = conn.transaction()?;
     let updated = regenerate_stored_snippets_tx(&tx)?;
-    tx.execute(
-        "INSERT INTO app_metadata (key, value, updated_at)
-         VALUES (?1, '1', ?2)
-         ON CONFLICT(key) DO UPDATE SET
-            value = excluded.value,
-            updated_at = excluded.updated_at",
-        params![METADATA_SNIPPET_CLEANUP_V1, Utc::now().to_rfc3339()],
-    )?;
+    let now = Utc::now().to_rfc3339();
+    for key in [METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2] {
+        tx.execute(
+            "INSERT INTO app_metadata (key, value, updated_at)
+             VALUES (?1, '1', ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at",
+            params![key, now],
+        )?;
+    }
     tx.commit()?;
     Ok(updated)
 }
@@ -2988,7 +3105,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3027,7 +3144,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3103,18 +3220,19 @@ mod tests {
         assert!(newsletters.is_hidden);
         assert_eq!(newsletters.kind, CategoryKind::Legacy);
 
-        // Default allowlist entries & Robinhood bundle preference seeded.
-        let allowlist = db
-            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+        // Fresh DB has zero allowlist rules after migration 8; Robinhood bundle preference stays seeded.
+        assert!(db.list_sender_rules(None, None).unwrap().is_empty());
+        let allowlist_rows: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
             .unwrap();
-        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "hellosign.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "adobesign.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "pandadoc.com"));
-        assert!(allowlist
-            .iter()
-            .all(|r| r.category_id == "cat-needs-reply"));
+        assert_eq!(allowlist_rows, 0);
 
         let robinhood = db
             .get_sender_bundle_pref("robinhood.com")
@@ -3165,6 +3283,9 @@ mod tests {
             duration_ms: 42,
             user_approved: true,
             error: None,
+            throttled: false,
+            retry_attempt: None,
+            repair_count: None,
             created_at: Utc::now(),
         };
         db.insert_network_log(&entry).unwrap();
@@ -3183,14 +3304,17 @@ mod tests {
             duration_ms: 85,
             user_approved: true,
             error: None,
+            throttled: true,
+            retry_attempt: Some(2),
+            repair_count: Some(7),
             created_at: Utc::now(),
         };
         db.insert_network_log(&oauth_entry).unwrap();
 
         let rows = db.list_network_log(10).unwrap();
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "strix"));
-        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::OAuth && r.provider_id == "gmail"));
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::Classify && r.provider_id == "strix" && !r.throttled));
+        assert!(rows.iter().any(|r| r.purpose == NetworkLogPurpose::OAuth && r.provider_id == "gmail" && r.throttled && r.retry_attempt == Some(2) && r.repair_count == Some(7)));
     }
 
     #[test]
@@ -3471,11 +3595,11 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v3 -> latest (v7) via Database::init (account has no CATEGORY_* labels -> fallback mode).
+        // Upgrade v3 -> latest (v8) via Database::init (account has no CATEGORY_* labels -> fallback mode).
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -3690,64 +3814,16 @@ mod tests {
         assert!(db.delete_sender_rule(&second.rule.id).unwrap());
         assert!(!db.delete_sender_rule(&second.rule.id).unwrap());
 
-        // Sender-key and subject-pattern matcher verification against seeded allowlist rules.
-        let allowlist = db
-            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
-            .unwrap();
-        let swappa = allowlist.iter().find(|r| r.sender_key == "swappa.com").unwrap();
-        assert!(matches_sender_key("no-reply@swappa.com", &swappa.sender_key));
-        assert!(matches_sender_key("mail@alerts.swappa.com", &swappa.sender_key));
-        assert!(!matches_sender_key("no-reply@notswappa.com", &swappa.sender_key));
-        assert!(matches_subject_pattern(
-            "New buyer comment on your listing",
-            swappa.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Weekly Swappa price guide",
-            swappa.subject_pattern.as_deref()
-        ));
-
-        let docusign = allowlist
-            .iter()
-            .find(|r| r.sender_key == "docusign.net")
-            .unwrap();
-        assert!(matches_sender_key("dse_na4@docusign.net", &docusign.sender_key));
-        assert!(matches_subject_pattern(
-            "Please sign: Rental Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(matches_subject_pattern(
-            "Please DocuSign: Consulting Agreement 2026",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(matches_subject_pattern(
-            "Waiting for your signature: Vendor NDA",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Completed: Please sign: Rental Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Completed: Please DocuSign: Consulting Agreement 2026",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Everyone has signed Rental Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Canceled: Please DocuSign: Consulting Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Expired: Action required: sign NDA",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(allowlist.iter().any(|r| r.sender_key == "sign.dropbox.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "signrequest.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "boldsign.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "zohosign.com"));
+        // Sender-key and subject-pattern matcher verification with synthetic patterns.
+        assert!(matches_sender_key("alerts@vendor.example.com", "vendor.example.com"));
+        assert!(matches_sender_key("mail@sub.vendor.example.com", "vendor.example.com"));
+        assert!(!matches_sender_key("alerts@othervendor.example.com", "vendor.example.com"));
+        let pattern = Some("action required|review document|!completed|!canceled");
+        assert!(matches_subject_pattern("Action required: Synthetic Agreement", pattern));
+        assert!(matches_subject_pattern("Please review document #104", pattern));
+        assert!(!matches_subject_pattern("Completed: Action required: Synthetic Agreement", pattern));
+        assert!(!matches_subject_pattern("Canceled: Review document #104", pattern));
+        assert!(!matches_subject_pattern("Weekly synthetic summary", pattern));
     }
 
     #[test]
@@ -3827,11 +3903,11 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v4 -> latest (v7).
+        // Upgrade v4 -> latest (v8).
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4097,11 +4173,11 @@ mod tests {
             .unwrap();
         }
 
-        // Run v5 -> v6 upgrade.
-        let db = Database::init(conn, false).expect("upgrade v5 -> v6 cleanly");
+        // Run v5 -> latest upgrade.
+        let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4118,7 +4194,8 @@ mod tests {
         assert_eq!(all_sources["acc-gmail"], AccountTabSource::Gmail);
         assert_eq!(all_sources["acc-imap"], AccountTabSource::Hearth);
 
-        // Sender rules: newsletters, promotions, social DELETED; Updates sub-labels, needs-reply, allowlist PRESERVED.
+        // Sender rules: newsletters, promotions, social DELETED by v7; allowlist rows DELETED by v8;
+        // Updates sub-labels and needs-reply corrections PRESERVED.
         let corrections = db
             .list_sender_rules(Some("acc-gmail"), Some(SenderRuleSource::Correction))
             .unwrap();
@@ -4135,11 +4212,17 @@ mod tests {
                 "rule {kept} must be preserved by migration 6"
             );
         }
-        let allowlist = db
-            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+        let allowlist_rows: i64 = db
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
             .unwrap();
-        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
+        assert_eq!(allowlist_rows, 0);
 
         type ThreadSnap = (
             Option<String>,
@@ -4183,7 +4266,7 @@ mod tests {
         assert_eq!(snap("g-upd-other"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
         assert_eq!(snap("g-no-cat"), (Some("cat-primary".into()), Some("fallback".into()), None, None, false, None, None));
         assert_eq!(snap("g-multi"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
-        assert_eq!(snap("g-nr"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), true, Some("allowlist".into()), None));
+        assert_eq!(snap("g-nr"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
         assert_eq!(snap("g-manual-nr"), (Some("cat-primary".into()), Some("gmail_category".into()), None, None, true, Some("manual".into()), Some("local".into())));
         assert_eq!(snap("g-manual-rcpt-primary"), (Some("cat-primary".into()), Some("gmail_category".into()), Some("cat-receipts".into()), Some("manual".into()), false, None, Some("local".into())));
         assert_eq!(snap("g-manual-ship-upd"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-shipping".into()), Some("manual".into()), false, None, Some("local".into())));
@@ -4438,7 +4521,7 @@ mod tests {
         )
         .unwrap();
 
-        // 2. Multipart email where text/plain should be preferred over HTML.
+        // 2. Multipart email whose HTML is CSS-only falls through to text/plain with braces intact.
         conn.execute(
             "INSERT INTO threads (
                 id, account_id, provider_thread_id, subject, snippet, last_message_at,
@@ -4459,7 +4542,7 @@ mod tests {
                 '{\"email\":\"sam@example.test\"}', 'Meeting Notes',
                 'sup { font-size: 100% !important; } body { p...',
                 'Plain text summary with {placeholder} kept intact.',
-                '<style>sup { font-size: 100% !important; }</style><p>HTML fallback</p>',
+                '<style>sup { font-size: 100% !important; }</style>',
                 ?1, ?1
              )",
             params![now],
@@ -4579,5 +4662,457 @@ mod tests {
         );
         assert_eq!(read_snippets("thr-no-body", "msg-no-body"), (t3, m3, 0));
         assert_eq!(read_snippets("thr-clean", "msg-clean"), (t4, m4, 0));
+    }
+
+    #[test]
+    fn migration_8_fresh_db_has_zero_allowlist_rules_and_preserves_learned_corrections() {
+        let db = Database::open_in_memory().expect("open fresh db");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        );
+
+        let allowlist_count: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(allowlist_count, 0, "fresh DB must contain 0 allowlist rows");
+        assert!(db.list_sender_rules(None, None).unwrap().is_empty());
+
+        // Learned correction rules still work normally.
+        let outcome = db
+            .upsert_sender_rule(&UpsertSenderRule {
+                account_id: Some("acc-1".into()),
+                sender_key: "billing@shop.example.com".into(),
+                subject_pattern: None,
+                category_id: "cat-receipts".into(),
+                source: SenderRuleSource::Correction,
+            })
+            .expect("create learned correction rule");
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, outcome.rule.id);
+        assert_eq!(rules[0].category_id, "cat-receipts");
+    }
+
+    #[test]
+    fn migration_8_upgrade_from_v7_deletes_allowlist_preserves_corrections_and_clears_threads() {
+        let tmp_dir = std::env::temp_dir().join(format!("hearth-m8-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("hearth.db");
+
+        let now = "2026-12-15T12:00:00Z";
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+
+            // Apply migrations 1..=7 only (simulating pre-migration-8 database).
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 7) {
+                let rebuilds = m.version == 5;
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute_batch(m.sql).unwrap();
+                if m.version == 4 {
+                    run_v4_data_migration(&tx).unwrap();
+                } else if m.version == 7 {
+                    run_v6_data_migration(&tx).unwrap();
+                }
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    params![m.version, m.name, now],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+            }
+
+            // Confirm migration 4 seeded 13 allowlist rows.
+            let seeded_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(seeded_count, 13, "v7 DB should start with 13 seeded allowlist rows");
+
+            // Add an account, user-added allowlist rows, and learned correction rows with hit counts.
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'alex@example.com', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+
+            conn.execute(
+                "INSERT INTO sender_rules (
+                    id, account_id, sender_key, subject_pattern, category_id, source, hit_count, last_used_at, created_at
+                 ) VALUES
+                    ('user-allow-1', NULL, 'custom-relay.example.com', 'please review', 'cat-needs-reply', 'allowlist', 4, 1700000100, 1700000000),
+                    ('user-allow-2', 'acc-1', 'portal.example.com', NULL, 'cat-needs-reply', 'allowlist', 1, 1700000200, 1700000050),
+                    ('corr-1', 'acc-1', 'orders@store.example.com', NULL, 'cat-receipts', 'correction', 7, 1700000500, 1700000001),
+                    ('corr-2', 'acc-1', 'vip@client.example.com', 'invoice', 'cat-needs-reply', 'correction', 3, 1700000600, 1700000002),
+                    ('corr-global', NULL, 'alerts@bank.example.com', NULL, 'cat-security', 'correction', 12, NULL, 1700000003)",
+                [],
+            )
+            .unwrap();
+
+            // Seed threads with varied needs_reply_source values.
+            for (tid, needs_reply, nr_source) in [
+                ("thr-allow-1", 1, Some("allowlist")),
+                ("thr-allow-2", 1, Some("allowlist")),
+                ("thr-manual", 1, Some("manual")),
+                ("thr-rule", 1, Some("rule")),
+                ("thr-sender-rule", 1, Some("sender_rule")),
+                ("thr-model", 1, Some("model")),
+                ("thr-none", 0, None),
+            ] {
+                conn.execute(
+                    "INSERT INTO threads (
+                        id, account_id, provider_thread_id, subject, snippet, participants_json,
+                        category_id, sub_category_id, needs_reply, needs_reply_source,
+                        is_unread, is_starred, is_archived, is_trashed,
+                        last_message_at, message_count, created_at, updated_at
+                     ) VALUES (
+                        ?1, 'acc-1', ?1, 'Synthetic subject', 'Synthetic snippet', '[]',
+                        'cat-updates', 'cat-notifications', ?2, ?3,
+                        1, 0, 0, 0, ?4, 1, ?4, ?4
+                     )",
+                    params![tid, needs_reply, nr_source, now],
+                )
+                .unwrap();
+            }
+        }
+
+        // Open DB -> runs migration 8.
+        let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        );
+
+        // 1. Zero allowlist rows remain (seeded + user-added all deleted).
+        let allowlist_remaining: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(allowlist_remaining, 0);
+
+        // 2. All correction rows preserved verbatim (exact ids, categories, hit_counts, timestamps).
+        let rules = db.list_sender_rules(None, None).unwrap();
+        assert_eq!(rules.len(), 3);
+        let by_id = |id: &str| -> &SenderRule {
+            rules.iter().find(|r| r.id == id).expect("correction rule preserved")
+        };
+        let c1 = by_id("corr-1");
+        assert_eq!(c1.account_id.as_deref(), Some("acc-1"));
+        assert_eq!(c1.sender_key, "orders@store.example.com");
+        assert_eq!(c1.category_id, "cat-receipts");
+        assert_eq!(c1.hit_count, 7);
+        assert_eq!(c1.last_used_at, Some(1700000500));
+
+        let c2 = by_id("corr-2");
+        assert_eq!(c2.account_id.as_deref(), Some("acc-1"));
+        assert_eq!(c2.sender_key, "vip@client.example.com");
+        assert_eq!(c2.subject_pattern.as_deref(), Some("invoice"));
+        assert_eq!(c2.category_id, "cat-needs-reply");
+        assert_eq!(c2.hit_count, 3);
+        assert_eq!(c2.last_used_at, Some(1700000600));
+
+        let c3 = by_id("corr-global");
+        assert_eq!(c3.account_id, None);
+        assert_eq!(c3.sender_key, "alerts@bank.example.com");
+        assert_eq!(c3.category_id, "cat-security");
+        assert_eq!(c3.hit_count, 12);
+        assert_eq!(c3.last_used_at, None);
+
+        // 3. Thread needs_reply cleared ONLY for needs_reply_source = 'allowlist'.
+        let read_nr = |db: &Database, tid: &str| -> (bool, Option<String>) {
+            db.with_connection(|conn| {
+                conn.query_row(
+                    "SELECT needs_reply, needs_reply_source FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?)),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap()
+        };
+        assert_eq!(read_nr(&db, "thr-allow-1"), (false, None));
+        assert_eq!(read_nr(&db, "thr-allow-2"), (false, None));
+        assert_eq!(read_nr(&db, "thr-manual"), (true, Some("manual".into())));
+        assert_eq!(read_nr(&db, "thr-rule"), (true, Some("rule".into())));
+        assert_eq!(read_nr(&db, "thr-sender-rule"), (true, Some("sender_rule".into())));
+        assert_eq!(read_nr(&db, "thr-model"), (true, Some("model".into())));
+        assert_eq!(read_nr(&db, "thr-none"), (false, None));
+
+        // 4. Re-opening DB on disk is idempotent and passes PRAGMA foreign_key_check with 0 violations.
+        drop(db);
+        let reopened = Database::open_file(&db_path).expect("reopen upgraded DB cleanly");
+        reopened.run_migrations().expect("idempotent run_migrations on reopen");
+        assert_eq!(
+            reopened.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9]
+        );
+        assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
+        assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
+        assert_eq!(read_nr(&reopened, "thr-manual"), (true, Some("manual".into())));
+
+        let fk_violations: Vec<String> = reopened
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .filter_map(std::result::Result::ok)
+                    .collect();
+                Ok(rows)
+            })
+            .unwrap();
+        assert!(
+            fk_violations.is_empty(),
+            "expected zero FK violations, found {fk_violations:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn upsert_sender_rule_rejects_allowlist_source() {
+        assert_eq!(SenderRuleSource::parse("allowlist"), None);
+        assert_eq!(SenderRuleSource::parse("ALLOWLIST"), None);
+        assert_eq!(
+            SenderRuleSource::parse("correction"),
+            Some(SenderRuleSource::Correction)
+        );
+
+        let payload = serde_json::json!({
+            "account_id": null,
+            "sender_key": "relay.example.com",
+            "subject_pattern": "please review",
+            "category_id": "cat-needs-reply",
+            "source": "allowlist",
+        });
+        let err = serde_json::from_value::<UpsertSenderRule>(payload)
+            .expect_err("UpsertSenderRule must reject source = 'allowlist'");
+        assert!(
+            err.to_string().contains("allowlist"),
+            "unexpected error message: {err}"
+        );
+    }
+
+    #[test]
+    fn snippet_cleanup_v2_reruns_after_v1_rebuilds_url_previews_and_is_idempotent() {
+        // Simulate an already-upgraded database where snippet_cleanup_v1_done = '1'
+        // but snippet_cleanup_v2_done is absent and stored previews contain bracketed URLs,
+        // Markdown markers, and separator runs.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        for migration in MIGRATIONS {
+            let rebuilds_fk_parent = migration.version == 4;
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(migration.sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![migration.version, migration.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+
+        // Mark v1 cleanup as already completed (as on an existing install).
+        conn.execute(
+            "INSERT INTO app_metadata (key, value, updated_at) VALUES (?1, '1', ?2)",
+            params![METADATA_SNIPPET_CLEANUP_V1, now],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES ('acc-v2', 'gmail', 'reader@example.com', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // 1. Multipart marketing email whose old stored snippet was a bracketed image URL.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, is_starred, created_at, updated_at
+             ) VALUES (
+                'thr-promo', 'acc-v2', 'p-1', 'Spring Sale',
+                '[https://cdn.example.com/hero.jpg]', ?1, 1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-promo', 'thr-promo', 'acc-v2', 'pm-1',
+                '{\"email\":\"deals@example.com\"}', 'Spring Sale',
+                '[https://cdn.example.com/hero.jpg]',
+                '[https://cdn.example.com/hero.jpg]\nShop now: https://click.example.com/sale',
+                '<html><body><div style=\"display:none\">Save 25% all weekend&zwnj;&nbsp;&#847;</div><p>Fresh arrivals are live.</p></body></html>',
+                ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 2. Plain-text-only email with separators, Markdown markers, and links.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-plain-md', 'acc-v2', 'p-2', 'Weekly Notes',
+                '---- ## Release Highlights', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-plain-md', 'thr-plain-md', 'acc-v2', 'pm-2',
+                '{\"email\":\"team@example.com\"}', 'Weekly Notes',
+                '---- ## Release Highlights',
+                '-----\n## Release Highlights\n* Read [Changelog](https://example.com/changelog)\n> Details at <https://example.com/docs>',
+                NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 3. No stored body: stored fallback snippet with bracketed URL gets sanitized.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-fallback', 'acc-v2', 'p-3', 'Receipt',
+                '[https://cdn.example.com/logo.png] === Order confirmed', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-fallback', 'thr-fallback', 'acc-v2', 'pm-3',
+                '{\"email\":\"billing@example.com\"}', 'Receipt',
+                '[https://cdn.example.com/logo.png] === Order confirmed',
+                NULL, NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // First launch with v2: rebuilds stored snippets and records snippet_cleanup_v2_done = '1'.
+        let db = Database::init(conn, false).expect("init runs v2 snippet cleanup");
+        assert_eq!(
+            db.get_metadata(METADATA_SNIPPET_CLEANUP_V2)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let read_pair = |tid: &str, mid: &str| -> (String, String, i64) {
+            db.with_connection(|c| {
+                let (t_snip, starred): (String, i64) = c.query_row(
+                    "SELECT snippet, is_starred FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let m_snip: String = c.query_row(
+                    "SELECT snippet FROM messages WHERE id = ?1",
+                    params![mid],
+                    |r| r.get(0),
+                )?;
+                Ok((t_snip, m_snip, starred))
+            })
+            .unwrap()
+        };
+
+        assert_eq!(
+            read_pair("thr-promo", "msg-promo"),
+            (
+                "Save 25% all weekend Fresh arrivals are live.".to_string(),
+                "Save 25% all weekend Fresh arrivals are live.".to_string(),
+                1
+            )
+        );
+        assert_eq!(
+            read_pair("thr-plain-md", "msg-plain-md"),
+            (
+                "Release Highlights Read Changelog Details at".to_string(),
+                "Release Highlights Read Changelog Details at".to_string(),
+                0
+            )
+        );
+        assert_eq!(
+            read_pair("thr-fallback", "msg-fallback"),
+            (
+                "Order confirmed".to_string(),
+                "Order confirmed".to_string(),
+                0
+            )
+        );
+
+        // Second run: neither run_migrations() nor regenerate_stored_snippets() changes anything.
+        db.run_migrations().expect("second run_migrations is a no-op");
+        assert_eq!(
+            db.regenerate_stored_snippets().unwrap(),
+            0,
+            "second v2 regeneration pass must update zero rows"
+        );
     }
 }

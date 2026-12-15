@@ -4,6 +4,7 @@ import {
   HEARTH_COMMANDS,
   HEARTH_EVENTS,
   hearthApi,
+  type AccountConnectionCheck,
   type AccountHealth,
   type AppConfig,
   type AttachmentInfo,
@@ -23,8 +24,14 @@ import {
   type ListThreadsRequest,
   type MacOsContactsPermission,
   type MacOsContactsSourceStatus,
+  type MenuAction,
+  type NetworkLogEntry,
+  type OpQueueItem,
+  type OpStatusEvent,
   type SenderBundlePref,
   type SenderRule,
+  type SyncErrorKind,
+  type SyncProgressEvent,
 } from "../index";
 
 describe("Hearth Mail Phase 0 contracts", () => {
@@ -74,11 +81,13 @@ describe("Hearth Mail Phase 0 contracts", () => {
 
   it("exposes attachment contracts and attachment-progress event", () => {
     expect(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS).toBe("list_message_attachments");
+    expect(HEARTH_COMMANDS.RESOLVE_MESSAGE_INLINE_IMAGES).toBe("resolve_message_inline_images");
     expect(HEARTH_COMMANDS.SAVE_MESSAGE_ATTACHMENT).toBe("save_message_attachment");
     expect(HEARTH_COMMANDS.PREVIEW_MESSAGE_ATTACHMENT).toBe("preview_message_attachment");
     expect(HEARTH_COMMANDS.CANCEL_ATTACHMENT_DOWNLOAD).toBe("cancel_attachment_download");
     expect(HEARTH_EVENTS.ATTACHMENT_PROGRESS).toBe("attachment-progress");
     expect(typeof hearthApi.listMessageAttachments).toBe("function");
+    expect(typeof hearthApi.resolveMessageInlineImages).toBe("function");
     expect(typeof hearthApi.saveMessageAttachment).toBe("function");
     expect(typeof hearthApi.previewMessageAttachment).toBe("function");
     expect(typeof hearthApi.cancelAttachmentDownload).toBe("function");
@@ -88,6 +97,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       filename: "report.pdf",
       size: 2048,
       mime_type: "application/pdf",
+      content_id: "logo@example.com",
     };
     const previewInline: AttachmentPreviewResult = {
       mode: "inline",
@@ -123,6 +133,9 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS).toBe("dismiss_move_to_applications");
     expect(HEARTH_COMMANDS.RELAUNCH_APP).toBe("relaunch_app");
     expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
+    expect(HEARTH_EVENTS.MENU).toBe("hearth://menu");
+    const menuActions: MenuAction[] = ["settings", "check_updates"];
+    expect(menuActions).toEqual(["settings", "check_updates"]);
   });
 
   it("models Jev-compatible DecisionRequest/DecisionResponse and AppConfig 1:1", () => {
@@ -313,10 +326,10 @@ describe("Hearth Mail Phase 0 contracts", () => {
     const rule: SenderRule = {
       id: "rule-1",
       account_id: "acc-1",
-      sender_key: "no-reply@swappa.com",
-      subject_pattern: "buyer comment|new offer",
-      category_id: "cat-needs-reply",
-      source: "allowlist",
+      sender_key: "billing@vendor-demo.example",
+      subject_pattern: null,
+      category_id: "cat-receipts",
+      source: "correction",
       hit_count: 3,
       last_used_at: 1734200000,
       created_at: 1734100000,
@@ -327,7 +340,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       enabled: true,
       updated_at: 1734200000,
     };
-    expect(rule.source).toBe("allowlist");
+    expect(rule.source).toBe("correction");
     expect(pref.enabled).toBe(true);
   });
 
@@ -374,6 +387,91 @@ describe("Hearth Mail Phase 0 contracts", () => {
     };
     expect(status.hearth_oauth_available).toBe(true);
     expect(health.oauth_client_kind).toBe("hearth");
+  });
+
+  it("exposes quota/write-back commands, error kinds, op queue items, and network log telemetry", () => {
+    expect(HEARTH_COMMANDS.LIST_UNRESOLVED_OPS).toBe("list_unresolved_ops");
+    expect(HEARTH_COMMANDS.RETRY_FAILED_OPS).toBe("retry_failed_ops");
+    expect(typeof hearthApi.listUnresolvedOps).toBe("function");
+    expect(typeof hearthApi.retryFailedOps).toBe("function");
+
+    const errorKinds: SyncErrorKind[] = [
+      "rate_limited",
+      "auth_dead_token",
+      "timeout",
+      "network",
+      "other",
+    ];
+    expect(errorKinds).toHaveLength(5);
+
+    const progress: SyncProgressEvent = {
+      account_id: "acc-1",
+      phase: "rate_limited",
+      processed: 20,
+      total: 100,
+      done: false,
+      updated_at: "2026-12-15T12:00:00Z",
+      error_kind: "rate_limited",
+      retry_after_secs: 16,
+      retry_at: "2026-12-15T12:00:16Z",
+      error: "Gmail quota exceeded",
+      repair_count: 3,
+    };
+    const opEv: OpStatusEvent = {
+      op_id: "op-1",
+      account_id: "acc-1",
+      thread_id: "thr-1",
+      status: "failed",
+      kind: "archive",
+      error_kind: "rate_limited",
+      retry_after_secs: 8,
+      retry_at: "2026-12-15T12:00:08Z",
+      reverted: false,
+      error: "403 quota",
+    };
+    const item: OpQueueItem = {
+      op_id: "op-1",
+      account_id: "acc-1",
+      thread_id: "thr-1",
+      kind: "archive",
+      status: "failed",
+      attempts: 5,
+      error: "403 quota",
+      error_kind: "rate_limited",
+      retry_after_secs: 8,
+      available_at: "2026-12-15T12:00:08Z",
+      updated_at: "2026-12-15T12:00:00Z",
+    };
+    const check: AccountConnectionCheck = {
+      account_id: "acc-1",
+      email: "alex@synthetic.example",
+      latency_ms: 42,
+      error_kind: "auth_dead_token",
+      retry_after_secs: null,
+      reconnect_required: true,
+    };
+    const logEntry: NetworkLogEntry = {
+      id: "log-repair",
+      purpose: "mail_mutation",
+      provider_id: "gmail",
+      method: "REPAIR",
+      host: "gmail.googleapis.com",
+      path: "/repair/archive-sync",
+      status_code: 200,
+      bytes_sent: 0,
+      bytes_received: 0,
+      duration_ms: 120,
+      user_approved: false,
+      throttled: true,
+      retry_attempt: 2,
+      repair_count: 7,
+      created_at: "2026-12-15T12:00:00Z",
+    };
+    expect(progress.error_kind).toBe("rate_limited");
+    expect(opEv.kind).toBe("archive");
+    expect(item.op_id).toBe("op-1");
+    expect(check.reconnect_required).toBe(true);
+    expect(logEntry.repair_count).toBe(7);
   });
 
   it("exposes optional contact-source commands and status contracts", () => {

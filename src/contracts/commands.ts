@@ -36,6 +36,7 @@ import type {
   NetworkLogEntry,
   OAuthLoginStart,
   Operation,
+  OpQueueItem,
   PrivacyBadge,
   ProviderHealth,
   ReconnectImapAccountRequest,
@@ -67,11 +68,14 @@ export const HEARTH_COMMANDS = {
   GET_THREAD: "get_thread",
   OPEN_ATTACHMENT_IN_PROVIDER: "open_attachment_in_provider",
   LIST_MESSAGE_ATTACHMENTS: "list_message_attachments",
+  RESOLVE_MESSAGE_INLINE_IMAGES: "resolve_message_inline_images",
   SAVE_MESSAGE_ATTACHMENT: "save_message_attachment",
   PREVIEW_MESSAGE_ATTACHMENT: "preview_message_attachment",
   CANCEL_ATTACHMENT_DOWNLOAD: "cancel_attachment_download",
   ENQUEUE_OP: "enqueue_op",
   UNDO_OP: "undo_op",
+  LIST_UNRESOLVED_OPS: "list_unresolved_ops",
+  RETRY_FAILED_OPS: "retry_failed_ops",
   SEND_MESSAGE: "send_message",
   CHECK_SEND_INTENT: "check_send_intent",
   LIST_PENDING_SEND_INTENTS: "list_pending_send_intents",
@@ -135,11 +139,13 @@ export const hearthApi = {
   startOAuthLogin: (
     provider: MailProviderKind,
     clientKind?: GmailOAuthClientKind,
-  ): Promise<OAuthLoginStart> =>
-    invoke(
-      HEARTH_COMMANDS.START_OAUTH_LOGIN,
-      clientKind ? { provider, clientKind } : { provider },
-    ),
+    accountId?: string,
+  ): Promise<OAuthLoginStart> => {
+    const payload: Record<string, unknown> = { provider };
+    if (clientKind) payload.clientKind = clientKind;
+    if (accountId) payload.accountId = accountId;
+    return invoke(HEARTH_COMMANDS.START_OAUTH_LOGIN, payload);
+  },
 
   removeAccount: (accountId: string): Promise<DisconnectAccountResult> =>
     invoke(HEARTH_COMMANDS.REMOVE_ACCOUNT, { accountId }),
@@ -167,6 +173,17 @@ export const hearthApi = {
     messageId: string,
   ): Promise<AttachmentInfo[]> =>
     invoke(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS, { threadId, messageId }),
+
+  resolveMessageInlineImages: (
+    threadId: string,
+    messageId: string,
+    contentIds: string[],
+  ): Promise<Record<string, string>> =>
+    invoke(HEARTH_COMMANDS.RESOLVE_MESSAGE_INLINE_IMAGES, {
+      threadId,
+      messageId,
+      contentIds,
+    }),
 
   saveMessageAttachment: (
     threadId: string,
@@ -204,6 +221,18 @@ export const hearthApi = {
 
   undoOp: (opId: string): Promise<Operation> =>
     invoke(HEARTH_COMMANDS.UNDO_OP, { opId }),
+
+  listUnresolvedOps: (accountId?: string | null): Promise<OpQueueItem[]> =>
+    invoke(HEARTH_COMMANDS.LIST_UNRESOLVED_OPS, { accountId: accountId ?? null }),
+
+  retryFailedOps: (
+    accountId?: string | null,
+    opIds?: string[] | null,
+  ): Promise<number> =>
+    invoke(HEARTH_COMMANDS.RETRY_FAILED_OPS, {
+      accountId: accountId ?? null,
+      opIds: opIds ?? null,
+    }),
 
   /**
    * HARD RULE #1: Only call directly from an explicit user Send button click.

@@ -59,6 +59,8 @@ export interface AccountsConnectionsSettingsProps {
   /** Called after an account is added, updated, or removed so the inbox can refresh. */
   onAccountsChanged?: () => void;
   onRerunSetup?: () => Promise<"opened" | "accounts">;
+  /** Optional IMAP account ID to immediately open the inline reconnect form for. */
+  initialReconnectAccountId?: string | null;
   /** Optional aliases disclosure card rendered cleanly between Mail accounts and Diagnostics. */
   aliasesSection?: ReactNode;
 }
@@ -110,6 +112,7 @@ export function AccountsConnectionsSettings({
   initialHealth,
   onAccountsChanged,
   onRerunSetup,
+  initialReconnectAccountId = null,
   aliasesSection,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
@@ -129,7 +132,14 @@ export function AccountsConnectionsSettings({
   const [addImapStage, setAddImapStage] = useState<"picker" | "app_password" | "signin">("picker");
 
   // Inline IMAP Reconnect state (AC 11)
-  const [reconnectAccountId, setReconnectAccountId] = useState<string | null>(null);
+  const [reconnectAccountId, setReconnectAccountId] = useState<string | null>(
+    initialReconnectAccountId,
+  );
+  useEffect(() => {
+    if (initialReconnectAccountId) {
+      setReconnectAccountId(initialReconnectAccountId);
+    }
+  }, [initialReconnectAccountId]);
   const [reconnectPassword, setReconnectPassword] = useState("");
   const [showReconnectPassword, setShowReconnectPassword] = useState(false);
   const [reconnectBusy, setReconnectBusy] = useState(false);
@@ -629,8 +639,14 @@ export function AccountsConnectionsSettings({
               const h = byId.get(a.id);
               const isImap = a.provider === "imap";
               const isGmailOAuth = a.provider === "gmail";
-              const oauthSignedOut =
-                isGmailOAuth && (h?.token === "expired" || h?.token === "missing");
+              const oauthNeedsReconnect =
+                isGmailOAuth &&
+                Boolean(
+                  h?.reconnect_required ||
+                    h?.token === "reconnect_required" ||
+                    h?.token === "expired" ||
+                    h?.token === "missing",
+                );
               const imapNeedsReconnect =
                 isImap &&
                 Boolean(
@@ -638,7 +654,9 @@ export function AccountsConnectionsSettings({
                     h?.token === "reconnect_required" ||
                     h?.token === "missing",
                 );
-              const needsAttention = Boolean(h?.needs_attention || imapNeedsReconnect);
+              const needsAttention = Boolean(
+                h?.needs_attention || imapNeedsReconnect || oauthNeedsReconnect,
+              );
               const dotTone: HealthTone = needsAttention
                 ? "error"
                 : h
@@ -651,7 +669,7 @@ export function AccountsConnectionsSettings({
                 h?.oauth_client_kind,
               );
               const detailText =
-                imapNeedsReconnect && h?.reconnect_reason
+                (imapNeedsReconnect || oauthNeedsReconnect) && h?.reconnect_reason
                   ? h.reconnect_reason
                   : h?.detail ?? null;
               const isReconnectOpen = reconnectAccountId === a.id;
@@ -709,14 +727,18 @@ export function AccountsConnectionsSettings({
                           Reconnect
                         </button>
                       )}
-                      {oauthSignedOut && !h?.address_unknown && (() => {
+                      {oauthNeedsReconnect && !h?.address_unknown && (() => {
                         const reconnectKind: GmailOAuthClientKind =
-                          h?.oauth_client_kind ??
-                          (hearthOAuthAvailable && !clientReady ? "hearth" : "bring_your_own");
+                          h?.oauth_client_kind === "bring_your_own"
+                            ? "bring_your_own"
+                            : hearthOAuthAvailable
+                              ? "hearth"
+                              : "bring_your_own";
                         return (
                           <button
                             type="button"
                             className="hearth-btn small primary"
+                            data-testid={`settings-reconnect-gmail-btn-${a.id}`}
                             disabled={
                               (reconnectKind === "hearth"
                                 ? !hearthOAuthAvailable
@@ -725,10 +747,13 @@ export function AccountsConnectionsSettings({
                             onClick={() =>
                               void gmail.connect(
                                 reconnectKind === "hearth" ? "hearth" : undefined,
+                                a.id,
                               )
                             }
                           >
-                            Reconnect
+                            {gmailSigningIn && gmail.reconnectingAccountId === a.id
+                              ? "Reconnecting…"
+                              : "Reconnect"}
                           </button>
                         );
                       })()}

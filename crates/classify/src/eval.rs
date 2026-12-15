@@ -25,8 +25,8 @@ use crate::rule_config::{
 use crate::rules::{
     build_model_input, contains_phrase, evaluate_fallback_tab_rules, evaluate_needs_reply,
     evaluate_rules_with_options, evaluate_updates_sub_label_rules, is_bulk_or_noreply,
-    is_noreply_address, match_relay_allowlist, resolve_gmail_category_for_input,
-    ClassificationMode, RuleEvalOptions, RuleInput, SenderRuleSpec,
+    is_noreply_address, resolve_gmail_category_for_input, ClassificationMode, RuleEvalOptions,
+    RuleInput, SenderRuleSpec,
 };
 
 /// Ship gate thresholds (GitHub issue #112 AC 14 + issue #30 invariants).
@@ -35,7 +35,7 @@ pub const GATE_MIN_FALLBACK_TAB_AGREEMENT: f64 = 0.90;
 pub const GATE_MIN_UPDATES_SUB_ACCURACY: f64 = 0.90;
 pub const GATE_MIN_NEEDS_REPLY_PRECISION: f64 = 0.95;
 pub const GATE_MIN_NEEDS_REPLY_RECALL: f64 = 0.80;
-pub const GATE_MAX_NON_ALLOWLISTED_BULK_IN_NEEDS_REPLY: usize = 0;
+pub const GATE_MAX_BULK_IN_NEEDS_REPLY: usize = 0;
 pub const GATE_MIN_RECEIPTS_RECALL: f64 = 0.90;
 pub const GATE_MAX_MODEL_CALLS_OUTSIDE_UPDATES_GMAIL: usize = 0;
 
@@ -64,7 +64,6 @@ pub enum SenderTypeBucket {
     Human,
     NoReply,
     BulkHeader,
-    AllowlistedRelay,
 }
 
 impl SenderTypeBucket {
@@ -73,7 +72,6 @@ impl SenderTypeBucket {
             Self::Human => "human",
             Self::NoReply => "noreply",
             Self::BulkHeader => "bulk_header",
-            Self::AllowlistedRelay => "allowlisted_relay",
         }
     }
 }
@@ -100,7 +98,7 @@ pub struct LegacyBaselineReport {
     pub model_calls: usize,
     pub rule_decided: usize,
     pub model_share: f64,
-    pub needs_reply_non_allowlisted_bulk: usize,
+    pub needs_reply_bulk: usize,
 }
 
 /// Complete privacy-safe evaluation report for the #112 simple-labels pipeline (counts & metrics only).
@@ -110,7 +108,6 @@ pub struct EvalReport {
     pub mode: ClassificationMode,
     pub total: usize,
     pub bulk_total: usize,
-    pub allowlisted_total: usize,
     pub reply_worthy_bulk_total: usize,
     /// Top-level tab agreement with Gmail (non-spam threads with a Gmail `CATEGORY_*` label).
     pub gmail_tab_eligible: usize,
@@ -130,8 +127,7 @@ pub struct EvalReport {
     /// Cross-category Needs Reply flag evaluation.
     pub needs_reply_metrics: CategoryMetrics,
     pub needs_reply_predicted: usize,
-    pub needs_reply_non_allowlisted_bulk: usize,
-    pub needs_reply_allowlisted: usize,
+    pub needs_reply_bulk: usize,
     pub needs_reply_fp_by_sender_type: BTreeMap<String, usize>,
     /// Classifier model call accounting (AFTER simple labels).
     pub model_calls: usize,
@@ -182,7 +178,6 @@ struct CasePrediction {
     called_model_inside_updates: bool,
     called_model_outside_updates: bool,
     is_bulk: bool,
-    is_allowlisted: bool,
     sender_bucket: SenderTypeBucket,
 }
 
@@ -198,9 +193,7 @@ pub fn evaluate_simple_labels_pipeline(
 
     for case in cases {
         let is_bulk = is_bulk_or_noreply(&case.input);
-        let allowlisted = !case.input.has_label("SPAM")
-            && match_relay_allowlist(&case.input, sender_rules, options).is_some();
-        let sender_bucket = classify_sender_bucket(&case.input, is_bulk, allowlisted);
+        let sender_bucket = classify_sender_bucket(&case.input, is_bulk);
 
         let gmail_cat = resolve_gmail_category_for_input(
             case.latest_message_label_ids.as_deref(),
@@ -315,7 +308,6 @@ pub fn evaluate_simple_labels_pipeline(
             called_model_inside_updates,
             called_model_outside_updates,
             is_bulk,
-            is_allowlisted: allowlisted,
             sender_bucket,
         });
     }
@@ -342,12 +334,10 @@ pub fn evaluate_legacy_8cat_baseline(
 ) -> LegacyBaselineReport {
     let mut model_calls = 0usize;
     let mut rule_decided = 0usize;
-    let mut needs_reply_non_allowlisted_bulk = 0usize;
+    let mut needs_reply_bulk = 0usize;
 
     for case in cases {
         let is_bulk = is_bulk_or_noreply(&case.input);
-        let allowlisted = !case.input.has_label("SPAM")
-            && match_relay_allowlist(&case.input, sender_rules, options).is_some();
 
         // In legacy v0.11.4, Gmail CATEGORY_* labels did NOT short-circuit Primary/Forums/Updates.
         // Only deterministic rules decided threads; undecided human/ambiguous threads called the model.
@@ -358,8 +348,8 @@ pub fn evaluate_legacy_8cat_baseline(
 
         if let Some(dec) = evaluate_rules_with_options(&legacy_input, sender_rules, options) {
             rule_decided += 1;
-            if dec.category == CAT_NEEDS_REPLY && is_bulk && !allowlisted {
-                needs_reply_non_allowlisted_bulk += 1;
+            if dec.category == CAT_NEEDS_REPLY && is_bulk {
+                needs_reply_bulk += 1;
             }
         } else {
             model_calls += 1;
@@ -377,7 +367,7 @@ pub fn evaluate_legacy_8cat_baseline(
         } else {
             0.0
         },
-        needs_reply_non_allowlisted_bulk,
+        needs_reply_bulk,
     }
 }
 
@@ -395,14 +385,7 @@ pub fn evaluate_current_pipeline(
     )
 }
 
-fn classify_sender_bucket(
-    input: &RuleInput,
-    is_bulk: bool,
-    is_allowlisted: bool,
-) -> SenderTypeBucket {
-    if is_allowlisted {
-        return SenderTypeBucket::AllowlistedRelay;
-    }
+fn classify_sender_bucket(input: &RuleInput, is_bulk: bool) -> SenderTypeBucket {
     if is_noreply_address(&input.from_address) {
         return SenderTypeBucket::NoReply;
     }
@@ -515,7 +498,6 @@ fn build_eval_report(
 ) -> EvalReport {
     let total = predictions.len();
     let bulk_total = predictions.iter().filter(|p| p.is_bulk).count();
-    let allowlisted_total = predictions.iter().filter(|p| p.is_allowlisted).count();
     let reply_worthy_bulk_total = cases.iter().filter(|c| c.is_reply_worthy_bulk).count();
 
     let gmail_tab_eligible = predictions.iter().filter(|p| p.has_gmail_category).count();
@@ -656,13 +638,9 @@ fn build_eval_report(
     let needs_reply_metrics = compute_binary_metrics(CAT_NEEDS_REPLY, nr_tp, nr_fp, nr_fn);
 
     let needs_reply_predicted = predictions.iter().filter(|p| p.predicted_needs_reply).count();
-    let needs_reply_non_allowlisted_bulk = predictions
+    let needs_reply_bulk = predictions
         .iter()
-        .filter(|p| p.predicted_needs_reply && p.is_bulk && !p.is_allowlisted)
-        .count();
-    let needs_reply_allowlisted = predictions
-        .iter()
-        .filter(|p| p.predicted_needs_reply && p.is_allowlisted)
+        .filter(|p| p.predicted_needs_reply && p.is_bulk)
         .count();
 
     let mut needs_reply_fp_by_sender_type: BTreeMap<String, usize> = BTreeMap::new();
@@ -670,7 +648,6 @@ fn build_eval_report(
         SenderTypeBucket::Human,
         SenderTypeBucket::NoReply,
         SenderTypeBucket::BulkHeader,
-        SenderTypeBucket::AllowlistedRelay,
     ] {
         needs_reply_fp_by_sender_type.insert(bucket.as_str().to_string(), 0);
     }
@@ -703,7 +680,6 @@ fn build_eval_report(
         mode,
         total,
         bulk_total,
-        allowlisted_total,
         reply_worthy_bulk_total,
         gmail_tab_eligible,
         gmail_tab_agreed,
@@ -719,8 +695,7 @@ fn build_eval_report(
         updates_sub_confusion,
         needs_reply_metrics,
         needs_reply_predicted,
-        needs_reply_non_allowlisted_bulk,
-        needs_reply_allowlisted,
+        needs_reply_bulk,
         needs_reply_fp_by_sender_type,
         model_calls,
         model_calls_inside_updates,
@@ -795,11 +770,10 @@ pub fn evaluate_ship_gate(
     });
 
     checks.push(GateCheck {
-        name: "Non-allowlisted bulk/no-reply in Needs Reply".to_string(),
-        passed: gmail_report.needs_reply_non_allowlisted_bulk
-            == GATE_MAX_NON_ALLOWLISTED_BULK_IN_NEEDS_REPLY,
-        threshold: format!("== {}", GATE_MAX_NON_ALLOWLISTED_BULK_IN_NEEDS_REPLY),
-        actual: format!("{}", gmail_report.needs_reply_non_allowlisted_bulk),
+        name: "Bulk / no-reply threads in Needs Reply".to_string(),
+        passed: gmail_report.needs_reply_bulk == GATE_MAX_BULK_IN_NEEDS_REPLY,
+        threshold: format!("== {}", GATE_MAX_BULK_IN_NEEDS_REPLY),
+        actual: format!("{}", gmail_report.needs_reply_bulk),
     });
 
     if let Some(legacy) = legacy_baseline {
@@ -827,11 +801,10 @@ pub fn format_eval_output(
     let mut out = String::new();
     out.push_str("=== Hearth Mail Classifier Evaluation — Issue #112 Simple Labels (Counts & Metrics Only) ===\n");
     out.push_str(&format!(
-        "Suite: {} | Threads: {} | Bulk/No-Reply: {} | Allowlisted: {} | Reply-Worthy Bulk: {}\n\n",
+        "Suite: {} | Threads: {} | Bulk/No-Reply: {} | Reply-Worthy Bulk: {}\n\n",
         gmail_report.label,
         gmail_report.total,
         gmail_report.bulk_total,
-        gmail_report.allowlisted_total,
         gmail_report.reply_worthy_bulk_total,
     ));
 
@@ -898,10 +871,9 @@ pub fn format_eval_output(
         .collect::<Vec<_>>()
         .join(", ");
     out.push_str(&format!(
-        "  Needs Reply Audit: predicted={} | non-allowlisted bulk={} | allowlisted relays={} | FPs=[{}]\n",
+        "  Needs Reply Audit: predicted={} | bulk/no-reply={} | FPs=[{}]\n",
         gmail_report.needs_reply_predicted,
-        gmail_report.needs_reply_non_allowlisted_bulk,
-        gmail_report.needs_reply_allowlisted,
+        gmail_report.needs_reply_bulk,
         fp_summary,
     ));
 
@@ -1385,8 +1357,8 @@ impl CaseBuilder {
 ///   including multi-message threads where the latest message's `CATEGORY_*` label wins
 /// - All 4 Updates sub-labels (`receipts`, `shipping`, `security`, `notifications`), including
 ///   ambiguous Updates threads that exercise the 4-sub-label model path
-/// - Cross-category Needs Reply flag across Primary (human) and Updates (Swappa & e-signature allowlist)
-/// - 60+ reply-worthy-looking bulk emails (zero non-allowlisted bulk in Needs Reply)
+/// - Cross-category Needs Reply flag across Primary (human)
+/// - 60+ reply-worthy-looking bulk emails (zero bulk / no-reply threads in Needs Reply)
 /// - Spam (Gmail `SPAM` + unlabeled obvious scams)
 ///
 /// Contains ZERO real mail content, ZERO real personal sender addresses, and ZERO real labels.
@@ -1707,12 +1679,12 @@ pub fn synthetic_eval_dataset() -> Vec<EvalCase> {
 
     // =========================================================================
     // 5. UPDATES › NOTIFICATIONS (68 threads:
-    //    24 Robinhood trading alerts, 6 Swappa allowlisted [needs_reply=true],
-    //    6 e-sig requests [needs_reply=true], 6 e-sig completed, 4 Swappa other,
+    //    24 Robinhood trading alerts, 6 Swappa buyer comments [needs_reply=false],
+    //    6 e-sig requests [needs_reply=false], 6 e-sig completed, 4 Swappa other,
     //    4 Calendar RSVPs, 18 CI/dev/app/system alerts, 2 ambiguous notifications)
     // =========================================================================
-    // 6 Allowlisted Swappa buyer comments & offers (Updates › Notifications + needs_reply = true!)
-    let swappa_allowlisted: &[(&str, &str)] = &[
+    // 6 Swappa buyer comments & offers (Updates › Notifications, needs_reply = false — blocked by bulk guard)
+    let swappa_buyer_comments: &[(&str, &str)] = &[
         ("New comment on your Swappa listing #SW-9012", "Buyer asked: Is the original box and charger included with the laptop?"),
         ("Buyer comment on your Swappa listing #SW-9045", "Buyer wrote: Can you share the battery cycle count?"),
         ("New offer on your Swappa listing #SW-9088", "A buyer submitted an offer of $620 on your listing."),
@@ -1720,11 +1692,11 @@ pub fn synthetic_eval_dataset() -> Vec<EvalCase> {
         ("Someone replied to your listing on Swappa #SW-9140", "Can you ship today if I purchase this morning?"),
         ("Buyer question on MacBook listing #SW-9189", "Any scratches on the screen or chassis?"),
     ];
-    for (subj, body) in swappa_allowlisted {
+    for (subj, body) in swappa_buyer_comments {
         b.push(
             CAT_UPDATES,
             Some(CAT_NOTIFICATIONS),
-            true,
+            false,
             "no-reply@swappa.com",
             subj,
             body,
@@ -1732,11 +1704,11 @@ pub fn synthetic_eval_dataset() -> Vec<EvalCase> {
             &[GMAIL_CATEGORY_UPDATES],
             None,
             false,
-            false,
+            true,
         );
     }
 
-    // 6 Allowlisted E-signature requests (Updates › Notifications + needs_reply = true!)
+    // 6 E-signature requests (Updates › Notifications, needs_reply = false — blocked by bulk/automated guard)
     let esig_requests: &[(&str, &str, &str)] = &[
         ("dse@docusign.net", "Please DocuSign: Advisory Agreement.pdf", "Jordan sent you a document to review and sign."),
         ("noreply@mail.hellosign.com", "Signature requested: Apartment Lease Renewal", "Please review and sign your renewal agreement."),
@@ -1749,7 +1721,7 @@ pub fn synthetic_eval_dataset() -> Vec<EvalCase> {
         b.push(
             CAT_UPDATES,
             Some(CAT_NOTIFICATIONS),
-            true,
+            false,
             from,
             subj,
             body,
@@ -1757,7 +1729,7 @@ pub fn synthetic_eval_dataset() -> Vec<EvalCase> {
             &[GMAIL_CATEGORY_UPDATES],
             None,
             false,
-            false,
+            true,
         );
     }
 
@@ -1829,7 +1801,7 @@ pub fn synthetic_eval_dataset() -> Vec<EvalCase> {
         );
     }
 
-    // 4 Non-allowlisted Swappa status notices
+    // 4 Swappa status notices
     let swappa_other: &[(&str, &str)] = &[
         ("Your Swappa listing #SW-9012 is live", "Your listing has been approved and is now visible to buyers."),
         ("Swappa listing expired: #SW-8810", "Your listing expired after 30 days. Renew anytime."),
@@ -2226,7 +2198,7 @@ mod tests {
             assert!(count >= 20, "Updates sub-label '{sub}' has too few synthetic cases: {count}");
         }
         let nr_count = cases.iter().filter(|c| c.expected_needs_reply).count();
-        assert!(nr_count >= 30, "expected >= 30 needs_reply cases, got {nr_count}");
+        assert!(nr_count >= 20, "expected >= 20 needs_reply cases, got {nr_count}");
     }
 
     #[test]
@@ -2263,7 +2235,7 @@ mod tests {
         assert!((gmail_report.gmail_tab_agreement - 1.0).abs() < 1e-9);
         assert_eq!(gmail_report.model_calls_outside_updates, 0);
         assert!(gmail_report.model_calls < legacy_baseline.model_calls);
-        assert_eq!(gmail_report.needs_reply_non_allowlisted_bulk, 0);
+        assert_eq!(gmail_report.needs_reply_bulk, 0);
         assert!(gmail_report.updates_sub_accuracy >= 0.95);
         assert!(gmail_report.needs_reply_metrics.precision >= 0.95);
         assert!(gmail_report.needs_reply_metrics.recall >= 0.95);

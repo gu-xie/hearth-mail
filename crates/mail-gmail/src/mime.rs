@@ -1038,4 +1038,105 @@ mod tests {
         assert!(raw.contains(plain));
         assert!(raw.contains(html));
     }
+
+    #[test]
+    fn gmail_multipart_marketing_message_prefers_html_preheader_over_bracketed_plain_url() {
+        let plain = "[https://cdn.example.com/banner.jpg]\nShop now: https://click.example.com/offer";
+        let html = concat!(
+            "<html><head><style>body { margin: 0; }</style></head><body>",
+            "<div style=\"display:none\">Early access to spring deals&zwnj;&nbsp;&#847;</div>",
+            "<a href=\"https://click.example.com/offer\"><img src=\"https://cdn.example.com/banner.jpg\"></a>",
+            "<p>Save 20% through Sunday.</p>",
+            "</body></html>"
+        );
+        let raw = GmailThreadResource {
+            id: "thr-promo-1".to_string(),
+            history_id: Some("102".to_string()),
+            snippet: Some("[https://cdn.example.com/banner.jpg]".to_string()),
+            messages: Some(vec![GmailMessageResource {
+                id: "msg-promo-1".to_string(),
+                thread_id: Some("thr-promo-1".to_string()),
+                label_ids: Some(vec!["INBOX".to_string(), "CATEGORY_PROMOTIONS".to_string()]),
+                snippet: Some("[https://cdn.example.com/banner.jpg]".to_string()),
+                history_id: Some("102".to_string()),
+                internal_date: Some("1734179400000".to_string()),
+                payload: Some(GmailMessagePart {
+                    part_id: Some("0".to_string()),
+                    mime_type: Some("multipart/alternative".to_string()),
+                    filename: None,
+                    headers: Some(vec![
+                        GmailHeader {
+                            name: "From".to_string(),
+                            value: "Store <deals@example.com>".to_string(),
+                        },
+                        GmailHeader {
+                            name: "Subject".to_string(),
+                            value: "Spring Deals".to_string(),
+                        },
+                    ]),
+                    body: None,
+                    parts: Some(vec![
+                        GmailMessagePart {
+                            part_id: Some("1".to_string()),
+                            mime_type: Some("text/plain".to_string()),
+                            filename: None,
+                            headers: None,
+                            body: Some(GmailMessagePartBody {
+                                attachment_id: None,
+                                size: Some(plain.len() as u64),
+                                data: Some(base64url_encode_no_pad(plain.as_bytes())),
+                            }),
+                            parts: None,
+                        },
+                        GmailMessagePart {
+                            part_id: Some("2".to_string()),
+                            mime_type: Some("text/html".to_string()),
+                            filename: None,
+                            headers: None,
+                            body: Some(GmailMessagePartBody {
+                                attachment_id: None,
+                                size: Some(html.len() as u64),
+                                data: Some(base64url_encode_no_pad(html.as_bytes())),
+                            }),
+                            parts: None,
+                        },
+                    ]),
+                }),
+            }]),
+        };
+
+        let fetched = gmail_thread_to_fetched(&test_gmail_account(), raw).unwrap();
+        let expected = "Early access to spring deals Save 20% through Sunday.";
+        assert_eq!(fetched.thread.snippet, expected);
+        assert_eq!(fetched.messages[0].snippet, expected);
+        assert!(!fetched.thread.snippet.contains("https://"));
+    }
+
+    #[test]
+    fn gmail_provider_fallback_strips_bracketed_urls_and_separators() {
+        let raw = GmailThreadResource {
+            id: "thr-fallback-2".to_string(),
+            history_id: Some("103".to_string()),
+            snippet: Some(
+                "[https://cdn.example.com/logo.png] ---- ## Order shipped [Track](https://example.com/t/1)"
+                    .to_string(),
+            ),
+            messages: Some(vec![GmailMessageResource {
+                id: "msg-fallback-2".to_string(),
+                thread_id: Some("thr-fallback-2".to_string()),
+                label_ids: Some(vec!["INBOX".to_string()]),
+                snippet: Some(
+                    "[https://cdn.example.com/logo.png] ---- ## Order shipped [Track](https://example.com/t/1)"
+                        .to_string(),
+                ),
+                history_id: Some("103".to_string()),
+                internal_date: Some("1734179400000".to_string()),
+                payload: None,
+            }]),
+        };
+
+        let fetched = gmail_thread_to_fetched(&test_gmail_account(), raw).unwrap();
+        assert_eq!(fetched.thread.snippet, "Order shipped Track");
+        assert_eq!(fetched.messages[0].snippet, "Order shipped Track");
+    }
 }

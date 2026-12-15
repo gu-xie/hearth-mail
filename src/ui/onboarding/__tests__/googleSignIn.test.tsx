@@ -628,7 +628,51 @@ describe("Settings AccountsConnectionsSettings: official Hearth 'Sign in with Go
     await act(async () => {
       reconnectBtn.click();
     });
-    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth");
+    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth", SYNTHETIC_GMAIL_ACCOUNT.id);
+  });
+
+  it("shows Reconnect button and reason for dead-token Gmail OAuth account (reconnect_required) and invokes Hearth sign-in with accountId", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+
+    const gmailApi = makeGmailApi(OFFICIAL_CLIENT_STATUS);
+    const deadTokenHealth = makeConnectionsHealth(OFFICIAL_CLIENT_STATUS, [
+      makeAccountHealth({
+        token: "reconnect_required",
+        reconnect_required: true,
+        reconnect_reason: "Refresh token was revoked (invalid_grant).",
+        needs_attention: true,
+        oauth_client_kind: "hearth",
+      }),
+    ]);
+    const connectionsApi = makeConnectionsApi(deadTokenHealth);
+
+    await act(async () => {
+      root!.render(
+        <AccountsConnectionsSettings
+          accounts={[SYNTHETIC_GMAIL_ACCOUNT]}
+          gmailSetupApi={gmailApi}
+          imapSetupApi={browserImapSetupApi}
+          connectionsApi={connectionsApi}
+          initialHealth={deadTokenHealth}
+          initialClientStatus={OFFICIAL_CLIENT_STATUS}
+        />,
+      );
+    });
+
+    expect(document.body.textContent).toContain("Refresh token was revoked (invalid_grant).");
+    const reconnectBtn = document.querySelector<HTMLButtonElement>(
+      `[data-testid="settings-reconnect-gmail-btn-${SYNTHETIC_GMAIL_ACCOUNT.id}"]`,
+    )!;
+    expect(reconnectBtn).toBeTruthy();
+    expect(reconnectBtn.textContent).toBe("Reconnect");
+    expect(reconnectBtn.disabled).toBe(false);
+
+    await act(async () => {
+      reconnectBtn.click();
+    });
+    expect(gmailApi.startGmailLogin).toHaveBeenCalledWith("hearth", SYNTHETIC_GMAIL_ACCOUNT.id);
   });
 
   it("summarizes built-in Hearth Google sign-in as healthy without requiring a BYO client", () => {

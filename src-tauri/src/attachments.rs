@@ -74,6 +74,9 @@ use hearth_core::AttachmentInfo;
 
 const MAX_INLINE_PREVIEW_BYTES: usize = 12 * 1024 * 1024;
 const MAX_INLINE_TEXT_BYTES: usize = 512 * 1024;
+const MAX_INLINE_CID_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_TOTAL_INLINE_CID_BYTES: usize = 25 * 1024 * 1024;
+const MAX_INLINE_CID_REQUESTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -455,6 +458,142 @@ fn downloads() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn sniff_safe_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
+fn resolve_inline_cid_image_mime(
+    raw_mime: Option<&str>,
+    filename: Option<&str>,
+    bytes: &[u8],
+) -> Option<String> {
+    let mime = normalize_mime_type(raw_mime);
+    let ext = filename.and_then(filename_extension_lower);
+
+    // XSS safety: never inline SVG or HTML via cid: data URLs.
+    if mime.contains("svg")
+        || mime == "text/html"
+        || mime == "application/xhtml+xml"
+        || matches!(ext.as_deref(), Some("svg" | "svgz" | "html" | "htm" | "xhtml"))
+    {
+        return None;
+    }
+
+    match mime.as_str() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp"
+        | "image/x-icon" | "image/vnd.microsoft.icon" | "image/avif" => return Some(mime),
+        "image/jpg" => return Some("image/jpeg".to_string()),
+        "" | "application/octet-stream" => {}
+        _ => return None,
+    }
+
+    match ext.as_deref() {
+        Some("png") => Some("image/png".to_string()),
+        Some("jpg" | "jpeg") => Some("image/jpeg".to_string()),
+        Some("gif") => Some("image/gif".to_string()),
+        Some("webp") => Some("image/webp".to_string()),
+        Some("bmp") => Some("image/bmp".to_string()),
+        Some("ico") => Some("image/x-icon".to_string()),
+        Some("avif") => Some("image/avif".to_string()),
+        _ => sniff_safe_raster_image_mime(bytes).map(str::to_string),
+    }
+}
+
+fn normalize_requested_cid(raw: &str) -> Option<String> {
+    let mut trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("cid:").or_else(|| trimmed.strip_prefix("CID:")) {
+        trimmed = rest.trim();
+    } else if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("cid:") {
+        trimmed = trimmed[4..].trim();
+    }
+    if let Some(rest) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        trimmed = rest.trim();
+    }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+struct RawInlineCidPart {
+    content_id: String,
+    mime_type: Option<String>,
+    filename: Option<String>,
+    bytes: Vec<u8>,
+}
+
+fn build_inline_cid_data_urls<I>(parts: I) -> HashMap<String, String>
+where
+    I: IntoIterator<Item = RawInlineCidPart>,
+{
+    let mut out = HashMap::new();
+    let mut total_bytes = 0usize;
+    for part in parts {
+        let RawInlineCidPart {
+            content_id: cid,
+            mime_type,
+            filename,
+            bytes,
+        } = part;
+        if bytes.is_empty() || bytes.len() > MAX_INLINE_CID_IMAGE_BYTES {
+            continue;
+        }
+        if total_bytes.saturating_add(bytes.len()) > MAX_TOTAL_INLINE_CID_BYTES {
+            continue;
+        }
+        let Some(normalized_cid) = normalize_requested_cid(&cid) else {
+            continue;
+        };
+        let key = normalized_cid.to_ascii_lowercase();
+        if out.contains_key(&key) {
+            continue;
+        }
+        let Some(safe_mime) =
+            resolve_inline_cid_image_mime(mime_type.as_deref(), filename.as_deref(), &bytes)
+        else {
+            continue;
+        };
+        total_bytes += bytes.len();
+        let encoded = base64_encode_standard(&bytes);
+        out.insert(key, format!("data:{safe_mime};base64,{encoded}"));
+    }
+    out
+}
+
+fn inline_image_context(
+    state: &AppState,
+    thread_id: &str,
+    message_id: &str,
+) -> Result<Option<(hearth_core::Account, String)>, String> {
+    if state.demo_mode {
+        return Ok(None);
+    }
+    let thread = storage::get_fetched_thread(&state.db, thread_id).map_err(|e| e.to_string())?;
+    let Some(message) = thread.messages.iter().find(|m| m.id == message_id) else {
+        return Ok(None);
+    };
+    let account = storage::get_account(&state.db, &thread.thread.account_id).map_err(|e| e.to_string())?;
+    if message.account_id != account.id
+        || !matches!(account.provider, MailProviderKind::Gmail | MailProviderKind::Imap)
+    {
+        return Ok(None);
+    }
+    Ok(Some((account, message.provider_message_id.clone())))
+}
+
 fn attachment_context(state: &AppState, thread_id: &str, message_id: &str) -> Result<(hearth_core::Account, String), String> {
     if state.demo_mode { return Err("Attachments are unavailable in demo mode.".into()); }
     let thread = storage::get_fetched_thread(&state.db, thread_id).map_err(|e| e.to_string())?;
@@ -487,6 +626,7 @@ async fn list_provider_attachments(
                         filename: a.filename,
                         size: a.size,
                         mime_type: a.mime_type,
+                        content_id: a.content_id,
                     })
                     .collect()
             })
@@ -525,6 +665,84 @@ async fn download_provider_attachment(
 pub async fn list_message_attachments(state: State<'_, AppState>, thread_id: String, message_id: String) -> Result<Vec<AttachmentInfo>, String> {
     let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
     list_provider_attachments(&state, &account, &provider_id).await
+}
+
+/// Resolves `cid:` inline image parts strictly from this message's own MIME parts into
+/// `data:` URLs (in memory only — never cached to disk).
+#[tauri::command]
+pub async fn resolve_message_inline_images(
+    state: State<'_, AppState>,
+    thread_id: String,
+    message_id: String,
+    content_ids: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    let mut normalized: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in content_ids {
+        if let Some(cid) = normalize_requested_cid(&raw) {
+            let lower = cid.to_ascii_lowercase();
+            if seen.insert(lower) {
+                normalized.push(cid);
+                if normalized.len() >= MAX_INLINE_CID_REQUESTS {
+                    break;
+                }
+            }
+        }
+    }
+    if normalized.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let Some((account, provider_id)) = inline_image_context(&state, &thread_id, &message_id)? else {
+        return Ok(HashMap::new());
+    };
+
+    let raw_parts: Vec<RawInlineCidPart> = match account.provider {
+        MailProviderKind::Gmail => state
+            .gmail_provider
+            .fetch_inline_cid_parts(
+                &account,
+                &provider_id,
+                &normalized,
+                MAX_INLINE_CID_IMAGE_BYTES,
+                MAX_TOTAL_INLINE_CID_BYTES,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|p| RawInlineCidPart {
+                content_id: p.content_id,
+                mime_type: p.mime_type,
+                filename: p.filename,
+                bytes: p.bytes,
+            })
+            .collect(),
+        MailProviderKind::Imap => state
+            .imap_provider
+            .fetch_inline_cid_parts(
+                &account,
+                &provider_id,
+                &normalized,
+                MAX_INLINE_CID_IMAGE_BYTES,
+                MAX_TOTAL_INLINE_CID_BYTES,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter_map(|p| {
+                let cid = p.info.content_id?;
+                let filename = (!p.info.filename.is_empty()).then_some(p.info.filename);
+                Some(RawInlineCidPart {
+                    content_id: cid,
+                    mime_type: p.info.mime_type,
+                    filename,
+                    bytes: p.bytes,
+                })
+            })
+            .collect(),
+        MailProviderKind::Outlook => Vec::new(),
+    };
+
+    Ok(build_inline_cid_data_urls(raw_parts))
 }
 
 fn safe_filename(name: &str) -> String {
@@ -1084,5 +1302,75 @@ mod extra_tests {
         assert!(svg_launched);
         assert_eq!(svg.mode, AttachmentPreviewMode::NativeQuickLook);
         assert_eq!(svg.inline_kind, None);
+    }
+
+    #[test]
+    fn inline_cid_resolution_allows_safe_raster_images_and_rejects_svg_html_and_oversized() {
+        let png_bytes = b"\x89PNG\r\n\x1a\npngdata".to_vec();
+        let gif_bytes = b"GIF89a\x01\x00\x01\x00".to_vec();
+        let map = build_inline_cid_data_urls(vec![
+            RawInlineCidPart {
+                content_id: "<Logo@Example.com>".into(),
+                mime_type: Some("image/png".into()),
+                filename: None,
+                bytes: png_bytes.clone(),
+            },
+            RawInlineCidPart {
+                content_id: "sniffed@example.com".into(),
+                mime_type: Some("application/octet-stream".into()),
+                filename: None,
+                bytes: gif_bytes.clone(),
+            },
+            RawInlineCidPart {
+                content_id: "evil-svg@example.com".into(),
+                mime_type: Some("image/svg+xml".into()),
+                filename: Some("x.svg".into()),
+                bytes: b"<svg onload=alert(1)>".to_vec(),
+            },
+            RawInlineCidPart {
+                content_id: "evil-html@example.com".into(),
+                mime_type: Some("text/html".into()),
+                filename: Some("x.html".into()),
+                bytes: b"<script>alert(1)</script>".to_vec(),
+            },
+        ]);
+
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("logo@example.com").map(String::as_str),
+            Some(format!("data:image/png;base64,{}", base64_encode_standard(&png_bytes)).as_str())
+        );
+        assert_eq!(
+            map.get("sniffed@example.com").map(String::as_str),
+            Some(format!("data:image/gif;base64,{}", base64_encode_standard(&gif_bytes)).as_str())
+        );
+        assert!(!map.contains_key("evil-svg@example.com"));
+        assert!(!map.contains_key("evil-html@example.com"));
+    }
+
+    #[test]
+    fn inline_image_context_does_not_require_has_attachments_flag() {
+        let dir = std::env::temp_dir().join(format!("hearth-cid-ctx-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let state = AppState::in_memory_for_test(
+            Arc::new(InMemorySecretStore::new()),
+            dir.join("real-config.toml"),
+        );
+        let gmail = sample_account("acc-gmail", MailProviderKind::Gmail);
+        storage::upsert_account(&state.db, &gmail).unwrap();
+        let no_att_thread = sample_thread(&gmail, "cid", false);
+        storage::upsert_fetched_threads(&state.db, &[no_att_thread], &[]).unwrap();
+
+        let (acc, provider_msg_id) = inline_image_context(&state, "thr-cid", "msg-cid")
+            .unwrap()
+            .expect("inline_image_context should succeed even when has_attachments is false");
+        assert_eq!(acc.id, "acc-gmail");
+        assert_eq!(provider_msg_id, "g-msg-cid");
+
+        // Unknown message returns None (scoped strictly to the message in the thread).
+        assert!(inline_image_context(&state, "thr-cid", "msg-other").unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

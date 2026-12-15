@@ -280,6 +280,17 @@ pub async fn start_oauth_flow(
     client_id: &str,
     scopes: &[String],
 ) -> Result<OAuthFlowSession> {
+    start_oauth_flow_with_hint(oauth_auth_url, client_id, scopes, None).await
+}
+
+/// Same as [`start_oauth_flow`], optionally attaching a Google `login_hint` email so
+/// in-place Reconnect pre-selects the right Google account.
+pub async fn start_oauth_flow_with_hint(
+    oauth_auth_url: &str,
+    client_id: &str,
+    scopes: &[String],
+    login_hint: Option<&str>,
+) -> Result<OAuthFlowSession> {
     if client_id.trim().is_empty() {
         return Err(HearthError::Config(
             "Gmail OAuth client_id cannot be empty".to_string(),
@@ -291,13 +302,14 @@ pub async fn start_oauth_flow(
 
     let pkce = generate_pkce_s256();
     let state = generate_oauth_state();
-    let authorize_url = build_authorize_url(
+    let authorize_url = build_authorize_url_with_hint(
         oauth_auth_url,
         client_id,
         &loopback_redirect_uri,
         scopes,
         &state,
         &pkce.code_challenge,
+        login_hint,
     )?;
 
     Ok(OAuthFlowSession {
@@ -358,19 +370,46 @@ pub fn build_authorize_url(
     state: &str,
     code_challenge: &str,
 ) -> Result<String> {
+    build_authorize_url_with_hint(
+        oauth_auth_url,
+        client_id,
+        redirect_uri,
+        scopes,
+        state,
+        code_challenge,
+        None,
+    )
+}
+
+/// Builds the Google OAuth 2.0 authorization URL with optional `login_hint`.
+pub fn build_authorize_url_with_hint(
+    oauth_auth_url: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    scopes: &[String],
+    state: &str,
+    code_challenge: &str,
+    login_hint: Option<&str>,
+) -> Result<String> {
     let mut url = Url::parse(oauth_auth_url)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid oauth_auth_url: {e}")))?;
     let scope_str = scopes.join(" ");
-    url.query_pairs_mut()
-        .append_pair("client_id", client_id)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("response_type", "code")
-        .append_pair("scope", &scope_str)
-        .append_pair("state", state)
-        .append_pair("code_challenge", code_challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("access_type", "offline")
-        .append_pair("prompt", "select_account consent");
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("response_type", "code")
+            .append_pair("scope", &scope_str)
+            .append_pair("state", state)
+            .append_pair("code_challenge", code_challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "select_account consent");
+        if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("login_hint", hint);
+        }
+    }
     Ok(url.into())
 }
 
@@ -518,12 +557,18 @@ pub async fn exchange_code_to_secret_key(
             bearer_token: None,
             content_type: Some("application/x-www-form-urlencoded"),
             body: Some(form_body),
+            retry_attempt: None,
         },
     )
     .await?;
 
     if !(200..300).contains(&resp.status) {
-        return Err(parse_oauth_error(provider_id, resp.status, &resp.body));
+        return Err(parse_oauth_error(
+            provider_id,
+            resp.status,
+            &resp.body,
+            resp.retry_after_secs,
+        ));
     }
 
     let parsed: GoogleTokenResponse = serde_json::from_slice(&resp.body)
@@ -585,7 +630,10 @@ pub async fn refresh_access_token_at_key(
 ) -> Result<OAuthTokens> {
     let existing = load_tokens_at_key(secrets, secret_key)?;
     let refresh_token = existing.refresh_token.clone().ok_or_else(|| {
-        HearthError::SecretStore("no refresh token available for stored OAuth grant".to_string())
+        HearthError::AuthDeadToken {
+            provider: provider_id.to_string(),
+            reason: "no refresh token available; reconnect required".to_string(),
+        }
     })?;
 
     let form_body = {
@@ -611,12 +659,18 @@ pub async fn refresh_access_token_at_key(
             bearer_token: None,
             content_type: Some("application/x-www-form-urlencoded"),
             body: Some(form_body),
+            retry_attempt: None,
         },
     )
     .await?;
 
     if !(200..300).contains(&resp.status) {
-        return Err(parse_oauth_error(provider_id, resp.status, &resp.body));
+        return Err(parse_oauth_error(
+            provider_id,
+            resp.status,
+            &resp.body,
+            resp.retry_after_secs,
+        ));
     }
 
     let parsed: GoogleTokenResponse = serde_json::from_slice(&resp.body)
@@ -688,12 +742,18 @@ pub async fn revoke_token(
             bearer_token: None,
             content_type: Some("application/x-www-form-urlencoded"),
             body: Some(form_body),
+            retry_attempt: None,
         },
     )
     .await?;
 
     if !(200..300).contains(&resp.status) {
-        return Err(parse_oauth_error(provider_id, resp.status, &resp.body));
+        return Err(parse_oauth_error(
+            provider_id,
+            resp.status,
+            &resp.body,
+            resp.retry_after_secs,
+        ));
     }
 
     Ok(true)
@@ -731,15 +791,58 @@ pub fn load_tokens_at_key(secrets: &dyn SecretStore, secret_key: &str) -> Result
         .map_err(|e| HearthError::Serialization(format!("invalid stored OAuth tokens: {e}")))
 }
 
-fn parse_oauth_error(provider_id: &str, status: u16, body: &[u8]) -> HearthError {
-    let detail = serde_json::from_slice::<GoogleOAuthErrorBody>(body)
-        .ok()
-        .and_then(|err| match (err.error, err.error_description) {
-            (Some(e), Some(d)) => Some(format!("{e}: {d}")),
-            (Some(e), None) => Some(e),
-            _ => None,
-        })
-        .unwrap_or_else(|| format!("OAuth endpoint returned HTTP {status}"));
+fn is_dead_token_oauth_code(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "invalid_grant" | "unauthorized_client" | "invalid_client" | "invalid_token"
+    )
+}
+
+fn parse_oauth_error(
+    provider_id: &str,
+    status: u16,
+    body: &[u8],
+    retry_after_secs: Option<u64>,
+) -> HearthError {
+    let parsed = serde_json::from_slice::<GoogleOAuthErrorBody>(body).ok();
+    let error_code = parsed
+        .as_ref()
+        .and_then(|e| e.error.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let error_desc = parsed
+        .as_ref()
+        .and_then(|e| e.error_description.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let detail = match (&error_code, &error_desc) {
+        (Some(e), Some(d)) => format!("{e}: {d}"),
+        (Some(e), None) => e.clone(),
+        _ => format!("OAuth endpoint returned HTTP {status}"),
+    };
+
+    if status == 429 || crate::is_gmail_rate_limit_response(status, body) {
+        return HearthError::RateLimited {
+            provider: provider_id.to_string(),
+            retry_after_secs: retry_after_secs.unwrap_or(10).max(1),
+            message: detail,
+        };
+    }
+
+    if status == 401
+        || error_code
+            .as_deref()
+            .is_some_and(is_dead_token_oauth_code)
+    {
+        return HearthError::AuthDeadToken {
+            provider: provider_id.to_string(),
+            reason: detail,
+        };
+    }
+
     HearthError::Provider {
         provider: provider_id.to_string(),
         message: detail,

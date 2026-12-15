@@ -5,7 +5,9 @@ import {
   type ClassifierProfile,
   type DraftProfile,
   type PrivacyBadge,
+  type SyncErrorKind,
 } from "../../contracts";
+import { classifySyncError } from "../inbox/syncErrorUtils";
 import {
   DEFAULT_JEV_BASE_URL,
   getClassifierProfilePrivacyBadge,
@@ -581,6 +583,8 @@ export interface PreflightCheck {
   title: string;
   status: PreflightStatus;
   detail: string;
+  errorKind?: SyncErrorKind | null;
+  retryAfterSecs?: number | null;
 }
 
 /** Backend calls the pre-flight check makes; swappable for tests and the browser preview. */
@@ -591,7 +595,13 @@ export interface PreflightApi {
   /** Lightweight reachability probe (one Gmail profile request) used instead of a full sync. */
   checkAccountConnection?: (
     accountId: string,
-  ) => Promise<{ email: string | null; latency_ms: number }>;
+  ) => Promise<{
+    email: string | null;
+    latency_ms: number;
+    error_kind?: SyncErrorKind | null;
+    retry_after_secs?: number | null;
+    reconnect_required?: boolean;
+  }>;
   checkClassifierHealth: (
     profileId: string,
   ) => Promise<{ status: string; message?: string | null; latency_ms?: number | null }>;
@@ -631,8 +641,23 @@ export async function runPreflight(
   onUpdate: (checks: PreflightCheck[]) => void,
 ): Promise<PreflightCheck[]> {
   let checks = initialPreflightChecks();
-  const set = (id: PreflightCheck["id"], status: PreflightStatus, detail: string) => {
-    checks = checks.map((c) => (c.id === id ? { ...c, status, detail } : c));
+  const set = (
+    id: PreflightCheck["id"],
+    status: PreflightStatus,
+    detail: string,
+    meta?: { errorKind?: SyncErrorKind | null; retryAfterSecs?: number | null },
+  ) => {
+    checks = checks.map((c) =>
+      c.id === id
+        ? {
+            ...c,
+            status,
+            detail,
+            errorKind: meta?.errorKind ?? null,
+            retryAfterSecs: meta?.retryAfterSecs ?? null,
+          }
+        : c,
+    );
     onUpdate(checks);
   };
 
@@ -667,11 +692,60 @@ export async function runPreflight(
     set("sync", "pending", hasImap ? "Checking mail server…" : "Contacting Gmail…");
     try {
       const results = await Promise.all(accounts.map((a) => probe(a.id)));
+      const deadTokenResult = results.find(
+        (r) => r.reconnect_required || r.error_kind === "auth_dead_token",
+      );
+      if (deadTokenResult) {
+        set("sync", "fail", "Sign-in expired. Reconnect your account to sync mail.", {
+          errorKind: "auth_dead_token",
+        });
+        return;
+      }
+      const rateLimitedResult = results.find((r) => r.error_kind === "rate_limited");
+      if (rateLimitedResult) {
+        const secs = rateLimitedResult.retry_after_secs ?? null;
+        set(
+          "sync",
+          "warn",
+          secs && secs > 0
+            ? `Rate limited, retrying in ${secs} s`
+            : "Rate limited, retrying shortly",
+          { errorKind: "rate_limited", retryAfterSecs: secs },
+        );
+        return;
+      }
+      const timeoutResult = results.find((r) => r.error_kind === "timeout");
+      if (timeoutResult) {
+        set("sync", "fail", "Mail server didn't answer.", { errorKind: "timeout" });
+        return;
+      }
+      const otherErrResult = results.find((r) => Boolean(r.error_kind));
+      if (otherErrResult) {
+        set("sync", "fail", "Could not reach your mail server just now.", {
+          errorKind: otherErrResult.error_kind ?? "other",
+        });
+        return;
+      }
       const slowest = Math.max(...results.map((r) => r.latency_ms));
       const what = accounts.length === 1 ? "Mailbox" : `${accounts.length} mailboxes`;
       set("sync", "ok", `${what} reachable in ${slowest} ms · syncing in the background.`);
     } catch (err) {
-      set("sync", "fail", message(err));
+      const classified = classifySyncError(err);
+      const detailText =
+        classified.kind === "rate_limited"
+          ? classified.retryAfterSecs && classified.retryAfterSecs > 0
+            ? `Rate limited, retrying in ${classified.retryAfterSecs} s`
+            : "Rate limited, retrying shortly"
+          : message(err);
+      set(
+        "sync",
+        classified.kind === "rate_limited" ? "warn" : "fail",
+        detailText,
+        {
+          errorKind: classified.kind,
+          retryAfterSecs: classified.retryAfterSecs,
+        },
+      );
     }
   };
 

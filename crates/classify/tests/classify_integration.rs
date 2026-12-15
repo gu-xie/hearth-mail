@@ -1243,7 +1243,7 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
             },
             CAT_UPDATES,
             Some(CAT_NOTIFICATIONS),
-            true,
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1254,7 +1254,7 @@ async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs(
             },
             CAT_UPDATES,
             Some(CAT_NOTIFICATIONS),
-            true,
+            false,
             ClassificationSource::Rule,
         ),
         (
@@ -1561,7 +1561,7 @@ async fn local_only_and_low_confidence_fall_back_to_primary_not_other() {
     sneaky_bulk
         .headers
         .insert("List-Unsubscribe".to_string(), "<https://brand.example/u>".to_string());
-    let (guarded, remapped) = apply_bulk_guard(&sneaky_bulk, CAT_NEEDS_REPLY, false);
+    let (guarded, remapped) = apply_bulk_guard(&sneaky_bulk, CAT_NEEDS_REPLY);
     assert!(remapped);
     assert_eq!(guarded, CAT_PROMOTIONS);
 }
@@ -1599,6 +1599,11 @@ fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
                 ('m-4', 't-4', 'acc-1', 'pm-4', '{\"email\":\"dse@docusign.net\"}', 'Completed: Please sign: Consulting Agreement', 'All parties signed', 'Download your signed copy.', '2026-12-15T00:03:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:03:00Z')",
             [],
         )?;
+        conn.execute(
+            "INSERT INTO sender_rules (id, account_id, sender_key, subject_pattern, category_id, source, hit_count, created_at)
+             VALUES ('corr-1', 'acc-1', 'custom-alerts@partner.example', NULL, 'cat-receipts', 'correction', 1, 1765756800)",
+            [],
+        )?;
         Ok(())
     })
     .unwrap();
@@ -1607,8 +1612,8 @@ fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
         &labels_path,
         concat!(
             "{\"thread_id\":\"t-1\",\"category\":\"receipts\"}\n",
-            "{\"thread_id\":\"t-2\",\"category\":\"needs-reply\"}\n",
-            "{\"thread_id\":\"t-3\",\"category\":\"needs-reply\"}\n",
+            "{\"thread_id\":\"t-2\",\"category\":\"notifications\"}\n",
+            "{\"thread_id\":\"t-3\",\"category\":\"notifications\"}\n",
             "{\"thread_id\":\"t-4\",\"category\":\"notifications\"}\n",
         ),
     )
@@ -1617,27 +1622,22 @@ fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
     let (cases, rules) = hearth_classify::eval::load_eval_cases_from_db(&db_path, &labels_path).unwrap();
     assert_eq!(cases.len(), 4);
     assert!(
-        rules.iter().any(|r| r.source == "allowlist" && r.sender_key == "swappa.com"),
-        "expected migration 4 seeded Swappa allowlist row in sender_rules"
-    );
-    assert!(
-        rules.iter().any(|r| r.source == "allowlist" && r.sender_key == "docusign.net"),
-        "expected migration 4 seeded DocuSign allowlist row in sender_rules"
+        rules
+            .iter()
+            .any(|r| r.source == "correction" && r.sender_key == "custom-alerts@partner.example"),
+        "expected learned correction row loaded from sender_rules"
     );
 
-    // Evaluate strictly against DB-seeded allowlist rows (include_default_allowlist: false).
     let report = hearth_classify::eval::evaluate_simple_labels_pipeline(
         &cases,
         &rules,
-        RuleEvalOptions {
-            include_default_allowlist: false,
-        },
+        RuleEvalOptions::default(),
         ClassificationMode::LocalFallback,
     );
     assert_eq!(report.total, 4);
-    assert_eq!(report.updates_sub_correct, 2);
-    assert_eq!(report.needs_reply_allowlisted, 2);
-    assert_eq!(report.needs_reply_non_allowlisted_bulk, 0);
+    assert_eq!(report.updates_sub_correct, 4);
+    assert_eq!(report.needs_reply_predicted, 0);
+    assert_eq!(report.needs_reply_bulk, 0);
 
     let output = hearth_classify::eval::format_eval_output(&report, None, None, None);
     assert!(!output.contains("Secret Synthetic Subject"));
@@ -1738,7 +1738,6 @@ async fn cloud_classifier_without_api_key_makes_zero_http_requests_and_zero_netw
             &[],
             ClassifyThreadOptions {
                 mode: ClassificationMode::GmailCategories,
-                include_default_allowlist: true,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
             },
@@ -2110,7 +2109,6 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
                 &[],
                 ClassifyThreadOptions {
                     mode: ClassificationMode::GmailCategories,
-                    include_default_allowlist: true,
                     latest_message_label_ids: case.latest_labels,
                     resolved_gmail_category: None,
                 },
@@ -2135,8 +2133,8 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
         "AC 4 violated: network_log had entries for non-Updates Gmail threads!"
     );
 
-    // AC 5: Allowlisted Swappa buyer comment in Gmail CATEGORY_UPDATES keeps `updates`/`notifications`
-    // AND sets `needs_reply = true` with ZERO model calls!
+    // Bulk Swappa buyer comment in Gmail CATEGORY_UPDATES keeps `updates`/`notifications`
+    // AND sets `needs_reply = false` (blocked by bulk guard) with ZERO model calls.
     let swappa_update = RuleInput {
         from_address: "no-reply@swappa.com".to_string(),
         subject: "New comment on your Swappa listing #SW-123".to_string(),
@@ -2149,7 +2147,6 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
             &[],
             ClassifyThreadOptions {
                 mode: ClassificationMode::GmailCategories,
-                include_default_allowlist: true,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
             },
@@ -2160,8 +2157,9 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
     assert_eq!(swappa_res.category, CAT_UPDATES);
     assert_eq!(swappa_res.source, ClassificationSource::GmailCategory);
     assert_eq!(swappa_res.sub_category.as_deref(), Some(CAT_NOTIFICATIONS));
-    assert!(swappa_res.needs_reply);
-    assert_eq!(swappa_res.needs_reply_source, Some(ClassificationSource::Allowlist));
+    assert!(!swappa_res.needs_reply);
+    assert_eq!(swappa_res.needs_reply_source, None);
+    assert_eq!(swappa_res.needs_reply_reason, "bulk_guard:excluded");
     assert!(!swappa_res.called_model);
     assert!(server.requests().is_empty());
 
@@ -2179,7 +2177,6 @@ async fn gmail_categories_on_makes_zero_model_calls_outside_updates_and_restrict
             &[],
             ClassifyThreadOptions {
                 mode: ClassificationMode::GmailCategories,
-                include_default_allowlist: true,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
             },
@@ -2241,7 +2238,6 @@ async fn updates_sub_label_precedence_and_out_of_set_model_guard_in_gmail_mode()
 
     let gmail_opts = || ClassifyThreadOptions {
         mode: ClassificationMode::GmailCategories,
-        include_default_allowlist: true,
         latest_message_label_ids: None,
         resolved_gmail_category: None,
     };

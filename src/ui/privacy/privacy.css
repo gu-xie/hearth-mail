@@ -50,6 +50,27 @@
   border-color: var(--red-outline);
 }
 
+.hearth-badge.hearth-badge-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-outline);
+}
+
+.hearth-kpi-sub-warn {
+  color: var(--amber);
+}
+
+.hearth-kpi-sub-info {
+  color: var(--blue);
+}
+
+.hearth-net-entry-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
 .hearth-netlog-root {
   width: 100%;
   min-width: 0;

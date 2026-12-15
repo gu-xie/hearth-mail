@@ -2,18 +2,21 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{NaiveTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
 use hearth_core::{
-    imap_password_secret_key, HearthError, MailProviderKind, NotificationsConfig,
+    imap_password_secret_key, Account, HearthError, MailProviderKind, NotificationsConfig,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::commands::{handle_imap_auth_failure, trigger_sync_with_sink, HearthEventSink};
+use crate::commands::{
+    drain_account_ops_with_sink, handle_imap_auth_failure, trigger_sync_with_sink, HearthEventSink,
+};
 use crate::state::AppState;
 
 pub const FOCUSED_SYNC_INTERVAL: Duration = Duration::from_secs(10);
 pub const BACKGROUND_SYNC_INTERVAL: Duration = Duration::from_secs(45);
+pub const MULTI_ACCOUNT_STAGGER: Duration = Duration::from_millis(400);
 
 /// Events pushed into the background `SyncScheduler` channel.
 ///
@@ -22,6 +25,7 @@ pub const BACKGROUND_SYNC_INTERVAL: Duration = Duration::from_secs(45);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncTrigger {
     Account(String),
+    DrainOps(String),
     All,
     WindowFocused(bool),
     RefreshImapWatchers,
@@ -52,6 +56,14 @@ impl SyncScheduler {
                     &idle_notify_tx,
                     &scheduler_tx,
                 );
+                // Drain any pending/recovered ops shortly after startup so mutations that
+                // survived a crash or restart sync without waiting for the next poll tick.
+                let startup_state = state.clone();
+                let startup_sink = Arc::clone(&sink);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    drain_ops_for_all(&startup_state, startup_sink).await;
+                });
             }
 
             loop {
@@ -67,8 +79,8 @@ impl SyncScheduler {
                                 &scheduler_tx,
                             );
                         }
-                        let interval = interval_for_focus(focused);
-                        next_tick = Instant::now() + interval;
+                        let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                        next_tick = Instant::now() + delay;
                     }
                     Some(account_id) = idle_notify_rx.recv() => {
                         let _ = trigger_sync_with_sink(&state, Arc::clone(&sink), account_id).await;
@@ -81,13 +93,16 @@ impl SyncScheduler {
                             SyncTrigger::Account(account_id) => {
                                 let _ = trigger_sync_with_sink(&state, Arc::clone(&sink), account_id).await;
                             }
+                            SyncTrigger::DrainOps(account_id) => {
+                                let _ = drain_account_ops_with_sink(&state, Arc::clone(&sink), &account_id).await;
+                            }
                             SyncTrigger::All => {
                                 run_sync_for_all(&state, Arc::clone(&sink)).await;
                             }
                             SyncTrigger::WindowFocused(is_focused) => {
                                 focused = is_focused;
-                                let interval = interval_for_focus(focused);
-                                let candidate = Instant::now() + interval;
+                                let delay = compute_next_scheduler_delay(&state, focused, Utc::now());
+                                let candidate = Instant::now() + delay;
                                 if focused && next_tick > candidate {
                                     next_tick = candidate;
                                 }
@@ -226,15 +241,114 @@ fn reconcile_imap_watchers(
     }
 }
 
-async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
+/// Returns `true` when an account should be skipped during background polling because it
+/// requires user reconnection (dead Gmail token or revoked IMAP app password) or is currently
+/// within an active rate-limit cooldown window.
+pub fn should_skip_background_sync(state: &AppState, account: &Account) -> bool {
+    if state.demo_mode {
+        return false;
+    }
+    let now = Utc::now();
+    if state
+        .effective_rate_limited_until(&account.id, now)
+        .is_some_and(|until| until > now)
+    {
+        return true;
+    }
+    match account.provider {
+        MailProviderKind::Imap => should_skip_imap_background_sync(state, &account.id),
+        MailProviderKind::Gmail => state
+            .db
+            .get_account_reconnect_state(&account.id)
+            .ok()
+            .flatten()
+            .is_some_and(|(required, _)| required),
+        MailProviderKind::Outlook => false,
+    }
+}
+
+/// Computes the delay until the next scheduler wake-up: normally `interval_for_focus(focused)`,
+/// shortened (clamped to >= 1 s) when an active account has a due/backed-off queued op or a
+/// rate-limit cooldown expiring sooner.
+pub fn compute_next_scheduler_delay(
+    state: &AppState,
+    focused: bool,
+    now: DateTime<Utc>,
+) -> Duration {
+    let base = interval_for_focus(focused);
+    if state.demo_mode {
+        return base;
+    }
+    let Ok(accounts) = state.db.list_accounts() else {
+        return base;
+    };
+    let engine = state.op_engine(None);
+    let mut best = base;
+    for account in accounts {
+        let paused_for_auth = match account.provider {
+            MailProviderKind::Imap => should_skip_imap_background_sync(state, &account.id),
+            MailProviderKind::Gmail => state
+                .db
+                .get_account_reconnect_state(&account.id)
+                .ok()
+                .flatten()
+                .is_some_and(|(required, _)| required),
+            MailProviderKind::Outlook => false,
+        };
+        if paused_for_auth {
+            continue;
+        }
+        let rl_until = state
+            .effective_rate_limited_until(&account.id, now)
+            .filter(|until| *until > now);
+        let op_due = engine
+            .next_pending_available_at(Some(&account.id))
+            .ok()
+            .flatten();
+        let target = match (op_due, rl_until) {
+            (Some(due), Some(rl)) => Some(due.max(rl)),
+            (Some(due), None) => Some(due),
+            (None, Some(rl)) => Some(rl),
+            (None, None) => None,
+        };
+        if let Some(when) = target {
+            let secs = (when - now).num_seconds().max(1) as u64;
+            let candidate = Duration::from_secs(secs);
+            if candidate < best {
+                best = candidate;
+            }
+        }
+    }
+    best
+}
+
+async fn drain_ops_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
     if let Ok(accounts) = state.db.list_accounts() {
         for account in accounts {
-            if account.provider == MailProviderKind::Imap
-                && should_skip_imap_background_sync(state, &account.id)
-            {
+            if should_skip_background_sync(state, &account) {
                 continue;
             }
-            let _ = trigger_sync_with_sink(state, Arc::clone(&sink), account.id).await;
+            let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
+        }
+    }
+}
+
+async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
+    if let Ok(accounts) = state.db.list_accounts() {
+        for (idx, account) in accounts.into_iter().enumerate() {
+            if should_skip_background_sync(state, &account) {
+                continue;
+            }
+            if idx > 0 && !state.demo_mode {
+                tokio::time::sleep(MULTI_ACCOUNT_STAGGER).await;
+            }
+            let sync_outcome =
+                trigger_sync_with_sink(state, Arc::clone(&sink), account.id.clone()).await;
+            // If mail sync failed transiently (non-rate-limit, non-auth), still attempt to drain
+            // due local mutations independently so archive/read/star write-backs are not starved.
+            if sync_outcome.is_err() && !should_skip_background_sync(state, &account) {
+                let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
+            }
         }
     }
 }
@@ -550,5 +664,58 @@ mod tests {
             None,
             time(13, 30)
         ));
+    }
+
+    #[test]
+    fn scheduler_skips_reconnect_or_rate_limited_accounts_and_shortens_wakeup_for_due_ops() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-scheduler-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(hearth_core::InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        let now = Utc::now();
+        let acc = Account {
+            id: "acc-g1".to_string(),
+            provider: MailProviderKind::Gmail,
+            email: "sched@synthetic.example".to_string(),
+            display_name: None,
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        crate::storage::upsert_account(&state.db, &acc).unwrap();
+
+        assert!(!should_skip_background_sync(&state, &acc));
+        assert_eq!(
+            compute_next_scheduler_delay(&state, true, now),
+            FOCUSED_SYNC_INTERVAL
+        );
+
+        // Rate-limited for 4s -> skipped now, and scheduler wakes up in 4s instead of 10s.
+        state.record_account_rate_limit(&acc.id, now + chrono::Duration::seconds(4));
+        assert!(should_skip_background_sync(&state, &acc));
+        assert_eq!(
+            compute_next_scheduler_delay(&state, true, now),
+            Duration::from_secs(4)
+        );
+        state.clear_account_rate_limit(&acc.id);
+        assert!(!should_skip_background_sync(&state, &acc));
+
+        // Dead token (`reconnect_required`) -> skipped and ignored by wakeup short-circuiting.
+        state
+            .db
+            .mark_account_reconnect_required(&acc.id, "invalid_grant", now)
+            .unwrap();
+        assert!(should_skip_background_sync(&state, &acc));
+        state.record_account_rate_limit(&acc.id, now + chrono::Duration::seconds(3));
+        assert_eq!(
+            compute_next_scheduler_delay(&state, true, now),
+            FOCUSED_SYNC_INTERVAL
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -742,6 +742,9 @@ describe("first-run wizard: interactive 5-step flow", () => {
     });
 
     expect(document.body.textContent).toContain("sync keeps retrying");
+    expect(document.body.textContent).toContain("Rate limited");
+    expect(document.body.textContent).not.toContain("Your mail server didn't answer just now");
+    expect(document.querySelector('[data-testid="preflight-reconnect-btn"]')).toBeNull();
     const openBtn = [...document.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Open Hearth Mail",
     ) as HTMLButtonElement;
@@ -751,6 +754,77 @@ describe("first-run wizard: interactive 5-step flow", () => {
       openBtn.click();
     });
     expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows 'Your mail server didn't answer just now' only for real timeouts, and Reconnect for dead tokens", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+
+    // 1. Real timeout -> shows "Your mail server didn't answer just now", no Reconnect button
+    await act(async () => {
+      root!.render(
+        <FirstRunWizard
+          config={DEFAULT_APP_CONFIG}
+          accounts={[account]}
+          initialStep="check"
+          onSaveConfig={saveEcho}
+          onFinish={noop}
+          onExploreDemo={noop}
+          gmailSetupApi={browserGmailSetupApi}
+          preflightApi={api({
+            checkAccountConnection: async () => {
+              throw new Error("request timed out after 10s");
+            },
+          })}
+          secretApi={makeSecretApi()}
+        />,
+      );
+    });
+    expect(document.body.textContent).toContain("Your mail server didn't answer just now");
+    expect(document.querySelector('[data-testid="preflight-reconnect-btn"]')).toBeNull();
+
+    // 2. Dead token -> shows Reconnect button opening Hearth Google sign-in #103, no timeout copy
+    const startGmailLogin = vi.fn(async () => ({
+      provider: "gmail" as const,
+      authorize_url: "https://accounts.google.com/o/oauth2/v2/auth?login_hint=someone%40example.test",
+      loopback_redirect_uri: "http://127.0.0.1:43123/oauth/callback",
+      state: "s",
+    }));
+    const openUrl = vi.fn(async () => {});
+    await act(async () => {
+      root!.render(
+        <FirstRunWizard
+          config={DEFAULT_APP_CONFIG}
+          accounts={[account]}
+          initialStep="check"
+          initialClientStatus={{ ...EMPTY_GMAIL_CLIENT_STATUS, hearth_oauth_available: true }}
+          onSaveConfig={saveEcho}
+          onFinish={noop}
+          onExploreDemo={noop}
+          gmailSetupApi={{ ...browserGmailSetupApi, startGmailLogin, openUrl }}
+          preflightApi={api({
+            checkAccountConnection: async () => ({
+              email: account.email,
+              latency_ms: 0,
+              error_kind: "auth_dead_token",
+              reconnect_required: true,
+            }),
+          })}
+          secretApi={makeSecretApi()}
+        />,
+      );
+    });
+    expect(document.body.textContent).not.toContain("Your mail server didn't answer just now");
+    const reconnectBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="preflight-reconnect-btn"]',
+    )!;
+    expect(reconnectBtn).toBeTruthy();
+    await act(async () => {
+      reconnectBtn.click();
+    });
+    expect(startGmailLogin).toHaveBeenCalledWith("hearth", account.id);
+    expect(openUrl).toHaveBeenCalled();
   });
 
   it("jumps from Step 1 (mail) to Classifier on Skip mail for now and returns to mail on Back", async () => {

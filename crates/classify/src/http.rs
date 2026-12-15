@@ -169,6 +169,9 @@ impl PendingNetworkLog {
             duration_ms,
             user_approved: self.user_approved,
             error,
+            throttled: false,
+            retry_attempt: None,
+            repair_count: None,
             created_at: Utc::now(),
         };
         let _ = self.sink.record(entry);
@@ -193,6 +196,9 @@ impl Drop for PendingNetworkLog {
                 duration_ms,
                 user_approved: self.user_approved,
                 error: Some("request timed out or cancelled".to_string()),
+                throttled: false,
+                retry_attempt: None,
+                repair_count: None,
                 created_at: Utc::now(),
             };
             let _ = self.sink.record(entry);

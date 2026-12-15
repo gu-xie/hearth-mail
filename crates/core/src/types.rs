@@ -73,7 +73,6 @@ pub const GMAIL_CATEGORY_LABELS: &[&str] = &[
 pub const CLASSIFICATION_SOURCE_MANUAL: &str = "manual";
 pub const CLASSIFICATION_SOURCE_GMAIL_CATEGORY: &str = "gmail_category";
 pub const CLASSIFICATION_SOURCE_SENDER_RULE: &str = "sender_rule";
-pub const CLASSIFICATION_SOURCE_ALLOWLIST: &str = "allowlist";
 pub const CLASSIFICATION_SOURCE_RULE: &str = "rule";
 pub const CLASSIFICATION_SOURCE_BULK_GUARD: &str = "bulk_guard";
 pub const CLASSIFICATION_SOURCE_MODEL: &str = "model";
@@ -565,6 +564,8 @@ pub struct AttachmentInfo {
     pub filename: String,
     pub size: Option<u64>,
     pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -705,27 +706,24 @@ pub struct Category {
 #[serde(rename_all = "snake_case")]
 pub enum SenderRuleSource {
     Correction,
-    Allowlist,
 }
 
 impl SenderRuleSource {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Correction => "correction",
-            Self::Allowlist => "allowlist",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "correction" => Some(Self::Correction),
-            "allowlist" => Some(Self::Allowlist),
             _ => None,
         }
     }
 }
 
-/// Per-sender classification override or relay allowlist entry stored in `sender_rules`.
+/// Per-sender classification override stored in `sender_rules`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SenderRule {
     pub id: String,
@@ -1171,6 +1169,12 @@ pub struct NetworkLogEntry {
     pub duration_ms: u64,
     pub user_approved: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub throttled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_count: Option<u32>,
     pub created_at: DateTime<Utc>,
 }
 

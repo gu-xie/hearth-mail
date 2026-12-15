@@ -21,7 +21,6 @@ import {
   type NetworkLogEntry,
   type SenderRule,
   type UpdateCheckResult,
-  type UpsertSenderRuleRequest,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
 import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
@@ -150,6 +149,7 @@ export interface SettingsPanelProps {
   onClose?: () => void;
   /** An account was removed in Accounts & Connections. */
   onAccountsChanged?: () => void;
+  initialReconnectAccountId?: string | null;
   onRerunSetup?: () => Promise<"opened" | "accounts">;
   onTestClassifierConnection?: (
     profileId: string,
@@ -178,7 +178,6 @@ export interface SettingsPanelProps {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
   senderRules?: readonly SenderRule[];
-  onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
   onDeleteSenderRule?: (ruleId: string) => Promise<void>;
   /** Optional contacts API override for tests or custom environments. */
   contactsApi?: ContactsSettingsApi;
@@ -195,6 +194,7 @@ export function SettingsPanel({
   onSave,
   onClose,
   onAccountsChanged,
+  initialReconnectAccountId = null,
   onRerunSetup,
   onTestClassifierConnection,
   onTestDraftingConnection,
@@ -213,7 +213,6 @@ export function SettingsPanel({
   unclassifiedInboxCount,
   onClassifyBacklog,
   senderRules,
-  onUpsertSenderRule,
   onDeleteSenderRule,
   contactsApi,
 }: SettingsPanelProps) {
@@ -582,7 +581,6 @@ export function SettingsPanel({
       accountTabSources,
       categories,
       senderRules,
-      onUpsertSenderRule,
       onDeleteSenderRule,
     }),
     [
@@ -596,7 +594,6 @@ export function SettingsPanel({
       accountTabSources,
       categories,
       senderRules,
-      onUpsertSenderRule,
       onDeleteSenderRule,
     ],
   );
@@ -713,6 +710,7 @@ export function SettingsPanel({
                 onConfigChange={handleConfigChange}
                 onAccountsChanged={onAccountsChanged}
                 onRerunSetup={onRerunSetup}
+                initialReconnectAccountId={initialReconnectAccountId}
                 aliasesSection={<SelfAliasesSettings />}
               />
             )}
