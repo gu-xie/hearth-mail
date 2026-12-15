@@ -365,6 +365,8 @@ pub async fn run_update_check(
 pub struct UpdaterState {
     last: Mutex<Option<UpdateCheckResult>>,
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    last_installed_bundle: Mutex<Option<std::path::PathBuf>>,
     check_lock: tokio::sync::Mutex<()>,
 }
 
@@ -373,6 +375,7 @@ impl Default for UpdaterState {
         Self {
             last: Mutex::new(None),
             pending: Mutex::new(None),
+            last_installed_bundle: Mutex::new(None),
             check_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -536,7 +539,110 @@ pub async fn install_update(
     }
 
     let (_, bytes) = outcome?;
+    #[cfg(target_os = "macos")]
+    {
+        update.verify(&bytes).map_err(|e| e.to_string())?;
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(target_bundle) =
+                crate::macos_install::resolve_update_target_bundle(&exe, dirs::home_dir().as_deref())
+            {
+                crate::macos_install::install_verified_tarball_in_place(&bytes, &target_bundle)?;
+                if let Ok(mut slot) = updater.last_installed_bundle.lock() {
+                    *slot = Some(target_bundle);
+                }
+                return Ok(());
+            }
+        }
+    }
     update.install(bytes).map_err(|e| e.to_string())
+}
+
+/// Reports where the currently running Hearth Mail bundle lives and whether the app should
+/// offer to move itself into `/Applications/Hearth Mail.app`.
+#[tauri::command]
+pub async fn get_install_location_status(
+    state: State<'_, AppState>,
+) -> Result<crate::macos_install::InstallLocationStatus, String> {
+    let dismissed = state
+        .read_config()
+        .map(|cfg| cfg.updates.dismiss_move_to_applications)
+        .unwrap_or(false);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(crate::macos_install::classify_install_location(
+        &exe,
+        dirs::home_dir().as_deref(),
+        dismissed,
+    ))
+}
+
+/// Copies the currently running macOS `.app` bundle into `/Applications/Hearth Mail.app`
+/// (replacing any older copy in place while preserving its `.app` inode) and schedules
+/// the next `relaunch_app` to open `/Applications/Hearth Mail.app`.
+#[tauri::command]
+pub async fn move_to_applications(
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    updater: State<'_, UpdaterState>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let current_bundle = crate::macos_install::bundle_path_from_executable(&exe).ok_or_else(
+            || "Hearth Mail is not running from a macOS .app bundle".to_string(),
+        )?;
+        let target = std::path::PathBuf::from(crate::macos_install::APPLICATIONS_APP_PATH);
+        crate::macos_install::move_bundle_to_applications(&current_bundle, &target)?;
+        if let Ok(mut slot) = updater.last_installed_bundle.lock() {
+            *slot = Some(target);
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Move to Applications is only supported on macOS".to_string())
+    }
+}
+
+/// Persists the user's choice to dismiss the Move-to-Applications prompt.
+#[tauri::command]
+pub async fn dismiss_move_to_applications(state: State<'_, AppState>) -> Result<(), String> {
+    let mut cfg = state.read_config()?;
+    cfg.updates.dismiss_move_to_applications = true;
+    state.update_config(cfg)?;
+    Ok(())
+}
+
+/// Cleanly exits the current process and launches the updated (or moved) bundle afterwards.
+///
+/// On macOS, waits for this PID to exit before running `/usr/bin/open <bundle>` (without
+/// `-n` or `-g`) so LaunchServices re-attaches the new process to the existing pinned Dock tile.
+#[tauri::command]
+pub async fn relaunch_app(
+    app: AppHandle,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    updater: State<'_, UpdaterState>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let target_bundle = updater
+            .last_installed_bundle
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| crate::macos_install::bundle_path_from_executable(&exe))
+            });
+
+        if let Some(bundle) = target_bundle.filter(|p| p.exists()) {
+            crate::macos_install::spawn_post_exit_relaunch(&bundle, std::process::id())?;
+            app.exit(0);
+            return Ok(());
+        }
+    }
+
+    app.request_restart();
+    Ok(())
 }
 
 #[cfg(test)]

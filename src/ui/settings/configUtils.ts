@@ -94,6 +94,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   },
   updates: {
     auto_check: true,
+    dismiss_move_to_applications: false,
   },
   onboarding: {
     completed: false,
@@ -240,6 +241,8 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     updates: {
       // Configs from older builds have no [updates] table: default to automatic checks.
       auto_check: config.updates?.auto_check ?? true,
+      dismiss_move_to_applications:
+        config.updates?.dismiss_move_to_applications ?? false,
     },
     onboarding: {
       // Configs from older builds have no [onboarding] table.

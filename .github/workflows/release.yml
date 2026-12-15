@@ -69,9 +69,10 @@ jobs:
         if: steps.skip_check.outputs.skip != 'true'
         run: cargo check --workspace --offline
 
-      - name: Install frontend dependencies, typecheck, test, and run clippy
+      - name: Install frontend dependencies, check bundle identity, typecheck, test, and run clippy
         if: steps.skip_check.outputs.skip != 'true'
         run: |
+          node scripts/check-bundle-identity.mjs
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test
@@ -89,24 +90,37 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          # Releases must be signed + notarized: fail fast rather than publish a Gatekeeper-blocked build.
-          for var_name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+          # Releases must be signed + notarized: fail fast with exact secret names rather than
+          # publishing an unsigned or Gatekeeper-blocked build. Never print secret values.
+          MISSING_SECRETS=()
+          for var_name in \
+            APPLE_ID \
+            APPLE_APP_SPECIFIC_PASSWORD \
+            APPLE_TEAM_ID \
+            TAURI_SIGNING_PRIVATE_KEY \
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!var_name:-}" ]; then
-              echo "::error::Missing required secret ${var_name} for notarization" >&2
-              exit 1
+              MISSING_SECRETS+=("${var_name}")
             fi
           done
-          # Updater artifacts must be Ed25519-signed, or installed apps will refuse the update.
-          for var_name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
-            if [ -z "${!var_name:-}" ]; then
-              echo "::error::Missing required secret ${var_name} for updater signing" >&2
-              exit 1
+          if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
+            if [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
+              MISSING_SECRETS+=("MACOS_CERT_PASSWORD")
             fi
-          done
+          elif [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            MISSING_SECRETS+=("APPLE_SIGNING_IDENTITY (or MACOS_CERT_P12_BASE64 + MACOS_CERT_PASSWORD)")
+          fi
+          if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub repository secrets for signed/notarized release: ${MISSING_SECRETS[*]}" >&2
+            exit 1
+          fi
+          if [ "${APPLE_TEAM_ID}" != "9XEWRZS44Q" ]; then
+            echo "::error::APPLE_TEAM_ID secret does not match the expected Apple Team ID (9XEWRZS44Q)" >&2
+            exit 1
+          fi
 
           if [ -n "${MACOS_CERT_P12_BASE64:-}" ]; then
             # Portable mode: import the Developer ID cert into an isolated temporary keychain.
-            : "${MACOS_CERT_PASSWORD:?MACOS_CERT_PASSWORD is required with MACOS_CERT_P12_BASE64}"
             KEYCHAIN_PATH="${RUNNER_TEMP}/hearth-signing-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.keychain-db"
             CERT_PATH="${RUNNER_TEMP}/hearth-cert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.p12"
             ORIG_KEYCHAINS_FILE="${RUNNER_TEMP}/hearth-orig-keychains-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
@@ -157,13 +171,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --ci --bundles app
 
-      - name: Verify code signature
+      - name: Verify code signature and bundle identity
         if: steps.skip_check.outputs.skip != 'true'
         run: |
           APP="${CARGO_TARGET_DIR}/release/bundle/macos/Hearth Mail.app"
+          node scripts/check-bundle-identity.mjs --app "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          FLAGS="$(codesign -dvv "$APP" 2>&1)"
-          grep -E "Authority=Developer ID Application|flags=|Timestamp=|TeamIdentifier=" <<<"$FLAGS"
+          FLAGS="$(codesign -dv --verbose=4 "$APP" 2>&1)"
+          grep -E "^Identifier=|^Authority=Developer ID Application|^flags=|^Timestamp=|^TeamIdentifier=" <<<"$FLAGS"
+          grep -q "^Identifier=com\.hearthmail\.app$" <<<"$FLAGS" || { echo "::error::Signed Identifier is not com.hearthmail.app" >&2; exit 1; }
+          grep -q "^TeamIdentifier=9XEWRZS44Q$" <<<"$FLAGS" || { echo "::error::Signed TeamIdentifier is not 9XEWRZS44Q" >&2; exit 1; }
+          grep -q "^Authority=Developer ID Application:" <<<"$FLAGS" || { echo "::error::Not signed with Developer ID Application certificate" >&2; exit 1; }
           grep -q "flags=.*runtime" <<<"$FLAGS" || { echo "::error::Hardened Runtime is not enabled" >&2; exit 1; }
           grep -q "^Timestamp=" <<<"$FLAGS" || { echo "::error::Secure timestamp missing" >&2; exit 1; }
 
@@ -195,7 +213,10 @@ jobs:
 
           xcrun stapler staple "$APP"
           xcrun stapler validate "$APP"
-          spctl --assess --type execute --verbose=4 "$APP"
+          SPCTL_APP="$(spctl -a -vv "$APP" 2>&1)"
+          echo "$SPCTL_APP"
+          grep -q "accepted" <<<"$SPCTL_APP" || { echo "::error::Gatekeeper rejected Hearth Mail.app" >&2; exit 1; }
+          grep -q "source=Notarized Developer ID" <<<"$SPCTL_APP" || { echo "::error::Expected source=Notarized Developer ID for Hearth Mail.app" >&2; exit 1; }
 
       - name: Stage, sign, notarize and staple release artifacts
         id: package
@@ -239,7 +260,10 @@ jobs:
           scripts/notarize-macos.sh "$STAGE_DIR/$DMG_NAME"
           xcrun stapler staple "$STAGE_DIR/$DMG_NAME"
           xcrun stapler validate "$STAGE_DIR/$DMG_NAME"
-          spctl --assess --type open --context context:primary-signature --verbose=4 "$STAGE_DIR/$DMG_NAME"
+          SPCTL_DMG="$(spctl --assess --type open --context context:primary-signature -vv "$STAGE_DIR/$DMG_NAME" 2>&1)"
+          echo "$SPCTL_DMG"
+          grep -q "accepted" <<<"$SPCTL_DMG" || { echo "::error::Gatekeeper rejected DMG" >&2; exit 1; }
+          grep -q "source=Notarized Developer ID" <<<"$SPCTL_DMG" || { echo "::error::Expected source=Notarized Developer ID for DMG" >&2; exit 1; }
 
           # Checksums over the final, stapled artifacts
           (

@@ -380,6 +380,8 @@ export interface PrivacyConfig {
 export interface UpdatesConfig {
   /** Check the approved GitHub Releases endpoint in the background (default on). */
   auto_check: boolean;
+  /** Set once the user declines moving Hearth Mail to `/Applications`. */
+  dismiss_move_to_applications?: boolean;
 }
 
 export interface OnboardingConfig {
@@ -412,6 +414,22 @@ export interface UpdateCheckResult {
   pub_date?: string | null;
   checked_at?: string | null;
   error?: string | null;
+}
+
+export type InstallLocationKind =
+  | "applications"
+  | "user_applications"
+  | "app_translocation"
+  | "disk_image_volume"
+  | "outside_applications"
+  | "development";
+
+export interface InstallLocationStatus {
+  kind: InstallLocationKind;
+  current_path: string | null;
+  target_path: string;
+  should_offer_move: boolean;
+  read_only_location: boolean;
 }
 
 export type GmailOAuthClientSource = "keychain" | "env" | "none";
