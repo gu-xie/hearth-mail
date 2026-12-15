@@ -457,7 +457,7 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             ],
             labels: empty_labels,
         },
-        // 2. Updates > Notifications + Needs Reply (allowlisted e-signature request)
+        // 2. Updates > Notifications (bulk e-signature request — bulk guard keeps needs_reply = false)
         make_single_demo_thread(
             "thr-demo-esign-req",
             DEMO_WORK_ACCOUNT_ID,
@@ -471,8 +471,8 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "gmail_category",
             Some("cat-notifications"),
             Some("rule"),
-            true,
-            Some("allowlist"),
+            false,
+            None,
             "rules",
             true,
             false,
@@ -503,7 +503,7 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             Some(serde_json::json!({ "List-Unsubscribe": "<mailto:unsub@docusign.net>" })),
             now - ChronoDuration::minutes(45),
         ),
-        // 4. Updates > Notifications + Needs Reply (allowlisted Swappa buyer comment)
+        // 4. Updates > Notifications (bulk Swappa buyer comment — bulk guard keeps needs_reply = false)
         make_single_demo_thread(
             "thr-demo-swappa-comment",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -517,8 +517,8 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "gmail_category",
             Some("cat-notifications"),
             Some("rule"),
-            true,
-            Some("allowlist"),
+            false,
+            None,
             "rules",
             true,
             false,

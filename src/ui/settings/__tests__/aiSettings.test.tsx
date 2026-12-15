@@ -7,7 +7,6 @@ import {
   type Account,
   type AccountTabSource,
   type SenderRule,
-  type UpsertSenderRuleRequest,
 } from "../../../contracts";
 import { readSelfAliases } from "../../compose/selfAliases";
 import {
@@ -683,7 +682,7 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(mockStartDragging).toHaveBeenCalledTimes(1);
   });
 
-  it("lists and deletes Learned Sender Rules and adds/deletes Relay Allowlist entries in Settings → AI", async () => {
+  it("lists and deletes Learned Sender Rules and omits the removed Relay Allowlist section in Settings → AI", async () => {
     const initialRules: SenderRule[] = [
       {
         id: "rule-corr-1",
@@ -696,36 +695,10 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
         last_used_at: 1734200000,
         created_at: 1734100000,
       },
-      {
-        id: "rule-allow-1",
-        account_id: null,
-        sender_key: "swappa.com",
-        subject_pattern: "buyer comment|new offer",
-        category_id: "cat-needs-reply",
-        source: "allowlist",
-        hit_count: 2,
-        last_used_at: 1734200000,
-        created_at: 1734100000,
-      },
     ];
     let rules: SenderRule[] = [...initialRules];
     const onDeleteSenderRule = vi.fn(async (ruleId: string) => {
       rules = rules.filter((r) => r.id !== ruleId);
-    });
-    const onUpsertSenderRule = vi.fn(async (req: UpsertSenderRuleRequest): Promise<SenderRule> => {
-      const created: SenderRule = {
-        id: "rule-allow-2",
-        account_id: req.account_id ?? null,
-        sender_key: req.sender_key,
-        subject_pattern: req.subject_pattern ?? null,
-        category_id: req.category_id,
-        source: req.source,
-        hit_count: 0,
-        last_used_at: null,
-        created_at: 1734300000,
-      };
-      rules = [...rules, created];
-      return created;
     });
 
     const renderPanel = async () => {
@@ -736,7 +709,6 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
             initialTab="ai"
             autoSave={false}
             senderRules={rules}
-            onUpsertSenderRule={onUpsertSenderRule}
             onDeleteSenderRule={onDeleteSenderRule}
           />,
         );
@@ -752,12 +724,14 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(learnedSection.textContent).toContain("Receipts");
     expect(learnedSection.textContent).toContain("5 hits");
 
-    // 2. Relay Allowlist section displays Swappa entry
-    const allowlistSection = container.querySelector('[data-testid="relay-allowlist-section"]')!;
-    expect(allowlistSection).not.toBeNull();
-    expect(allowlistSection.textContent).toContain("swappa.com");
-    expect(allowlistSection.textContent).toContain("buyer comment|new offer");
-    expect(allowlistSection.textContent).toContain("Needs Reply");
+    // 2. Relay Allowlist section, copy, and add form are not rendered
+    expect(container.querySelector('[data-testid="relay-allowlist-section"]')).toBeNull();
+    expect(container.querySelector("#allowlist-sender-input")).toBeNull();
+    expect(container.querySelector("#allowlist-pattern-input")).toBeNull();
+    expect(container.querySelector("form.hearth-allowlist-form")).toBeNull();
+    expect(container.textContent).not.toContain("Relay Allowlist");
+    expect(container.textContent).not.toContain("Bulk / no-reply exceptions");
+    expect(container.textContent).not.toContain("Add Allowlist Entry");
 
     // 3. Inbox Tabs & Updates Sub-labels card lists top-level tabs + 4 Updates sub-labels (no Important/Newsletters)
     const catCard = container.querySelector('[data-testid="classifier-categories-card"]')!;
@@ -788,38 +762,6 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(onDeleteSenderRule).toHaveBeenCalledWith("rule-corr-1");
     await renderPanel();
     expect(container.querySelector('[data-testid="learned-rule-rule-corr-1"]')).toBeNull();
-
-    // 5. Add new Relay Allowlist entry via form
-    const senderInput = container.querySelector<HTMLInputElement>("#allowlist-sender-input")!;
-    const patternInput = container.querySelector<HTMLInputElement>("#allowlist-pattern-input")!;
-    act(() => {
-      setControlValue(senderInput, "docusign.net");
-      setControlValue(patternInput, "please sign|!completed");
-    });
-    const addBtn = Array.from(allowlistSection.querySelectorAll<HTMLButtonElement>("button")).find(
-      (b) => b.textContent?.trim() === "Add Allowlist Entry",
-    )!;
-    await act(async () => {
-      addBtn.click();
-    });
-    expect(onUpsertSenderRule).toHaveBeenCalledWith({
-      account_id: null,
-      sender_key: "docusign.net",
-      subject_pattern: "please sign|!completed",
-      category_id: "needs-reply",
-      source: "allowlist",
-    });
-    await renderPanel();
-    expect(container.querySelector('[data-testid="allowlist-rule-rule-allow-2"]')).not.toBeNull();
-
-    // 6. Delete allowlist entry
-    const deleteAllowBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Delete allowlist entry for swappa.com"]',
-    )!;
-    await act(async () => {
-      deleteAllowBtn.click();
-    });
-    expect(onDeleteSenderRule).toHaveBeenCalledWith("rule-allow-1");
   });
 
   it("displays per-account tab source ('Tabs from Gmail' vs 'Tabs by Hearth') and marks inactive top-level Gmail rules (AC 12)", async () => {

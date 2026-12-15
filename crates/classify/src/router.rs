@@ -101,10 +101,6 @@ where
 pub struct ClassifyThreadOptions {
     /// Per-account classification mode (`GmailCategories` vs `LocalFallback`).
     pub mode: ClassificationMode,
-    /// Whether built-in default relay allowlist entries (Swappa + e-signature) are evaluated
-    /// in addition to explicit `"allowlist"` entries in `sender_rules`.
-    /// Set to `false` when `sender_rules` comes from an authoritative DB table.
-    pub include_default_allowlist: bool,
     /// Optional provider label IDs from the LATEST message in the thread.
     /// Used first in `GmailCategories` mode when a multi-message thread carries multiple
     /// `CATEGORY_*` labels across messages.
@@ -118,7 +114,6 @@ impl Default for ClassifyThreadOptions {
     fn default() -> Self {
         Self {
             mode: ClassificationMode::LocalFallback,
-            include_default_allowlist: true,
             latest_message_label_ids: None,
             resolved_gmail_category: None,
         }
@@ -154,7 +149,7 @@ pub struct ThreadClassificationResult {
     /// Cross-category Needs Reply flag (runs on every inbox thread in every tab; always `false` for `spam`).
     #[serde(default)]
     pub needs_reply: bool,
-    /// Provenance of `needs_reply` (`sender_rule`, `allowlist`, `rule`, `bulk_guard`, or `None`).
+    /// Provenance of `needs_reply` (`sender_rule`, `rule`, `bulk_guard`, or `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_reply_source: Option<ClassificationSource>,
     /// Machine-readable reason for the `needs_reply` evaluation.
@@ -395,7 +390,7 @@ impl ClassifierRouter {
     ///     (latest message wins; falls back to `primary` with source `fallback` if none).
     ///     ZERO classifier rules and ZERO classifier model calls run for top-level tabs!
     ///   - Cross-category `needs_reply` flag runs deterministically on EVERY inbox thread in
-    ///     EVERY tab (relay allowlist + bulk guard, zero model calls).
+    ///     EVERY tab (bulk guard, zero model calls).
     ///   - Inside `updates` ONLY: runs the Updates sub-label pipeline restricted strictly to
     ///     `["receipts", "shipping", "security", "notifications"]` (`sender_rule` -> Security ->
     ///     Shipping -> Receipts -> deterministic Notifications -> model -> `notifications` fallback).
@@ -414,9 +409,7 @@ impl ClassifierRouter {
         options: ClassifyThreadOptions,
         context: Option<Value>,
     ) -> ClassifyResult<ThreadClassificationResult> {
-        let rule_opts = RuleEvalOptions {
-            include_default_allowlist: options.include_default_allowlist,
-        };
+        let rule_opts = RuleEvalOptions::default();
 
         // 0. Provider/Gmail Spam always wins with zero model calls and `needs_reply = false`.
         if input.has_label("SPAM") {
@@ -973,7 +966,7 @@ impl ClassifierRouter {
         &self,
         input: &RuleInput,
         sender_rules: &[SenderRuleSpec],
-        options: RuleEvalOptions,
+        _options: RuleEvalOptions,
         _labels: Vec<String>,
         context: Option<Value>,
     ) -> ClassifyResult<ThreadClassificationResult> {
@@ -982,7 +975,6 @@ impl ClassifierRouter {
             sender_rules,
             ClassifyThreadOptions {
                 mode: ClassificationMode::LocalFallback,
-                include_default_allowlist: options.include_default_allowlist,
                 latest_message_label_ids: None,
                 resolved_gmail_category: None,
             },

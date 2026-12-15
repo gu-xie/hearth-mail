@@ -99,26 +99,13 @@ fn main() -> ExitCode {
         (
             synthetic_eval_dataset(),
             Vec::new(),
-            RuleEvalOptions {
-                include_default_allowlist: true,
-            },
+            RuleEvalOptions::default(),
         )
     } else {
         let db_path = args.db_path.as_ref().expect("db_path checked");
         let labels_path = args.labels_path.as_ref().expect("labels_path checked");
         match load_eval_cases_from_db(db_path, labels_path) {
-            Ok((cases, rules)) => {
-                let has_allowlist = rules
-                    .iter()
-                    .any(|r| r.source.eq_ignore_ascii_case("allowlist"));
-                (
-                    cases,
-                    rules,
-                    RuleEvalOptions {
-                        include_default_allowlist: !has_allowlist,
-                    },
-                )
-            }
+            Ok((cases, rules)) => (cases, rules, RuleEvalOptions::default()),
             Err(err) => {
                 eprintln!("error: {err}");
                 return ExitCode::from(1);

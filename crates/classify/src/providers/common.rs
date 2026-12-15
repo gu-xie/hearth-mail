@@ -60,7 +60,7 @@ pub fn label_criterion_description(label: &str, context: Option<&Value>) -> Stri
                 .to_string()
         }
         "needs-reply" | "cat-needs-reply" => {
-            "Needs Reply — a real person (or an allowlisted marketplace buyer or e-signature request) is directly waiting on your reply or action. Calendar 'Accepted:' replies, brief thank-you notes, and bulk/automated mail do NOT qualify."
+            "Needs Reply — a real person is directly waiting on your reply or action. Calendar 'Accepted:' replies, brief thank-you notes, and bulk/automated mail do NOT qualify."
                 .to_string()
         }
         "receipts" | "cat-receipts" => {
