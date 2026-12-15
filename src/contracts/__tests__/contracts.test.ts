@@ -110,6 +110,10 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(HEARTH_COMMANDS.CHECK_FOR_UPDATE).toBe("check_for_update");
     expect(HEARTH_COMMANDS.GET_UPDATE_STATUS).toBe("get_update_status");
     expect(HEARTH_COMMANDS.INSTALL_UPDATE).toBe("install_update");
+    expect(HEARTH_COMMANDS.GET_INSTALL_LOCATION_STATUS).toBe("get_install_location_status");
+    expect(HEARTH_COMMANDS.MOVE_TO_APPLICATIONS).toBe("move_to_applications");
+    expect(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS).toBe("dismiss_move_to_applications");
+    expect(HEARTH_COMMANDS.RELAUNCH_APP).toBe("relaunch_app");
     expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
   });
 

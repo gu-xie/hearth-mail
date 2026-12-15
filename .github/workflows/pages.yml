@@ -1,0 +1,249 @@
+name: Pages
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: Validate site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate HTML structure, internal links, and policy invariants
+        shell: python3 {0}
+        run: |
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import re
+          import sys
+          from urllib.parse import urlsplit
+
+          SITE_DIR = Path("site")
+          REQUIRED_FILES = [
+              "index.html",
+              "privacy.html",
+              "terms.html",
+              "404.html",
+              "CNAME",
+              "styles.css",
+          ]
+          VOID_TAGS = {
+              "area", "base", "br", "col", "embed", "hr", "img", "input",
+              "link", "meta", "param", "source", "track", "wbr",
+          }
+          LIMITED_USE_SENTENCE = (
+              "Hearth Mail's use and transfer of information received from Google APIs "
+              "to any other app will adhere to Google API Services User Data Policy, "
+              "including the Limited Use requirements."
+          )
+          LIMITED_USE_URL = "https://developers.google.com/terms/api-services-user-data-policy"
+
+          errors = []
+
+          for rel in REQUIRED_FILES:
+              if not (SITE_DIR / rel).is_file():
+                  errors.append(f"Missing required file: site/{rel}")
+
+          cname_path = SITE_DIR / "CNAME"
+          if cname_path.is_file():
+              cname = cname_path.read_text(encoding="utf-8").strip()
+              if cname != "hearthmail.app":
+                  errors.append(f"site/CNAME must be 'hearthmail.app', got {cname!r}")
+
+          class SiteHTMLValidator(HTMLParser):
+              def __init__(self, filename: str):
+                  super().__init__(convert_charrefs=True)
+                  self.filename = filename
+                  self.stack = []
+                  self.ids = set()
+                  self.links = []
+                  self.assets = []
+                  self.text_parts = []
+                  self.has_title = False
+                  self.has_charset = False
+                  self.has_lang = False
+                  self.has_doctype = False
+
+              def handle_decl(self, decl: str):
+                  if decl.strip().lower() == "doctype html":
+                      self.has_doctype = True
+
+              def handle_starttag(self, tag: str, attrs):
+                  attr_map = dict(attrs)
+                  if tag == "script":
+                      errors.append(f"{self.filename}: <script> tags are not allowed")
+                  if tag == "iframe":
+                      errors.append(f"{self.filename}: <iframe> tags are not allowed")
+                  if tag == "html" and attr_map.get("lang"):
+                      self.has_lang = True
+                  if tag == "title":
+                      self.has_title = True
+                  if tag == "meta" and attr_map.get("charset", "").lower() == "utf-8":
+                      self.has_charset = True
+                  if "id" in attr_map and attr_map["id"]:
+                      self.ids.add(attr_map["id"])
+                  if tag == "a" and "href" in attr_map:
+                      self.links.append(attr_map["href"])
+                  if tag == "link" and "href" in attr_map:
+                      href = attr_map["href"]
+                      if href.startswith(("http://", "https://", "//")):
+                          errors.append(f"{self.filename}: external <link> not allowed: {href}")
+                      else:
+                          self.assets.append(href)
+                  if tag in {"img", "source"} and "src" in attr_map:
+                      src = attr_map["src"]
+                      if src.startswith(("http://", "https://", "//")):
+                          errors.append(f"{self.filename}: external asset src not allowed: {src}")
+                      else:
+                          self.assets.append(src)
+                  if tag not in VOID_TAGS:
+                      self.stack.append((tag, self.getpos()[0]))
+
+              def handle_endtag(self, tag: str):
+                  if tag in VOID_TAGS:
+                      return
+                  if not self.stack:
+                      errors.append(f"{self.filename}: unexpected closing </{tag}> at line {self.getpos()[0]}")
+                      return
+                  open_tag, open_line = self.stack.pop()
+                  if open_tag != tag:
+                      errors.append(
+                          f"{self.filename}: mismatched </{tag}> at line {self.getpos()[0]} "
+                          f"(expected </{open_tag}> opened at line {open_line})"
+                      )
+
+              def handle_data(self, data: str):
+                  self.text_parts.append(data)
+
+          html_files = sorted(SITE_DIR.rglob("*.html"))
+          if not html_files:
+              errors.append("No HTML files found under site/")
+
+          parsed_pages = {}
+          for html_path in html_files:
+              rel = html_path.relative_to(SITE_DIR).as_posix()
+              content = html_path.read_text(encoding="utf-8")
+              parser = SiteHTMLValidator(f"site/{rel}")
+              parser.feed(content)
+              parser.close()
+              if not parser.has_doctype:
+                  errors.append(f"site/{rel}: missing <!DOCTYPE html>")
+              if not parser.has_lang:
+                  errors.append(f"site/{rel}: missing lang attribute on <html>")
+              if not parser.has_charset:
+                  errors.append(f"site/{rel}: missing <meta charset=\"utf-8\">")
+              if not parser.has_title:
+                  errors.append(f"site/{rel}: missing <title>")
+              for open_tag, open_line in parser.stack:
+                  errors.append(f"site/{rel}: unclosed <{open_tag}> opened at line {open_line}")
+              parsed_pages[rel] = parser
+
+          def resolve_internal(source_rel: str, ref: str):
+              parts = urlsplit(ref)
+              if parts.scheme in {"http", "https", "mailto"}:
+                  return None, None
+              if ref.startswith("//"):
+                  errors.append(f"site/{source_rel}: protocol-relative URL not allowed: {ref}")
+                  return None, None
+              path = parts.path
+              frag = parts.fragment
+              if not path:
+                  target = (SITE_DIR / source_rel).resolve()
+              elif path.startswith("/"):
+                  cleaned = path.lstrip("/")
+                  target = (SITE_DIR / (cleaned or "index.html")).resolve()
+              else:
+                  target = ((SITE_DIR / source_rel).parent / path).resolve()
+              if target.is_dir():
+                  target = (target / "index.html").resolve()
+              try:
+                  target_rel = target.relative_to(SITE_DIR.resolve()).as_posix()
+              except ValueError:
+                  errors.append(f"site/{source_rel}: internal reference escapes site/: {ref}")
+                  return None, None
+              if not target.is_file():
+                  errors.append(f"site/{source_rel}: broken internal target {ref!r} -> site/{target_rel}")
+                  return None, None
+              return target_rel, frag
+
+          for rel, parser in parsed_pages.items():
+              for asset in parser.assets:
+                  resolve_internal(rel, asset)
+              for href in parser.links:
+                  target_rel, frag = resolve_internal(rel, href)
+                  if target_rel and frag and target_rel in parsed_pages:
+                      if frag not in parsed_pages[target_rel].ids:
+                          errors.append(
+                              f"site/{rel}: broken anchor {href!r} (no id={frag!r} in site/{target_rel})"
+                          )
+
+          if "index.html" in parsed_pages:
+              idx = parsed_pages["index.html"]
+              idx_text = re.sub(r"\s+", " ", " ".join(idx.text_parts))
+              if "Hearth Mail" not in idx_text:
+                  errors.append("site/index.html: must contain exact app name 'Hearth Mail'")
+              for required_href in [
+                  "/privacy.html",
+                  "/terms.html",
+                  "https://github.com/gu-xie/hearth-mail",
+                  "https://github.com/gu-xie/hearth-mail/releases/latest",
+              ]:
+                  if required_href not in idx.links:
+                      errors.append(f"site/index.html: missing required link {required_href}")
+
+          if "privacy.html" in parsed_pages:
+              priv = parsed_pages["privacy.html"]
+              priv_text = re.sub(r"\s+", " ", "".join(priv.text_parts))
+              if LIMITED_USE_SENTENCE not in priv_text:
+                  errors.append("site/privacy.html: missing verbatim Google API Services Limited Use sentence")
+              if LIMITED_USE_URL not in priv.links:
+                  errors.append(f"site/privacy.html: missing link to {LIMITED_USE_URL}")
+
+          if errors:
+              print("Site validation failed:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Validated {len(html_files)} HTML pages and all internal links under site/ successfully.")
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

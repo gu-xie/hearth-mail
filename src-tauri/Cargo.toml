@@ -21,15 +21,23 @@ hearth-mail-outlook = { path = "../crates/mail-outlook" }
 hearth-classify = { path = "../crates/classify" }
 hearth-draft = { path = "../crates/draft" }
 chrono.workspace = true
+dirs.workspace = true
+flate2 = "1"
+plist = "1"
 reqwest.workspace = true
 rfd = "0.15"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar = "0.4"
 tauri.workspace = true
+tempfile = "3"
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 tauri-plugin-updater = "~2.14.1"
 tauri-plugin-process = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

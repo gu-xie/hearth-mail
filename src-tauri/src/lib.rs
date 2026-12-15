@@ -5,6 +5,7 @@ pub mod connections_health;
 pub mod events;
 pub mod fake_provider;
 pub mod lifecycle;
+pub mod macos_install;
 pub mod onboarding;
 pub mod popout;
 pub mod smoke;
@@ -62,6 +63,10 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "check_for_update",
     "get_update_status",
     "install_update",
+    "get_install_location_status",
+    "move_to_applications",
+    "dismiss_move_to_applications",
+    "relaunch_app",
     "get_gmail_oauth_client_status",
     "import_gmail_oauth_client",
     "set_gmail_oauth_client",
@@ -313,6 +318,10 @@ pub fn run() {
             updater::check_for_update,
             updater::get_update_status,
             updater::install_update,
+            updater::get_install_location_status,
+            updater::move_to_applications,
+            updater::dismiss_move_to_applications,
+            updater::relaunch_app,
             onboarding::get_gmail_oauth_client_status,
             onboarding::import_gmail_oauth_client,
             onboarding::set_gmail_oauth_client,

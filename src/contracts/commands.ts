@@ -18,6 +18,7 @@ import type {
   EnqueueOpRequest,
   FetchedThread,
   GmailOAuthClientStatus,
+  InstallLocationStatus,
   ListThreadsRequest,
   MailProviderKind,
   NetworkLogEntry,
@@ -74,6 +75,10 @@ export const HEARTH_COMMANDS = {
   CHECK_FOR_UPDATE: "check_for_update",
   GET_UPDATE_STATUS: "get_update_status",
   INSTALL_UPDATE: "install_update",
+  GET_INSTALL_LOCATION_STATUS: "get_install_location_status",
+  MOVE_TO_APPLICATIONS: "move_to_applications",
+  DISMISS_MOVE_TO_APPLICATIONS: "dismiss_move_to_applications",
+  RELAUNCH_APP: "relaunch_app",
   GET_GMAIL_OAUTH_CLIENT_STATUS: "get_gmail_oauth_client_status",
   IMPORT_GMAIL_OAUTH_CLIENT: "import_gmail_oauth_client",
   SET_GMAIL_OAUTH_CLIENT: "set_gmail_oauth_client",
@@ -243,10 +248,16 @@ export const hearthApi = {
    */
   installUpdate: (): Promise<void> => invoke(HEARTH_COMMANDS.INSTALL_UPDATE),
 
-  relaunchApp: async (): Promise<void> => {
-    const { relaunch } = await import("@tauri-apps/plugin-process");
-    await relaunch();
-  },
+  getInstallLocationStatus: (): Promise<InstallLocationStatus> =>
+    invoke(HEARTH_COMMANDS.GET_INSTALL_LOCATION_STATUS),
+
+  moveToApplications: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.MOVE_TO_APPLICATIONS),
+
+  dismissMoveToApplications: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS),
+
+  relaunchApp: (): Promise<void> => invoke(HEARTH_COMMANDS.RELAUNCH_APP),
 
   getGmailOAuthClientStatus: (): Promise<GmailOAuthClientStatus> =>
     invoke(HEARTH_COMMANDS.GET_GMAIL_OAUTH_CLIENT_STATUS),

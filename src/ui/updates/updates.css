@@ -127,6 +127,45 @@
   box-shadow: none;
 }
 
+.hearth-install-pill {
+  max-width: min(680px, calc(100vw - var(--space-8)));
+}
+
+.hearth-install-pill.is-stacked {
+  bottom: calc(var(--space-4) + var(--space-12));
+}
+
+.hearth-update-pill-dismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-1) var(--space-2);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 500;
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-none);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-update-pill-dismiss:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.hearth-update-pill-dismiss:disabled {
+  cursor: default;
+  color: var(--fg-disabled);
+}
+
 .hearth-update-pill-progress {
   position: absolute;
   left: 0;
@@ -176,7 +215,8 @@
     animation: none;
   }
   .hearth-update-pill,
-  .hearth-update-pill-action {
+  .hearth-update-pill-action,
+  .hearth-update-pill-dismiss {
     transition: none;
   }
 }

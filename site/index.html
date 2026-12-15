@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hearth Mail — Local-First Email for macOS</title>
+  <meta name="description" content="Hearth Mail is a local-first, open-source macOS email client with on-device mail storage, local-by-default AI sorting, and transparent network logging.">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="30" height="30">
+        <span>Hearth Mail</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="/" aria-current="page">Home</a>
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms</a>
+        <a href="https://github.com/gu-xie/hearth-mail">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-card">
+          <img class="hero-icon" src="/assets/hearth-icon.png" alt="Hearth Mail app icon" width="92" height="92">
+          <div>
+            <div class="hero-meta">
+              <span class="pill pill-green">On-device mail &amp; AI</span>
+              <span class="pill">macOS · Apple Silicon</span>
+              <span class="pill">Open Source · AGPL-3.0</span>
+            </div>
+            <h1>Hearth Mail</h1>
+            <p class="hero-lead">
+              A local-first, privacy-transparent email client for macOS. Hearth Mail syncs directly
+              with Gmail into a local SQLite database on your Mac, runs AI inbox sorting locally by
+              default, and logs every outbound network request in real time.
+            </p>
+            <div class="cta-row">
+              <a class="button button-primary" href="https://github.com/gu-xie/hearth-mail/releases/latest">
+                Download for macOS
+              </a>
+              <a class="button" href="https://github.com/gu-xie/hearth-mail">
+                View Source on GitHub
+              </a>
+            </div>
+            <p class="hero-footnote">
+              Signed and notarized for macOS (Apple Silicon). Free and open source under
+              <a href="https://github.com/gu-xie/hearth-mail/blob/main/LICENSE">AGPL-3.0</a>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="how-it-works">
+      <div class="container">
+        <h2 class="section-heading" id="how-it-works">Built to keep your mail on your Mac</h2>
+        <p class="section-sub">
+          Hearth Mail runs entirely as a native macOS desktop app. Hearth hosts no classifier and
+          operates no servers that receive, proxy, or store your mail.
+        </p>
+
+        <div class="card-grid">
+          <article class="card">
+            <h3>Direct Gmail sync &amp; local storage</h3>
+            <p>
+              Messages, threads, labels, and search indexes live in a local SQLite database on your
+              Mac. Google OAuth tokens stay exclusively in the macOS Keychain—never in plaintext
+              config files and never on a Hearth server.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Local AI by default</h3>
+            <p>
+              Split-inbox sorting runs locally by default on every install, using a model on your
+              Mac (such as Ollama, LM Studio, llama.cpp, or vLLM) or a server on your own local
+              network—or you can turn AI off completely.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Optional cloud AI with your own key</h3>
+            <p>
+              Cloud AI is strictly optional and only works when you supply your own API key. Before
+              any mail text leaves your Mac, an opt-in screen names the provider and explains what
+              it receives, and requests go directly from your Mac to that provider.
+            </p>
+          </article>
+
+          <article class="card">
+            <h3>Manual send only &amp; live audit log</h3>
+            <p>
+              AI reply drafting is review-only and has zero ability to send email. Every outbound
+              HTTP request is recorded locally under <strong>Settings &rarr; What Left My Mac</strong>,
+              with zero telemetry, analytics, or ads.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="privacy-badges">
+      <div class="container">
+        <h2 class="section-heading" id="privacy-badges">Clear, URL-enforced privacy boundaries</h2>
+        <p class="section-sub">
+          Every AI endpoint in Hearth Mail carries a non-editable privacy badge computed strictly
+          from its destination URL, and Local-only mode blocks external cloud hosts entirely.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Destination</th>
+                <th scope="col">Hosts</th>
+                <th scope="col">Where mail text goes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="pill pill-green">Stays on this Mac</span></td>
+                <td><code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>, or <code>off</code></td>
+                <td>Never leaves your Mac (default on every install).</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-blue">Stays on your network</span></td>
+                <td>Private LAN IPs (RFC&nbsp;1918, link-local, ULA) &amp; <code>*.local</code></td>
+                <td>Sent only to a server you operate on your own local network.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-amber">Optional cloud provider</span></td>
+                <td>User-chosen public host with your own API key</td>
+                <td>Sent directly from your Mac to the named provider only after you opt in.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Use</a>
+        <a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest Release</a>
+        <a href="https://github.com/gu-xie/hearth-mail">GitHub Repository</a>
+        <a href="https://github.com/gu-xie/hearth-mail/issues">Issues &amp; Contact</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

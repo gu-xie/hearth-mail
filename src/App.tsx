@@ -78,7 +78,13 @@ import {
   type ClassifierConnectionTestResult,
   type SettingsTabId,
 } from "./ui/settings";
-import { UpdatePill, shouldShowUpdatePill, useUpdater } from "./ui/updates";
+import {
+  MoveToApplicationsPill,
+  UpdatePill,
+  shouldShowUpdatePill,
+  useInstallLocation,
+  useUpdater,
+} from "./ui/updates";
 
 function isTauriRuntime(): boolean {
   return (
@@ -350,6 +356,7 @@ function MainApp() {
     return () => window.clearTimeout(timer);
   }, [classifyNotice]);
   const updater = useUpdater(tauri);
+  const installLocation = useInstallLocation(tauri);
   const demoUpdateMode = useMemo(() => readDemoUpdateParam(tauri), [tauri]);
   const [demoUpdateInstalling, setDemoUpdateInstalling] = useState(
     () => demoUpdateMode === "installing",
@@ -1307,6 +1314,19 @@ function MainApp() {
         >
           {(sentNotice ?? renderedSentNotice)?.message}
         </div>
+      )}
+
+      {installLocation.status?.should_offer_move && (
+        <MoveToApplicationsPill
+          status={installLocation.status}
+          moving={installLocation.moving}
+          error={installLocation.error}
+          stackedAboveUpdate={Boolean(
+            effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config),
+          )}
+          onMove={() => void installLocation.moveToApplications()}
+          onDismiss={() => void installLocation.dismiss()}
+        />
       )}
 
       {effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config) && (

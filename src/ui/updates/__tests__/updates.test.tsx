@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AppConfig, UpdateCheckResult } from "../../../contracts";
+import type { AppConfig, InstallLocationStatus, UpdateCheckResult } from "../../../contracts";
 import {
   DEFAULT_APP_CONFIG,
   SettingsPanel,
@@ -9,10 +9,12 @@ import {
   stripSecretsFromConfig,
 } from "../../settings";
 import {
+  MoveToApplicationsPill,
   UPDATE_ENDPOINT,
   UpdatePill,
   autoCheckEnabled,
   describeUpdateStatus,
+  moveToApplicationsLabel,
   shouldShowUpdatePill,
   updateChecksAllowed,
   updatePillLabel,
@@ -155,5 +157,51 @@ describe("Built-in updater", () => {
     );
     expect(html).toContain("Updates");
     expect(html).toContain("Software Update");
+  });
+
+  it("renders MoveToApplicationsPill for DMG, App Translocation, and non-Applications paths", () => {
+    const dmgStatus: InstallLocationStatus = {
+      kind: "disk_image_volume",
+      current_path: "/Volumes/Hearth Mail/Hearth Mail.app",
+      target_path: "/Applications/Hearth Mail.app",
+      should_offer_move: true,
+      read_only_location: true,
+    };
+    expect(moveToApplicationsLabel(dmgStatus)).toContain("updates and your Dock pin");
+
+    const html = renderToStaticMarkup(
+      createElement(MoveToApplicationsPill, {
+        status: dmgStatus,
+        stackedAboveUpdate: true,
+        onMove: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    expect(html).toContain("hearth-install-pill");
+    expect(html).toContain("is-stacked");
+    expect(html).toContain("Move to Applications");
+    expect(html).toContain("Not now");
+
+    const movingHtml = renderToStaticMarkup(
+      createElement(MoveToApplicationsPill, {
+        status: { ...dmgStatus, kind: "outside_applications", read_only_location: false },
+        moving: true,
+        onMove: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    expect(movingHtml).toContain("Moving…");
+    expect(movingHtml).toContain("hearth-update-pill-progress");
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(MoveToApplicationsPill, {
+        status: dmgStatus,
+        error: "Permission denied",
+        onMove: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    expect(errorHtml).toContain("Could not move app: Permission denied");
+    expect(errorHtml).toContain("Retry");
   });
 });

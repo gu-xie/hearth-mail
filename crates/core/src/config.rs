@@ -255,6 +255,9 @@ pub struct PrivacyConfig {
 pub struct UpdatesConfig {
     #[serde(default = "default_true")]
     pub auto_check: bool,
+    /// Set to `true` after the user dismisses the prompt to move Hearth Mail into `/Applications`.
+    #[serde(default)]
+    pub dismiss_move_to_applications: bool,
 }
 
 /// First-run setup state (`[onboarding]`).
@@ -271,7 +274,10 @@ pub struct OnboardingConfig {
 
 impl Default for UpdatesConfig {
     fn default() -> Self {
-        Self { auto_check: true }
+        Self {
+            auto_check: true,
+            dismiss_move_to_applications: false,
+        }
     }
 }
 
@@ -808,6 +814,12 @@ api_key = "should-not-be-here"
 
         let cfg = parse_config("[updates]\nauto_check = false\n").expect("updates table parses");
         assert!(!cfg.updates.auto_check);
+        assert!(!cfg.updates.dismiss_move_to_applications);
+
+        let cfg = parse_config("[updates]\ndismiss_move_to_applications = true\n")
+            .expect("dismiss_move_to_applications parses");
+        assert!(cfg.updates.auto_check);
+        assert!(cfg.updates.dismiss_move_to_applications);
 
         let err = parse_config("[updates]\nendpoint = \"https://example.com\"\n")
             .expect_err("unknown updates fields must be rejected");
