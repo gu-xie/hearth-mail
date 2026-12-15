@@ -410,7 +410,10 @@ export const hearthApi = {
   dismissMoveToApplications: (): Promise<void> =>
     invoke(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS),
 
-  relaunchApp: (): Promise<void> => invoke(HEARTH_COMMANDS.RELAUNCH_APP),
+  relaunchApp: (allowQueued?: boolean): Promise<void> =>
+    allowQueued === undefined
+      ? invoke(HEARTH_COMMANDS.RELAUNCH_APP)
+      : invoke(HEARTH_COMMANDS.RELAUNCH_APP, { allowQueued }),
 
   getGmailOAuthClientStatus: (): Promise<GmailOAuthClientStatus> =>
     invoke(HEARTH_COMMANDS.GET_GMAIL_OAUTH_CLIENT_STATUS),

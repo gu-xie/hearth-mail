@@ -27,6 +27,7 @@ export {
 export {
   QuitWithQueuedDialog,
   type QuitWithQueuedDialogProps,
+  type QuitWithQueuedMode,
 } from "./QuitWithQueuedDialog";
 export { ShortcutsHud, type ShortcutsHudProps } from "./ShortcutsHud";
 export {

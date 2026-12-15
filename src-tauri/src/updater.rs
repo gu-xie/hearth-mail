@@ -1207,6 +1207,39 @@ pub async fn dismiss_move_to_applications(state: State<'_, AppState>) -> Result<
     Ok(())
 }
 
+/// Validates in-flight / queued send guards before restarting the app for an update or install move.
+///
+/// - Always blocks restart when an active send is in flight (`send_intents` pending or
+///   `send_queue` row in `sending`).
+/// - When `allow_queued == Some(true)`, marks `state.set_allow_quit_with_queued(true)` so
+///   `app.request_restart()`'s `RunEvent::ExitRequested` will not re-open the quit prompt.
+/// - When `queued > 0` and neither `allow_queued == Some(true)` nor `state.allow_quit_with_queued()`,
+///   blocks restart defensively so bundled macOS `app.exit(0)` cannot silently bypass the prompt.
+pub fn prepare_relaunch_with_state(
+    state: &AppState,
+    allow_queued: Option<bool>,
+) -> Result<(), String> {
+    let in_flight = hearth_core::count_in_flight_send_intents(&state.db).unwrap_or(0)
+        + hearth_core::count_sending_sends(&state.db).unwrap_or(0);
+    let queued = hearth_core::count_queued_sends(&state.db).unwrap_or(0);
+
+    if allow_queued == Some(true) && in_flight == 0 {
+        state.set_allow_quit_with_queued(true);
+    }
+
+    match crate::lifecycle::quit_guard_for_sends(
+        in_flight,
+        queued,
+        state.allow_quit_with_queued(),
+    ) {
+        crate::lifecycle::QuitDecision::AllowQuit => Ok(()),
+        crate::lifecycle::QuitDecision::WarnPendingSends { message, .. } => Err(message),
+        crate::lifecycle::QuitDecision::PromptQueuedSends { queued_count } => Err(format!(
+            "{queued_count} queued message(s) waiting to send. Choose Send now or Keep queued before restarting."
+        )),
+    }
+}
+
 /// Cleanly exits the current process and launches the updated (or moved) bundle afterwards.
 ///
 /// On macOS, waits for this PID to exit before running `/usr/bin/open <bundle>` (without
@@ -1214,9 +1247,13 @@ pub async fn dismiss_move_to_applications(state: State<'_, AppState>) -> Result<
 #[tauri::command]
 pub async fn relaunch_app(
     app: AppHandle,
+    state: State<'_, AppState>,
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     updater: State<'_, UpdaterState>,
+    allow_queued: Option<bool>,
 ) -> Result<(), String> {
+    prepare_relaunch_with_state(&state, allow_queued)?;
+
     #[cfg(target_os = "macos")]
     {
         let target_bundle = updater
@@ -2051,5 +2088,87 @@ mod tests {
         );
 
         assert!(write_whats_new_last_seen_version(&state, "not-a-version").is_err());
+    }
+
+    #[test]
+    fn prepare_relaunch_guards_in_flight_and_honors_allow_queued_for_update_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-relaunch-guard-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::in_memory_demo_for_test(dir.join("config.toml"));
+        let now = Utc::now();
+
+        // 0 in-flight, 0 queued -> relaunch allowed without allow_queued.
+        assert!(prepare_relaunch_with_state(&state, None).is_ok());
+        assert!(!state.allow_quit_with_queued());
+
+        // Enqueue a delayed send.
+        let row = hearth_core::enqueue_send(
+            &state.db,
+            hearth_core::NewQueuedSend {
+                id: None,
+                idempotency_key: "relaunch-key-1".to_string(),
+                account_id: crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                draft_id: None,
+                kind: hearth_core::SendQueueKind::New,
+                payload: hearth_core::QueuedSendPayload {
+                    account_id: crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                    to: vec![hearth_core::EmailAddress {
+                        name: None,
+                        email: "recipient@example.com".to_string(),
+                    }],
+                    cc: vec![],
+                    bcc: vec![],
+                    subject: "Pending restart".to_string(),
+                    body_text: "Synthetic body".to_string(),
+                    body_html: None,
+                    thread_id: None,
+                    in_reply_to_message_id: None,
+                    user_confirmed_send: true,
+                },
+                send_at: now + chrono::Duration::seconds(30),
+            },
+        )
+        .unwrap();
+
+        // Queued row without allow_queued -> blocked, flag stays false.
+        let err = prepare_relaunch_with_state(&state, None)
+            .expect_err("relaunch must block queued send unless allow_queued is true");
+        assert!(err.contains("queued"));
+        assert!(!state.allow_quit_with_queued());
+
+        // Keep queued (`allow_queued = Some(true)`) -> allowed, sets allow_quit_with_queued so
+        // `ExitRequested` will not re-open the quit prompt, and keeps row in SQLite.
+        assert!(prepare_relaunch_with_state(&state, Some(true)).is_ok());
+        assert!(state.allow_quit_with_queued());
+        assert_eq!(
+            crate::lifecycle::quit_guard_for_sends(
+                0,
+                hearth_core::count_queued_sends(&state.db).unwrap(),
+                state.allow_quit_with_queued()
+            ),
+            crate::lifecycle::QuitDecision::AllowQuit
+        );
+        assert_eq!(
+            hearth_core::get_queued_send(&state.db, &row.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            hearth_core::SendQueueStatus::Queued
+        );
+
+        // Claim the row (`sending`) -> in-flight send ALWAYS blocks relaunch, even with allow_queued=true.
+        state.set_allow_quit_with_queued(false);
+        let _claimed = hearth_core::claim_send_by_id(&state.db, &row.id)
+            .unwrap()
+            .unwrap();
+        let in_flight_err = prepare_relaunch_with_state(&state, Some(true))
+            .expect_err("in-flight send must block relaunch even with allow_queued=true");
+        assert!(in_flight_err.contains("still sending"));
+        assert!(!state.allow_quit_with_queued());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

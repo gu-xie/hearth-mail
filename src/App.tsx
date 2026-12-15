@@ -77,6 +77,7 @@ import {
   isSyncErrorKind,
   type AccountSyncIssue,
   type InboxTheme,
+  type QuitWithQueuedMode,
 } from "./ui/inbox";
 import {
   isSentThread,
@@ -273,7 +274,10 @@ function MainApp() {
   const [sentThreads, setSentThreads] = useState<Thread[]>([]);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [busyOutboxIds, setBusyOutboxIds] = useState<Set<string>>(() => new Set());
-  const [quitPrompt, setQuitPrompt] = useState<{ queuedCount: number } | null>(null);
+  const [quitPrompt, setQuitPrompt] = useState<{
+    queuedCount: number;
+    mode: QuitWithQueuedMode;
+  } | null>(null);
   const [quitSubmitting, setQuitSubmitting] = useState(false);
   const [quitError, setQuitError] = useState<string | null>(null);
   const [composePrefill, setComposePrefill] = useState<{
@@ -539,13 +543,43 @@ function MainApp() {
   const effectiveUpdateError = tauri
     ? updater.installError
     : (demoUpdateMode === "error" ? "Signature check timed out" : updater.installError);
-  const handleInstallUpdate = useCallback(() => {
+  const checkingOutboxForUpdateRef = useRef(false);
+  const handleInstallUpdate = useCallback(async () => {
     if (!tauri && demoUpdateMode) {
       setDemoUpdateInstalling((prev) => !prev);
       return;
     }
+    if (updater.installing || checkingOutboxForUpdateRef.current) {
+      return;
+    }
+    checkingOutboxForUpdateRef.current = true;
+    try {
+      let items = outboxItems;
+      if (tauri) {
+        const fresh = await Promise.resolve(hearthApi.listOutbox?.()).catch(() => null);
+        if (Array.isArray(fresh)) {
+          items = fresh;
+          setOutboxItems(fresh);
+        }
+      }
+      if (items.some((item) => item.status === "sending")) {
+        setSentNotice({
+          message: "A message is currently sending — wait a moment before restarting.",
+        });
+        return;
+      }
+      const queuedCount = items.filter((item) => item.status === "queued").length;
+      if (queuedCount > 0) {
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitPrompt({ queuedCount, mode: "update_restart" });
+        return;
+      }
+    } finally {
+      checkingOutboxForUpdateRef.current = false;
+    }
     void updater.installAndRestart();
-  }, [tauri, demoUpdateMode, updater]);
+  }, [tauri, demoUpdateMode, outboxItems, updater]);
 
   const handleUpsertSenderRule = useCallback(
     async (req: UpsertSenderRuleRequest): Promise<SenderRule> => {
@@ -1071,6 +1105,7 @@ function MainApp() {
         setQuitSubmitting(false);
         setQuitPrompt({
           queuedCount: Math.max(1, payload.queued_count ?? 1),
+          mode: "quit",
         });
       }),
     );
@@ -1702,6 +1737,36 @@ function MainApp() {
         setQuitPrompt(null);
         return;
       }
+      const mode: QuitWithQueuedMode = quitPrompt?.mode ?? "quit";
+      if (mode === "update_restart") {
+        if (choice === "cancel") {
+          setQuitPrompt(null);
+          setQuitError(null);
+          setQuitSubmitting(false);
+          return;
+        }
+        if (choice === "keep_queued") {
+          setQuitPrompt(null);
+          setQuitError(null);
+          setQuitSubmitting(false);
+          await updater.installAndRestart({ allowQueued: true });
+          return;
+        }
+        setQuitSubmitting(true);
+        setQuitError(null);
+        try {
+          await hearthApi.sendAllQueuedNow();
+          void refreshOutbox();
+          setQuitPrompt(null);
+        } catch (err) {
+          setQuitError(err instanceof Error ? err.message : String(err));
+          return;
+        } finally {
+          setQuitSubmitting(false);
+        }
+        await updater.installAndRestart({ allowQueued: true });
+        return;
+      }
       if (choice === "cancel") {
         setQuitPrompt(null);
         setQuitError(null);
@@ -1721,7 +1786,7 @@ function MainApp() {
         setQuitSubmitting(false);
       }
     },
-    [tauri, refreshOutbox],
+    [tauri, quitPrompt, refreshOutbox, updater],
   );
 
   const handleClassifyBacklog = useCallback(
@@ -2246,6 +2311,7 @@ function MainApp() {
       <QuitWithQueuedDialog
         open={Boolean(quitPrompt)}
         queuedCount={quitPrompt?.queuedCount ?? 0}
+        mode={quitPrompt?.mode ?? "quit"}
         submitting={quitSubmitting}
         error={quitError}
         onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
@@ -2322,7 +2388,9 @@ function MainApp() {
           installing={effectiveUpdateInstalling}
           error={effectiveUpdateError}
           onInstall={handleInstallUpdate}
-          onClose={() => setUpdateSheetOpen(false)}
+          onClose={() => {
+            if (!quitPrompt) setUpdateSheetOpen(false);
+          }}
         />
       )}
 

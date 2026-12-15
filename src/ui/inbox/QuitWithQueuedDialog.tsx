@@ -2,9 +2,12 @@ import { useEffect } from "react";
 import type { QuitWithQueuedChoice } from "../../contracts";
 import { Icon } from "../shared/Icon";
 
+export type QuitWithQueuedMode = "quit" | "update_restart";
+
 export interface QuitWithQueuedDialogProps {
   open: boolean;
   queuedCount: number;
+  mode?: QuitWithQueuedMode;
   submitting?: boolean;
   error?: string | null;
   onChoose: (choice: QuitWithQueuedChoice) => void;
@@ -13,6 +16,7 @@ export interface QuitWithQueuedDialogProps {
 export function QuitWithQueuedDialog({
   open,
   queuedCount,
+  mode = "quit",
   submitting = false,
   error = null,
   onChoose,
@@ -65,9 +69,13 @@ export function QuitWithQueuedDialog({
         </div>
 
         <p id="quit-queued-dialog-desc" className="quit-queued-desc">
-          {queuedCount === 1
-            ? "You have a message waiting in Outbox. Send it before quitting, or keep it queued to send the next time you open Hearth Mail."
-            : `You have ${queuedCount} messages waiting in Outbox. Send them before quitting, or keep them queued to send the next time you open Hearth Mail.`}
+          {mode === "update_restart"
+            ? queuedCount === 1
+              ? "You have a message waiting in Outbox. Send it before restarting to install the update, or keep it queued to send after Hearth Mail restarts."
+              : `You have ${queuedCount} messages waiting in Outbox. Send them before restarting to install the update, or keep them queued to send after Hearth Mail restarts.`
+            : queuedCount === 1
+              ? "You have a message waiting in Outbox. Send it before quitting, or keep it queued to send the next time you open Hearth Mail."
+              : `You have ${queuedCount} messages waiting in Outbox. Send them before quitting, or keep them queued to send the next time you open Hearth Mail.`}
         </p>
 
         {error && (
