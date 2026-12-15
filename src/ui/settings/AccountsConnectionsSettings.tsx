@@ -20,6 +20,10 @@ import {
   secretStoreShortName,
 } from "../shared/platform";
 import {
+  DefaultMailAppRow,
+  type DefaultMailAppApi,
+} from "./DefaultMailAppRow";
+import {
   AiServerDiscovery,
   GOOGLE_APP_PASSWORDS_URL,
   GmailClientSetup,
@@ -68,6 +72,8 @@ export interface AccountsConnectionsSettingsProps {
   initialReconnectAccountId?: string | null;
   /** Optional aliases disclosure card rendered cleanly between Mail accounts and Diagnostics. */
   aliasesSection?: ReactNode;
+  /** Optional override for OS default mail app queries/updates (tests / SSR). */
+  defaultMailApi?: DefaultMailAppApi | null;
 }
 
 const TONE_CLASS: Record<HealthTone, string> = {
@@ -119,6 +125,7 @@ export function AccountsConnectionsSettings({
   onRerunSetup,
   initialReconnectAccountId = null,
   aliasesSection,
+  defaultMailApi,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
     initialClientStatus ?? initialHealth?.gmail_client ?? null,
@@ -454,6 +461,8 @@ export function AccountsConnectionsSettings({
         Passwords and tokens stay in {secretStoreName()}, never in{" "}
         <code className="hearth-mono">config.toml</code>.
       </p>
+
+      <DefaultMailAppRow api={defaultMailApi} />
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">

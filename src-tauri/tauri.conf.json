@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hearth Mail",
-  "version": "0.11.23",
+  "version": "0.11.24",
   "identifier": "com.hearthmail.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -52,6 +52,13 @@
     "createUpdaterArtifacts": true
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "mailto"
+        ]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRFMzYwMjM4RkUwRDNBNzUKUldSMU9nMytPQUkyVG9SK21yT1lIM2ExS3VaMERaY0JFb3paWUs3ZUtTVVIwUnFFZWYzclZlK1UK",
       "endpoints": [

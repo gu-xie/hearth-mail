@@ -22,6 +22,7 @@ export interface ComposeLocalDraft {
   bodyHtml?: string;
   tone: DraftTone;
   instruction: string;
+  mailtoNotice?: string;
 }
 
 /** Persisted reply/reply-all/forward draft record (backward-compatible; no IDB schema bump). */

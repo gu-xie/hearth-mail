@@ -111,6 +111,8 @@ export interface FirstRunWizardProps {
   initialStep?: InitialFirstRunStep;
   /** Initial OAuth client status (tests / SSR). */
   initialClientStatus?: GmailOAuthClientStatus;
+  /** Number of `mailto:` links queued while waiting for an account during onboarding. */
+  pendingMailtoCount?: number;
 }
 
 /**
@@ -132,6 +134,7 @@ export function FirstRunWizard({
   secretApi = defaultSecretApi(),
   initialStep,
   initialClientStatus,
+  pendingMailtoCount = 0,
 }: FirstRunWizardProps) {
   const [workingConfig, setWorkingConfig] = useState<AppConfig>(config);
   useEffect(() => {
@@ -333,6 +336,17 @@ export function FirstRunWizard({
                 })}
               </ol>
             </nav>
+
+            {pendingMailtoCount > 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="hearth-alert-banner amber"
+                data-testid="onboarding-mailto-queued-notice"
+              >
+                Your email link will open after you add an account.
+              </div>
+            )}
 
             {error && (
               <div role="alert" className="hearth-alert-banner red">

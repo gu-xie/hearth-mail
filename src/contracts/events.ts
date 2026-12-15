@@ -4,6 +4,7 @@ import type {
   AttachmentDownloadPhase,
   ContactSourcesStatus,
   MailProviderKind,
+  MailtoPayload,
   AppConfig,
   NetworkLogEntry,
   OpKind,
@@ -30,6 +31,7 @@ export const HEARTH_EVENTS = {
   ATTACHMENT_PROGRESS: "attachment-progress",
   SEND_QUEUE_CHANGED: "hearth://send-queue-changed",
   QUIT_REQUESTED_WITH_QUEUED: "hearth://quit-requested-with-queued",
+  MAILTO_OPEN: "hearth://mailto-open",
 } as const;
 
 export interface SyncProgressEvent {
@@ -137,6 +139,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
   [HEARTH_EVENTS.SEND_QUEUE_CHANGED]: SendQueueChangedEvent;
   [HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED]: QuitRequestedWithQueuedEvent;
+  [HEARTH_EVENTS.MAILTO_OPEN]: MailtoPayload;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(

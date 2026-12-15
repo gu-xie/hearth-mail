@@ -86,6 +86,7 @@ export interface ComposeModalProps {
   initialSubject?: string;
   initialBody?: string;
   initialBodyHtml?: string;
+  initialNotice?: string | null;
   initialTone?: DraftTone;
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
@@ -122,6 +123,7 @@ export function ComposeModal({
   initialSubject = "",
   initialBody = "",
   initialBodyHtml,
+  initialNotice = null,
   initialTone = DEFAULT_DRAFT_TONE,
   privacyBadge = null,
   autoDraftOnOpen = true,
@@ -155,6 +157,7 @@ export function ComposeModal({
   const [subject, setSubject] = useState(initialSubject);
   const [bodyText, setBodyText] = useState(initialBody);
   const [editorHtml, setEditorHtml] = useState(initialBodyHtml ?? "");
+  const [prefillNotice, setPrefillNotice] = useState<string | null>(initialNotice);
   const [tone, setTone] = useState<DraftTone>(initialTone);
   const [instruction, setInstruction] = useState("");
   const [draftResponse, setDraftResponse] = useState<DraftResponse | null>(
@@ -202,6 +205,7 @@ export function ComposeModal({
       ...(persistedBodyHtml !== undefined ? { bodyHtml: persistedBodyHtml } : {}),
       tone,
       instruction,
+      ...(prefillNotice ? { mailtoNotice: prefillNotice } : {}),
     }),
     [
       accountId,
@@ -213,6 +217,7 @@ export function ComposeModal({
       persistedBodyHtml,
       tone,
       instruction,
+      prefillNotice,
     ],
   );
   const localDraft = useLocalDraft<ComposeLocalDraft>(
@@ -234,6 +239,7 @@ export function ComposeModal({
       }
       setTone(draft.tone);
       setInstruction(draft.instruction);
+      setPrefillNotice(draft.mailtoNotice ?? null);
     },
     !!(
       initialTo ||
@@ -241,7 +247,8 @@ export function ComposeModal({
       initialBcc ||
       initialSubject ||
       initialBody ||
-      initialBodyHtml
+      initialBodyHtml ||
+      initialNotice
     ),
   );
 
@@ -836,6 +843,16 @@ export function ComposeModal({
           </div>
         </div>
 
+        {prefillNotice && (
+          <div
+            className="compose-prefill-notice"
+            role="status"
+            data-testid="compose-prefill-notice"
+          >
+            <Icon name="warning" size={14} />
+            <span>{prefillNotice}</span>
+          </div>
+        )}
         {localDraft.error && <div className="ai-draft-error" role="status">{localDraft.error}</div>}
         {(localDraft.pendingSend || sendOutcome === "unknown" || sendOutcome === "failed") &&
           !isSending &&
