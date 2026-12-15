@@ -9,6 +9,12 @@ import { BROWSER_DEMO_ACCOUNTS, BROWSER_DEMO_CATEGORIES, BROWSER_DEMO_CONFIG, BR
 import { defaultInboxApi, type InboxApiAdapter } from "../ui/inbox";
 import { localDraftId, readLocalDraft } from "../ui/compose/localDraftStore";
 import { saveSelfAliases } from "../ui/compose/selfAliases";
+import {
+  dispatchKey,
+  editField,
+  getEditorText,
+  isEditorEnabled,
+} from "../ui/compose/__tests__/editorTestUtils";
 import { openPopout } from "../ui/popout/popout";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -104,12 +110,8 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   };
 }
 
-async function editInput(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!;
-  await act(async () => {
-    setter.call(element, value);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+async function editInput(element: HTMLElement, value: string) {
+  await editField(element, value);
 }
 
 async function changeSelect(element: HTMLSelectElement, value: string) {
@@ -140,25 +142,22 @@ it("resumes a collapsed reply via R and announces a simulated send after closing
     });
     expect(host.querySelector('.reader-toolbar button[aria-label="Reply"]')).not.toBeNull();
     await press("r");
-    await settleUntil(() => !!host.querySelector(".ai-draft-editor:enabled"));
-    const editor = host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    await settleUntil(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")));
+    const editor = host.querySelector<HTMLElement>(".ai-draft-editor")!;
     expect(document.activeElement).toBe(editor);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "Keep me");
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await editField(editor, "Keep me");
     await press("Escape");
     expect(host.textContent).toContain("Resume reply");
     await press("r");
-    await settleUntil(() => !!host.querySelector(".ai-draft-editor:enabled"));
-    expect(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")?.value).toBe("Keep me");
+    await settleUntil(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")));
+    expect(getEditorText(host.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("Keep me");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
     await settleUntil(() => !!host.querySelector(".sent-notice"));
     expect(host.querySelector(".ai-draft-editor")).toBeNull();
     expect(host.querySelector(".sent-notice")?.textContent).toContain("No email sent");
     await press("r");
-    await settleUntil(() => !!host.querySelector(".ai-draft-editor:enabled"));
-    expect(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")?.value).toBe("");
+    await settleUntil(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")));
+    expect(getEditorText(host.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("");
   } finally {
     act(() => root.unmount());
     host.remove();
@@ -181,15 +180,13 @@ it("auto-generates ghost reply text in demo reply flow and accepts it with Tab w
     });
     await settleUntil(() => !!host.querySelector(".ghost-editor-text"));
 
-    const editor = host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = host.querySelector<HTMLElement>(".ai-draft-editor")!;
     const ghostText = host.querySelector(".ghost-editor-text")!.textContent!;
     expect(ghostText.length).toBeGreaterThan(0);
-    expect(editor.value).toBe("");
+    expect(getEditorText(editor)).toBe("");
 
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    });
-    expect(editor.value).toBe(ghostText);
+    await dispatchKey(editor, { key: "Tab" });
+    expect(getEditorText(editor)).toBe(ghostText);
     expect(host.querySelector(".ghost-editor-text")).toBeNull();
     expect(host.querySelector(".sent-notice")).toBeNull();
   } finally {
@@ -288,9 +285,9 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       input.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue ?? input.value;
     const fromSelect = host.querySelector<HTMLSelectElement>("#reply-From")!;
     const modeSelect = host.querySelector<HTMLSelectElement>("#reply-mode")!;
-    const editor = host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = host.querySelector<HTMLElement>(".ai-draft-editor")!;
 
-    expect(editor.value).toBe("");
+    expect(getEditorText(editor)).toBe("");
     expect(toInput.disabled).toBe(false);
     expect(fromSelect.disabled).toBe(false);
     expect(fromSelect.value).toBe("acc-1");
@@ -304,8 +301,8 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     await changeSelect(modeSelect, "forward");
     expect(recipientValue(toInput)).toBe("");
     expect(recipientValue(ccInput)).toBe("");
-    expect(editor.value).toContain("Forwarded message");
-    expect(editor.value).toContain("Bob replies");
+    expect(getEditorText(editor)).toContain("Forwarded message");
+    expect(getEditorText(editor)).toContain("Bob replies");
   });
 
   it("excludes declared self aliases, live-updates when aliases change, and prompts when only self/aliases exist", async () => {
@@ -438,7 +435,7 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     };
 
     expect(currentReplyTo()).toBe("Alice Reply <alice-reply@example.com>");
-    await editInput(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Replying to message 1");
+    await editInput(host.querySelector<HTMLElement>(".ai-draft-editor")!, "Replying to message 1");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
     await settleUntil(() => sentRequests.length === 1);
 
@@ -458,7 +455,7 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     });
     await settleUntil(() => !!host.querySelector("#reply-To"));
     expect(currentReplyTo()).toBe("Carol <carol@example.com>");
-    await editInput(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Replying to latest");
+    await editInput(host.querySelector<HTMLElement>(".ai-draft-editor")!, "Replying to latest");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
     await settleUntil(() => sentRequests.length === 2);
     expect(sentRequests[1]).toMatchObject({
@@ -496,7 +493,7 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     expect(host.querySelector<HTMLSelectElement>("#compose-from")!.value).toBe("acc-2");
     await editInput(host.querySelector<HTMLInputElement>("#compose-to")!, "dest@example.com");
     await editInput(host.querySelector<HTMLInputElement>("#compose-subject")!, "From Account Two");
-    await editInput(host.querySelector<HTMLTextAreaElement>("#compose-body")!, "Hello from two");
+    await editInput(host.querySelector<HTMLElement>("#compose-body")!, "Hello from two");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
     await settleUntil(() => sentRequests.length === 1);
 
@@ -544,7 +541,7 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
 
     const replyPopoutBtn = host.querySelector<HTMLButtonElement>(".reply-draft-header .btn-popout")!;
     expect(replyPopoutBtn.textContent).toContain("Pop out");
-    await editInput(host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Demo reply handoff");
+    await editInput(host.querySelector<HTMLElement>(".ai-draft-editor")!, "Demo reply handoff");
     await act(async () => { replyPopoutBtn.click(); });
     await settleUntil(() => vi.mocked(openPopout).mock.calls.length === 1);
 
@@ -556,10 +553,10 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     });
 
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-compose")!.click(); });
-    await settleUntil(() => !!host.querySelector("#compose-body:enabled") && !!host.querySelector(".compose-modal .btn-popout:enabled"));
+    await settleUntil(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")) && !!host.querySelector(".compose-modal .btn-popout:enabled"));
     const composePopoutBtn = host.querySelector<HTMLButtonElement>(".compose-modal .btn-popout")!;
     expect(composePopoutBtn.textContent).toContain("Pop out");
-    await editInput(host.querySelector<HTMLTextAreaElement>("#compose-body")!, "Demo compose handoff");
+    await editInput(host.querySelector<HTMLElement>("#compose-body")!, "Demo compose handoff");
     await act(async () => { composePopoutBtn.click(); });
     await settleUntil(() => vi.mocked(openPopout).mock.calls.length === 2);
 

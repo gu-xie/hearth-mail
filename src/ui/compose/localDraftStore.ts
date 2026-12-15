@@ -1,4 +1,70 @@
 import { useEffect, useRef, useState } from "react";
+import type { DraftTone } from "../../contracts/types";
+import type { ReplyMode } from "./helpers";
+
+/** Persisted compose modal draft record (backward-compatible; no IDB schema bump). */
+export interface ComposeLocalDraft {
+  accountId: string;
+  toRaw: string;
+  ccRaw: string;
+  bccRaw: string;
+  subject: string;
+  bodyText: string;
+  bodyHtml?: string;
+  tone: DraftTone;
+  instruction: string;
+}
+
+/** Persisted reply/reply-all/forward draft record (backward-compatible; no IDB schema bump). */
+export interface ReplyLocalDraft {
+  body: string;
+  bodyHtml?: string;
+  quotedForwardHeader?: string;
+  quotedForwardHtml?: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  mode: ReplyMode;
+  tone: DraftTone;
+  instruction: string;
+  accountId?: string;
+  messageId?: string;
+}
+
+/**
+ * Resolves a restored local draft's body fields, opening legacy drafts
+ * (saved without `bodyHtml`) cleanly as plain text while preserving rich
+ * formatting and quoted forward HTML when present.
+ */
+export function resolveDraftBody(draft: {
+  body?: string;
+  bodyText?: string;
+  bodyHtml?: string;
+  quotedForwardHeader?: string;
+  quotedForwardHtml?: string;
+}): {
+  plainText: string;
+  bodyHtml?: string;
+  quotedForward?: { headerText: string; bodyHtml: string };
+} {
+  const plainText = draft.bodyText ?? draft.body ?? "";
+  const bodyHtml =
+    typeof draft.bodyHtml === "string" && draft.bodyHtml.trim().length > 0
+      ? draft.bodyHtml
+      : undefined;
+  const quotedForward =
+    typeof draft.quotedForwardHtml === "string" &&
+    draft.quotedForwardHtml.trim().length > 0 &&
+    typeof draft.quotedForwardHeader === "string" &&
+    draft.quotedForwardHeader.trim().length > 0
+      ? { headerText: draft.quotedForwardHeader, bodyHtml: draft.quotedForwardHtml }
+      : undefined;
+  return {
+    plainText,
+    ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+    ...(quotedForward !== undefined ? { quotedForward } : {}),
+  };
+}
 
 /** Stable across windows, accounts, threads and demo/live data. */
 export function localDraftId(demo: boolean, accountId: string, threadId?: string): string {

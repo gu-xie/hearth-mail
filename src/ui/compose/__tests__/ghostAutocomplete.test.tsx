@@ -7,6 +7,14 @@ import { ReplyDraftCard } from "../ReplyDraftCard";
 import { ComposeModal } from "../ComposeModal";
 import { localDraftId, readLocalDraft, acquireDraft } from "../localDraftStore";
 import {
+  dispatchKey,
+  editField,
+  focusEditor,
+  getEditorSelection,
+  getEditorText,
+  setEditorSelection,
+} from "./editorTestUtils";
+import {
   BoundedGhostCache,
   CONTINUATION_DEBOUNCE_MS,
   CONTINUATION_RATE_CAP_MAX,
@@ -109,21 +117,11 @@ async function flushMicrotasks(count = 4) {
 }
 
 async function typeInto(
-  element: HTMLInputElement | HTMLTextAreaElement,
+  element: HTMLElement,
   value: string,
   caretPos?: number,
 ) {
-  const setter = Object.getOwnPropertyDescriptor(
-    Object.getPrototypeOf(element),
-    "value",
-  )!.set!;
-  await act(async () => {
-    element.focus();
-    setter.call(element, value);
-    const pos = caretPos ?? value.length;
-    element.setSelectionRange(pos, pos);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await editField(element, value, caretPos);
 }
 
 describe("ghostAutocomplete pure helpers", () => {
@@ -339,7 +337,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       "Initial reply suggestion.",
     );
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
 
     // Type mid-word ("Sounds"): mismatch clears initial ghost, waits full 400ms
     await typeInto(editor, "Sounds");
@@ -361,56 +359,24 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       prompt: "",
       reply_mode: "reply",
     });
-    expect(container.querySelector(".ghost-mirror-prefix")?.textContent).toBe(
-      "Sounds",
-    );
-    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe(
+    expect(getEditorText(editor)).toBe("Sounds");
+    expect(container.querySelector(".ProseMirror .ghost-editor-text")?.textContent).toBe(
       " good to me.",
     );
 
     // Cmd+ArrowRight and ArrowRight MUST NOT accept ghost text (Tab ONLY)
-    await act(async () => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "ArrowRight",
-          metaKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "ArrowRight",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          shiftKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-    expect(editor.value).toBe("Sounds");
+    await dispatchKey(editor, { key: "ArrowRight", metaKey: true });
+    await dispatchKey(editor, { key: "ArrowRight" });
+    await dispatchKey(editor, { key: "Tab", shiftKey: true });
+    expect(getEditorText(editor)).toBe("Sounds");
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe(
       " good to me.",
     );
 
     // Tab accepts the full inline continuation and places caret at end
-    await act(async () => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-    expect(editor.value).toBe("Sounds good to me.");
-    expect(editor.selectionStart).toBe("Sounds good to me.".length);
+    await dispatchKey(editor, { key: "Tab" });
+    expect(getEditorText(editor)).toBe("Sounds good to me.");
+    expect(getEditorSelection(editor).start).toBe("Sounds good to me.".length);
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
     // Word boundary ("Thanks ") fires after 200ms (not 400ms)
@@ -459,7 +425,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       "Sounds great, see you then!",
     );
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
 
     // Printable keydown must NOT wipe ghost before onChange!
     await act(async () => {
@@ -529,7 +495,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(pending).toHaveLength(1);
     const initialReqId = pending[0].req.request_id;
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
 
     // Typing supersedes in-flight initial request and cancels it on backend
     await typeInto(editor, "Hello ");
@@ -551,13 +517,8 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       "world!",
     );
 
-    // Move caret to middle (pos 2) via ArrowLeft -> hides ghost immediately
-    await act(async () => {
-      editor.setSelectionRange(2, 2);
-      editor.dispatchEvent(
-        new KeyboardEvent("keyup", { key: "ArrowLeft", bubbles: true }),
-      );
-    });
+    // Move caret to middle (pos 2) -> hides ghost immediately
+    await setEditorSelection(editor, 2, 2);
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
     // Typing in the middle (pos 3 of 7) must NOT trigger a continuation
@@ -617,10 +578,10 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     );
     await flushMicrotasks();
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     // Caret starts at 0 (above forwarded separator), NOT at the bottom of the forwarded email
-    expect(editor.selectionStart).toBe(0);
-    expect(editor.selectionEnd).toBe(0);
+    expect(getEditorSelection(editor).start).toBe(0);
+    expect(getEditorSelection(editor).end).toBe(0);
     expect(
       container.querySelector(".ghost-editor-text.is-inline-block")?.textContent,
     ).toBe("Sharing below.");
@@ -638,26 +599,16 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       suggestion_kind: "continuation_ghost",
       typed_prefix: "Hi ",
     });
-    expect(container.querySelector(".ghost-mirror-prefix")?.textContent).toBe(
-      "Hi ",
-    );
-    expect(container.querySelector(".ghost-editor-text")?.textContent).toBe(
+    expect(getEditorText(editor).startsWith("Hi ")).toBe(true);
+    expect(container.querySelector(".ProseMirror .ghost-editor-text")?.textContent).toBe(
       "Dana, please take a look.",
     );
 
     // Tab accepts continuation into note above forwarded separator and places caret at end of note
-    await act(async () => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await dispatchKey(editor, { key: "Tab" });
     const expectedNote = "Hi Dana, please take a look.";
-    expect(editor.value).toBe(`${expectedNote}${defaultFwd}`);
-    expect(editor.selectionStart).toBe(expectedNote.length);
+    expect(getEditorText(editor)).toBe(`${expectedNote}${defaultFwd}`);
+    expect(getEditorSelection(editor).start).toBe(expectedNote.length);
   });
 
   it("supports ComposeModal inline continuations with no initial ghost, privacy badge visible, Tab accept, and 2-step Esc", async () => {
@@ -701,7 +652,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
 
     // Edit subject, then focus empty body -> triggers continuation with reply_mode: "compose"
     const subjectInput = container.querySelector<HTMLInputElement>("#compose-subject")!;
-    const bodyEditor = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    const bodyEditor = container.querySelector<HTMLElement>("#compose-body")!;
     await typeInto(subjectInput, "Q4 Launch Update");
     await act(async () => {
       vi.advanceTimersByTime(600);
@@ -709,10 +660,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     // Still 0 requests while body is unfocused
     expect(calls).toHaveLength(0);
 
-    await act(async () => {
-      bodyEditor.focus();
-      bodyEditor.setSelectionRange(0, 0);
-    });
+    await focusEditor(bodyEditor, 0);
     await act(async () => {
       vi.advanceTimersByTime(400);
     });
@@ -732,15 +680,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     );
 
     // First Esc dismisses ghost while keeping ComposeModal open
-    await act(async () => {
-      bodyEditor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await dispatchKey(bodyEditor, { key: "Escape" });
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
@@ -756,27 +696,11 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       "the timeline looks solid.",
     );
 
-    await act(async () => {
-      bodyEditor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-    expect(bodyEditor.value).toBe("Quick check: the timeline looks solid.");
+    await dispatchKey(bodyEditor, { key: "Tab" });
+    expect(getEditorText(bodyEditor)).toBe("Quick check: the timeline looks solid.");
 
     // Second Esc (with no ghost visible) closes ComposeModal
-    await act(async () => {
-      bodyEditor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await dispatchKey(bodyEditor, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -800,7 +724,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
         />,
       ),
     );
-    const editorOff = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editorOff = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await typeInto(editorOff, "Hello ");
     await act(async () => {
       vi.advanceTimersByTime(600);
@@ -828,7 +752,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     );
     await flushMicrotasks();
     expect(generate).not.toHaveBeenCalled();
-    const editorToggleOff = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editorToggleOff = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await typeInto(editorToggleOff, "Sounds good ");
     await act(async () => {
       vi.advanceTimersByTime(600);
@@ -859,11 +783,10 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       ),
     );
     const subjectOff = container.querySelector<HTMLInputElement>("#compose-subject")!;
-    const composeBodyOff = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    const composeBodyOff = container.querySelector<HTMLElement>("#compose-body")!;
     await typeInto(subjectOff, "Status update");
+    await focusEditor(composeBodyOff, 0);
     await act(async () => {
-      composeBodyOff.focus();
-      composeBodyOff.setSelectionRange(0, 0);
       vi.advanceTimersByTime(600);
     });
     await typeInto(composeBodyOff, "Hi team, ");
@@ -896,7 +819,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
     expect(container.querySelector(".ai-draft-error")).toBeNull();
 
-    const editorErr = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editorErr = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await typeInto(editorErr, "Checking ");
     await act(async () => {
       vi.advanceTimersByTime(200);
@@ -935,7 +858,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     // Call #1 is initial_ghost (exempt from 12/min continuation cap!)
     expect(generate).toHaveBeenCalledTimes(1);
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
 
     // Trigger 12 distinct continuations within 60s
     for (let i = 1; i <= 12; i++) {
@@ -1018,7 +941,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       await new Promise((r) => setTimeout(r, 50));
     });
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     // Type "Hello" and wait for inline continuation ghost to appear
     await typeInto(editor, "Hello");
     await act(async () => {
@@ -1081,7 +1004,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
   });
 
-  it("syncs inline mirror overlay scroll offsets with textarea scrolling", async () => {
+  it("renders inline ghost decoration directly inside the scrollable rich text editor", async () => {
     vi.useFakeTimers();
     const generate = vi.fn(async (req: DraftRequest) =>
       makeResponse(
@@ -1104,23 +1027,17 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     );
     await flushMicrotasks();
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await typeInto(editor, "Line 1\nLine 2\nLine 3");
     await act(async () => {
       vi.advanceTimersByTime(400);
     });
     await flushMicrotasks();
 
-    const mirror = container.querySelector<HTMLDivElement>(".ghost-editor-mirror")!;
-    expect(mirror).not.toBeNull();
-
-    await act(async () => {
-      editor.scrollTop = 48;
-      editor.scrollLeft = 12;
-      editor.dispatchEvent(new Event("scroll", { bubbles: true }));
-    });
-    expect(mirror.scrollTop).toBe(48);
-    expect(mirror.scrollLeft).toBe(12);
+    const inlineGhost = editor.querySelector<HTMLElement>(".ghost-editor-text");
+    expect(inlineGhost).not.toBeNull();
+    expect(inlineGhost?.textContent).toBe(" continued.");
+    expect(inlineGhost?.getAttribute("contenteditable")).toBe("false");
   });
 
   it("handles IME composition safely without intercepting Tab/Escape or scheduling preedit continuations", async () => {
@@ -1154,21 +1071,16 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       "Initial suggestion",
     );
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    editor.focus();
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await focusEditor(editor);
 
     // Tab with isComposing=true on keydown must NOT accept ghost
-    const composingTab = new KeyboardEvent("keydown", {
+    const composingTab = await dispatchKey(editor, {
       key: "Tab",
-      bubbles: true,
-      cancelable: true,
       isComposing: true,
     });
-    await act(async () => {
-      editor.dispatchEvent(composingTab);
-    });
     expect(composingTab.defaultPrevented).toBe(false);
-    expect(editor.value).toBe("");
+    expect(getEditorText(editor)).toBe("");
 
     // Start IME composition -> clears ghost, ignores preedit onChange, ignores Escape during composition
     await act(async () => {
@@ -1177,14 +1089,9 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
     await typeInto(editor, "ni");
-    const composingEsc = new KeyboardEvent("keydown", {
+    const composingEsc = await dispatchKey(editor, {
       key: "Escape",
-      bubbles: true,
-      cancelable: true,
       isComposing: true,
-    });
-    await act(async () => {
-      editor.dispatchEvent(composingEsc);
     });
     expect(composingEsc.defaultPrevented).toBe(false);
     expect(onCollapse).not.toHaveBeenCalled();
@@ -1196,14 +1103,8 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(generate).toHaveBeenCalledTimes(1);
 
     // Commit IME text via compositionend -> resumes continuation after debounce
-    const setter = Object.getOwnPropertyDescriptor(
-      Object.getPrototypeOf(editor),
-      "value",
-    )!.set!;
+    await typeInto(editor, "你好", 2);
     await act(async () => {
-      setter.call(editor, "你好");
-      editor.setSelectionRange(2, 2);
-      editor.dispatchEvent(new Event("input", { bubbles: true }));
       editor.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true, data: "你好" }),
       );
@@ -1219,7 +1120,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     );
   });
 
-  it("keeps in-flight initial_ghost alive across textarea blur and allows retry after transient initial failure", async () => {
+  it("keeps in-flight initial_ghost alive across editor blur and allows retry after transient initial failure", async () => {
     let resolveInitial!: (resp: DraftResponse) => void;
     const cancelSpy = vi.fn(async (_id: string) => undefined);
     const generate = vi
@@ -1249,7 +1150,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     expect(generate).toHaveBeenCalledTimes(1);
 
     // Blur while initial_ghost is in-flight (e.g. scrolling thread above) must NOT cancel it
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await act(async () => {
       editor.blur();
     });
@@ -1322,7 +1223,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       ),
     );
 
-    const bodyEditor = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    const bodyEditor = container.querySelector<HTMLElement>("#compose-body")!;
     await typeInto(bodyEditor, "   ");
     await act(async () => {
       vi.advanceTimersByTime(1000);
@@ -1364,12 +1265,12 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     await act(async () => root.render(renderFwd(2)));
     await flushMicrotasks();
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    expect(editor.selectionStart).toBe(0);
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    expect(getEditorSelection(editor).start).toBe(0);
 
     // First keystroke "H" at position 0 must keep caret at 1 (NOT jump back to 0!)
     await typeInto(editor, `H${defaultFwd}`, 1);
-    expect(editor.selectionStart).toBe(1);
+    expect(getEditorSelection(editor).start).toBe(1);
 
     await typeInto(editor, `Hi ${defaultFwd}`, 3);
     await act(async () => {
@@ -1378,24 +1279,16 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     await flushMicrotasks();
 
     // Multi-line continuation in Forward mode renders via is-inline-block (never colliding over separator)
-    expect(container.querySelector(".ghost-editor-mirror")).toBeNull();
+    expect(container.querySelector(".ProseMirror .ghost-editor-text")).toBeNull();
     expect(
       container.querySelector(".ghost-editor-text.is-inline-block")?.textContent,
     ).toBe("Dana,\n\nSharing the latest checklist below.");
 
     // Tab accepts multi-line continuation cleanly above forwarded separator
-    await act(async () => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    await dispatchKey(editor, { key: "Tab" });
     const expectedNote = "Hi Dana,\n\nSharing the latest checklist below.";
-    expect(editor.value).toBe(`${expectedNote}${defaultFwd}`);
-    expect(editor.selectionStart).toBe(expectedNote.length);
+    expect(getEditorText(editor)).toBe(`${expectedNote}${defaultFwd}`);
+    expect(getEditorSelection(editor).start).toBe(expectedNote.length);
   });
 
   it("does not hijack Tab when To or Subject input is focused while a ghost suggestion is visible", async () => {
@@ -1423,18 +1316,13 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
     );
 
     const toInput = container.querySelector<HTMLInputElement>("#reply-To")!;
-    const replyBody = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    toInput.focus();
-    const toTabEvent = new KeyboardEvent("keydown", {
-      key: "Tab",
-      bubbles: true,
-      cancelable: true,
-    });
+    const replyBody = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await act(async () => {
-      toInput.dispatchEvent(toTabEvent);
+      toInput.focus();
     });
+    const toTabEvent = await dispatchKey(toInput, { key: "Tab" });
     expect(toTabEvent.defaultPrevented).toBe(false);
-    expect(replyBody.value).toBe("");
+    expect(getEditorText(replyBody)).toBe("");
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe(
       "Suggested text",
     );
@@ -1456,17 +1344,10 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       ),
     );
     const subjectInput = container.querySelector<HTMLInputElement>("#compose-subject")!;
-    const composeBody = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    const composeBody = container.querySelector<HTMLElement>("#compose-body")!;
     await typeInto(subjectInput, "Hello");
-    const subjectTabEvent = new KeyboardEvent("keydown", {
-      key: "Tab",
-      bubbles: true,
-      cancelable: true,
-    });
-    await act(async () => {
-      subjectInput.dispatchEvent(subjectTabEvent);
-    });
+    const subjectTabEvent = await dispatchKey(subjectInput, { key: "Tab" });
     expect(subjectTabEvent.defaultPrevented).toBe(false);
-    expect(composeBody.value).toBe("");
+    expect(getEditorText(composeBody)).toBe("");
   });
 });

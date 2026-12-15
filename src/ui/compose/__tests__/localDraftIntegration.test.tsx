@@ -4,7 +4,17 @@ import { createRoot } from "react-dom/client";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ComposeModal } from "../ComposeModal";
+import { ReplyDraftCard } from "../ReplyDraftCard";
 import { localDraftId, mutateOwnedDraft, readLocalDraft, writeLocalDraft } from "../localDraftStore";
+import {
+  editField,
+  getEditorHtml,
+  getEditorText,
+  getToolbarButton,
+  isEditorEnabled,
+  setEditorSelection,
+} from "./editorTestUtils";
+import type { Message } from "../../../contracts/types";
 
 beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 afterEach(() => { document.body.innerHTML = ""; vi.unstubAllGlobals(); });
@@ -66,13 +76,13 @@ it("does not save an untouched blank draft and restores edits after a quick clos
   await act(async () => root.render(view));
   await waitFor(() => host.querySelector("#compose-body") !== null);
   expect(await readLocalDraft(id)).toBeUndefined();
-  const body = host.querySelector<HTMLTextAreaElement>("#compose-body")!;
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(body, "Keep this"); body.dispatchEvent(new Event("input", { bubbles: true })); });
+  const body = host.querySelector<HTMLElement>("#compose-body")!;
+  await editField(body, "Keep this");
   await act(async () => root.unmount());
   root = createRoot(host);
   await act(async () => root.render(view));
   await waitFor(() => host.querySelector("#compose-body") !== null);
-  expect(host.querySelector<HTMLTextAreaElement>("#compose-body")?.value).toBe("Keep this");
+  expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("Keep this");
   await act(async () => root.unmount());
 });
 
@@ -118,7 +128,7 @@ it("restores the moved draft under the new account after closing", async () => {
   root = createRoot(host);
   await act(async () => root.render(<ComposeModal isOpen draftId={b} accounts={accounts} initialAccountId="b" />));
   await waitFor(() => host.querySelector("#compose-body") !== null);
-  expect(host.querySelector<HTMLTextAreaElement>("#compose-body")?.value).toBe("moved text");
+  expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("moved text");
   expect(host.querySelector<HTMLSelectElement>("#compose-from")?.value).toBe("b");
   expect(await readLocalDraft(a)).toBeUndefined();
   await act(async () => root.unmount());
@@ -137,11 +147,8 @@ it("hands off the latest text before opening and excludes a competing window", a
   try {
     await act(async () => root.render(<ComposeModal isOpen draftId={id} accounts={[]} initialAccountId="a" onPopout={async (key, account) => { await open(key, account); }} />));
     await waitFor(() => host.querySelector("#compose-body") !== null);
-    const body = host.querySelector<HTMLTextAreaElement>("#compose-body")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(body, "Latest");
-      body.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const body = host.querySelector<HTMLElement>("#compose-body")!;
+    await editField(body, "Latest");
     const move = Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Pop out"))!;
     expect(move.title).toBe("Open in New Window");
     await act(async () => move.click());
@@ -164,9 +171,9 @@ it("reclaims editing on a failed window launch", async () => {
       initialBody="Preserve" onPopout={async () => { throw new Error("Window unavailable"); }} />));
     await waitFor(() => host.querySelector("#compose-body") !== null);
     await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("Pop out"))!.click());
-    await waitFor(() => (host.textContent?.includes("Continue editing here") ?? false) && host.querySelector("#compose-body:enabled") !== null);
+    await waitFor(() => (host.textContent?.includes("Continue editing here") ?? false) && isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")));
     expect(host.textContent).toContain("Continue editing here");
-    expect(host.querySelector<HTMLTextAreaElement>("#compose-body:enabled")?.value).toBe("Preserve");
+    expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("Preserve");
   } finally { await act(async () => root.unmount()); }
 });
 
@@ -225,7 +232,7 @@ it("keeps the draft open and intact if discard cannot remove it", async () => {
     expect(discard).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     expect(storageError).toHaveBeenCalledOnce();
-    expect(host.querySelector<HTMLTextAreaElement>("#compose-body")?.value).toBe("Keep this");
+    expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("Keep this");
     vi.stubGlobal("indexedDB", storage);
     expect(await readLocalDraft(id)).toMatchObject({ bodyText: "Keep this" });
   } finally { vi.stubGlobal("indexedDB", storage); await act(async () => root.unmount()); }
@@ -351,4 +358,194 @@ it("waits for an in-flight lease acquisition before closeRef resolves on a popou
     await act(async () => { expect(await closePromise).toBe(true); });
     expect(await acquireDraft(id, "other")).toMatchObject({ acquired: true, value: { bodyText: "Closing early" } });
   } finally { releaseAcquire(); await act(async () => root.unmount()); }
+});
+
+it("preserves rich formatting across close/reopen and pop-out handoff, and opens legacy plain-text drafts cleanly", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const { acquireDraft, newComposeId } = await import("../localDraftStore");
+  const id = newComposeId("a");
+  const host = document.body.appendChild(document.createElement("div"));
+  let root = createRoot(host);
+
+  try {
+    // 1. Compose formatted draft (bold + link) -> save & close -> reopen -> formatting preserved
+    await act(async () =>
+      root.render(<ComposeModal isOpen draftId={id} accounts={[]} initialAccountId="a" />),
+    );
+    await waitFor(() => host.querySelector("#compose-body") !== null);
+    const body = host.querySelector<HTMLElement>("#compose-body")!;
+    await editField(body, "Bold link");
+    await setEditorSelection(body, 0, "Bold".length);
+    await act(async () => {
+      getToolbarButton(host, "bold").click();
+    });
+    await setEditorSelection(body, "Bold ".length, "Bold link".length);
+    await act(async () => {
+      getToolbarButton(host, "link").click();
+    });
+    const urlInput = host.querySelector<HTMLInputElement>('input[aria-label="Link URL"]')!;
+    await editField(urlInput, "https://example.com/spec");
+    const applyBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Apply"),
+    )!;
+    await act(async () => applyBtn.click());
+    await waitFor(() => getEditorHtml(body).includes("<strong>Bold</strong>"));
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+
+    // Reopen saved draft
+    const popoutSnapshots: unknown[] = [];
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen
+          draftId={id}
+          accounts={[]}
+          initialAccountId="a"
+          onPopout={async (key) => {
+            popoutSnapshots.push(await acquireDraft(key, "popout-window"));
+          }}
+        />,
+      ),
+    );
+    await waitFor(() => host.querySelector("#compose-body") !== null);
+    const reopened = host.querySelector<HTMLElement>("#compose-body")!;
+    expect(getEditorText(reopened)).toBe("Bold link");
+    expect(getEditorHtml(reopened)).toContain("<strong>Bold</strong>");
+    expect(getEditorHtml(reopened)).toContain('href="https://example.com/spec"');
+
+    // Pop-out handoff preserves bodyHtml in IndexedDB for the new window
+    const popoutBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Pop out"),
+    )!;
+    await act(async () => popoutBtn.click());
+    await waitFor(() => popoutSnapshots.length === 1);
+    expect(popoutSnapshots[0]).toMatchObject({
+      acquired: true,
+      value: {
+        bodyText: "Bold link",
+        bodyHtml: expect.stringContaining("<strong>Bold</strong>"),
+      },
+    });
+
+    // 2. Legacy plain-text draft (no bodyHtml field) opens cleanly as plain text
+    const legacyId = newComposeId("a");
+    await writeLocalDraft(legacyId, {
+      accountId: "a",
+      toRaw: "sam@example.com",
+      ccRaw: "",
+      bccRaw: "",
+      subject: "Legacy draft",
+      bodyText: "First paragraph\n\nSecond paragraph",
+      tone: "concise",
+      instruction: "",
+    });
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () =>
+      root.render(<ComposeModal isOpen draftId={legacyId} accounts={[]} initialAccountId="a" />),
+    );
+    await waitFor(() => host.querySelector("#compose-body") !== null);
+    const legacyEditor = host.querySelector<HTMLElement>("#compose-body")!;
+    expect(getEditorText(legacyEditor)).toBe("First paragraph\n\nSecond paragraph");
+    expect(legacyEditor.querySelector("strong")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("preserves formatted note and non-editable HTML forward block across ReplyDraftCard reopen and pop-out handoff", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const { acquireDraft } = await import("../localDraftStore");
+  const draftId = localDraftId(false, "acc-a", "thr-fwd-rich");
+  const htmlMsg: Message = {
+    id: "m-fwd-rich",
+    thread_id: "thr-fwd-rich",
+    account_id: "acc-a",
+    provider_message_id: "pm-fwd-rich",
+    from_addr: { name: "Sam", email: "sam@example.com" },
+    to_addrs: [{ email: "alex@example.com" }],
+    cc_addrs: [],
+    bcc_addrs: [],
+    subject: "Launch Checklist",
+    snippet: "Checklist",
+    body_text: "Checklist item",
+    body_html: "<p>Original <em>italic</em> checklist</p>",
+    sent_at: "2026-12-14T10:00:00Z",
+    is_unread: false,
+    is_draft: false,
+    has_attachments: false,
+    headers_json: null,
+    label_ids: [],
+    created_at: "2026-12-14T10:00:00Z",
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  let root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          draftId={draftId}
+          accountId="acc-a"
+          threadId="thr-fwd-rich"
+          subject="Launch Checklist"
+          to={[]}
+          initialMode="forward"
+          message={htmlMsg}
+          autoDraftOnReply={false}
+        />,
+      ),
+    );
+    await waitFor(() => host.querySelector(".ai-draft-editor") !== null);
+    const editor = host.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await editField(editor, "Please review");
+    await setEditorSelection(editor, 0, "Please".length);
+    await act(async () => {
+      getToolbarButton(host, "bold").click();
+    });
+    await waitFor(() => getEditorHtml(editor).includes("<strong>Please</strong>"));
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+
+    // Reopen in pop-out window (ReplyDraftCard with default initialMode="reply" restores forward mode + HTML block!)
+    let handoffRead: unknown;
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          draftId={draftId}
+          accountId="acc-a"
+          threadId="thr-fwd-rich"
+          subject="Launch Checklist"
+          to={[]}
+          message={htmlMsg}
+          autoDraftOnReply={false}
+          onPopout={async (key) => {
+            handoffRead = await acquireDraft(key, "popout-reply");
+          }}
+        />,
+      ),
+    );
+    await waitFor(() => host.querySelector(".quoted-forward-block") !== null);
+    const reopened = host.querySelector<HTMLElement>(".ai-draft-editor")!;
+    expect(getEditorText(reopened)).toBe("Please review");
+    expect(getEditorHtml(reopened)).toContain("<strong>Please</strong>");
+    expect(host.querySelector(".quoted-forward-block")?.innerHTML).toContain("<em>italic</em>");
+
+    const popoutBtn = host.querySelector<HTMLButtonElement>("button.btn-popout")!;
+    await act(async () => popoutBtn.click());
+    await waitFor(() => handoffRead !== undefined);
+    expect(handoffRead).toMatchObject({
+      acquired: true,
+      value: {
+        mode: "forward",
+        body: "Please review",
+        bodyHtml: expect.stringContaining("<strong>Please</strong>"),
+        quotedForwardHtml: expect.stringContaining("<em>italic</em>"),
+      },
+    });
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

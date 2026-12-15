@@ -508,7 +508,7 @@ pub(crate) fn build_raw_send_payload(
     }
 
     let plain_body = normalize_crlf(&req.body_text);
-    if let Some(html) = req.body_html.as_deref() {
+    if let Some(html) = req.body_html.as_deref().filter(|s| !s.trim().is_empty()) {
         let boundary = format!("hearth-boundary-{}", Uuid::new_v4().simple());
         push_header(
             &mut msg,
@@ -895,6 +895,148 @@ mod tests {
         let fetched = gmail_thread_to_fetched(&test_gmail_account(), raw).unwrap();
         assert_eq!(fetched.thread.snippet, "Don't miss it & join us.");
         assert_eq!(fetched.messages[0].snippet, "Don't miss it & join us.");
+    }
+
+    fn make_send_request(body_text: &str, body_html: Option<&str>) -> UserInitiatedSend {
+        UserInitiatedSend::from_explicit_user_action(
+            "acc-mime".to_string(),
+            vec![EmailAddress {
+                name: Some("Jordan".to_string()),
+                email: "jordan@example.com".to_string(),
+            }],
+            vec![],
+            vec![],
+            "Rich text formatting check".to_string(),
+            body_text.to_string(),
+            body_html.map(ToString::to_string),
+            None,
+            None,
+            true,
+        )
+        .expect("explicitly confirmed send should construct")
+    }
+
+    fn decode_raw_payload(encoded: &str) -> String {
+        let bytes = base64_decode_lenient(encoded).expect("payload should decode as base64url");
+        String::from_utf8(bytes).expect("payload should be valid UTF-8")
+    }
+
+    fn extract_multipart_boundary(raw: &str) -> String {
+        let header_line = raw
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .find(|l| l.starts_with("Content-Type: multipart/alternative;"))
+            .expect("missing Content-Type: multipart/alternative header");
+        let after = header_line
+            .split("boundary=\"")
+            .nth(1)
+            .expect("boundary parameter should be quoted");
+        after
+            .split('"')
+            .next()
+            .expect("closing quote for boundary")
+            .to_string()
+    }
+
+    #[test]
+    fn build_raw_send_payload_with_body_html_produces_multipart_alternative() {
+        let account = test_account();
+        let html = "<p>Hello <strong>Jordan</strong>,</p>\n<ul><li>First item</li></ul><p><a href=\"https://example.com/docs\" rel=\"noopener noreferrer\">Docs</a></p>";
+        let req = make_send_request("Hello Jordan,\n- First item\nDocs <https://example.com/docs>", Some(html));
+
+        let encoded = build_raw_send_payload(&account, &req).expect("should build MIME payload");
+        let raw = decode_raw_payload(&encoded);
+
+        let (headers, body) = raw
+            .split_once("\r\n\r\n")
+            .expect("RFC 2822 message must have header/body separator");
+        assert!(headers.contains("MIME-Version: 1.0\r\n"));
+        assert!(headers.contains("Content-Type: multipart/alternative; boundary=\"hearth-boundary-"));
+
+        let boundary = extract_multipart_boundary(&raw);
+        let delimiter = format!("--{boundary}\r\n");
+        let closing = format!("--{boundary}--\r\n");
+        assert!(body.ends_with(&closing));
+
+        let without_closing = body.strip_suffix(&closing).unwrap();
+        let parts: Vec<&str> = without_closing
+            .split(&delimiter)
+            .filter(|p| !p.is_empty())
+            .collect();
+        assert_eq!(parts.len(), 2, "multipart/alternative must have exactly 2 parts");
+
+        let (plain_headers, plain_body) = parts[0]
+            .split_once("\r\n\r\n")
+            .expect("text/plain part must have headers and body");
+        assert!(plain_headers.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+        assert!(plain_headers.contains("Content-Transfer-Encoding: 8bit"));
+        assert_eq!(
+            plain_body,
+            "Hello Jordan,\r\n- First item\r\nDocs <https://example.com/docs>\r\n"
+        );
+
+        let (html_headers, html_body) = parts[1]
+            .split_once("\r\n\r\n")
+            .expect("text/html part must have headers and body");
+        assert!(html_headers.contains("Content-Type: text/html; charset=\"UTF-8\""));
+        assert!(html_headers.contains("Content-Transfer-Encoding: 8bit"));
+        assert_eq!(
+            html_body,
+            "<p>Hello <strong>Jordan</strong>,</p>\r\n<ul><li>First item</li></ul><p><a href=\"https://example.com/docs\" rel=\"noopener noreferrer\">Docs</a></p>\r\n"
+        );
+    }
+
+    #[test]
+    fn build_raw_send_payload_without_body_html_produces_text_plain_only() {
+        let account = test_account();
+        let req = make_send_request("Plain line one\nPlain line two", None);
+
+        let encoded = build_raw_send_payload(&account, &req).expect("should build plain MIME");
+        let raw = decode_raw_payload(&encoded);
+
+        let (headers, body) = raw
+            .split_once("\r\n\r\n")
+            .expect("RFC 2822 message must have header/body separator");
+        assert!(headers.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+        assert!(headers.contains("Content-Transfer-Encoding: 8bit"));
+        assert!(!raw.contains("multipart/alternative"));
+        assert!(!raw.contains("text/html"));
+        assert_eq!(body, "Plain line one\r\nPlain line two\r\n");
+    }
+
+    #[test]
+    fn build_raw_send_payload_with_empty_or_whitespace_body_html_falls_back_to_text_plain() {
+        let account = test_account();
+        for empty_html in ["", "   \r\n\t  "] {
+            let req = make_send_request("Fallback plain body", Some(empty_html));
+            let encoded = build_raw_send_payload(&account, &req).expect("should build plain MIME");
+            let raw = decode_raw_payload(&encoded);
+
+            assert!(raw.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+            assert!(!raw.contains("multipart/alternative"));
+            assert!(!raw.contains("text/html"));
+            assert!(raw.ends_with("\r\n\r\nFallback plain body\r\n"));
+        }
+    }
+
+    #[test]
+    fn build_raw_send_payload_preserves_utf8_in_multipart_alternative() {
+        let account = test_account();
+        let plain = "Café résumé — 日本語 ✓";
+        let html = "<p>Café <em>résumé</em> — 日本語 ✓</p>";
+        let req = make_send_request(plain, Some(html));
+
+        let encoded = build_raw_send_payload(&account, &req).expect("should build UTF-8 MIME");
+        let raw = decode_raw_payload(&encoded);
+
+        assert!(raw.contains("Content-Type: multipart/alternative;"));
+        assert!(raw.contains("Content-Type: text/plain; charset=\"UTF-8\""));
+        assert!(raw.contains("Content-Type: text/html; charset=\"UTF-8\""));
+        assert!(raw.contains(plain));
+        assert!(raw.contains(html));
     }
 
     #[test]

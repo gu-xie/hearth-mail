@@ -7,6 +7,7 @@ import { PopoutHost } from "../PopoutHost";
 import { SplitInboxView } from "../../inbox/SplitInboxView";
 import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "../../inbox/inboxState";
 import { acquireDraft, newComposeId } from "../../compose/localDraftStore";
+import { editField } from "../../compose/__tests__/editorTestUtils";
 import { BROWSER_DEMO_ACCOUNTS, BROWSER_DEMO_CONFIG, BROWSER_DEMO_FETCHED, BROWSER_DEMO_THREADS } from "../../../demoFallback";
 import { HEARTH_EVENTS, hearthApi, listenHearthEvent, type Category, type FetchedThread } from "../../../contracts";
 
@@ -90,11 +91,8 @@ it("auto-saves unsaved compose draft locally on close without blocking on window
     });
     await settle();
 
-    const body = host.querySelector<HTMLTextAreaElement>("#compose-body")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(body, "Unsaved popout draft");
-      body.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const body = host.querySelector<HTMLElement>("#compose-body")!;
+    await editField(body, "Unsaved popout draft");
 
     const onClose = closeHandlers[0];
     expect(onClose).toBeDefined();

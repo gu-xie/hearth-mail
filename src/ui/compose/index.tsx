@@ -53,7 +53,24 @@ export function ComposeView({
 }
 
 export { ComposeModal, type ComposeModalProps } from "./ComposeModal";
-export { ReplyDraftCard, type ReplyDraftCardProps } from "./ReplyDraftCard";
+export {
+  ReplyDraftCard,
+  type ReplyDraftCardProps,
+  type ReplyDraftState,
+} from "./ReplyDraftCard";
+export {
+  RichTextEditor,
+  type RichTextEditorProps,
+  type RichTextEditorHandle,
+  type RichTextEditorChange,
+} from "./RichTextEditor";
+export {
+  FormatToolbar,
+  type FormatToolbarProps,
+  FORMAT_TOOLBAR_VISIBLE_KEY,
+  readFormatToolbarVisible,
+  writeFormatToolbarVisible,
+} from "./FormatToolbar";
 export {
   RecipientAutocompleteInput,
   type RecipientAutocompleteInputProps,
@@ -62,4 +79,5 @@ export {
   PrivacyBadgePill,
   type PrivacyBadgePillProps,
 } from "./PrivacyBadgePill";
+export * from "./composeHtml";
 export * from "./helpers";
