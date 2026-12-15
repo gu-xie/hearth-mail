@@ -10,6 +10,32 @@ export interface HtmlEmailBodyProps {
 
 const MIN_HEIGHT = 48;
 
+export type LinkClick =
+  /** Not on a link: leave the click alone. */
+  | null
+  /** A `#fragment` link: scroll to the anchor inside the email. */
+  | { kind: "in-page"; fragment: string }
+  /** Any other link: open `url` outside the app if present. */
+  | { kind: "external"; url: string | null };
+
+/**
+ * Decides what a click inside the email does. The sanitizer moved every link target to
+ * `data-hearth-href` (nothing in the frame can navigate), so walk up to the nearest element
+ * carrying one. Only real URLs are handed to the system browser.
+ */
+export function linkTargetForClick(target: Element | null): LinkClick {
+  for (let el: Element | null = target; el; el = el.parentElement) {
+    const raw = el.getAttribute("data-hearth-href");
+    if (raw === null) continue;
+    const href = raw.trim();
+    if (href.startsWith("#")) {
+      return href.length > 1 ? { kind: "in-page", fragment: href.slice(1) } : { kind: "external", url: null };
+    }
+    return { kind: "external", url: href || null };
+  }
+  return null;
+}
+
 function defaultOpenLink(url: string) {
   void hearthApi.openEmailLink(url).catch(() => {});
 }
@@ -44,16 +70,23 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
     };
     measure();
 
-    const onClick = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      const anchor = target?.closest?.("a[href]");
-      if (!anchor) return;
-      const href = anchor.getAttribute("href")?.trim() ?? "";
-      if (href.startsWith("#")) return;
+    const activate = (event: Event) => {
+      const click = linkTargetForClick(event.target as Element | null);
+      if (!click) return;
       event.preventDefault();
-      if (href) openLinkRef.current(href);
+      if (click.kind === "in-page") {
+        const anchor =
+          doc.getElementById(click.fragment) ?? doc.getElementsByName(click.fragment)[0] ?? null;
+        anchor?.scrollIntoView({ block: "start" });
+      } else if (click.url) {
+        openLinkRef.current(click.url);
+      }
     };
-    doc.addEventListener("click", onClick);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Enter") activate(event);
+    };
+    doc.addEventListener("click", activate);
+    doc.addEventListener("keydown", onKeyDown);
 
     // Images and web fonts reflow the message after load; keep the frame sized to fit.
     const RO = (frame.ownerDocument.defaultView as (Window & typeof globalThis) | null)
@@ -64,7 +97,8 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
     imgs.forEach((img) => img.addEventListener("load", measure));
 
     cleanupRef.current = () => {
-      doc.removeEventListener("click", onClick);
+      doc.removeEventListener("click", activate);
+      doc.removeEventListener("keydown", onKeyDown);
       observer?.disconnect();
       imgs.forEach((img) => img.removeEventListener("load", measure));
     };
@@ -88,7 +122,9 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
         ref={frameRef}
         className="msg-html-frame"
         title="Email content"
-        sandbox="allow-same-origin"
+        // allow-scripts only so WebKit delivers clicks to the listeners attached above; the
+        // document's CSP (`default-src 'none'`) and the sanitizer keep sender script out.
+        sandbox="allow-same-origin allow-scripts"
         referrerPolicy="no-referrer"
         srcDoc={prepared.document}
         onLoad={handleLoad}
