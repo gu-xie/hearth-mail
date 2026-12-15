@@ -241,7 +241,7 @@ mod platform {
     fn read_reg_sz(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
         let subkey_w = to_wide_nul(subkey);
         let value_name_w = (!value_name.is_empty()).then(|| to_wide_nul(value_name));
-        let value_name_ptr = value_name_w.as_ref().map_or(null(), |v| v.as_ptr());
+        let value_name_ptr = value_name_w.as_ref().map_or(null(), Vec::as_ptr);
 
         let mut hkey: HKEY = null_mut();
         let open_rc =
@@ -299,7 +299,7 @@ mod platform {
     fn write_hkcu_reg_sz(subkey: &str, value_name: &str, value_data: &str) -> Result<(), String> {
         let subkey_w = to_wide_nul(subkey);
         let value_name_w = (!value_name.is_empty()).then(|| to_wide_nul(value_name));
-        let value_name_ptr = value_name_w.as_ref().map_or(null(), |v| v.as_ptr());
+        let value_name_ptr = value_name_w.as_ref().map_or(null(), Vec::as_ptr);
         let data_w = to_wide_nul(value_data);
         let cb_data = (data_w.len() * std::mem::size_of::<u16>()) as u32;
 
@@ -396,7 +396,7 @@ mod platform {
                 SW_SHOWNORMAL,
             )
         };
-        if (result as usize) <= 32 {
+        if result as usize <= 32 {
             return Err("Could not open Windows Default Apps settings.".to_string());
         }
         get_status()

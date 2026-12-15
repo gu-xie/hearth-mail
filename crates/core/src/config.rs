@@ -533,7 +533,7 @@ where
 pub fn app_data_dir() -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        resolve_windows_app_data_dir_from_env(std::env::var_os, dirs::config_dir())
+        resolve_windows_app_data_dir_from_env(|key| std::env::var_os(key), dirs::config_dir())
     }
     #[cfg(not(target_os = "windows"))]
     {
