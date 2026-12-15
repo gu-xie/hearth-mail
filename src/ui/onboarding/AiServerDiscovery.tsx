@@ -5,6 +5,7 @@ import type {
   DiscoveredAiServer,
   PrivacyScope,
 } from "../../contracts";
+import { Icon } from "../shared/Icon";
 import {
   applyDiscoveredServer,
   defaultAiDiscoveryApi,
@@ -174,11 +175,16 @@ function ServerRow({
   return (
     <li className="hearth-ai-server-row">
       <div className="hearth-ai-server-head">
-        <span className="hearth-ai-server-name">{server.label}</span>
+        <span className="hearth-ai-server-identity">
+          <span className="hearth-ai-server-icon" aria-hidden="true">
+            <Icon name="server" size={14} />
+          </span>
+          <span className="hearth-ai-server-name">{server.label}</span>
+        </span>
         <span className={`hearth-badge ${BADGE_CLASS[server.badge.scope]}`}>
           {server.badge.label}
         </span>
-        <span className="hearth-ai-server-url hearth-mono">
+        <span className="hearth-ai-server-url hearth-mono tabular">
           {server.base_url} · {server.latency_ms} ms
         </span>
       </div>

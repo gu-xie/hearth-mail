@@ -386,6 +386,7 @@ describe("first-run wizard: rendering", () => {
     expect(html).toContain("Skip setup");
     expect(html).toContain("data-tauri-drag-region");
     expect(html).toContain('aria-current="step"');
+    expect(html).not.toContain("data-palette=");
 
     // Step order: Google OAuth -> Sign in -> Classifier -> Intelligence -> Ready
     const oauthPos = html.indexOf(">Google OAuth<");

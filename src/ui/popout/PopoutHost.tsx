@@ -14,6 +14,8 @@ import { ThreadView } from "../thread";
 import { openTriageChannel, triageId, type TriageMessage } from "../inbox/triageChannel";
 import { isEditableEventTarget } from "../inbox/useInboxShortcuts";
 import { getDraftProfilePrivacyBadge } from "../privacy";
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useWindowMetrics } from "../../windowMetrics";
 import { openPopout, type PopoutRoute } from "./popout";
 import "./popout.css";
@@ -188,6 +190,12 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
         ? `Re: ${thread?.thread.subject || "Reply"}`
         : thread?.thread.subject || "Thread";
 
+  const account = accounts.find(
+    (a) => a.id === (route.kind === "compose" ? route.accountId : thread?.thread.account_id),
+  );
+  const titlebarIcon =
+    route.kind === "compose" ? "mail" : route.kind === "reply" ? "reply" : "inbox";
+
   const handleTitlebarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
     if (event.button !== 0 || event.detail > 1) return;
     if (event.clientX > 0 && event.clientX < 88) return;
@@ -201,16 +209,41 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
       data-tauri-drag-region
       onMouseDown={handleTitlebarMouseDown}
     >
+      <span className="popout-titlebar-icon" aria-hidden="true" data-tauri-drag-region>
+        <Icon name={titlebarIcon} size={14} />
+      </span>
       <span className="popout-title" data-tauri-drag-region>
         {windowTitle}
       </span>
+      {account && (
+        <span className="popout-titlebar-account" data-tauri-drag-region>
+          {account.email}
+        </span>
+      )}
     </header>
   );
 
-  if (route.kind === "compose") return <div className="popout-host">
+  const errorBanner = error ? (
+    <div className="popout-alert" role="alert">
+      <span className="popout-alert-icon" aria-hidden="true">
+        <Icon name="warning" size={14} />
+      </span>
+      <span className="popout-alert-text">{error}</span>
+      <button
+        type="button"
+        className="popout-alert-dismiss"
+        onClick={() => setError(null)}
+        aria-label="Dismiss error"
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  ) : null;
+
+  if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
     <div className="popout-body">
-      {error && <p role="alert">{error}</p>}
+      {errorBanner}
       <ComposeModal
         closeRef={closeRef}
         onDiscard={() => { sent.current = true; }}
@@ -244,14 +277,94 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
   const effectivePrivacyBadge = isDemoFallback
     ? (privacyBadge ?? demoPrivacyBadge)
     : (configLoaded ? privacyBadge : null);
-  const account = accounts.find((a) => a.id === thread?.thread.account_id);
   const message = thread?.messages[thread.messages.length - 1];
-  return <div className="popout-host">
+  const isReplyRoute = route.kind === "reply";
+  return <div className="popout-host" data-popout-kind={route.kind}>
     {titlebar}
     <div className="popout-body">
-      {error && <p role="alert">{error}</p>}
-      {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={effectivePrivacyBadge} autoDraftOnOpen={isDemoFallback || configLoaded} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
-      {lastOp && <button type="button" onClick={undo}>Undo</button>}
+      {errorBanner}
+      {isReplyRoute ? (
+        thread && account ? (
+          <ReplyDraftCard
+            closeRef={closeRef}
+            privacyBadge={effectivePrivacyBadge}
+            autoDraftOnOpen={isDemoFallback || configLoaded}
+            draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)}
+            accounts={accounts}
+            accountId={thread.thread.account_id}
+            accountEmail={account?.email}
+            threadId={thread.thread.id}
+            subject={thread.thread.subject}
+            to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to}
+            message={message}
+            selfEmails={accounts.map((a) => a.email)}
+            inReplyToMessageId={messageHeader(message?.headers_json, "message-id")}
+            threadContext={message?.body_text ?? thread.thread.snippet}
+            onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
+            onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
+            onCollapse={close}
+            onDiscard={() => { sent.current = true; close(); }}
+            onSent={() => { sent.current = true; close(); }}
+          />
+        ) : (
+          <div className="popout-state" role="status" aria-live="polite">
+            <span className="popout-state-icon" aria-hidden="true">
+              <Icon name={error ? "warning" : "reply"} size={20} />
+            </span>
+            <p className="popout-state-title">
+              {error ? "Unable to open reply" : "Loading conversation…"}
+            </p>
+            <p className="popout-state-detail">
+              {error
+                ? "The conversation could not be loaded right now."
+                : "Preparing the thread context for your reply."}
+            </p>
+            {error && (
+              <button
+                type="button"
+                className="hearth-btn-ghost"
+                onClick={() => {
+                  setError(null);
+                  refresh();
+                }}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )
+      ) : (
+        <ThreadView
+          thread={thread}
+          account={account ?? null}
+          category={null}
+          isLoading={!thread && !error}
+          onArchive={() => void triage("archive")}
+          onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")}
+          onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")}
+          onReply={() => {
+            if (thread) {
+              void openPopout({ kind: "reply", id: thread.thread.id }).catch(() =>
+                setError("Could not open the reply window."),
+              );
+            }
+          }}
+        />
+      )}
+      {lastOp && (
+        <div className="popout-undo-toast" role="status" aria-live="polite">
+          <span className="popout-undo-label">Action applied</span>
+          <button
+            type="button"
+            className="popout-undo-btn"
+            onClick={undo}
+            title="Undo last action (Z)"
+          >
+            <span>Undo</span>
+            <KeyboardHint>Z</KeyboardHint>
+          </button>
+        </div>
+      )}
     </div>
   </div>;
 }

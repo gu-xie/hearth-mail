@@ -200,18 +200,27 @@ export function FirstRunWizard({
     <div
       className="hearth-settings-root hearth-first-run"
       data-theme={themeAttr}
-      data-palette={workingConfig.layout.palette}
     >
-      <header className="hearth-settings-topbar" data-tauri-drag-region>
+      <header className="hearth-settings-topbar hearth-first-run-topbar" data-tauri-drag-region>
         <div className="hearth-settings-topbar-left">
           <HearthEmblem />
           <span className="hearth-settings-topbar-title">Set up Hearth Mail</span>
         </div>
         <div className="hearth-settings-topbar-right">
-          <button type="button" className="hearth-btn" onClick={onExploreDemo} disabled={busy}>
+          <button
+            type="button"
+            className="hearth-btn hearth-topbar-ghost"
+            onClick={onExploreDemo}
+            disabled={busy}
+          >
             Explore the demo inbox
           </button>
-          <button type="button" className="hearth-btn" onClick={finish} disabled={busy}>
+          <button
+            type="button"
+            className="hearth-btn hearth-topbar-ghost"
+            onClick={finish}
+            disabled={busy}
+          >
             Skip setup
           </button>
         </div>
@@ -252,7 +261,7 @@ export function FirstRunWizard({
                         </button>
                       ) : (
                         <span className="hearth-step-pill">
-                          <span className="hearth-first-run-step-num">{i + 1}</span>
+                          <span className="hearth-first-run-step-num tabular">{i + 1}</span>
                           <span>{s.label}</span>
                         </span>
                       )}
@@ -1451,8 +1460,8 @@ function CheckStep({
                 )}
               </span>
               <span className="hearth-preflight-title">{c.title}</span>
-              <span className="hearth-preflight-detail">{c.detail}</span>
-              <span className="hearth-preflight-status">{STATUS_LABEL[c.status]}</span>
+              <span className="hearth-preflight-detail tabular">{c.detail}</span>
+              <span className="hearth-preflight-status tabular">{STATUS_LABEL[c.status]}</span>
             </li>
           ))}
         </ul>

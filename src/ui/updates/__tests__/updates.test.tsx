@@ -89,6 +89,21 @@ describe("Built-in updater", () => {
     );
     expect(html).toContain("Update available: v0.3.0");
     expect(html).toContain("Download &amp; Restart");
+    expect(html).toContain("tabular");
+
+    const installingHtml = renderToStaticMarkup(
+      createElement(UpdatePill, { result: available, installing: true, onInstall: () => {} }),
+    );
+    expect(installingHtml).toContain("is-installing");
+    expect(installingHtml).toContain("hearth-update-pill-progress");
+    expect(installingHtml).toContain("Installing…");
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(UpdatePill, { result: available, error: "network", onInstall: () => {} }),
+    );
+    expect(errorHtml).toContain("is-error");
+    expect(errorHtml).toContain("Update failed: network");
+    expect(errorHtml).toContain("Retry");
   });
 
   it("describes up-to-date, error and idle states", () => {
