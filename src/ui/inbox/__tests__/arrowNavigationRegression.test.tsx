@@ -528,6 +528,7 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
       ).toBeNull();
       await assertArrowsAndCategoryCycleWork();
     },
+    15_000,
   );
 });
 

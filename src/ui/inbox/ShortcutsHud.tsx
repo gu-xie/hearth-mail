@@ -47,6 +47,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { label: "Mark read / unread", keys: ["U"] },
       { label: "Toggle select thread", keys: ["X"] },
       { label: "Extend selection", keys: ["⇧J", "⇧K"] },
+      { label: "Select all in view", keys: ["⌘A"] },
       { label: "Undo last action", keys: ["Z"] },
       { label: "Clear selection / close", keys: ["Esc"] },
     ],
