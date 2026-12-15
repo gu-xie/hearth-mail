@@ -801,3 +801,43 @@ export interface SendIntentCheckResult {
   provider_message_id?: string | null;
   error_message?: string | null;
 }
+
+export type ContactSource = "mail" | "contacts" | "people" | "carddav";
+
+export type ContactMatchTier = "prefix" | "substring";
+
+export interface ContactSuggestion {
+  email: string;
+  display_name?: string | null;
+  primary_account_id: string;
+  primary_account_email?: string | null;
+  score: number;
+  match_tier: ContactMatchTier;
+  source: ContactSource;
+  last_sent_to_at?: number | null;
+  last_seen_at?: number | null;
+}
+
+export interface ContactSearchRequest {
+  query: string;
+  from_account_id: string;
+  space_account_ids?: string[];
+  self_aliases?: string[];
+  limit?: number | null;
+  now_ts?: number | null;
+}
+
+export interface ForgottenContact {
+  email: string;
+  display_name?: string | null;
+  account_ids: string[];
+  last_seen_at?: number | null;
+}
+
+export interface ContactIndexState {
+  account_id: string;
+  last_indexed_rowid: number;
+  backfill_complete: boolean;
+  indexed_message_count: number;
+  updated_at: number;
+}
