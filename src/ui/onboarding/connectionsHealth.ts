@@ -43,6 +43,7 @@ const TOKEN_LABEL: Record<TokenHealth, string> = {
   refreshable: "Signed in",
   expired: "Signed out",
   missing: "Signed out",
+  reconnect_required: "Reconnect required",
   demo: "Demo",
   unsupported: "Not supported yet",
 };
@@ -52,7 +53,9 @@ export function tokenLabel(token: TokenHealth): string {
 }
 
 export function tokenTone(token: TokenHealth): HealthTone {
-  if (token === "expired" || token === "missing") return "error";
+  if (token === "expired" || token === "missing" || token === "reconnect_required") {
+    return "error";
+  }
   if (token === "unsupported") return "warn";
   if (token === "demo") return "neutral";
   return "ok";
@@ -140,8 +143,14 @@ export function summarizeHealth(health: ConnectionsHealth): HealthChip[] {
             };
 
   const c = health.gmail_client;
+  const hasGmailOAuthAccount = accounts.some((a) => a.provider === "gmail");
   const client: HealthChip = !c.configured
-    ? { id: "client", label: "OAuth client", value: "Not set up", tone: accounts.length ? "error" : "neutral" }
+    ? {
+        id: "client",
+        label: "OAuth client",
+        value: "Not set up",
+        tone: hasGmailOAuthAccount ? "error" : "neutral",
+      }
     : c.source === "env"
       ? { id: "client", label: "OAuth client", value: "From environment", tone: "warn" }
       : { id: "client", label: "OAuth client", value: "In Keychain", tone: "ok" };
@@ -209,6 +218,11 @@ export function previewConnectionsHealth(
       address_unknown: false,
       needs_attention: false,
       detail: "Demo account with sample mail.",
+      imap_preset: null,
+      imap_host: null,
+      smtp_host: null,
+      reconnect_required: false,
+      reconnect_reason: null,
     })),
     gmail_client: EMPTY_GMAIL_CLIENT_STATUS,
     classifier: config ? previewEndpoint(config, "classification") : null,

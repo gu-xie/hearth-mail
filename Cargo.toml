@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/core/ops",
     "crates/mail-gmail",
+    "crates/mail-imap",
     "crates/mail-outlook",
     "crates/classify",
     "crates/draft",

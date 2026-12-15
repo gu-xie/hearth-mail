@@ -6,6 +6,37 @@ use crate::traits::SecretStore;
 
 pub const KEYCHAIN_SERVICE_NAME: &str = "com.hearthmail.app";
 
+/// Returns the macOS Keychain item key for an IMAP account's app password.
+///
+/// Format: `hearth.imap.<account_id>.password`.
+/// HARD RULE #2: App passwords are stored ONLY under this Keychain key and never in SQLite,
+/// `config.toml`, logs, or error strings.
+pub fn imap_password_secret_key(account_id: &str) -> String {
+    format!("hearth.imap.{}.password", account_id.trim())
+}
+
+/// Strips whitespace (such as spaces in Google's 16-letter app-password format) from an app password.
+pub fn normalize_app_password(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Replaces any occurrence of `secret` (raw or whitespace-normalized) in `text` with `[REDACTED]`.
+pub fn redact_secret(text: &str, secret: &str) -> String {
+    let mut out = text.to_string();
+    let trimmed = secret.trim();
+    if !trimmed.is_empty() {
+        out = out.replace(trimmed, "[REDACTED]");
+    }
+    let normalized = normalize_app_password(secret);
+    if !normalized.is_empty() && normalized != trimmed {
+        out = out.replace(&normalized, "[REDACTED]");
+    }
+    if !secret.is_empty() && secret != trimmed && secret != normalized {
+        out = out.replace(secret, "[REDACTED]");
+    }
+    out
+}
+
 /// Synthetic in-memory `SecretStore` for unit tests and offline development.
 #[derive(Debug, Default)]
 pub struct InMemorySecretStore {
@@ -175,5 +206,22 @@ mod tests {
 
         store.delete_secret("hearth.jev").unwrap();
         assert!(!store.has_secret("hearth.jev").unwrap());
+    }
+
+    #[test]
+    fn imap_secret_key_normalization_and_redaction_work() {
+        assert_eq!(
+            imap_password_secret_key("acc-imap-123"),
+            "hearth.imap.acc-imap-123.password"
+        );
+        assert_eq!(
+            normalize_app_password("abcd efgh ijkl mnop\n"),
+            "abcdefghijklmnop"
+        );
+        let leaked = "AUTH failed with abcd efgh ijkl mnop and abcdefghijklmnop";
+        let sanitized = redact_secret(leaked, "abcd efgh ijkl mnop");
+        assert!(!sanitized.contains("abcd"));
+        assert!(!sanitized.contains("abcdefghijklmnop"));
+        assert!(sanitized.contains("[REDACTED]"));
     }
 }

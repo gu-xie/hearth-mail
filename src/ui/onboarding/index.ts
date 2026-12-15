@@ -21,6 +21,38 @@ export {
   type GoogleCloudChecklistStep,
 } from "./gmailSetup";
 export {
+  GoogleWorkspaceAuthFallback,
+  ImapAccountForm,
+  type GoogleWorkspaceAuthFallbackProps,
+  type ImapAccountFormProps,
+} from "./ImapAccountForm";
+export {
+  GOOGLE_APP_PASSWORDS_URL,
+  GOOGLE_IMAP_AUTH_FAILURE_MESSAGE,
+  IMAP_PROVIDER_PRESETS,
+  IMAP_TEST_STEP_LABELS,
+  IMAP_TLS_OPTIONS,
+  WORKSPACE_ADMIN_NOTE,
+  browserImapSetupApi,
+  buildImapConnectionParams,
+  copyTextToClipboard,
+  defaultImapSetupApi,
+  formatImapPresetLabel,
+  formatImapTestStepLabel,
+  formatTlsModeLabel,
+  getImapPresetMeta,
+  initialImapFormValues,
+  isGoogleAuthFailureResult,
+  isGooglePreset,
+  normalizeAppPassword,
+  tauriImapSetupApi,
+  validateImapFormValues,
+  type ImapAppPasswordStep,
+  type ImapFormValues,
+  type ImapProviderPresetMeta,
+  type ImapSetupApi,
+} from "./imapSetup";
+export {
   FirstRunWizard,
   normalizeFirstRunStep,
   type FirstRunStep,

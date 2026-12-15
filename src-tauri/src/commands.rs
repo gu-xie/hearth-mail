@@ -4,20 +4,23 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use hearth_classify::{RuleEvalOptions, RuleInput, SenderRuleSpec};
 use hearth_core::{
     begin_send_intent, classify_endpoint_privacy, compute_body_hash, get_send_intent,
-    list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
-    mark_send_intent_unknown, Account, AppConfig, BeginSendIntentOutcome, Category,
+    imap_password_secret_key, imap_preset_defaults, list_unresolved_send_intents,
+    mark_send_intent_failed, mark_send_intent_sent, mark_send_intent_unknown,
+    normalize_app_password, redact_secret, Account, AppConfig, BeginSendIntentOutcome, Category,
     ClassifierProfileKind, DecisionResponse, DraftProvider, DraftRequest, DraftResponse,
-    EmailAddress, FetchedThread, HealthStatus, HearthError, MailProvider, MailProviderKind,
-    NetworkLogEntry, NewSendIntent, OpKind, Operation, PrivacyBadge, ProviderHealth,
-    SendIntent, SendIntentStatus, SendResult, SenderBundlePref, SenderRule, SenderRuleSource,
-    SyncResult, Thread, UpsertSenderRule, UserInitiatedSend,
+    EmailAddress, FetchedThread, HealthStatus, HearthError, ImapAccountConfig,
+    ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode, MailProvider,
+    MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation, PrivacyBadge,
+    ProviderHealth, SendIntent, SendIntentStatus, SendResult, SenderBundlePref, SenderRule,
+    SenderRuleSource, SyncResult, Thread, UpsertSenderRule, UserInitiatedSend,
 };
 use hearth_mail_gmail::{token_secret_key, GmailProvider};
+use hearth_mail_imap::ImapProvider;
 use hearth_mail_outlook::OutlookProvider;
 use hearth_ops::{
     EnqueueOpRequest as OpsEnqueueRequest, OpEventSink, OpStatusEvent as OpsStatusEvent,
@@ -25,12 +28,14 @@ use hearth_ops::{
 };
 
 use crate::events::{
-    ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent, OpStatusEvent, ProviderHealthEvent, SyncProgressEvent,
-    ThreadUpdatedEvent, EVENT_CONFIG_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OP_STATUS,
-    EVENT_OAUTH_COMPLETE, EVENT_PROVIDER_HEALTH, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
+    AccountAuthChangedEvent, ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent,
+    OpStatusEvent, ProviderHealthEvent, SyncProgressEvent, ThreadUpdatedEvent,
+    EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE,
+    EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 use crate::state::AppState;
 use crate::storage;
+use crate::sync_scheduler::{SyncScheduler, SyncTrigger};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthLoginStart {
@@ -116,11 +121,81 @@ pub struct SendIntentCheckResult {
     pub error_message: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectImapAccountResult {
+    pub account: Account,
+    pub imap_config: ImapAccountConfig,
+    pub test_result: ImapConnectionTestResult,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectImapAccountRequest {
+    pub account_id: String,
+    pub app_password: String,
+}
+
+impl std::fmt::Debug for ReconnectImapAccountRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReconnectImapAccountRequest")
+            .field("account_id", &self.account_id)
+            .field("app_password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectImapAccountResult {
+    pub ok: bool,
+    pub account: Account,
+    pub imap_config: ImapAccountConfig,
+    pub test_result: ImapConnectionTestResult,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchAccountToAppPasswordRequest {
+    pub account_id: String,
+    pub app_password: String,
+    #[serde(default)]
+    pub preset: Option<ImapPreset>,
+    #[serde(default)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    pub imap_tls_mode: Option<ImapTlsMode>,
+    #[serde(default)]
+    pub smtp_host: Option<String>,
+    #[serde(default)]
+    pub smtp_port: Option<u16>,
+    #[serde(default)]
+    pub smtp_tls_mode: Option<ImapTlsMode>,
+}
+
+impl std::fmt::Debug for SwitchAccountToAppPasswordRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwitchAccountToAppPasswordRequest")
+            .field("account_id", &self.account_id)
+            .field("app_password", &"[REDACTED]")
+            .field("preset", &self.preset)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchAccountToAppPasswordResult {
+    pub ok: bool,
+    pub account: Account,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imap_config: Option<ImapAccountConfig>,
+    pub test_result: ImapConnectionTestResult,
+}
+
 pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_sync_progress(&self, event: SyncProgressEvent);
     fn emit_network_logged(&self, event: NetworkLoggedEvent);
     fn emit_provider_health(&self, event: ProviderHealthEvent);
     fn emit_config_updated(&self, event: ConfigUpdatedEvent);
+    fn emit_account_auth_changed(&self, _event: AccountAuthChangedEvent) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -192,6 +267,10 @@ impl HearthEventSink for TauriEventSink {
     fn emit_config_updated(&self, event: ConfigUpdatedEvent) {
         let _ = self.app.emit(EVENT_CONFIG_UPDATED, event);
     }
+
+    fn emit_account_auth_changed(&self, event: AccountAuthChangedEvent) {
+        let _ = self.app.emit(EVENT_ACCOUNT_AUTH_CHANGED, event);
+    }
 }
 
 fn err_str(e: HearthError) -> String {
@@ -201,8 +280,69 @@ fn err_str(e: HearthError) -> String {
 pub fn provider_for_kind(kind: MailProviderKind) -> Box<dyn MailProvider> {
     match kind {
         MailProviderKind::Gmail => Box::new(GmailProvider::new()),
+        MailProviderKind::Imap => Box::new(ImapProvider::new()),
         MailProviderKind::Outlook => Box::new(OutlookProvider::new()),
     }
+}
+
+/// Records an IMAP auth failure in SQLite (pruned to a 10-minute window) and notifies the UI
+/// immediately so the account switches to Reconnect state within one sync cycle (AC 11).
+pub fn handle_imap_auth_failure(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: &str,
+    reason: &str,
+) {
+    let now = Utc::now();
+    let sanitized_reason = reason.trim();
+    let effective_reason = if sanitized_reason.is_empty() {
+        "App password was rejected or revoked. Reconnect with a new app password."
+    } else {
+        sanitized_reason
+    };
+    let _ = state
+        .db
+        .mark_imap_auth_failure(account_id, effective_reason, now);
+    sink.emit_account_auth_changed(AccountAuthChangedEvent {
+        account_id: account_id.to_string(),
+        provider: MailProviderKind::Imap,
+        reconnect_required: true,
+        reason: Some(effective_reason.to_string()),
+        updated_at: now,
+    });
+}
+
+/// Enforces the AC 11 circuit breaker before any IMAP login attempt for an existing account:
+/// once `reconnect_required` is set or >= 3 failed logins occurred in the last 10 minutes,
+/// no further login attempts are made until the user provides a new app password.
+fn ensure_imap_auth_allowed(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: &str,
+) -> Result<(), String> {
+    let cfg = state
+        .db
+        .get_imap_account_config(account_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("IMAP settings not found for account '{account_id}'"))?;
+    if cfg.reconnect_required {
+        let msg = cfg.reconnect_reason.unwrap_or_else(|| {
+            "App password was rejected or revoked. Reconnect with a new app password.".to_string()
+        });
+        return Err(format!("Reconnect required: {msg}"));
+    }
+    let window_secs = state.imap_provider.config().auth_failure_window.as_secs() as i64;
+    let max_failures = state.imap_provider.config().max_failed_auths_per_window;
+    let recent_failures = state
+        .db
+        .imap_auth_attempts_in_window(account_id, Utc::now(), window_secs)
+        .map_err(err_str)?;
+    if recent_failures >= max_failures {
+        let msg = "Too many failed sign-in attempts. Reconnect with a new app password.";
+        handle_imap_auth_failure(state, sink, account_id, msg);
+        return Err(format!("Reconnect required: {msg}"));
+    }
+    Ok(())
 }
 
 /// Validates and converts a `SendMessageRequest` into `UserInitiatedSend`.
@@ -390,6 +530,55 @@ async fn sync_account(
                 .map_err(err_str)?;
                 details.result
             }
+            MailProviderKind::Imap => {
+                ensure_imap_auth_allowed(state, sink.as_ref(), &account.id)?;
+                let mut processed = 0usize;
+                let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
+                    storage::upsert_fetched_threads(&state.db, &batch, &[])?;
+                    processed += batch.len();
+                    for ft in &batch {
+                        sink.on_thread_updated(OpsThreadUpdatedEvent {
+                            account_id: account.id.clone(),
+                            thread_id: ft.thread.id.clone(),
+                            category_id: ft.thread.category_id.clone(),
+                            reason: "sync_upserted".to_string(),
+                        });
+                    }
+                    sink.emit_sync_progress(SyncProgressEvent {
+                        account_id: account.id.clone(),
+                        phase: "syncing".to_string(),
+                        processed,
+                        total: None,
+                        done: false,
+                        updated_at: Utc::now(),
+                    });
+                    Ok(())
+                };
+                let details = match state
+                    .imap_provider
+                    .sync_progressive(account, &mut on_batch)
+                    .await
+                {
+                    Ok(d) => d,
+                    Err(HearthError::AuthRequired { message, .. }) => {
+                        handle_imap_auth_failure(state, sink.as_ref(), &account.id, &message);
+                        return Err(format!("Reconnect required: {message}"));
+                    }
+                    Err(err) => return Err(err_str(err)),
+                };
+                if !details.deleted_thread_ids.is_empty() {
+                    storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)
+                        .map_err(err_str)?;
+                }
+                storage::update_account_sync(
+                    &state.db,
+                    &account.id,
+                    details.result.new_sync_cursor.as_deref(),
+                    details.result.synced_at,
+                )
+                .map_err(err_str)?;
+                details.result
+            }
             MailProviderKind::Outlook => {
                 state
                     .outlook_provider
@@ -505,6 +694,7 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
         | HearthError::Config(_)
         | HearthError::InvalidUrl(_)
         | HearthError::SecretStore(_)
+        | HearthError::AuthRequired { .. }
         | HearthError::NotFound(_)
         | HearthError::ApprovalRequired(_)
         | HearthError::Unsupported(_)
@@ -585,6 +775,12 @@ pub async fn send_message_with_sink(
             .gmail_provider
             .send_message_with_idempotency(&account, &confirmed, Some(&key))
             .await
+    } else if !state.demo_mode && account.provider == MailProviderKind::Imap {
+        ensure_imap_auth_allowed(state, sink, &account.id)?;
+        state
+            .imap_provider
+            .send_message_with_idempotency(&account, &confirmed, Some(&key))
+            .await
     } else {
         let provider = state.mail_provider_for(account.provider);
         provider.send_message(&account, &confirmed).await
@@ -597,6 +793,11 @@ pub async fn send_message_with_sink(
             Ok(result)
         }
         Err(err) => {
+            if let HearthError::AuthRequired { ref message, .. } = err {
+                if account.provider == MailProviderKind::Imap {
+                    handle_imap_auth_failure(state, sink, &account.id, message);
+                }
+            }
             let msg = err.to_string();
             if is_definitive_pre_accept_send_error(&err) {
                 let _ = mark_send_intent_failed(&state.db, &key, &msg);
@@ -640,13 +841,26 @@ pub async fn check_send_intent_with_state(
         }),
         SendIntentStatus::Pending | SendIntentStatus::Unknown => {
             let account = storage::get_account(&state.db, &intent.account_id).map_err(err_str)?;
-            if !state.demo_mode && account.provider == MailProviderKind::Gmail {
-                match state
-                    .gmail_provider
-                    .check_sent_by_idempotency_key(&account, &key)
-                    .await
-                    .map_err(err_str)?
-                {
+            if !state.demo_mode
+                && matches!(
+                    account.provider,
+                    MailProviderKind::Gmail | MailProviderKind::Imap
+                )
+            {
+                let sent_lookup = match account.provider {
+                    MailProviderKind::Gmail => state
+                        .gmail_provider
+                        .check_sent_by_idempotency_key(&account, &key)
+                        .await
+                        .map_err(err_str)?,
+                    MailProviderKind::Imap => state
+                        .imap_provider
+                        .check_sent_by_idempotency_key(&account, &key)
+                        .await
+                        .map_err(err_str)?,
+                    MailProviderKind::Outlook => None,
+                };
+                match sent_lookup {
                     Some(provider_message_id) => {
                         let updated =
                             mark_send_intent_sent(&state.db, &key, &provider_message_id)
@@ -1337,6 +1551,10 @@ pub async fn start_oauth_login(
             "Outlook OAuth login is scheduled for Phase 2".to_string(),
         )
         .to_string()),
+        MailProviderKind::Imap => Err(HearthError::Unsupported(
+            "IMAP accounts connect with an app password instead of OAuth".to_string(),
+        )
+        .to_string()),
         MailProviderKind::Gmail => {
             if state.demo_mode {
                 return Err(HearthError::Unsupported(
@@ -1397,11 +1615,519 @@ pub async fn start_oauth_login(
     }
 }
 
-#[tauri::command]
-pub async fn remove_account(state: State<'_, AppState>, account_id: String) -> Result<(), String> {
-    storage::delete_account(&state.db, &account_id).map_err(err_str)?;
-    let _ = state.secrets.delete_secret(&token_secret_key(&account_id));
+pub fn remove_account_with_state(state: &AppState, account_id: &str) -> Result<(), String> {
+    storage::delete_account(&state.db, account_id).map_err(err_str)?;
+    let _ = state.secrets.delete_secret(&token_secret_key(account_id));
+    let _ = state
+        .secrets
+        .delete_secret(&imap_password_secret_key(account_id));
     Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    remove_account_with_state(&state, &account_id)?;
+    if let Some(scheduler) = app.try_state::<SyncScheduler>() {
+        scheduler.try_send(SyncTrigger::StopImapWatcher(account_id));
+    }
+    Ok(())
+}
+
+fn sanitize_imap_connection_params(
+    req: &ImapConnectionParams,
+) -> Result<ImapConnectionParams, String> {
+    let email = req.email.trim().to_string();
+    if email.is_empty() || !email.contains('@') {
+        return Err("Enter a valid email address.".to_string());
+    }
+    let normalized_pw = normalize_app_password(&req.app_password);
+    if normalized_pw.is_empty() {
+        return Err("Enter your app password.".to_string());
+    }
+    let username = req
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| Some(email.clone()));
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let preset_defaults = imap_preset_defaults(req.preset);
+    let imap_host = req
+        .imap_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| preset_defaults.as_ref().map(|d| d.imap_host.clone()))
+        .ok_or_else(|| "Enter an IMAP server host.".to_string())?;
+    let smtp_host = req
+        .smtp_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| preset_defaults.as_ref().map(|d| d.smtp_host.clone()))
+        .ok_or_else(|| "Enter an SMTP server host.".to_string())?;
+    if imap_host.chars().any(char::is_whitespace) || smtp_host.chars().any(char::is_whitespace) {
+        return Err("Server host names cannot contain spaces.".to_string());
+    }
+    let imap_port = req
+        .imap_port
+        .or_else(|| preset_defaults.as_ref().map(|d| d.imap_port))
+        .unwrap_or(993);
+    let smtp_port = req
+        .smtp_port
+        .or_else(|| preset_defaults.as_ref().map(|d| d.smtp_port))
+        .unwrap_or(465);
+    if imap_port == 0 || smtp_port == 0 {
+        return Err("Server ports must be between 1 and 65535.".to_string());
+    }
+    let imap_tls_mode = req
+        .imap_tls_mode
+        .or_else(|| preset_defaults.as_ref().map(|d| d.imap_tls_mode))
+        .unwrap_or(ImapTlsMode::Tls);
+    let smtp_tls_mode = req
+        .smtp_tls_mode
+        .or_else(|| preset_defaults.as_ref().map(|d| d.smtp_tls_mode))
+        .unwrap_or(ImapTlsMode::Tls);
+
+    Ok(ImapConnectionParams {
+        preset: req.preset,
+        email,
+        username,
+        display_name,
+        app_password: normalized_pw,
+        imap_host: Some(imap_host),
+        imap_port: Some(imap_port),
+        imap_tls_mode: Some(imap_tls_mode),
+        smtp_host: Some(smtp_host),
+        smtp_port: Some(smtp_port),
+        smtp_tls_mode: Some(smtp_tls_mode),
+    })
+}
+
+fn redact_test_result(
+    mut res: ImapConnectionTestResult,
+    raw_secret: &str,
+) -> ImapConnectionTestResult {
+    if let Some(ref err) = res.error {
+        res.error = Some(redact_secret(err, raw_secret));
+    }
+    for step in &mut res.steps {
+        if let Some(ref err) = step.error {
+            step.error = Some(redact_secret(err, raw_secret));
+        }
+    }
+    res
+}
+
+pub async fn test_imap_connection_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: ImapConnectionParams,
+) -> Result<ImapConnectionTestResult, String> {
+    let raw_pw = req.app_password.clone();
+    let sanitized = sanitize_imap_connection_params(&req)?;
+    let started_at = Utc::now();
+    let res = state.imap_provider.test_connection(&sanitized).await;
+    emit_new_network_logs(state, sink, started_at);
+    Ok(redact_test_result(res, &raw_pw))
+}
+
+pub async fn connect_imap_account_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: ImapConnectionParams,
+) -> Result<ConnectImapAccountResult, String> {
+    if state.demo_mode {
+        return Err(HearthError::Unsupported(
+            "Running in HEARTH_DEMO_MODE with synthetic accounts; unset HEARTH_DEMO_MODE to connect a real IMAP account"
+                .to_string(),
+        )
+        .to_string());
+    }
+    let raw_pw = req.app_password.clone();
+    let sanitized = sanitize_imap_connection_params(&req)?;
+    let started_at = Utc::now();
+    let test_result = redact_test_result(
+        state.imap_provider.test_connection(&sanitized).await,
+        &raw_pw,
+    );
+    emit_new_network_logs(state, sink, started_at);
+    if !test_result.ok {
+        let msg = test_result
+            .error
+            .unwrap_or_else(|| "IMAP/SMTP connection test failed.".to_string());
+        return Err(redact_secret(&msg, &raw_pw));
+    }
+
+    let existing_accounts = state.db.list_accounts().map_err(err_str)?;
+    let existing_same_email = existing_accounts
+        .into_iter()
+        .find(|a| a.email.eq_ignore_ascii_case(&sanitized.email));
+    let now = Utc::now();
+    let account = match existing_same_email {
+        Some(mut existing) if existing.provider == MailProviderKind::Imap => {
+            existing.display_name = sanitized
+                .display_name
+                .clone()
+                .or(existing.display_name)
+                .or_else(|| Some(existing.email.clone()));
+            existing.updated_at = now;
+            existing
+        }
+        Some(existing) if existing.provider == MailProviderKind::Gmail => {
+            return Err(format!(
+                "{} is already connected via Google sign-in. Use \"Switch to app password\" in Settings to keep your existing threads.",
+                existing.email
+            ));
+        }
+        Some(existing) => {
+            return Err(format!(
+                "{} is already connected as a {} account.",
+                existing.email,
+                existing.provider.as_str()
+            ));
+        }
+        None => Account {
+            id: format!("acc-imap-{}", uuid::Uuid::new_v4()),
+            provider: MailProviderKind::Imap,
+            email: sanitized.email.clone(),
+            display_name: sanitized
+                .display_name
+                .clone()
+                .or_else(|| Some(sanitized.email.clone())),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        },
+    };
+
+    let secret_key = imap_password_secret_key(&account.id);
+    state
+        .secrets
+        .set_secret(&secret_key, &sanitized.app_password)
+        .map_err(|e| redact_secret(&e.to_string(), &raw_pw))?;
+
+    let imap_config = ImapAccountConfig {
+        account_id: account.id.clone(),
+        preset: sanitized.preset,
+        imap_host: test_result.resolved_imap_host.clone(),
+        imap_port: test_result.resolved_imap_port,
+        imap_tls_mode: test_result.resolved_imap_tls_mode,
+        smtp_host: test_result.resolved_smtp_host.clone(),
+        smtp_port: test_result.resolved_smtp_port,
+        smtp_tls_mode: test_result.resolved_smtp_tls_mode,
+        username: sanitized
+            .username
+            .clone()
+            .unwrap_or_else(|| sanitized.email.clone()),
+        reconnect_required: false,
+        reconnect_reason: None,
+        failed_auth_timestamps: Vec::new(),
+        updated_at: now,
+    };
+
+    if let Err(err) = storage::upsert_account(&state.db, &account)
+        .and_then(|()| state.db.upsert_imap_account_config(&imap_config))
+    {
+        let _ = state.secrets.delete_secret(&secret_key);
+        return Err(redact_secret(&err.to_string(), &raw_pw));
+    }
+
+    state.imap_provider.reset_auth_circuit_breaker(&account.id);
+    sink.emit_account_auth_changed(AccountAuthChangedEvent {
+        account_id: account.id.clone(),
+        provider: MailProviderKind::Imap,
+        reconnect_required: false,
+        reason: None,
+        updated_at: now,
+    });
+
+    Ok(ConnectImapAccountResult {
+        account,
+        imap_config,
+        test_result,
+    })
+}
+
+pub async fn reconnect_imap_account_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: ReconnectImapAccountRequest,
+) -> Result<ReconnectImapAccountResult, String> {
+    let raw_pw = req.app_password.clone();
+    let account = storage::get_account(&state.db, &req.account_id).map_err(err_str)?;
+    if account.provider != MailProviderKind::Imap {
+        return Err("Reconnect with an app password is only available for IMAP accounts.".to_string());
+    }
+    let existing_cfg = state
+        .db
+        .get_imap_account_config(&account.id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("IMAP settings not found for account '{}'", account.id))?;
+    let normalized_pw = normalize_app_password(&req.app_password);
+    if normalized_pw.is_empty() {
+        return Err("Enter your new app password.".to_string());
+    }
+
+    let params = ImapConnectionParams {
+        preset: existing_cfg.preset,
+        email: account.email.clone(),
+        username: Some(existing_cfg.username.clone()),
+        display_name: account.display_name.clone(),
+        app_password: normalized_pw.clone(),
+        imap_host: Some(existing_cfg.imap_host.clone()),
+        imap_port: Some(existing_cfg.imap_port),
+        imap_tls_mode: Some(existing_cfg.imap_tls_mode),
+        smtp_host: Some(existing_cfg.smtp_host.clone()),
+        smtp_port: Some(existing_cfg.smtp_port),
+        smtp_tls_mode: Some(existing_cfg.smtp_tls_mode),
+    };
+
+    let started_at = Utc::now();
+    let test_result = redact_test_result(state.imap_provider.test_connection(&params).await, &raw_pw);
+    emit_new_network_logs(state, sink, started_at);
+    if !test_result.ok {
+        return Ok(ReconnectImapAccountResult {
+            ok: false,
+            account,
+            imap_config: existing_cfg,
+            test_result,
+        });
+    }
+
+    state
+        .secrets
+        .set_secret(&imap_password_secret_key(&account.id), &normalized_pw)
+        .map_err(|e| redact_secret(&e.to_string(), &raw_pw))?;
+
+    let now = Utc::now();
+    let updated_cfg = ImapAccountConfig {
+        account_id: account.id.clone(),
+        preset: existing_cfg.preset,
+        imap_host: test_result.resolved_imap_host.clone(),
+        imap_port: test_result.resolved_imap_port,
+        imap_tls_mode: test_result.resolved_imap_tls_mode,
+        smtp_host: test_result.resolved_smtp_host.clone(),
+        smtp_port: test_result.resolved_smtp_port,
+        smtp_tls_mode: test_result.resolved_smtp_tls_mode,
+        username: existing_cfg.username,
+        reconnect_required: false,
+        reconnect_reason: None,
+        failed_auth_timestamps: Vec::new(),
+        updated_at: now,
+    };
+    state
+        .db
+        .upsert_imap_account_config(&updated_cfg)
+        .map_err(err_str)?;
+    state.imap_provider.reset_auth_circuit_breaker(&account.id);
+    sink.emit_account_auth_changed(AccountAuthChangedEvent {
+        account_id: account.id.clone(),
+        provider: MailProviderKind::Imap,
+        reconnect_required: false,
+        reason: None,
+        updated_at: now,
+    });
+
+    Ok(ReconnectImapAccountResult {
+        ok: true,
+        account,
+        imap_config: updated_cfg,
+        test_result,
+    })
+}
+
+pub async fn switch_account_to_app_password_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: SwitchAccountToAppPasswordRequest,
+) -> Result<SwitchAccountToAppPasswordResult, String> {
+    if state.demo_mode {
+        return Err(HearthError::Unsupported(
+            "Cannot switch demo accounts to an app password.".to_string(),
+        )
+        .to_string());
+    }
+    let raw_pw = req.app_password.clone();
+    let account = storage::get_account(&state.db, &req.account_id).map_err(err_str)?;
+    if account.provider != MailProviderKind::Gmail {
+        return Err(
+            "Only existing Gmail Google sign-in accounts can be switched to an app password."
+                .to_string(),
+        );
+    }
+    let preset = req.preset.unwrap_or(ImapPreset::Gmail);
+    if !preset.is_google() {
+        return Err(
+            "Switching a Gmail account requires the Gmail or Google Workspace preset.".to_string(),
+        );
+    }
+    let normalized_pw = normalize_app_password(&req.app_password);
+    if normalized_pw.is_empty() {
+        return Err("Enter your Google app password.".to_string());
+    }
+
+    let params = sanitize_imap_connection_params(&ImapConnectionParams {
+        preset,
+        email: account.email.clone(),
+        username: Some(account.email.clone()),
+        display_name: account.display_name.clone(),
+        app_password: normalized_pw.clone(),
+        imap_host: req.imap_host,
+        imap_port: req.imap_port,
+        imap_tls_mode: req.imap_tls_mode,
+        smtp_host: req.smtp_host,
+        smtp_port: req.smtp_port,
+        smtp_tls_mode: req.smtp_tls_mode,
+    })?;
+
+    let started_at = Utc::now();
+    let test_result = redact_test_result(state.imap_provider.test_connection(&params).await, &raw_pw);
+    emit_new_network_logs(state, sink, started_at);
+    if !test_result.ok {
+        return Ok(SwitchAccountToAppPasswordResult {
+            ok: false,
+            account,
+            imap_config: None,
+            test_result,
+        });
+    }
+
+    let secret_key = imap_password_secret_key(&account.id);
+    state
+        .secrets
+        .set_secret(&secret_key, &normalized_pw)
+        .map_err(|e| redact_secret(&e.to_string(), &raw_pw))?;
+
+    let now = Utc::now();
+    let imap_cfg = ImapAccountConfig {
+        account_id: account.id.clone(),
+        preset,
+        imap_host: test_result.resolved_imap_host.clone(),
+        imap_port: test_result.resolved_imap_port,
+        imap_tls_mode: test_result.resolved_imap_tls_mode,
+        smtp_host: test_result.resolved_smtp_host.clone(),
+        smtp_port: test_result.resolved_smtp_port,
+        smtp_tls_mode: test_result.resolved_smtp_tls_mode,
+        username: account.email.clone(),
+        reconnect_required: false,
+        reconnect_reason: None,
+        failed_auth_timestamps: Vec::new(),
+        updated_at: now,
+    };
+
+    let updated_account = match storage::switch_account_provider_to_imap(
+        &state.db,
+        &account.id,
+        &imap_cfg,
+        now,
+    ) {
+        Ok(acc) => acc,
+        Err(err) => {
+            let _ = state.secrets.delete_secret(&secret_key);
+            return Err(redact_secret(&err.to_string(), &raw_pw));
+        }
+    };
+
+    // Clean up OAuth tokens for the switched account (leaving hearth.gmail.oauth_client and any
+    // other OAuth accounts untouched).
+    let _ = state.secrets.delete_secret(&token_secret_key(&account.id));
+    state.imap_provider.reset_auth_circuit_breaker(&account.id);
+    sink.emit_account_auth_changed(AccountAuthChangedEvent {
+        account_id: account.id.clone(),
+        provider: MailProviderKind::Imap,
+        reconnect_required: false,
+        reason: None,
+        updated_at: now,
+    });
+
+    Ok(SwitchAccountToAppPasswordResult {
+        ok: true,
+        account: updated_account,
+        imap_config: Some(imap_cfg),
+        test_result,
+    })
+}
+
+#[tauri::command]
+pub async fn test_imap_connection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ImapConnectionParams,
+) -> Result<ImapConnectionTestResult, String> {
+    let sink = TauriEventSink::new(app);
+    test_imap_connection_with_sink(&state, &sink, req).await
+}
+
+#[tauri::command]
+pub async fn connect_imap_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ImapConnectionParams,
+) -> Result<ConnectImapAccountResult, String> {
+    let sink = TauriEventSink::new(app.clone());
+    let res = connect_imap_account_with_sink(&state, &sink, req).await?;
+    if let Some(scheduler) = app.try_state::<SyncScheduler>() {
+        scheduler.try_send(SyncTrigger::RefreshImapWatchers);
+        scheduler.try_send(SyncTrigger::Account(res.account.id.clone()));
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn reconnect_imap_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: ReconnectImapAccountRequest,
+) -> Result<ReconnectImapAccountResult, String> {
+    let sink = TauriEventSink::new(app.clone());
+    let res = reconnect_imap_account_with_sink(&state, &sink, req).await?;
+    if res.ok {
+        if let Some(scheduler) = app.try_state::<SyncScheduler>() {
+            scheduler.try_send(SyncTrigger::RefreshImapWatchers);
+            scheduler.try_send(SyncTrigger::Account(res.account.id.clone()));
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn switch_account_to_app_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: SwitchAccountToAppPasswordRequest,
+) -> Result<SwitchAccountToAppPasswordResult, String> {
+    let sink = TauriEventSink::new(app.clone());
+    let res = switch_account_to_app_password_with_sink(&state, &sink, req).await?;
+    if res.ok {
+        if let Some(scheduler) = app.try_state::<SyncScheduler>() {
+            scheduler.try_send(SyncTrigger::RefreshImapWatchers);
+            scheduler.try_send(SyncTrigger::Account(res.account.id.clone()));
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn list_imap_account_configs(
+    state: State<'_, AppState>,
+) -> Result<Vec<ImapAccountConfig>, String> {
+    state.db.list_imap_account_configs().map_err(err_str)
 }
 
 #[tauri::command]
@@ -1439,6 +2165,18 @@ pub async fn check_account_connection_with_state(
                 .fetch_account_email(&account)
                 .await
                 .map_err(err_str)?,
+            MailProviderKind::Imap => {
+                let noop = NoopEventSink;
+                ensure_imap_auth_allowed(state, &noop, &account.id)?;
+                match state.imap_provider.check_connection(&account).await {
+                    Ok(email) => email,
+                    Err(HearthError::AuthRequired { message, .. }) => {
+                        handle_imap_auth_failure(state, &noop, &account.id, &message);
+                        return Err(format!("Reconnect required: {message}"));
+                    }
+                    Err(err) => return Err(err_str(err)),
+                }
+            }
             MailProviderKind::Outlook => Some(account.email.clone()),
         }
     };
@@ -2060,6 +2798,7 @@ mod tests {
         thread_updated: std::sync::Mutex<Vec<OpsThreadUpdatedEvent>>,
         network_logged: std::sync::Mutex<Vec<NetworkLoggedEvent>>,
         provider_health: std::sync::Mutex<Vec<ProviderHealthEvent>>,
+        account_auth_changed: std::sync::Mutex<Vec<AccountAuthChangedEvent>>,
     }
 
     impl OpEventSink for RecordingEventSink {
@@ -2080,6 +2819,9 @@ mod tests {
             self.provider_health.lock().unwrap().push(event);
         }
         fn emit_config_updated(&self, _event: ConfigUpdatedEvent) {}
+        fn emit_account_auth_changed(&self, event: AccountAuthChangedEvent) {
+            self.account_auth_changed.lock().unwrap().push(event);
+        }
     }
 
     fn seed_test_account_and_threads(state: &AppState) {
@@ -4275,6 +5017,210 @@ mod tests {
                 "zero network_log entries may be created for keyless cloud AI"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imap_param_sanitization_circuit_breaker_switch_spam_and_removal_cleanup() {
+        let dir = std::env::temp_dir().join(format!("hearth-imap-cmd-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let sink = RecordingEventSink::default();
+
+        // 1. Parameter sanitization strips spaces & applies preset defaults.
+        let sanitized = sanitize_imap_connection_params(&ImapConnectionParams {
+            preset: ImapPreset::Gmail,
+            email: "  jordan@example.test ".to_string(),
+            username: None,
+            display_name: Some(" Jordan ".to_string()),
+            app_password: "abcd efgh ijkl mnop".to_string(),
+            imap_host: None,
+            imap_port: None,
+            imap_tls_mode: None,
+            smtp_host: None,
+            smtp_port: None,
+            smtp_tls_mode: None,
+        })
+        .expect("gmail preset params sanitize");
+        assert_eq!(sanitized.email, "jordan@example.test");
+        assert_eq!(sanitized.app_password, "abcdefghijklmnop");
+        assert_eq!(sanitized.imap_host.as_deref(), Some("imap.gmail.com"));
+        assert_eq!(sanitized.imap_port, Some(993));
+        assert_eq!(sanitized.imap_tls_mode, Some(ImapTlsMode::Tls));
+        assert_eq!(sanitized.smtp_host.as_deref(), Some("smtp.gmail.com"));
+        assert_eq!(sanitized.smtp_port, Some(465));
+        assert_eq!(sanitized.smtp_tls_mode, Some(ImapTlsMode::Tls));
+
+        // 2. AuthRequired is treated as definitive pre-accept send failure.
+        assert!(is_definitive_pre_accept_send_error(
+            &HearthError::AuthRequired {
+                provider: "imap".to_string(),
+                message: "SMTP AUTH failed".to_string(),
+            }
+        ));
+
+        // 3. Switch existing Gmail OAuth account to IMAP preserves account.id and provider_thread_id.
+        let now = Utc::now();
+        let oauth_account = Account {
+            id: "acc-gmail-keep".to_string(),
+            provider: MailProviderKind::Gmail,
+            email: "jordan@example.test".to_string(),
+            display_name: Some("Jordan".to_string()),
+            avatar_url: None,
+            sync_cursor: Some("987654".to_string()),
+            last_sync_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        storage::upsert_account(&state.db, &oauth_account).unwrap();
+        let existing_thread = FetchedThread {
+            thread: Thread {
+                id: "thr-keep-1".to_string(),
+                account_id: oauth_account.id.clone(),
+                provider_thread_id: "18f0a1b2c3d4e5f6".to_string(),
+                subject: "Synthetic thread".to_string(),
+                snippet: "Hello".to_string(),
+                participants: vec![],
+                category_id: Some(hearth_core::NEEDS_REPLY_CATEGORY_ID.to_string()),
+                is_unread: false,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["INBOX".to_string()],
+                ai_confidence: Some(0.95),
+                ai_provider_id: Some("local".to_string()),
+                classification_source: Some("rule".to_string()),
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![],
+            labels: vec![],
+        };
+        storage::upsert_fetched_threads(&state.db, &[existing_thread], &[]).unwrap();
+
+        let imap_cfg = ImapAccountConfig {
+            account_id: oauth_account.id.clone(),
+            preset: ImapPreset::Gmail,
+            imap_host: "imap.gmail.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: ImapTlsMode::Tls,
+            smtp_host: "smtp.gmail.com".to_string(),
+            smtp_port: 465,
+            smtp_tls_mode: ImapTlsMode::Tls,
+            username: oauth_account.email.clone(),
+            reconnect_required: false,
+            reconnect_reason: None,
+            failed_auth_timestamps: vec![],
+            updated_at: now,
+        };
+        let switched =
+            storage::switch_account_provider_to_imap(&state.db, &oauth_account.id, &imap_cfg, now)
+                .unwrap();
+        assert_eq!(switched.id, oauth_account.id);
+        assert_eq!(switched.provider, MailProviderKind::Imap);
+        assert_eq!(switched.sync_cursor, None);
+        let kept_threads = state
+            .db
+            .list_threads(Some(&oauth_account.id), None, 10)
+            .unwrap();
+        assert_eq!(kept_threads.len(), 1);
+        assert_eq!(kept_threads[0].provider_thread_id, "18f0a1b2c3d4e5f6");
+
+        // 4. IMAP SPAM-labeled thread lands in Spam view and clears when moved back to INBOX (AC 9).
+        let spam_ft = FetchedThread {
+            thread: Thread {
+                id: "thr-imap-spam".to_string(),
+                account_id: oauth_account.id.clone(),
+                provider_thread_id: "18f0deadbeef0001".to_string(),
+                subject: "Synthetic junk offer".to_string(),
+                snippet: "Click here".to_string(),
+                participants: vec![],
+                category_id: None,
+                is_unread: true,
+                is_starred: false,
+                is_archived: true,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["SPAM".to_string()],
+                ai_confidence: None,
+                ai_provider_id: Some("imap-spam".to_string()),
+                classification_source: None,
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![],
+            labels: vec![],
+        };
+        storage::upsert_fetched_threads(&state.db, &[spam_ft], &[]).unwrap();
+        let spam_view = list_threads_with_state(
+            &state,
+            ListThreadsRequest {
+                account_id: Some(oauth_account.id.clone()),
+                folder: Some("spam".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(spam_view.len(), 1);
+        assert_eq!(spam_view[0].id, "thr-imap-spam");
+        assert_eq!(
+            spam_view[0].category_id.as_deref(),
+            Some(hearth_core::SPAM_CATEGORY_ID)
+        );
+        let inbox_view = list_threads_with_state(
+            &state,
+            ListThreadsRequest {
+                account_id: Some(oauth_account.id.clone()),
+                folder: Some("inbox".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!inbox_view.iter().any(|t| t.id == "thr-imap-spam"));
+
+        // 5. Auth circuit breaker marks reconnect_required immediately & skips background sync (AC 11).
+        secrets
+            .set_secret(&imap_password_secret_key(&oauth_account.id), "synthetic-pw")
+            .unwrap();
+        assert!(ensure_imap_auth_allowed(&state, &sink, &oauth_account.id).is_ok());
+        assert!(!crate::sync_scheduler::should_skip_imap_background_sync(
+            &state,
+            &oauth_account.id
+        ));
+
+        handle_imap_auth_failure(&state, &sink, &oauth_account.id, "App password revoked");
+        assert!(ensure_imap_auth_allowed(&state, &sink, &oauth_account.id).is_err());
+        assert!(crate::sync_scheduler::should_skip_imap_background_sync(
+            &state,
+            &oauth_account.id
+        ));
+        let auth_events = sink.account_auth_changed.lock().unwrap();
+        assert_eq!(auth_events.len(), 1);
+        assert!(auth_events[0].reconnect_required);
+        drop(auth_events);
+
+        // 6. Account removal deletes IMAP password and OAuth tokens from Keychain + cascades DB rows.
+        secrets
+            .set_secret(&token_secret_key(&oauth_account.id), "synthetic-oauth")
+            .unwrap();
+        remove_account_with_state(&state, &oauth_account.id).unwrap();
+        assert!(!secrets
+            .has_secret(&imap_password_secret_key(&oauth_account.id))
+            .unwrap());
+        assert!(!secrets
+            .has_secret(&token_secret_key(&oauth_account.id))
+            .unwrap());
+        assert!(state
+            .db
+            .get_imap_account_config(&oauth_account.id)
+            .unwrap()
+            .is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

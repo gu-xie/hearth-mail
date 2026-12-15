@@ -16,13 +16,24 @@ use url::Url;
 use crate::state::AppState;
 use crate::storage;
 
-/// Hosts the app may open in the user's browser: Google's sign-in page and the Google Cloud
-/// Console pages linked from the setup checklist. Opening a page is not an app network call.
+/// Hosts the app may open in the user's browser: provider app-password setup pages, Google
+/// sign-in, and Google Cloud Console / Workspace admin docs linked from onboarding. Opening a
+/// page is not an app network call.
 pub const EXTERNAL_URL_ALLOWLIST: &[&str] = &[
     "accounts.google.com",
+    "myaccount.google.com",
     "console.cloud.google.com",
     "developers.google.com",
     "support.google.com",
+    "admin.google.com",
+    "knowledge.workspace.google.com",
+    "account.apple.com",
+    "appleid.apple.com",
+    "support.apple.com",
+    "app.fastmail.com",
+    "www.fastmail.help",
+    "login.yahoo.com",
+    "help.yahoo.com",
 ];
 
 /// `https` URLs on [`EXTERNAL_URL_ALLOWLIST`] only, with no embedded credentials or custom port.
@@ -253,7 +264,7 @@ pub async fn clear_gmail_oauth_client(
 pub async fn open_external_url(url: String) -> Result<(), String> {
     if !is_allowed_external_url(&url) {
         return Err(HearthError::InvalidUrl(
-            "Only Google sign-in and Google Cloud Console pages can be opened from Hearth Mail"
+            "Only approved mail provider setup and sign-in pages can be opened from Hearth Mail"
                 .to_string(),
         )
         .to_string());
@@ -310,6 +321,22 @@ mod tests {
         ));
         assert!(is_allowed_external_url(
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=x"
+        ));
+        assert!(is_allowed_external_url(
+            "https://myaccount.google.com/apppasswords"
+        ));
+        assert!(is_allowed_external_url("https://account.apple.com/"));
+        assert!(is_allowed_external_url(
+            "https://app.fastmail.com/settings/security/apps"
+        ));
+        assert!(is_allowed_external_url(
+            "https://www.fastmail.help/hc/en-us/articles/360058752854"
+        ));
+        assert!(is_allowed_external_url(
+            "https://login.yahoo.com/myaccount/security/"
+        ));
+        assert!(is_allowed_external_url(
+            "https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html"
         ));
         assert!(!is_allowed_external_url("http://console.cloud.google.com/"));
         assert!(!is_allowed_external_url(

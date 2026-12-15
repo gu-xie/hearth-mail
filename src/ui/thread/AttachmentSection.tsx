@@ -161,7 +161,7 @@ function unavailableReason(
   if (!account || account.id !== message.account_id) {
     return "Attachments are unavailable for this message account.";
   }
-  if (account.provider !== "gmail") {
+  if (account.provider !== "gmail" && account.provider !== "imap") {
     return "Attachments aren't available for this provider yet.";
   }
   return null;

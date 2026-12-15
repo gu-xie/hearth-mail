@@ -1576,17 +1576,13 @@ fn load_account(conn: &Connection, account_id: &str) -> Result<Option<Account>> 
         params![account_id],
         |row| {
             let provider_str: String = row.get(1)?;
-            let provider = match provider_str.as_str() {
-                "gmail" => MailProviderKind::Gmail,
-                "outlook" => MailProviderKind::Outlook,
-                other => {
-                    return Err(rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Text,
-                        format!("unknown provider '{other}'").into(),
-                    ))
-                }
-            };
+            let provider = MailProviderKind::parse(&provider_str).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    format!("unknown provider '{provider_str}'").into(),
+                )
+            })?;
             let last_sync_at: Option<String> = row.get(6)?;
             let created_at: String = row.get(7)?;
             let updated_at: String = row.get(8)?;
@@ -1715,8 +1711,5 @@ fn parse_op_status(value: &str) -> rusqlite::Result<OpStatus> {
 }
 
 fn mail_provider_kind_to_str(kind: MailProviderKind) -> &'static str {
-    match kind {
-        MailProviderKind::Gmail => "gmail",
-        MailProviderKind::Outlook => "outlook",
-    }
+    kind.as_str()
 }

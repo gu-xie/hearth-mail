@@ -1,18 +1,33 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import "./connectionMotion.css";
-import type {
-  Account,
-  AppConfig,
-  ConnectionsHealth,
-  GmailOAuthClientStatus,
-  ProviderHealth,
+import {
+  HEARTH_EVENTS,
+  listenHearthEvent,
+  type Account,
+  type AppConfig,
+  type ConnectionsHealth,
+  type GmailOAuthClientStatus,
+  type ImapConnectionTestResult,
+  type ImapPreset,
+  type ProviderHealth,
 } from "../../contracts";
+import { Icon } from "../shared/Icon";
 import {
   AiServerDiscovery,
+  GOOGLE_APP_PASSWORDS_URL,
   GmailClientSetup,
+  GoogleWorkspaceAuthFallback,
+  IMAP_PROVIDER_PRESETS,
+  ImapAccountForm,
   accountHealthById,
   defaultConnectionsApi,
   defaultGmailSetupApi,
+  defaultImapSetupApi,
+  formatImapPresetLabel,
+  getImapPresetMeta,
+  isGoogleAuthFailureResult,
+  isTauriRuntime,
+  normalizeAppPassword,
   summarizeHealth,
   syncLabel,
   tokenLabel,
@@ -22,11 +37,13 @@ import {
   type ConnectionsApi,
   type GmailSetupApi,
   type HealthTone,
+  type ImapSetupApi,
 } from "../onboarding";
 
 export interface AccountsConnectionsSettingsProps {
   accounts: readonly Account[];
   gmailSetupApi?: GmailSetupApi;
+  imapSetupApi?: ImapSetupApi;
   /** Initial OAuth client status (tests / SSR). */
   initialClientStatus?: GmailOAuthClientStatus;
   /** With both set, the tab also shows AI server discovery. */
@@ -36,7 +53,7 @@ export interface AccountsConnectionsSettingsProps {
   connectionsApi?: ConnectionsApi;
   /** Initial health snapshot (tests / SSR); otherwise loaded from the backend. */
   initialHealth?: ConnectionsHealth;
-  /** Called after an account is removed so the inbox can refresh. */
+  /** Called after an account is added, updated, or removed so the inbox can refresh. */
   onAccountsChanged?: () => void;
   onRerunSetup?: () => Promise<"opened" | "accounts">;
   /** Optional aliases disclosure card rendered cleanly between Mail accounts and Diagnostics. */
@@ -60,9 +77,23 @@ function overallHealthTone(
   return "neutral";
 }
 
+function accountProviderBadge(
+  account: Account,
+  preset: ImapPreset | null | undefined,
+  imapHost: string | null | undefined,
+): string {
+  if (account.provider === "gmail") return "Gmail (OAuth)";
+  if (account.provider === "outlook") return "Outlook";
+  if (preset && preset !== "other") {
+    return `${formatImapPresetLabel(preset)} (IMAP)`;
+  }
+  return imapHost ? `IMAP · ${imapHost}` : "IMAP";
+}
+
 export function AccountsConnectionsSettings({
   accounts,
   gmailSetupApi = defaultGmailSetupApi(),
+  imapSetupApi = defaultImapSetupApi(),
   initialClientStatus,
   config,
   onConfigChange,
@@ -82,7 +113,31 @@ export function AccountsConnectionsSettings({
   const [oauthTouched, setOauthTouched] = useState(false);
   const gmail = useGmailConnect(gmailSetupApi);
   const clientReady = clientStatus?.configured ?? false;
-  const gmailAccounts = accounts.filter((a) => a.provider === "gmail");
+
+  // Inline IMAP add-account flow inside Settings
+  const [addImapOpen, setAddImapOpen] = useState(false);
+  const [addImapPreset, setAddImapPreset] = useState<ImapPreset | null>(null);
+  const [addImapStage, setAddImapStage] = useState<"picker" | "app_password" | "signin">("picker");
+
+  // Inline IMAP Reconnect state (AC 11)
+  const [reconnectAccountId, setReconnectAccountId] = useState<string | null>(null);
+  const [reconnectPassword, setReconnectPassword] = useState("");
+  const [showReconnectPassword, setShowReconnectPassword] = useState(false);
+  const [reconnectBusy, setReconnectBusy] = useState(false);
+  const [reconnectError, setReconnectError] = useState<string | null>(null);
+  const [reconnectTestResult, setReconnectTestResult] =
+    useState<ImapConnectionTestResult | null>(null);
+
+  // Inline Switch Gmail OAuth -> App Password state (Gu's decision #1)
+  const [switchAccountId, setSwitchAccountId] = useState<string | null>(null);
+  const [switchPassword, setSwitchPassword] = useState("");
+  const [showSwitchPassword, setShowSwitchPassword] = useState(false);
+  const [switchBusy, setSwitchBusy] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [switchTestResult, setSwitchTestResult] =
+    useState<ImapConnectionTestResult | null>(null);
+
+  const [imapNotice, setImapNotice] = useState<string | null>(null);
 
   const handleClientStatusChange = useCallback(
     (next: GmailOAuthClientStatus) => {
@@ -136,7 +191,9 @@ export function AccountsConnectionsSettings({
   }, [api]);
 
   // Reload on mount, when accounts or config change, and after a sign-in finishes.
-  const accountKey = accounts.map((a) => `${a.id}:${a.last_sync_at ?? ""}`).join(",");
+  const accountKey = accounts
+    .map((a) => `${a.id}:${a.provider}:${a.last_sync_at ?? ""}`)
+    .join(",");
   const configKey = config
     ? `${config.classifier.active}|${config.drafting.active}|${config.privacy.local_only_mode}`
     : "";
@@ -144,6 +201,25 @@ export function AccountsConnectionsSettings({
     if (initialHealth) return;
     void reload();
   }, [reload, initialHealth, accountKey, configKey, gmail.phase, clientStatus?.configured]);
+
+  // Reflect live auth-revocation events (AC 11) in Settings immediately.
+  useEffect(() => {
+    if (initialHealth || !isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, () => {
+      if (active) void reload();
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [initialHealth, reload]);
 
   const byId = accountHealthById(health);
   const chips = health ? summarizeHealth(health) : [];
@@ -172,10 +248,108 @@ export function AccountsConnectionsSettings({
     try {
       await api.removeAccount(accountId);
       setConfirmRemove(null);
+      if (reconnectAccountId === accountId) setReconnectAccountId(null);
+      if (switchAccountId === accountId) setSwitchAccountId(null);
       onAccountsChanged?.();
       await reload();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const openReconnectForm = (accountId: string) => {
+    setReconnectAccountId(accountId);
+    setReconnectPassword("");
+    setShowReconnectPassword(false);
+    setReconnectError(null);
+    setReconnectTestResult(null);
+    setSwitchAccountId(null);
+    setImapNotice(null);
+  };
+
+  const submitReconnect = async (account: Account) => {
+    const normalized = normalizeAppPassword(reconnectPassword);
+    if (!normalized) {
+      setReconnectError("Paste a new app password to reconnect.");
+      return;
+    }
+    setReconnectBusy(true);
+    setReconnectError(null);
+    setReconnectTestResult(null);
+    try {
+      const res = await imapSetupApi.reconnectAccount({
+        account_id: account.id,
+        app_password: normalized,
+      });
+      setReconnectTestResult(res.test_result);
+      if (!res.ok) {
+        if (!isGoogleAuthFailureResult(res.imap_config?.preset, res.test_result)) {
+          setReconnectError(
+            res.test_result.error || "Could not verify the new app password. Nothing was saved.",
+          );
+        }
+        return;
+      }
+      setReconnectPassword("");
+      setReconnectAccountId(null);
+      setReconnectTestResult(null);
+      setImapNotice(`Reconnected ${account.email}. Sync is resuming.`);
+      onAccountsChanged?.();
+      await reload();
+    } catch (err) {
+      setReconnectError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReconnectBusy(false);
+    }
+  };
+
+  const openSwitchForm = (accountId: string) => {
+    setSwitchAccountId(accountId);
+    setSwitchPassword("");
+    setShowSwitchPassword(false);
+    setSwitchError(null);
+    setSwitchTestResult(null);
+    setReconnectAccountId(null);
+    setImapNotice(null);
+  };
+
+  const submitSwitchToAppPassword = async (account: Account) => {
+    const normalized = normalizeAppPassword(switchPassword);
+    if (!normalized) {
+      setSwitchError("Enter a 16-letter Google app password to switch.");
+      return;
+    }
+    setSwitchBusy(true);
+    setSwitchError(null);
+    setSwitchTestResult(null);
+    try {
+      const res = await imapSetupApi.switchToAppPassword({
+        account_id: account.id,
+        app_password: normalized,
+        preset: "gmail",
+      });
+      setSwitchTestResult(res.test_result);
+      if (!res.ok) {
+        if (!isGoogleAuthFailureResult("gmail", res.test_result)) {
+          setSwitchError(
+            res.test_result.error ||
+              "Connection test failed. Your existing Google OAuth account was left unchanged.",
+          );
+        }
+        return;
+      }
+      setSwitchPassword("");
+      setSwitchAccountId(null);
+      setSwitchTestResult(null);
+      setImapNotice(
+        `Switched ${account.email} to app password. Your existing threads remain intact.`,
+      );
+      onAccountsChanged?.();
+      await reload();
+    } catch (err) {
+      setSwitchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSwitchBusy(false);
     }
   };
 
@@ -195,112 +369,521 @@ export function AccountsConnectionsSettings({
     }
   };
 
+  const selectedAddMeta = addImapPreset ? getImapPresetMeta(addImapPreset) : null;
+
   return (
     <div>
       <h1 className="hearth-page-h1">Accounts &amp; Connections</h1>
       <p className="hearth-page-sub">
-        Mail accounts, Google OAuth credentials, and local AI discovery. Tokens
-        stay in macOS Keychain, never in{" "}
+        Mail accounts (IMAP + app password or Google OAuth), credentials, and local AI discovery.
+        Passwords and tokens stay in macOS Keychain, never in{" "}
         <code className="hearth-mono">config.toml</code>.
       </p>
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Mail accounts</span>
-          <button
-            type="button"
-            className="hearth-btn small primary"
-            disabled={!clientReady || gmail.phase === "starting" || gmail.phase === "waiting"}
-            onClick={() => void gmail.connect()}
-          >
-            {gmail.phase === "waiting" ? "Waiting for Google…" : "Connect Gmail"}
-          </button>
+          <div className="hearth-accounts-head-actions">
+            <button
+              type="button"
+              className="hearth-btn small primary"
+              onClick={() => {
+                setAddImapOpen((prev) => !prev);
+                setAddImapStage("picker");
+                setAddImapPreset(null);
+                setImapNotice(null);
+              }}
+            >
+              {addImapOpen ? "Close" : "Add mail account"}
+            </button>
+            <button
+              type="button"
+              className="hearth-btn small"
+              disabled={!clientReady || gmail.phase === "starting" || gmail.phase === "waiting"}
+              onClick={() => void gmail.connect()}
+            >
+              {gmail.phase === "waiting" ? "Waiting for Google…" : "Connect Gmail"}
+            </button>
+          </div>
         </div>
-        {gmailAccounts.length === 0 ? (
+
+        {addImapOpen && (
+          <div className="hearth-account-inline-panel" data-testid="settings-add-imap-panel">
+            {addImapStage === "picker" && (
+              <>
+                <div className="hearth-account-inline-head">
+                  <span className="hearth-account-inline-title">
+                    Add a mail account (IMAP + app password)
+                  </span>
+                </div>
+                <div className="hearth-provider-grid" role="group" aria-label="Mail providers">
+                  {IMAP_PROVIDER_PRESETS.map((provider) => (
+                    <button
+                      key={provider.preset}
+                      type="button"
+                      className="hearth-provider-tile"
+                      data-provider-preset={provider.preset}
+                      onClick={() => {
+                        setAddImapPreset(provider.preset);
+                        setAddImapStage(
+                          provider.skipsAppPasswordGuide ? "signin" : "app_password",
+                        );
+                      }}
+                    >
+                      <span className="hearth-provider-tile-head">
+                        <span className="hearth-provider-tile-badge" aria-hidden="true">
+                          {provider.shortBadge}
+                        </span>
+                        <Icon name="forward" size={14} />
+                      </span>
+                      <span className="hearth-provider-tile-title">{provider.label}</span>
+                      <span className="hearth-provider-tile-sub">{provider.subtitle}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {addImapStage === "app_password" && selectedAddMeta && (
+              <>
+                <div className="hearth-account-inline-head">
+                  <span className="hearth-account-inline-title">
+                    Get an app password for {selectedAddMeta.label}
+                  </span>
+                  {selectedAddMeta.appPasswordUrl && (
+                    <button
+                      type="button"
+                      className="hearth-btn small primary"
+                      onClick={() => {
+                        void imapSetupApi
+                          .openUrl(selectedAddMeta.appPasswordUrl!)
+                          .catch((err) =>
+                            setActionError(err instanceof Error ? err.message : String(err)),
+                          );
+                      }}
+                    >
+                      <span>{selectedAddMeta.appPasswordLinkLabel ?? "Open provider page"}</span>
+                      <Icon name="popout" size={14} />
+                    </button>
+                  )}
+                </div>
+                <ol className="hearth-checklist-steps">
+                  {selectedAddMeta.appPasswordSteps.map((s) => (
+                    <li key={s.id}>
+                      <div className="hearth-checklist-copy">
+                        <div className="hearth-checklist-title">{s.title}</div>
+                        <div className="hearth-checklist-detail">{s.detail}</div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                {selectedAddMeta.eligibilityNote && (
+                  <div className="hearth-provider-note" role="note">
+                    {selectedAddMeta.eligibilityNote}
+                  </div>
+                )}
+                <div className="hearth-first-run-actions hearth-first-run-actions-split">
+                  <button
+                    type="button"
+                    className="hearth-btn small"
+                    onClick={() => setAddImapStage("picker")}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    className="hearth-btn small primary"
+                    onClick={() => setAddImapStage("signin")}
+                  >
+                    I have my app password
+                  </button>
+                </div>
+              </>
+            )}
+
+            {addImapStage === "signin" && addImapPreset && selectedAddMeta && (
+              <>
+                <div className="hearth-account-inline-head">
+                  <span className="hearth-account-inline-title">
+                    Connect {selectedAddMeta.label}
+                  </span>
+                </div>
+                <ImapAccountForm
+                  key={addImapPreset}
+                  preset={addImapPreset}
+                  api={imapSetupApi}
+                  submitLabel="Test & connect"
+                  onBack={() =>
+                    setAddImapStage(
+                      selectedAddMeta.skipsAppPasswordGuide ? "picker" : "app_password",
+                    )
+                  }
+                  onUseGoogleSignInAdvanced={
+                    selectedAddMeta.isGoogle
+                      ? () => {
+                          setAddImapOpen(false);
+                          setOauthTouched(true);
+                          setOauthOpen(true);
+                        }
+                      : undefined
+                  }
+                  onConnected={(res) => {
+                    setAddImapOpen(false);
+                    setAddImapPreset(null);
+                    setAddImapStage("picker");
+                    setImapNotice(`Connected ${res.account.email}. The first sync is starting.`);
+                    onAccountsChanged?.();
+                    void reload();
+                  }}
+                />
+              </>
+            )}
+          </div>
+        )}
+
+        {accounts.length === 0 ? (
           <p className="hearth-toggle-desc hearth-accounts-empty">
-            {clientReady
-              ? "No Gmail account yet. Connect Gmail opens Google's sign-in page in your browser."
-              : "Set up your Google OAuth client below first to connect Gmail."}
+            No mail account yet. Click Add mail account to connect Gmail, Google Workspace, iCloud,
+            Fastmail, Yahoo, or any IMAP server with an app password.
           </p>
         ) : (
           <ul className="hearth-account-list">
-            {gmailAccounts.map((a) => {
+            {accounts.map((a) => {
               const h = byId.get(a.id);
-              const signedOut = h?.token === "expired" || h?.token === "missing";
-              const dotTone: HealthTone = h?.needs_attention
+              const isImap = a.provider === "imap";
+              const isGmailOAuth = a.provider === "gmail";
+              const oauthSignedOut =
+                isGmailOAuth && (h?.token === "expired" || h?.token === "missing");
+              const imapNeedsReconnect =
+                isImap &&
+                Boolean(
+                  h?.reconnect_required ||
+                    h?.token === "reconnect_required" ||
+                    h?.token === "missing",
+                );
+              const needsAttention = Boolean(h?.needs_attention || imapNeedsReconnect);
+              const dotTone: HealthTone = needsAttention
                 ? "error"
                 : h
                   ? tokenTone(h.token)
                   : "neutral";
+              const badgeText = accountProviderBadge(a, h?.imap_preset, h?.imap_host);
+              const detailText =
+                imapNeedsReconnect && h?.reconnect_reason
+                  ? h.reconnect_reason
+                  : h?.detail ?? null;
+              const isReconnectOpen = reconnectAccountId === a.id;
+              const isSwitchOpen = switchAccountId === a.id;
+              const reconnectPresetMeta = h?.imap_preset
+                ? getImapPresetMeta(h.imap_preset)
+                : null;
+
               return (
-                <li
-                  key={a.id}
-                  className={`hearth-account-row${h?.needs_attention ? " attention" : ""}`}
-                >
-                  <span
-                    className={`hearth-status-dot ${TONE_CLASS[dotTone]}`}
-                    aria-hidden="true"
-                  />
-                  <div className="hearth-account-main">
-                    <span className="hearth-account-email">{a.email}</span>
-                    {h && <span className="hearth-account-detail">{h.detail}</span>}
-                  </div>
-                  <div className="hearth-account-status">
-                    {h && (
-                      <>
-                        <span className={`hearth-health-pill ${tokenTone(h.token)}`}>
-                          {tokenLabel(h.token)}
-                        </span>
-                        <span
-                          className={`hearth-health-pill ${
-                            h.sync === "recent" ? "ok" : h.sync === "stale" ? "warn" : "neutral"
-                          }`}
-                        >
-                          {syncLabel(h.sync, h.last_sync_at)}
-                        </span>
-                      </>
-                    )}
-                    {signedOut && !h?.address_unknown && (
-                      <button
-                        type="button"
-                        className="hearth-btn small primary"
-                        disabled={!clientReady || gmail.phase === "waiting"}
-                        onClick={() => void gmail.connect()}
-                      >
-                        Reconnect
-                      </button>
-                    )}
-                    {confirmRemove === a.id ? (
-                      <>
+                <li key={a.id} className="hearth-account-item-wrap">
+                  <div
+                    className={`hearth-account-row${needsAttention ? " attention" : ""}`}
+                    data-account-id={a.id}
+                  >
+                    <span
+                      className={`hearth-status-dot ${TONE_CLASS[dotTone]}`}
+                      aria-hidden="true"
+                    />
+                    <div className="hearth-account-main">
+                      <div className="hearth-account-meta-row">
+                        <span className="hearth-account-email">{a.email}</span>
+                        <span className="hearth-badge hearth-badge-neutral">{badgeText}</span>
+                      </div>
+                      {detailText && <span className="hearth-account-detail">{detailText}</span>}
+                    </div>
+                    <div className="hearth-account-status">
+                      {h && (
+                        <>
+                          <span className={`hearth-health-pill ${tokenTone(h.token)}`}>
+                            {tokenLabel(h.token)}
+                          </span>
+                          <span
+                            className={`hearth-health-pill ${
+                              h.sync === "recent"
+                                ? "ok"
+                                : h.sync === "stale"
+                                  ? "warn"
+                                  : "neutral"
+                            }`}
+                          >
+                            {syncLabel(h.sync, h.last_sync_at)}
+                          </span>
+                        </>
+                      )}
+                      {imapNeedsReconnect && (
                         <button
                           type="button"
-                          className="hearth-btn small danger"
-                          onClick={() => void remove(a.id)}
+                          className="hearth-btn small primary"
+                          onClick={() =>
+                            isReconnectOpen
+                              ? setReconnectAccountId(null)
+                              : openReconnectForm(a.id)
+                          }
                         >
-                          Remove {a.email}
+                          Reconnect
                         </button>
+                      )}
+                      {oauthSignedOut && !h?.address_unknown && (
+                        <button
+                          type="button"
+                          className="hearth-btn small primary"
+                          disabled={!clientReady || gmail.phase === "waiting"}
+                          onClick={() => void gmail.connect()}
+                        >
+                          Reconnect
+                        </button>
+                      )}
+                      {isGmailOAuth && !h?.address_unknown && (
                         <button
                           type="button"
                           className="hearth-btn small"
-                          onClick={() => setConfirmRemove(null)}
+                          onClick={() =>
+                            isSwitchOpen ? setSwitchAccountId(null) : openSwitchForm(a.id)
+                          }
+                        >
+                          Switch to app password
+                        </button>
+                      )}
+                      {confirmRemove === a.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="hearth-btn small danger"
+                            onClick={() => void remove(a.id)}
+                          >
+                            Remove {a.email}
+                          </button>
+                          <button
+                            type="button"
+                            className="hearth-btn small"
+                            onClick={() => setConfirmRemove(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`hearth-btn small${h?.address_unknown ? " primary" : ""}`}
+                          onClick={() => setConfirmRemove(a.id)}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isReconnectOpen && (
+                    <form
+                      className="hearth-account-inline-panel"
+                      data-testid={`reconnect-imap-form-${a.id}`}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitReconnect(a);
+                      }}
+                    >
+                      <div className="hearth-account-inline-head">
+                        <span className="hearth-account-inline-title">
+                          Reconnect {a.email}
+                        </span>
+                        {reconnectPresetMeta?.appPasswordUrl && (
+                          <button
+                            type="button"
+                            className="hearth-link-btn"
+                            onClick={() =>
+                              void imapSetupApi
+                                .openUrl(reconnectPresetMeta.appPasswordUrl!)
+                                .catch(() => {})
+                            }
+                          >
+                            <span>
+                              {reconnectPresetMeta.appPasswordLinkLabel ??
+                                "Create a new app password"}
+                            </span>
+                            <Icon name="popout" size={14} />
+                          </button>
+                        )}
+                      </div>
+                      <p className="hearth-toggle-desc">
+                        Paste a new app password for {a.email}. Spaces are stripped automatically
+                        and the password is stored only in macOS Keychain.
+                      </p>
+                      <div className="hearth-password-input-wrap">
+                        <input
+                          type={showReconnectPassword ? "text" : "password"}
+                          className="hearth-input hearth-mono"
+                          aria-label={`New app password for ${a.email}`}
+                          placeholder="Paste new app password…"
+                          autoComplete="off"
+                          spellCheck={false}
+                          autoCapitalize="off"
+                          autoCorrect="off"
+                          disabled={reconnectBusy}
+                          value={reconnectPassword}
+                          onChange={(e) => {
+                            setReconnectPassword(normalizeAppPassword(e.target.value));
+                            setReconnectError(null);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          aria-label={
+                            showReconnectPassword ? "Hide app password" : "Show app password"
+                          }
+                          disabled={reconnectBusy}
+                          onClick={() => setShowReconnectPassword((prev) => !prev)}
+                        >
+                          <Icon name={showReconnectPassword ? "eyeOff" : "eye"} size={14} />
+                        </button>
+                      </div>
+
+                      {isGoogleAuthFailureResult(h?.imap_preset, reconnectTestResult) && (
+                        <GoogleWorkspaceAuthFallback
+                          onTryAgain={() => {
+                            setReconnectTestResult(null);
+                            setReconnectError(null);
+                          }}
+                          onUseGoogleSignInAdvanced={() => {
+                            setReconnectAccountId(null);
+                            setOauthTouched(true);
+                            setOauthOpen(true);
+                          }}
+                        />
+                      )}
+
+                      {reconnectError && (
+                        <div role="alert" className="hearth-alert-banner red">
+                          {reconnectError}
+                        </div>
+                      )}
+
+                      <div className="hearth-first-run-actions hearth-first-run-actions-split">
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          disabled={reconnectBusy}
+                          onClick={() => setReconnectAccountId(null)}
                         >
                           Cancel
                         </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`hearth-btn small${h?.address_unknown ? " primary" : ""}`}
-                        onClick={() => setConfirmRemove(a.id)}
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
+                        <button
+                          type="submit"
+                          className="hearth-btn small primary"
+                          disabled={reconnectBusy || !normalizeAppPassword(reconnectPassword)}
+                        >
+                          {reconnectBusy ? "Testing & reconnecting…" : "Save & reconnect"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {isSwitchOpen && (
+                    <form
+                      className="hearth-account-inline-panel"
+                      data-testid={`switch-app-password-form-${a.id}`}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitSwitchToAppPassword(a);
+                      }}
+                    >
+                      <div className="hearth-account-inline-head">
+                        <span className="hearth-account-inline-title">
+                          Switch {a.email} to an app password
+                        </span>
+                        <button
+                          type="button"
+                          className="hearth-link-btn"
+                          onClick={() =>
+                            void imapSetupApi.openUrl(GOOGLE_APP_PASSWORDS_URL).catch(() => {})
+                          }
+                        >
+                          <span>Open Google App Passwords</span>
+                          <Icon name="popout" size={14} />
+                        </button>
+                      </div>
+                      <p className="hearth-toggle-desc">
+                        Switch from your Google Cloud OAuth client to Gmail IMAP + app password.
+                        Your existing threads stay intact because Gmail IMAP matches thread IDs via{" "}
+                        <code className="hearth-mono">X-GM-THRID</code>.
+                      </p>
+                      <div className="hearth-password-input-wrap">
+                        <input
+                          type={showSwitchPassword ? "text" : "password"}
+                          className="hearth-input hearth-mono"
+                          aria-label={`Google app password for ${a.email}`}
+                          placeholder="Paste 16-letter Google app password…"
+                          autoComplete="off"
+                          spellCheck={false}
+                          autoCapitalize="off"
+                          autoCorrect="off"
+                          disabled={switchBusy}
+                          value={switchPassword}
+                          onChange={(e) => {
+                            setSwitchPassword(normalizeAppPassword(e.target.value));
+                            setSwitchError(null);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          aria-label={
+                            showSwitchPassword ? "Hide app password" : "Show app password"
+                          }
+                          disabled={switchBusy}
+                          onClick={() => setShowSwitchPassword((prev) => !prev)}
+                        >
+                          <Icon name={showSwitchPassword ? "eyeOff" : "eye"} size={14} />
+                        </button>
+                      </div>
+
+                      {isGoogleAuthFailureResult("gmail", switchTestResult) && (
+                        <GoogleWorkspaceAuthFallback
+                          onTryAgain={() => {
+                            setSwitchTestResult(null);
+                            setSwitchError(null);
+                          }}
+                        />
+                      )}
+
+                      {switchError && (
+                        <div role="alert" className="hearth-alert-banner red">
+                          {switchError}
+                        </div>
+                      )}
+
+                      <div className="hearth-first-run-actions hearth-first-run-actions-split">
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          disabled={switchBusy}
+                          onClick={() => setSwitchAccountId(null)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="hearth-btn small primary"
+                          disabled={switchBusy || !normalizeAppPassword(switchPassword)}
+                        >
+                          {switchBusy ? "Testing & switching…" : "Test & switch"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </li>
               );
             })}
           </ul>
+        )}
+        {imapNotice && (
+          <div role="status" className="hearth-alert-banner green hearth-utility-banner">
+            {imapNotice}
+          </div>
         )}
         {actionError && (
           <div role="alert" className="hearth-alert-banner red hearth-utility-banner">
@@ -355,6 +938,7 @@ export function AccountsConnectionsSettings({
               api={gmailSetupApi}
               initialStatus={initialClientStatus}
               checklistOpen={false}
+              showWorkspaceGuidance={true}
               onStatusChange={handleClientStatusChange}
             />
           </div>

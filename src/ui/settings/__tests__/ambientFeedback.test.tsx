@@ -33,6 +33,6 @@ it("animates a setup step only after navigation", async () => {
   expect(document.querySelector(".hearth-step-enter")).toBeNull();
   const back = Array.from(document.querySelectorAll("button")).find((button) => button.textContent === "Back")!;
   await act(async () => back.click());
-  expect(document.querySelector(".hearth-step-enter h1")?.textContent).toContain("Sign in to Gmail");
-  expect(document.querySelector('[aria-current="step"]')?.textContent).toContain("Sign in");
+  expect(document.querySelector(".hearth-step-enter h1")?.textContent).toContain("Connect your mail");
+  expect(document.querySelector('[aria-current="step"]')?.textContent).toContain("Mail account");
 });

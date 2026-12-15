@@ -138,6 +138,323 @@ pub fn matches_subject_pattern(subject: &str, pattern: Option<&str>) -> bool {
 pub enum MailProviderKind {
     Gmail,
     Outlook,
+    Imap,
+}
+
+impl MailProviderKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gmail => "gmail",
+            Self::Outlook => "outlook",
+            Self::Imap => "imap",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "gmail" => Some(Self::Gmail),
+            "outlook" => Some(Self::Outlook),
+            "imap" => Some(Self::Imap),
+            _ => None,
+        }
+    }
+}
+
+/// Supported IMAP/SMTP onboarding presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapPreset {
+    Gmail,
+    GoogleWorkspace,
+    Icloud,
+    Fastmail,
+    Yahoo,
+    Other,
+}
+
+impl ImapPreset {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gmail => "gmail",
+            Self::GoogleWorkspace => "google_workspace",
+            Self::Icloud => "icloud",
+            Self::Fastmail => "fastmail",
+            Self::Yahoo => "yahoo",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "gmail" => Some(Self::Gmail),
+            "google_workspace" => Some(Self::GoogleWorkspace),
+            "icloud" => Some(Self::Icloud),
+            "fastmail" => Some(Self::Fastmail),
+            "yahoo" => Some(Self::Yahoo),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for Gmail and Google Workspace accounts (which share Gmail IMAP/SMTP hosts
+    /// and `X-GM-THRID` / `X-GM-LABELS` extensions).
+    pub fn is_google(&self) -> bool {
+        matches!(self, Self::Gmail | Self::GoogleWorkspace)
+    }
+}
+
+/// Mandatory TLS transport mode for IMAP and SMTP connections.
+///
+/// Plain-text connections are intentionally unsupported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImapTlsMode {
+    /// Implicit TLS (e.g. IMAP 993, SMTP 465).
+    Tls,
+    /// Explicit STARTTLS upgrade (e.g. IMAP 143, SMTP 587).
+    #[serde(rename = "starttls")]
+    StartTls,
+}
+
+impl ImapTlsMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Tls => "tls",
+            Self::StartTls => "starttls",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tls" => Some(Self::Tls),
+            "starttls" => Some(Self::StartTls),
+            _ => None,
+        }
+    }
+}
+
+/// Default IMAP/SMTP endpoints for a built-in provider preset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapPresetDefaults {
+    pub preset: ImapPreset,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_tls_mode: ImapTlsMode,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_tls_mode: ImapTlsMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp_fallback_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp_fallback_tls_mode: Option<ImapTlsMode>,
+}
+
+/// Returns the authoritative host/port/TLS defaults for a built-in IMAP preset, or `None` for
+/// [`ImapPreset::Other`].
+pub fn imap_preset_defaults(preset: ImapPreset) -> Option<ImapPresetDefaults> {
+    match preset {
+        ImapPreset::Gmail | ImapPreset::GoogleWorkspace => Some(ImapPresetDefaults {
+            preset,
+            imap_host: "imap.gmail.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: ImapTlsMode::Tls,
+            smtp_host: "smtp.gmail.com".to_string(),
+            smtp_port: 465,
+            smtp_tls_mode: ImapTlsMode::Tls,
+            smtp_fallback_port: Some(587),
+            smtp_fallback_tls_mode: Some(ImapTlsMode::StartTls),
+        }),
+        ImapPreset::Icloud => Some(ImapPresetDefaults {
+            preset,
+            imap_host: "imap.mail.me.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: ImapTlsMode::Tls,
+            smtp_host: "smtp.mail.me.com".to_string(),
+            smtp_port: 587,
+            smtp_tls_mode: ImapTlsMode::StartTls,
+            smtp_fallback_port: None,
+            smtp_fallback_tls_mode: None,
+        }),
+        ImapPreset::Fastmail => Some(ImapPresetDefaults {
+            preset,
+            imap_host: "imap.fastmail.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: ImapTlsMode::Tls,
+            smtp_host: "smtp.fastmail.com".to_string(),
+            smtp_port: 465,
+            smtp_tls_mode: ImapTlsMode::Tls,
+            smtp_fallback_port: Some(587),
+            smtp_fallback_tls_mode: Some(ImapTlsMode::StartTls),
+        }),
+        ImapPreset::Yahoo => Some(ImapPresetDefaults {
+            preset,
+            imap_host: "imap.mail.yahoo.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: ImapTlsMode::Tls,
+            smtp_host: "smtp.mail.yahoo.com".to_string(),
+            smtp_port: 465,
+            smtp_tls_mode: ImapTlsMode::Tls,
+            smtp_fallback_port: Some(587),
+            smtp_fallback_tls_mode: Some(ImapTlsMode::StartTls),
+        }),
+        ImapPreset::Other => None,
+    }
+}
+
+/// Lists defaults for all built-in IMAP provider presets.
+pub fn all_imap_presets() -> Vec<ImapPresetDefaults> {
+    [
+        ImapPreset::Gmail,
+        ImapPreset::GoogleWorkspace,
+        ImapPreset::Icloud,
+        ImapPreset::Fastmail,
+        ImapPreset::Yahoo,
+    ]
+    .into_iter()
+    .filter_map(imap_preset_defaults)
+    .collect()
+}
+
+/// Non-secret IMAP/SMTP connection settings and auth-circuit-breaker metadata stored in SQLite.
+///
+/// HARD RULE #2: NEVER contains the app password (stored exclusively in `SecretStore` under
+/// `hearth.imap.<account_id>.password`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapAccountConfig {
+    pub account_id: String,
+    pub preset: ImapPreset,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_tls_mode: ImapTlsMode,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_tls_mode: ImapTlsMode,
+    pub username: String,
+    #[serde(default)]
+    pub reconnect_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_reason: Option<String>,
+    #[serde(default)]
+    pub failed_auth_timestamps: Vec<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Connection parameters supplied by the user during IMAP connection testing or account setup.
+///
+/// Implements a custom `Debug` that redacts `app_password` so credentials can never leak into
+/// debug logs or crash output.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapConnectionParams {
+    pub preset: ImapPreset,
+    pub email: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub app_password: String,
+    #[serde(default)]
+    pub imap_host: Option<String>,
+    #[serde(default)]
+    pub imap_port: Option<u16>,
+    #[serde(default)]
+    pub imap_tls_mode: Option<ImapTlsMode>,
+    #[serde(default)]
+    pub smtp_host: Option<String>,
+    #[serde(default)]
+    pub smtp_port: Option<u16>,
+    #[serde(default)]
+    pub smtp_tls_mode: Option<ImapTlsMode>,
+}
+
+impl std::fmt::Debug for ImapConnectionParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImapConnectionParams")
+            .field("preset", &self.preset)
+            .field("email", &self.email)
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("app_password", &"[REDACTED]")
+            .field("imap_host", &self.imap_host)
+            .field("imap_port", &self.imap_port)
+            .field("imap_tls_mode", &self.imap_tls_mode)
+            .field("smtp_host", &self.smtp_host)
+            .field("smtp_port", &self.smtp_port)
+            .field("smtp_tls_mode", &self.smtp_tls_mode)
+            .finish()
+    }
+}
+
+/// Individual validation steps executed by `test_imap_connection`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapTestStep {
+    ImapConnect,
+    ImapAuth,
+    ImapFolders,
+    SmtpConnect,
+    SmtpAuth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapTestStepResult {
+    pub step: ImapTestStep,
+    pub ok: bool,
+    pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Special-use mailbox names discovered via RFC 6154 LIST or Gmail folder names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapDiscoveredFolders {
+    pub inbox: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_mail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafts: Option<String>,
+    pub folder_count: usize,
+}
+
+/// Structured result of an IMAP + SMTP connection test (sends no mail, saves nothing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapConnectionTestResult {
+    pub ok: bool,
+    pub steps: Vec<ImapTestStepResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<ImapTestStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub is_google_auth_failure: bool,
+    #[serde(default)]
+    pub is_auth_failure: bool,
+    #[serde(default)]
+    pub supports_idle: bool,
+    #[serde(default)]
+    pub is_gmail_ext: bool,
+    pub resolved_imap_host: String,
+    pub resolved_imap_port: u16,
+    pub resolved_imap_tls_mode: ImapTlsMode,
+    pub resolved_smtp_host: String,
+    pub resolved_smtp_port: u16,
+    pub resolved_smtp_tls_mode: ImapTlsMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<ImapDiscoveredFolders>,
+}
+
+/// On-demand attachment metadata shared across Gmail API and IMAP providers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentInfo {
+    pub part_id: String,
+    pub filename: String,
+    pub size: Option<u64>,
+    pub mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
