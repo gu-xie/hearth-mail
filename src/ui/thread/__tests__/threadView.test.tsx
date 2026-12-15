@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, Category, FetchedThread, PrivacyBadge } from "../../../contracts";
+import { hearthApi, type Account, type Category, type FetchedThread, type PrivacyBadge } from "../../../contracts";
 import { ThreadView, extractSafeTextFromHtml, renderSafeEmailBody } from "../index";
 import { ThreadMessageActionContext } from "../ThreadView";
 
@@ -621,6 +621,54 @@ describe("ThreadView toolbar integration props & privacy indicator", () => {
     );
     expect(blockedHtml).toContain("Remote images are hidden");
     expect(blockedHtml).toContain("data-hearth-src=");
+  });
+
+  it("renders http:// images and resolves cid: inline images for the active message in ThreadView", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const CID_PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const resolveSpy = vi
+      .spyOn(hearthApi, "resolveMessageInlineImages")
+      .mockResolvedValue({ "logo@example.com": CID_PNG_DATA_URL });
+    const threadWithHttpAndCid: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      messages: [
+        {
+          ...SAMPLE_FETCHED_THREAD.messages[1],
+          has_attachments: false,
+          body_html:
+            '<p>Update</p><img src="http://images.example.com/header.png" alt="header"><img src="cid:logo@example.com" alt="logo">',
+        },
+      ],
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(<ThreadView thread={threadWithHttpAndCid} account={SAMPLE_ACCOUNT} />);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(resolveSpy).toHaveBeenCalledWith(
+        threadWithHttpAndCid.messages[0].thread_id,
+        threadWithHttpAndCid.messages[0].id,
+        ["logo@example.com"],
+      );
+      const frame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+      const srcdoc = frame.getAttribute("srcdoc") ?? "";
+      expect(srcdoc).toContain('src="http://images.example.com/header.png"');
+      expect(srcdoc).toContain(`src="${CID_PNG_DATA_URL}"`);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      resolveSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
