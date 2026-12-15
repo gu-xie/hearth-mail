@@ -2,7 +2,6 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import { useState } from "react";
 import type { Account, PrivacyBadge } from "../../contracts/types";
 import { ComposeModal } from "./ComposeModal";
-import { AI_DRAFT_REVIEW_BANNER } from "./helpers";
 import "./compose.css";
 
 export interface ComposeViewProps {
@@ -29,7 +28,7 @@ export function ComposeView({
             Compose &amp; AI Drafting
           </h2>
           <p className="compose-shell-subtitle">
-            Account: <span className="type-mono">{accountId ?? "none"}</span> — {AI_DRAFT_REVIEW_BANNER}
+            Account: <span className="type-mono">{accountId ?? "none"}</span>
           </p>
         </div>
         <button

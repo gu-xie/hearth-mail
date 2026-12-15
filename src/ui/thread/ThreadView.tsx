@@ -552,12 +552,12 @@ export function ThreadView({
               type="button"
               className="btn-triage toolbar-btn danger"
               onClick={() => onTrash(activeThread)}
-              title="Trash (#)"
+              title="Trash (Delete / D)"
               aria-label="Trash"
             >
               <Icon name="trash" />
               <span className="toolbar-btn-label">Trash</span>
-              <KeyboardHint>#</KeyboardHint>
+              <KeyboardHint>D</KeyboardHint>
             </button>
           )}
           <button
