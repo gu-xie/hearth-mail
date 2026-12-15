@@ -129,7 +129,7 @@ describe("HtmlEmailBody", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders a sandboxed frame and loads images on request", async () => {
+  it("loads remote images automatically by default while keeping HTML sanitization intact", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="app"></div>';
     root = createRoot(document.getElementById("app")!);
@@ -143,8 +143,38 @@ describe("HtmlEmailBody", () => {
     expect(frame).toBeTruthy();
     // allow-scripts is only for the app's own listeners; the frame CSP forbids every script.
     expect(frame.getAttribute("sandbox")).toBe("allow-same-origin allow-scripts");
+    const srcdoc = frame.getAttribute("srcdoc") ?? "";
+    expect(srcdoc).toContain("script-src 'none'");
+    expect(srcdoc).toContain("img-src data: https: http:");
+    expect(srcdoc).toContain('src="https://cdn.example.com/hero.png"');
+    expect(srcdoc).not.toContain('data-hearth-src="');
+    expect(srcdoc).not.toContain("<script");
+    expect(srcdoc).not.toContain("onerror");
+    expect(srcdoc).not.toContain("javascript:");
+    expect(srcdoc).toContain('data-hearth-href="https://example.com/post"');
+    expect(document.body.textContent).not.toContain("Remote images are hidden");
+    expect(document.querySelector(".msg-images-banner")).toBeNull();
+  });
+
+  it("blocks remote images when loadRemoteImagesByDefault is false and loads them on request", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html={NEWSLETTER}
+          loadRemoteImagesByDefault={false}
+          openLink={() => {}}
+        />,
+      );
+    });
+
+    const frame = document.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
+    expect(frame).toBeTruthy();
+    expect(frame.getAttribute("sandbox")).toBe("allow-same-origin allow-scripts");
     expect(frame.getAttribute("srcdoc")).toContain("script-src 'none'");
-    expect(frame.getAttribute("srcdoc")).toContain("data-hearth-src");
+    expect(frame.getAttribute("srcdoc")).toContain('data-hearth-src="https://cdn.example.com/hero.png"');
     expect(document.body.textContent).toContain("Remote images are hidden");
 
     const loadBtn = [...document.querySelectorAll("button")].find(
@@ -153,6 +183,49 @@ describe("HtmlEmailBody", () => {
     await act(async () => loadBtn.click());
     expect(document.body.textContent).not.toContain("Remote images are hidden");
     expect(frame.getAttribute("srcdoc")).toContain('src="https://cdn.example.com/hero.png"');
+  });
+
+  it("syncs image blocking immediately when loadRemoteImagesByDefault changes", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html={NEWSLETTER}
+          loadRemoteImagesByDefault={true}
+          openLink={() => {}}
+        />,
+      );
+    });
+
+    const frame = document.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
+    expect(frame.getAttribute("srcdoc")).toContain('src="https://cdn.example.com/hero.png"');
+    expect(document.querySelector(".msg-images-banner")).toBeNull();
+
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html={NEWSLETTER}
+          loadRemoteImagesByDefault={false}
+          openLink={() => {}}
+        />,
+      );
+    });
+    expect(frame.getAttribute("srcdoc")).toContain('data-hearth-src="https://cdn.example.com/hero.png"');
+    expect(document.querySelector(".msg-images-banner")).not.toBeNull();
+
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html={NEWSLETTER}
+          loadRemoteImagesByDefault={true}
+          openLink={() => {}}
+        />,
+      );
+    });
+    expect(frame.getAttribute("srcdoc")).toContain('src="https://cdn.example.com/hero.png"');
+    expect(document.querySelector(".msg-images-banner")).toBeNull();
   });
 });
 

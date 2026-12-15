@@ -18,7 +18,7 @@
   min-height: var(--topbar-height);
   padding: 0 var(--space-4);
   border-bottom: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-reader);
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -170,7 +170,6 @@
   color: var(--text-secondary);
 }
 
-.reader-account-chip,
 .reader-status-pill {
   max-width: 160px;
   overflow: hidden;
@@ -185,12 +184,6 @@
 
 @container (max-width: 740px) {
   .toolbar-btn .kbd {
-    display: none;
-  }
-}
-
-@container (max-width: 580px) {
-  .reader-pane .reader-account-chip {
     display: none;
   }
 }
@@ -524,14 +517,6 @@
   margin-top: var(--space-4);
   padding-top: var(--space-3);
   border-top: var(--hairline) solid var(--border-hairline);
-}
-
-.reader-bottom-actions {
-  margin-top: var(--space-4);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 /* Empty state */

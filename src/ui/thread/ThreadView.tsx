@@ -67,6 +67,8 @@ export interface ThreadViewProps {
   leadingToolbar?: ReactNode;
   /** Optional moment-of-action privacy indicator shown inside the AI category chip. */
   aiPrivacyBadge?: PrivacyBadge | null;
+  /** Whether remote images in HTML emails load automatically (default `true`). */
+  loadRemoteImagesByDefault?: boolean;
   /**
    * Slot/callback for embedding the Phase 1F Review-Only AI Reply composer.
    */
@@ -149,6 +151,7 @@ export function ThreadView({
   onToggleUnread,
   leadingToolbar,
   aiPrivacyBadge,
+  loadRemoteImagesByDefault = true,
   renderReplySlot,
 }: ThreadViewProps) {
   const contextMessageAction = useContext(ThreadMessageActionContext);
@@ -423,7 +426,7 @@ export function ThreadView({
 
   const categoryColor = category?.color ?? "var(--accent)";
   const categoryName = category?.name ?? "Uncategorized";
-  const accountLabel = account?.display_name ?? account?.email ?? activeThread.account_id;
+  const hasSecondaryToolbar = messages.length > 1 || Boolean(onPopout);
   const aiPillBaseTitle = activeThread.ai_provider_id
     ? `AI classification from ${activeThread.ai_provider_id}`
     : "Category";
@@ -542,37 +545,36 @@ export function ThreadView({
             <KeyboardHint>U</KeyboardHint>
           </button>
         </div>
-        <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
-          {messages.length > 1 && (
-            <button
-              type="button"
-              className="btn-triage toolbar-btn"
-              onClick={toggleExpandAll}
-              title={
-                allExpanded
-                  ? "Collapse older messages (Shift+O)"
-                  : "Expand all messages (Shift+O)"
-              }
-            >
-              <Icon name={allExpanded ? "chevronDown" : "chevronRight"} />
-              <span>{allExpanded ? "Collapse older" : `Expand all (${messages.length})`}</span>
-            </button>
-          )}
-          {onPopout && (
-            <button
-              type="button"
-              className="btn-triage btn-triage-icon"
-              onClick={() => onPopout(activeThread)}
-              title="Open in new window"
-              aria-label="Open thread in new window"
-            >
-              <Icon name="popout" />
-            </button>
-          )}
-          <span className="badge badge-neutral reader-account-chip" data-tauri-drag-region>
-            {accountLabel}
-          </span>
-        </div>
+        {hasSecondaryToolbar && (
+          <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
+            {messages.length > 1 && (
+              <button
+                type="button"
+                className="btn-triage toolbar-btn"
+                onClick={toggleExpandAll}
+                title={
+                  allExpanded
+                    ? "Collapse older messages (Shift+O)"
+                    : "Expand all messages (Shift+O)"
+                }
+              >
+                <Icon name={allExpanded ? "chevronDown" : "chevronRight"} />
+                <span>{allExpanded ? "Collapse older" : `Expand all (${messages.length})`}</span>
+              </button>
+            )}
+            {onPopout && (
+              <button
+                type="button"
+                className="btn-triage btn-triage-icon"
+                onClick={() => onPopout(activeThread)}
+                title="Open in new window"
+                aria-label="Open thread in new window"
+              >
+                <Icon name="popout" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="reader-scroll" key={threadId}>
@@ -618,12 +620,6 @@ export function ThreadView({
             </div>
 
             <div className="thread-meta-bar">
-              {account?.email && (
-                <>
-                  <span className="thread-meta-account">Account: {account.email}</span>
-                  <span className="thread-meta-sep" aria-hidden="true">·</span>
-                </>
-              )}
               <span className="tabular">
                 {isPreview
                   ? "Conversation preview"
@@ -735,7 +731,10 @@ export function ThreadView({
                           </div>
                         )}
                         {hasRenderableHtml(message.body_html) ? (
-                          <HtmlEmailBody html={message.body_html} />
+                          <HtmlEmailBody
+                            html={message.body_html}
+                            loadRemoteImagesByDefault={loadRemoteImagesByDefault}
+                          />
                         ) : (
                           <div className="msg-body">{safeBody}</div>
                         )}

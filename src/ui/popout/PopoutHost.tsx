@@ -327,12 +327,12 @@ export function PopoutHost({
     setLastOp(id);
     triageChannel.current.postMessage({ type: "triage", id, threadId: thread.thread.id, kind } satisfies TriageMessage);
   };
-  const windowTitle =
+  const titlebarLabel =
     route.kind === "compose"
       ? "New Message"
       : route.kind === "reply"
         ? `Re: ${thread?.thread.subject || "Reply"}`
-        : thread?.thread.subject || "Thread";
+        : "Thread";
 
   const account = accounts.find(
     (a) => a.id === (route.kind === "compose" ? route.accountId : thread?.thread.account_id),
@@ -357,8 +357,11 @@ export function PopoutHost({
       <span className="popout-titlebar-icon" aria-hidden="true" data-tauri-drag-region>
         <Icon name={titlebarIcon} size={14} />
       </span>
-      <span className="popout-title" data-tauri-drag-region>
-        {windowTitle}
+      <span
+        className={`popout-title${route.kind === "thread" ? " popout-title-quiet" : ""}`}
+        data-tauri-drag-region
+      >
+        {titlebarLabel}
       </span>
       <div className="popout-titlebar-meta" data-tauri-drag-region>
         {route.kind === "compose" && (
@@ -367,7 +370,7 @@ export function PopoutHost({
             <span>Manual Send Only</span>
           </span>
         )}
-        {account && (
+        {route.kind === "thread" && account && (
           <span className="popout-titlebar-account" data-tauri-drag-region>
             {account.email}
           </span>
