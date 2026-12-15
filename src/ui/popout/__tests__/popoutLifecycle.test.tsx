@@ -76,9 +76,9 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it("warns on unsaved compose close, keeps editing when cancelled, flushes on confirm, and never auto-sends", async () => {
+it("auto-saves unsaved compose draft locally on close without blocking on window.confirm, releases lease, and never auto-sends", async () => {
   const draftId = newComposeId(BROWSER_DEMO_ACCOUNTS[0].id);
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
 
@@ -97,18 +97,12 @@ it("warns on unsaved compose close, keeps editing when cancelled, flushes on con
     const onClose = closeHandlers[0];
     expect(onClose).toBeDefined();
 
-    // User cancels close -> window stays open, lease remains held, nothing sent
-    const cancelledEvent = { preventDefault: vi.fn() };
-    await act(async () => { await onClose(cancelledEvent); });
-    expect(confirm).toHaveBeenCalledWith("Save this draft locally and close the window?");
-    expect(cancelledEvent.preventDefault).toHaveBeenCalledOnce();
-    expect((await acquireDraft(draftId, "other-window")).acquired).toBe(false);
-    expect(hearthApi.sendMessage).not.toHaveBeenCalled();
-
-    // User confirms close -> flushes latest draft, releases lease, never auto-sends
-    const confirmedEvent = { preventDefault: vi.fn() };
-    await act(async () => { await onClose(confirmedEvent); });
-    expect(confirmedEvent.preventDefault).not.toHaveBeenCalled();
+    // Closing flushes the draft locally and releases the lease without calling window.confirm()
+    // (which silently returns false in macOS WKWebView and previously deadlocked the close button).
+    const closeEvent = { preventDefault: vi.fn() };
+    await act(async () => { await onClose(closeEvent); });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(closeEvent.preventDefault).not.toHaveBeenCalled();
     expect(hearthApi.sendMessage).not.toHaveBeenCalled();
 
     const resumed = await acquireDraft<{ bodyText: string }>(draftId, "other-window");

@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::Utc;
 use hearth_classify::{ClassifyResult, ClassifierRouter};
@@ -29,6 +30,7 @@ pub struct AppState {
     pub fake_provider: Arc<FakeMailProvider>,
     pub gmail_provider: Arc<GmailProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
+    sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl AppState {
@@ -75,6 +77,7 @@ impl AppState {
             fake_provider,
             gmail_provider,
             outlook_provider,
+            sync_locks: Arc::new(Mutex::new(HashMap::new())),
         };
 
         if demo_mode {
@@ -140,6 +143,21 @@ impl AppState {
                 Arc::clone(&self.outlook_provider) as Arc<dyn MailProvider>
             }
         }
+    }
+
+    /// Returns a per-account async mutex so overlapping sync triggers (OAuth callback,
+    /// onboarding preflight, periodic scheduler, manual Cmd+R) serialize cleanly instead of
+    /// firing concurrent full initial syncs that exhaust Gmail's per-user rate quota.
+    pub fn account_sync_lock(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .sync_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            guard
+                .entry(account_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     pub fn op_engine(&self, event_sink: Option<Arc<dyn OpEventSink>>) -> OpEngine {

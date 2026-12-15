@@ -116,10 +116,6 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     void getCurrentWindow().onCloseRequested(async (event) => {
       if (sent.current) return;
       if (!closeRef.current && errorRef.current) return;
-      if (!window.confirm("Save this draft locally and close the window?")) {
-        event.preventDefault();
-        return;
-      }
       let saved = false;
       try { saved = closeRef.current ? await closeRef.current() : false; } catch { /* keep the window open */ }
       if (!saved) {
@@ -193,7 +189,8 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
         : thread?.thread.subject || "Thread";
 
   const handleTitlebarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.detail > 1) return;
+    if (event.clientX > 0 && event.clientX < 88) return;
     if ((event.target as HTMLElement).closest("button, a, input, select")) return;
     void getCurrentWindow().startDragging().catch(() => {});
   };

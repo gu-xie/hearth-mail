@@ -247,7 +247,20 @@ pub(crate) async fn execute_logged_request(
             let msg = if err.is_timeout() {
                 "request timed out".to_string()
             } else {
-                format!("transport error: {}", err.without_url())
+                let err = err.without_url();
+                let mut detail = err.to_string();
+                let mut cur = std::error::Error::source(&err);
+                let mut leaf: Option<String> = None;
+                while let Some(src) = cur {
+                    leaf = Some(src.to_string());
+                    cur = src.source();
+                }
+                if let Some(cause) = leaf {
+                    if !cause.is_empty() && !detail.contains(&cause) {
+                        detail = format!("{detail} ({cause})");
+                    }
+                }
+                format!("transport error: {detail}")
             };
             pending.finish(status_code, 0, Some(msg.clone()));
             return Err(HearthError::Provider {

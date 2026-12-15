@@ -233,18 +233,26 @@ fn base_config(active: &str, fallback: Vec<&str>, profiles: Vec<(&str, Classifie
 
 #[tokio::test]
 async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
-    let server = MockServer::start(|req| match req.path.as_str() {
-        "/v1/decide" => MockResponseSpec::json(
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/models") => MockResponseSpec::json(
+            200,
+            json!({ "models": [{ "id": "jev-1.14" }] }),
+        ),
+        ("POST", "/v1/systemone") => MockResponseSpec::json(
             200,
             json!({
-                "request_id": "req-jev-1",
-                "model": "jev-1.14",
-                "label": "receipts",
-                "confidence": 0.94,
-                "scores": [
-                    { "label": "receipts", "probability": 0.94 },
-                    { "label": "notifications", "probability": 0.06 }
-                ]
+                "model": "jev-1.14.0",
+                "answers": {
+                    "category": {
+                        "type": "choice",
+                        "choice": "receipts",
+                        "probabilities": {
+                            "receipts": 0.94,
+                            "notifications": 0.06
+                        },
+                        "confidence": 0.94
+                    }
+                }
             }),
         ),
         _ => MockResponseSpec::json(404, json!({ "error": "not found" })),
@@ -278,6 +286,9 @@ async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
         .with_http_builder(client_with_cloud_alias("api.jev.test", server.addr))
         .unwrap();
 
+    let health = router.test_connection("jev").await.unwrap();
+    assert_eq!(health.status, HealthStatus::Healthy);
+
     let outcome: ClassificationOutcome = router.classify(sample_request("req-jev-1")).await.unwrap();
     assert_eq!(outcome.response.label.as_deref(), Some("receipts"));
     assert!((outcome.response.confidence - 0.94).abs() < 1e-6);
@@ -287,25 +298,36 @@ async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
     assert!(outcome.privacy_badge.is_cloud);
 
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 1);
-    assert_eq!(reqs[0].method, "POST");
-    assert_eq!(reqs[0].path, "/v1/decide");
+    assert!(reqs.len() >= 2);
+    assert_eq!(reqs[0].method, "GET");
+    assert_eq!(reqs[0].path, "/v1/models");
     assert_eq!(
         reqs[0].authorization.as_deref(),
         Some("Bearer synthetic-jev-token")
     );
+    let post_req = reqs.iter().rev().find(|r| r.method == "POST").unwrap();
+    assert_eq!(post_req.path, "/v1/systemone");
+    assert_eq!(
+        post_req.authorization.as_deref(),
+        Some("Bearer synthetic-jev-token")
+    );
+    let sent_json: serde_json::Value = serde_json::from_str(&post_req.body).unwrap();
+    assert_eq!(sent_json["model"], "jev-1.14");
+    assert!(sent_json["state"].is_string());
+    assert_eq!(sent_json["questions"]["category"]["type"], "choice");
+    assert!(sent_json["questions"]["category"]["criteria"]["receipts"].is_string());
 
     let logs = db.list_network_log(10).unwrap();
-    assert_eq!(logs.len(), 1);
-    assert_eq!(logs[0].purpose, NetworkLogPurpose::Classify);
-    assert_eq!(logs[0].provider_id, "jev");
-    assert_eq!(logs[0].method, "POST");
-    assert_eq!(logs[0].host, "api.jev.test");
-    assert_eq!(logs[0].path, "/v1/decide");
-    assert_eq!(logs[0].status_code, Some(200));
-    assert!(logs[0].bytes_sent > 0);
-    assert!(logs[0].bytes_received > 0);
-    assert_eq!(logs[0].error, None);
+    assert!(logs.iter().any(|l| l.method == "GET" && l.path == "/v1/models"));
+    let post_log = logs.iter().find(|l| l.method == "POST").unwrap();
+    assert_eq!(post_log.purpose, NetworkLogPurpose::Classify);
+    assert_eq!(post_log.provider_id, "jev");
+    assert_eq!(post_log.host, "api.jev.test");
+    assert_eq!(post_log.path, "/v1/systemone");
+    assert_eq!(post_log.status_code, Some(200));
+    assert!(post_log.bytes_sent > 0);
+    assert!(post_log.bytes_received > 0);
+    assert_eq!(post_log.error, None);
 }
 
 #[tokio::test]

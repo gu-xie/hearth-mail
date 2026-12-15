@@ -62,6 +62,13 @@ pub struct GmailConfig {
     pub scopes: Vec<String>,
     pub initial_sync_max_threads: usize,
     pub request_timeout: Duration,
+    /// Maximum automatic retries on Gmail HTTP 429 or HTTP 403 quota/rate-limit errors.
+    pub rate_limit_max_retries: usize,
+    /// Base backoff delay for rate-limit retries (doubles each retry, capped at 30s).
+    pub rate_limit_base_backoff: Duration,
+    /// Gentle pacing delay between thread fetches during initial sync to stay below
+    /// Gmail's 250 quota-units/sec/user burst ceiling.
+    pub initial_sync_request_delay: Duration,
 }
 
 impl Default for GmailConfig {
@@ -75,6 +82,9 @@ impl Default for GmailConfig {
             scopes: DEFAULT_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect(),
             initial_sync_max_threads: 100,
             request_timeout: Duration::from_secs(30),
+            rate_limit_max_retries: 4,
+            rate_limit_base_backoff: Duration::from_secs(1),
+            initial_sync_request_delay: Duration::from_millis(45),
         }
     }
 }
@@ -327,7 +337,10 @@ impl GmailProvider {
         let mut fetched_threads = Vec::with_capacity(thread_ids.len());
         let mut messages_upserted = 0usize;
 
-        for tid in &thread_ids {
+        for (idx, tid) in thread_ids.iter().enumerate() {
+            if idx > 0 && !self.config.initial_sync_request_delay.is_zero() {
+                tokio::time::sleep(self.config.initial_sync_request_delay).await;
+            }
             match self.fetch_thread_with_history(account, tid).await {
                 Ok((fetched, hist)) => {
                     update_latest_history_id(&mut latest_history_id, hist.as_deref());
@@ -640,41 +653,57 @@ impl GmailProvider {
         content_type: Option<&str>,
         body: Option<Vec<u8>>,
     ) -> Result<HttpResponse> {
-        let token = self.valid_access_token(&account.id).await?;
-        let resp = execute_logged_request(
-            self.http_client()?,
-            self.network_log.as_ref(),
-            LoggedRequest {
-                provider_id: self.id(),
-                purpose,
-                method: method.clone(),
-                url: url_str,
-                bearer_token: Some(&token),
-                content_type,
-                body: body.clone(),
-            },
-        )
-        .await?;
+        // Never auto-retry MailSend (Hard Rule #1 / send safety outbox handles send outcomes).
+        let max_rate_limit_retries = if purpose == NetworkLogPurpose::MailSend {
+            0
+        } else {
+            self.config.rate_limit_max_retries
+        };
 
-        if resp.status == 401 && self.has_refresh_token(&account.id)? {
-            let refreshed = self.refresh_access_token(&account.id).await?;
-            return execute_logged_request(
+        let mut token = self.valid_access_token(&account.id).await?;
+        let mut refreshed_token = false;
+        let mut attempt = 0usize;
+
+        loop {
+            let resp = execute_logged_request(
                 self.http_client()?,
                 self.network_log.as_ref(),
                 LoggedRequest {
                     provider_id: self.id(),
                     purpose,
-                    method,
+                    method: method.clone(),
                     url: url_str,
-                    bearer_token: Some(&refreshed.access_token),
+                    bearer_token: Some(&token),
                     content_type,
-                    body,
+                    body: body.clone(),
                 },
             )
-            .await;
-        }
+            .await?;
 
-        Ok(resp)
+            if resp.status == 401 && !refreshed_token && self.has_refresh_token(&account.id)? {
+                let refreshed = self.refresh_access_token(&account.id).await?;
+                token = refreshed.access_token;
+                refreshed_token = true;
+                continue;
+            }
+
+            if attempt < max_rate_limit_retries
+                && is_gmail_rate_limit_response(resp.status, &resp.body)
+            {
+                let backoff = compute_rate_limit_backoff(
+                    self.config.rate_limit_base_backoff,
+                    attempt,
+                    resp.retry_after_secs,
+                );
+                attempt += 1;
+                if !backoff.is_zero() {
+                    tokio::time::sleep(backoff).await;
+                }
+                continue;
+            }
+
+            return Ok(resp);
+        }
     }
 
     async fn valid_access_token(&self, account_id: &str) -> Result<String> {
@@ -1198,6 +1227,67 @@ struct GmailApiErrorEnvelope {
 #[derive(Debug, Deserialize)]
 struct GmailApiErrorDetail {
     message: Option<String>,
+    errors: Option<Vec<GmailApiErrorReason>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GmailApiErrorReason {
+    reason: Option<String>,
+}
+
+/// Returns true when Gmail rejected the request due to a transient per-user or per-minute
+/// rate/quota limit (HTTP 429, or HTTP 403 with `rateLimitExceeded`, `userRateLimitExceeded`,
+/// or `"Quota exceeded"`). Non-quota 403 errors (insufficient scopes, forbidden) return false.
+pub(crate) fn is_gmail_rate_limit_response(status: u16, body: &[u8]) -> bool {
+    if status == 429 {
+        return true;
+    }
+    if status != 403 {
+        return false;
+    }
+    if let Ok(env) = serde_json::from_slice::<GmailApiErrorEnvelope>(body) {
+        if let Some(reasons) = env.error.errors {
+            for item in reasons {
+                if let Some(reason) = item.reason {
+                    let lower = reason.to_ascii_lowercase();
+                    if matches!(
+                        lower.as_str(),
+                        "ratelimitexceeded" | "userratelimitexceeded" | "quotaexceeded"
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Some(msg) = env.error.message {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("quota exceeded")
+                || lower.contains("rate limit")
+                || lower.contains("units per minute per user")
+            {
+                return true;
+            }
+        }
+    }
+    let raw = String::from_utf8_lossy(body).to_ascii_lowercase();
+    raw.contains("quota exceeded")
+        || raw.contains("userratelimitexceeded")
+        || raw.contains("ratelimitexceeded")
+}
+
+pub(crate) fn compute_rate_limit_backoff(
+    base: Duration,
+    attempt: usize,
+    retry_after_secs: Option<u64>,
+) -> Duration {
+    let shift = (attempt.min(5)) as u32;
+    let exp = base.saturating_mul(1u32 << shift);
+    let max_backoff = Duration::from_secs(30);
+    let bounded = exp.min(max_backoff);
+    match retry_after_secs {
+        Some(secs) => Duration::from_secs(secs.min(30)).max(bounded),
+        None => bounded,
+    }
 }
 
 #[cfg(test)]
@@ -1346,5 +1436,71 @@ mod tests {
         let targets = server.await.unwrap();
         assert!(targets[0].contains("/gmail/v1/users/me/messages?"));
         assert!(targets[0].contains("in%3Asent+rfc822msgid%3Ahearth-idem-key-1%40example.com"));
+    }
+
+    #[test]
+    fn gmail_rate_limit_detection_matches_429_and_403_quota_but_not_permission_403() {
+        assert!(is_gmail_rate_limit_response(429, b"{}"));
+        let quota_body = br#"{"error":{"code":403,"message":"Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user' of service 'gmail.googleapis.com'","errors":[{"reason":"rateLimitExceeded"}]}}"#;
+        assert!(is_gmail_rate_limit_response(403, quota_body));
+        let perm_body = br#"{"error":{"code":403,"message":"Request had insufficient authentication scopes.","errors":[{"reason":"insufficientPermissions"}]}}"#;
+        assert!(!is_gmail_rate_limit_response(403, perm_body));
+        assert!(!is_gmail_rate_limit_response(404, quota_body));
+    }
+
+    #[tokio::test]
+    async fn authed_request_retries_gmail_403_quota_and_succeeds() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let resp = if idx == 0 {
+                    let body = r#"{"error":{"code":403,"message":"Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'","errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+                    format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    let body = r#"{"emailAddress":"alex@example.com","historyId":"9001"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let tokens = OAuthTokens {
+            access_token: "test-token".to_string(),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            scope: None,
+            expires_at: None,
+        };
+        crate::oauth::save_tokens(secrets.as_ref(), "acc-1", &tokens).unwrap();
+
+        let provider = GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}"),
+                rate_limit_max_retries: 3,
+                rate_limit_base_backoff: Duration::from_millis(5),
+                initial_sync_request_delay: Duration::ZERO,
+                ..Default::default()
+            },
+            secrets,
+            Arc::new(NoopNetworkLogSink),
+        );
+        let account = test_account();
+        let email = provider.fetch_account_email(&account).await.unwrap();
+        assert_eq!(email.as_deref(), Some("alex@example.com"));
+        server.await.unwrap();
     }
 }

@@ -131,7 +131,14 @@ describe("URL privacy badge computation", () => {
     );
     expect(
       getClassifierProfilePrivacyBadge({ kind: "jev", model: "jev-1.14" })?.label,
-    ).toBe("Sends email text to api.jev.ai");
+    ).toBe("Sends email text to api.typesafe.ai");
+    expect(
+      getClassifierProfilePrivacyBadge({
+        kind: "jev",
+        base_url: "https://api.jev.ai",
+        model: "jev-1.14",
+      })?.label,
+    ).toBe("Sends email text to api.typesafe.ai");
     expect(
       getDraftProfilePrivacyBadge({
         kind: "openai_compatible",

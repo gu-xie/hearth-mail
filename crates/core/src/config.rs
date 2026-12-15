@@ -8,9 +8,27 @@ use crate::error::{HearthError, Result};
 use crate::privacy::{classify_endpoint_privacy, offline_privacy_badge};
 use crate::types::PrivacyBadge;
 
-pub const DEFAULT_JEV_BASE_URL: &str = "https://api.jev.ai";
+pub const DEFAULT_JEV_BASE_URL: &str = "https://api.typesafe.ai";
+const LEGACY_JEV_HOSTS: &[&str] = &["api.jev.ai"];
 pub const APP_SUPPORT_DIR_NAME: &str = "Hearth Mail";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
+
+/// Resolves the effective base URL for a `kind = "jev"` profile, upgrading unset or legacy
+/// placeholder `api.jev.ai` URLs to TypeSafe's live `https://api.typesafe.ai` endpoint.
+pub fn resolve_jev_base_url(base_url: Option<&str>) -> &str {
+    let Some(raw) = base_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_JEV_BASE_URL;
+    };
+    if let Ok(parsed) = url::Url::parse(raw) {
+        if parsed
+            .host_str()
+            .is_some_and(|host| LEGACY_JEV_HOSTS.iter().any(|legacy| host.eq_ignore_ascii_case(legacy)))
+        {
+            return DEFAULT_JEV_BASE_URL;
+        }
+    }
+    raw
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -510,7 +528,7 @@ pub fn classifier_profile_privacy_badge(profile: &ClassifierProfile) -> Result<P
     match profile.kind {
         ClassifierProfileKind::Off => Ok(offline_privacy_badge()),
         ClassifierProfileKind::Jev => {
-            let url = profile.base_url.as_deref().unwrap_or(DEFAULT_JEV_BASE_URL);
+            let url = resolve_jev_base_url(profile.base_url.as_deref());
             classify_endpoint_privacy(url)
         }
         ClassifierProfileKind::JevCompatible | ClassifierProfileKind::Logprob => {
@@ -634,7 +652,23 @@ ask_before_cloud_fallback = true
         assert_eq!(jev.keychain_item.as_deref(), Some("hearth.jev"));
         let jev_badge = classifier_profile_privacy_badge(jev).unwrap();
         assert_eq!(jev_badge.scope, PrivacyScope::ExternalHost);
-        assert_eq!(jev_badge.label, "Sends email text to api.jev.ai");
+        assert_eq!(jev_badge.label, "Sends email text to api.typesafe.ai");
+
+        // Legacy placeholder `https://api.jev.ai` upgrades cleanly to `https://api.typesafe.ai`.
+        let legacy_jev = ClassifierProfile {
+            kind: ClassifierProfileKind::Jev,
+            base_url: Some("https://api.jev.ai".to_string()),
+            model: Some("jev-1.14".to_string()),
+            keychain_item: Some("hearth.jev".to_string()),
+        };
+        assert_eq!(
+            resolve_jev_base_url(legacy_jev.base_url.as_deref()),
+            DEFAULT_JEV_BASE_URL
+        );
+        assert_eq!(
+            classifier_profile_privacy_badge(&legacy_jev).unwrap().label,
+            "Sends email text to api.typesafe.ai"
+        );
     }
 
     #[test]

@@ -210,6 +210,12 @@ pub async fn trigger_sync_with_sink(
     sink: Arc<dyn HearthEventSink>,
     account_id: String,
 ) -> Result<SyncResult, String> {
+    // Serialize syncs per account and reload the account row *after* acquiring the lock so a
+    // second caller (e.g., onboarding preflight after OAuth completion) sees the updated
+    // `sync_cursor` and runs an incremental `history.list` instead of a duplicate full sync.
+    let sync_lock = state.account_sync_lock(&account_id);
+    let _sync_guard = sync_lock.lock().await;
+
     let account = storage::get_account(&state.db, &account_id).map_err(err_str)?;
     let started_at = Utc::now();
 
