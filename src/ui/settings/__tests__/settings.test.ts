@@ -31,7 +31,7 @@ describe("Settings profile CRUD & secret stripping", () => {
   it("strips accidental secret fields from profiles and AppConfig (Hard Rule #2)", () => {
     const dirtyClassifier = {
       kind: "jev",
-      model: "jev-1.14",
+      model: "jev-latest",
       keychain_item: "hearth.jev",
       api_key: "sk-must-never-persist",
       secret: "top-secret",
@@ -44,7 +44,7 @@ describe("Settings profile CRUD & secret stripping", () => {
     expect(cleanClassifier).toEqual({
       kind: "jev",
       base_url: null,
-      model: "jev-1.14",
+      model: "jev-latest",
       keychain_item: "hearth.jev",
     });
     expect("api_key" in cleanClassifier).toBe(false);

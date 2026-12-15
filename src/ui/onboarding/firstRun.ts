@@ -168,7 +168,7 @@ export type ClassifierChoice = "cloud" | "local" | "off";
 
 export const DEFAULT_LOCAL_CLASSIFIER_URL = "http://127.0.0.1:11434";
 export const DEFAULT_LOCAL_CLASSIFIER_MODEL = "clef-flash";
-export const DEFAULT_JEV_MODEL = "jev-1.14";
+export const DEFAULT_JEV_MODEL = "jev-latest";
 
 export function jevClassifierProfileInfo(config: AppConfig): {
   profileId: string;

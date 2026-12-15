@@ -168,7 +168,7 @@ pub(crate) fn parse_jev_value(
     })?;
 
     // Parse TypeSafe System One response format:
-    // `{ "model": "jev-1.14.0", "answers": { "category": { "type": "choice", "choice": "...", "probabilities": {...}, "confidence": 0.97 } } }`
+    // `{ "model": "jev-1.13.0", "answers": { "category": { "type": "choice", "choice": "...", "probabilities": {...}, "confidence": 0.97 } } }`
     if !obj.contains_key("label") && !obj.contains_key("scores") {
         if let Some(answers) = obj.get("answers").and_then(|v| v.as_object()) {
             let answer_val = answers

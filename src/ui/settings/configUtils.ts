@@ -26,7 +26,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
       jev: {
         kind: "jev",
         base_url: null,
-        model: "jev-1.14",
+        model: "jev-latest",
         keychain_item: "hearth.jev",
       },
       strix: {

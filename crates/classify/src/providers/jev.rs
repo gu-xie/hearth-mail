@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use hearth_core::config::resolve_jev_base_url;
+use hearth_core::config::{resolve_jev_base_url, resolve_jev_model};
 use hearth_core::{
     DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError, ProviderHealth,
     Result, SecretStore,
@@ -21,7 +21,7 @@ use crate::providers::common::{
 pub const DEFAULT_JEV_DECIDE_PATH: &str = "/v1/decide";
 pub const DEFAULT_JEV_SYSTEMONE_PATH: &str = "/v1/systemone";
 pub const DEFAULT_JEV_HEALTH_PATH: &str = "/v1/models";
-pub const DEFAULT_JEV_MODEL: &str = "jev-1.14";
+pub const DEFAULT_JEV_MODEL: &str = hearth_core::config::DEFAULT_JEV_MODEL;
 pub const DEFAULT_JEV_KEYCHAIN_ITEM: &str = "hearth.jev";
 
 /// Hosted Jev classifier provider (`kind = "jev"`).
@@ -90,7 +90,7 @@ impl JevProvider {
             base_url,
             decide_path: DEFAULT_JEV_SYSTEMONE_PATH.to_string(),
             health_path: DEFAULT_JEV_HEALTH_PATH.to_string(),
-            model: model.unwrap_or_else(|| DEFAULT_JEV_MODEL.to_string()),
+            model: resolve_jev_model(model.as_deref()).to_string(),
             keychain_item: keychain_item.or_else(|| Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())),
             leaves_device: badge.leaves_device,
             secret_store,
