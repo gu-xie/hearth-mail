@@ -1,13 +1,23 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
 
 use crate::error::{HearthError, Result};
 use crate::types::{
-    Account, Category, EmailAddress, MailProviderKind, NetworkLogEntry, NetworkLogPurpose, Thread,
+    matches_sender_key, matches_subject_pattern, normalize_sender_key, Account, Category,
+    EmailAddress, MailProviderKind, NetworkLogEntry, NetworkLogPurpose, SenderBundlePref,
+    SenderRule, SenderRuleSource, SiblingThreadSnapshot, Thread, UpsertSenderRule,
+    UpsertSenderRuleOutcome, CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_SPAM,
+    CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_SENDER_RULE, IMPORTANT_CATEGORY_ID,
+    NOTIFICATIONS_CATEGORY_ID, SPAM_CATEGORY_ID,
 };
+
+/// `app_metadata` key indicating a one-time post-migration v4 inbox reclassification is pending.
+pub const METADATA_NEEDS_V4_RECLASSIFY: &str = "needs_v4_reclassify";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -108,6 +118,80 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX IF NOT EXISTS idx_op_queue_status_available
             ON op_queue (status, available_at ASC);",
     },
+    Migration {
+        version: 4,
+        name: "0004_classifier_overhaul",
+        sql: "ALTER TABLE categories ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0 CHECK (is_hidden IN (0, 1));
+        ALTER TABLE threads ADD COLUMN classification_source TEXT;
+
+        INSERT INTO categories (id, slug, name, description, sort_order, is_system, is_hidden, color, icon)
+        VALUES
+            ('cat-needs-reply', 'needs-reply', 'Needs Reply', 'A person, marketplace buyer, or e-signature sender is waiting on your direct reply or action', 1, 1, 0, '#DC2626', 'reply'),
+            ('cat-receipts', 'receipts', 'Receipts & Purchases', 'Orders, invoices, receipts, refunds, payments, billing statements, bills, autopay, subscriptions, memberships, renewals, and cancellations', 2, 1, 0, '#059669', 'receipt'),
+            ('cat-shipping', 'shipping', 'Shipping & Deliveries', 'Package tracking, shipped, out for delivery, delivered updates, USPS Informed Delivery digests, and travel confirmations, flights, hotels, or reservations', 3, 1, 0, '#0284C7', 'truck'),
+            ('cat-security', 'security', 'Security & Account', 'Sign-in alerts, new device notices, verification and login codes, password resets, account access grants, suspicious activity, breaches, and card fraud alerts', 4, 1, 0, '#EA580C', 'shield'),
+            ('cat-newsletters', 'newsletters', 'Newsletters', 'Editorial subscriptions, essays, and reading digests you opted into (excludes sales, deals, and promotional marketing)', 5, 1, 0, '#2563EB', 'newspaper'),
+            ('cat-promotions', 'promotions', 'Promotions', 'Marketing, sales, discounts, deals, coupons, card offers, surveys, and feedback requests', 6, 1, 0, '#9333EA', 'tag'),
+            ('cat-social', 'social', 'Social', 'Social network activity and digests such as Reddit and LinkedIn, including LinkedIn messages', 7, 1, 0, '#0D9488', 'users'),
+            ('cat-notifications', 'notifications', 'Notifications', 'Automated updates, trading and order alerts, completed e-signature notices, CI updates, and service notices that do not fit another category', 8, 1, 0, '#6B7280', 'bell'),
+            ('cat-spam', 'spam', 'Spam', 'Unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam quarantined out of the inbox', 9, 1, 0, '#EF4444', 'shield-alert'),
+            ('cat-important', 'important', 'Important', 'Legacy category hidden from the inbox bar', 100, 1, 1, '#D97706', 'star')
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            description = excluded.description,
+            sort_order = excluded.sort_order,
+            is_system = excluded.is_system,
+            is_hidden = excluded.is_hidden,
+            color = excluded.color,
+            icon = excluded.icon;
+
+        CREATE TABLE IF NOT EXISTS sender_rules (
+            id TEXT PRIMARY KEY,
+            account_id TEXT,
+            sender_key TEXT NOT NULL,
+            subject_pattern TEXT,
+            category_id TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('correction', 'allowlist')),
+            hit_count INTEGER NOT NULL DEFAULT 0,
+            last_used_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sender_rules_sender_source
+            ON sender_rules (sender_key, source);
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_sender_rules_unique_scope
+            ON sender_rules (COALESCE(account_id, ''), sender_key, COALESCE(subject_pattern, ''), source);
+
+        INSERT OR IGNORE INTO sender_rules (
+            id, account_id, sender_key, subject_pattern, category_id, source, hit_count, last_used_at, created_at
+        ) VALUES
+            ('allowlist-swappa-buyer', NULL, 'swappa.com', 'buyer comment|new comment|comment on|offer on|new offer|question about|buyer message|replied to your listing|commented on your listing', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-docusign-net', NULL, 'docusign.net', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-docusign-com', NULL, 'docusign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-hellosign', NULL, 'hellosign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-dropboxsign', NULL, 'dropboxsign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-adobesign', NULL, 'adobesign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-echosign', NULL, 'echosign.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-pandadoc', NULL, 'pandadoc.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now')),
+            ('allowlist-esign-signnow', NULL, 'signnow.com', 'please sign|signature requested|signature request|sent you a document to sign|needs your signature|review and sign|ready for your signature|sign this document|requesting your signature|!completed|!signed|!everyone has signed|!declined|!voided', 'cat-needs-reply', 'allowlist', 0, NULL, unixepoch('now'));
+
+        CREATE TABLE IF NOT EXISTS sender_bundle_prefs (
+            sender_key TEXT PRIMARY KEY,
+            display_name TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            updated_at INTEGER NOT NULL
+        );
+
+        INSERT OR IGNORE INTO sender_bundle_prefs (sender_key, display_name, enabled, updated_at)
+        VALUES ('robinhood.com', 'Robinhood', 1, unixepoch('now'));
+
+        CREATE TABLE IF NOT EXISTS app_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -180,6 +264,9 @@ impl Database {
             if already_applied.is_none() {
                 let tx = conn.transaction()?;
                 tx.execute_batch(migration.sql)?;
+                if migration.version == 4 {
+                    run_v4_data_migration(&tx)?;
+                }
                 tx.execute(
                     "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
                     params![migration.version, migration.name, Utc::now().to_rfc3339()],
@@ -221,33 +308,48 @@ impl Database {
         Ok(out)
     }
 
+    /// Lists visible split-inbox categories (`is_hidden = 0`) in display bar order.
     pub fn list_categories(&self) -> Result<Vec<Category>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, description, sort_order, is_system, color, icon
+            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon
              FROM categories
+             WHERE is_hidden = 0
              ORDER BY sort_order ASC, name ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(Category {
-                id: row.get(0)?,
-                slug: row.get(1)?,
-                name: row.get(2)?,
-                description: row.get(3)?,
-                sort_order: row.get(4)?,
-                is_system: row.get::<_, i64>(5)? != 0,
-                color: row.get(6)?,
-                icon: row.get(7)?,
-            })
-        })?;
+        let rows = stmt.query_map([], map_category_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Lists all categories including hidden legacy rows (such as `cat-important`).
+    pub fn list_all_categories(&self) -> Result<Vec<Category>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon
+             FROM categories
+             ORDER BY is_hidden ASC, sort_order ASC, name ASC",
+        )?;
+        let rows = stmt.query_map([], map_category_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Resolves a visible category ID or slug to its canonical `cat-*` ID.
+    pub fn resolve_category_id(&self, slug_or_id: &str) -> Result<Option<String>> {
+        self.with_connection(|conn| resolve_visible_category_id_conn(conn, slug_or_id))
     }
 
     pub fn list_accounts(&self) -> Result<Vec<Account>> {
@@ -359,7 +461,8 @@ impl Database {
         let sql = format!(
             "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
                     category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
-                    last_message_at, message_count, ai_confidence, ai_provider_id, created_at, updated_at
+                    last_message_at, message_count, ai_confidence, ai_provider_id,
+                    classification_source, created_at, updated_at
              FROM (SELECT *,
                      unixepoch(substr(last_message_at, 1, 19) ||
                        CASE WHEN upper(substr(last_message_at, -1)) = 'Z' THEN 'Z'
@@ -400,8 +503,8 @@ impl Database {
                 })?;
             let snoozed_until: Option<String> = row.get(11)?;
             let last_message_at: String = row.get(12)?;
-            let created_at: String = row.get(16)?;
-            let updated_at: String = row.get(17)?;
+            let created_at: String = row.get(17)?;
+            let updated_at: String = row.get(18)?;
             Ok(Thread {
                 id: row.get(0)?,
                 account_id: row.get(1)?,
@@ -420,6 +523,7 @@ impl Database {
                 label_ids: Vec::new(),
                 ai_confidence: row.get(14)?,
                 ai_provider_id: row.get(15)?,
+                classification_source: row.get(16)?,
                 created_at: parse_rfc3339(&created_at)?,
                 updated_at: parse_rfc3339(&updated_at)?,
             })
@@ -544,6 +648,817 @@ impl Database {
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         f(&conn)
     }
+
+    /// Extracts the normalized lowercased primary/latest sender address for a thread
+    /// (preferring a non-self message sender over the account's own email).
+    pub fn primary_sender_for_thread(&self, thread_id: &str) -> Result<Option<String>> {
+        self.with_connection(|conn| extract_primary_sender_for_thread_conn(conn, thread_id))
+    }
+
+    /// Lists `sender_rules` entries.
+    ///
+    /// - When `account_id` is `Some(acc)`, returns rules scoped to `acc` plus global (`account_id IS NULL`) rules.
+    /// - When `account_id` is `None`, returns all rules across all accounts.
+    /// - When `source` is `Some(src)`, filters to that `SenderRuleSource`.
+    pub fn list_sender_rules(
+        &self,
+        account_id: Option<&str>,
+        source: Option<SenderRuleSource>,
+    ) -> Result<Vec<SenderRule>> {
+        let source_str = source.map(|s| s.as_str());
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, sender_key, subject_pattern, category_id, source,
+                        hit_count, last_used_at, created_at
+                 FROM sender_rules
+                 WHERE (?1 IS NULL OR account_id IS NULL OR account_id = ?1)
+                   AND (?2 IS NULL OR source = ?2)
+                 ORDER BY
+                   CASE WHEN source = 'correction' THEN 0 ELSE 1 END ASC,
+                   CASE WHEN account_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+                   created_at DESC,
+                   id ASC",
+            )?;
+            let rows = stmt.query_map(params![account_id, source_str], map_sender_rule_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Fetches a single `sender_rules` row by ID.
+    pub fn get_sender_rule(&self, rule_id: &str) -> Result<Option<SenderRule>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT id, account_id, sender_key, subject_pattern, category_id, source,
+                        hit_count, last_used_at, created_at
+                 FROM sender_rules
+                 WHERE id = ?1",
+                params![rule_id],
+                map_sender_rule_row,
+            )
+            .optional()
+            .map_err(HearthError::from)
+        })
+    }
+
+    /// Creates or replaces a `sender_rules` entry for the same
+    /// `(COALESCE(account_id, ''), sender_key, COALESCE(subject_pattern, ''), source)` scope.
+    pub fn upsert_sender_rule(&self, input: &UpsertSenderRule) -> Result<UpsertSenderRuleOutcome> {
+        let now_epoch = Utc::now().timestamp();
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let outcome = upsert_sender_rule_conn(&tx, input, now_epoch)?;
+            tx.commit()?;
+            Ok(outcome)
+        })
+    }
+
+    /// Deletes a `sender_rules` entry by ID. Returns `true` if a row was removed.
+    pub fn delete_sender_rule(&self, rule_id: &str) -> Result<bool> {
+        self.with_connection(|conn| delete_sender_rule_conn(conn, rule_id))
+    }
+
+    /// Increments `hit_count` and sets `last_used_at` on a matched `sender_rules` row.
+    pub fn record_sender_rule_hit(&self, rule_id: &str) -> Result<()> {
+        let now_epoch = Utc::now().timestamp();
+        self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE sender_rules
+                 SET hit_count = hit_count + 1,
+                     last_used_at = ?2
+                 WHERE id = ?1",
+                params![rule_id, now_epoch],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Re-files non-manual, non-spam inbox threads matching `(sender_key, subject_pattern)` into
+    /// `category_id`, returning snapshots of every modified sibling thread for undo support.
+    pub fn refile_inbox_threads_for_sender_rule(
+        &self,
+        account_id: Option<&str>,
+        sender_key: &str,
+        subject_pattern: Option<&str>,
+        category_id: &str,
+        exclude_thread_id: Option<&str>,
+    ) -> Result<Vec<SiblingThreadSnapshot>> {
+        let now_str = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let snapshots = refile_inbox_threads_for_sender_rule_conn(
+                &tx,
+                account_id,
+                sender_key,
+                subject_pattern,
+                category_id,
+                exclude_thread_id,
+                &now_str,
+            )?;
+            tx.commit()?;
+            Ok(snapshots)
+        })
+    }
+
+    /// Lists all `sender_bundle_prefs` rows ordered by `sender_key ASC`.
+    pub fn list_sender_bundle_prefs(&self) -> Result<Vec<SenderBundlePref>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT sender_key, display_name, enabled, updated_at
+                 FROM sender_bundle_prefs
+                 ORDER BY sender_key ASC",
+            )?;
+            let rows = stmt.query_map([], map_sender_bundle_pref_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Fetches a single `sender_bundle_prefs` row by normalized `sender_key`.
+    pub fn get_sender_bundle_pref(&self, sender_key: &str) -> Result<Option<SenderBundlePref>> {
+        let Some(normalized) = normalize_sender_key(sender_key) else {
+            return Ok(None);
+        };
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT sender_key, display_name, enabled, updated_at
+                 FROM sender_bundle_prefs
+                 WHERE sender_key = ?1",
+                params![normalized],
+                map_sender_bundle_pref_row,
+            )
+            .optional()
+            .map_err(HearthError::from)
+        })
+    }
+
+    /// Upserts a `sender_bundle_prefs` entry to enable or disable daily notification bundling.
+    pub fn set_sender_bundle_enabled(
+        &self,
+        sender_key: &str,
+        display_name: Option<&str>,
+        enabled: bool,
+    ) -> Result<SenderBundlePref> {
+        let normalized = normalize_sender_key(sender_key).ok_or_else(|| {
+            HearthError::Config("sender_key for bundle preference cannot be empty".to_string())
+        })?;
+        let cleaned_display = display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let now_epoch = Utc::now().timestamp();
+
+        self.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO sender_bundle_prefs (sender_key, display_name, enabled, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(sender_key) DO UPDATE SET
+                    display_name = COALESCE(excluded.display_name, sender_bundle_prefs.display_name),
+                    enabled = excluded.enabled,
+                    updated_at = excluded.updated_at",
+                params![normalized, cleaned_display, if enabled { 1 } else { 0 }, now_epoch],
+            )?;
+            let pref = conn.query_row(
+                "SELECT sender_key, display_name, enabled, updated_at
+                 FROM sender_bundle_prefs
+                 WHERE sender_key = ?1",
+                params![normalized],
+                map_sender_bundle_pref_row,
+            )?;
+            Ok(pref)
+        })
+    }
+
+    /// Reads an `app_metadata` entry by key.
+    pub fn get_metadata(&self, key: &str) -> Result<Option<String>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT value FROM app_metadata WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(HearthError::from)
+        })
+    }
+
+    /// Writes an `app_metadata` key-value entry.
+    pub fn set_metadata(&self, key: &str, value: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO app_metadata (key, value, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at",
+                params![key, value, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Deletes an `app_metadata` key.
+    pub fn delete_metadata(&self, key: &str) -> Result<()> {
+        self.with_connection(|conn| {
+            conn.execute("DELETE FROM app_metadata WHERE key = ?1", params![key])?;
+            Ok(())
+        })
+    }
+
+    /// Returns `true` when migration 4 flagged existing inbox threads for one-time reclassification.
+    pub fn needs_v4_reclassify(&self) -> Result<bool> {
+        Ok(self.get_metadata(METADATA_NEEDS_V4_RECLASSIFY)?.as_deref() == Some("1"))
+    }
+
+    /// Clears the pending one-time v4 reclassification metadata flag.
+    pub fn clear_v4_reclassify_flag(&self) -> Result<()> {
+        self.set_metadata(METADATA_NEEDS_V4_RECLASSIFY, "0")
+    }
+
+    /// Updates a thread's classification columns including `classification_source`.
+    pub fn update_thread_classification_with_source(
+        &self,
+        thread_id: &str,
+        category_id: Option<&str>,
+        confidence: Option<f64>,
+        provider_id: Option<&str>,
+        classification_source: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            let resolved_cat = match category_id {
+                Some(raw) => Some(
+                    resolve_visible_category_id_conn(conn, raw)?
+                        .ok_or_else(|| HearthError::NotFound(format!("category '{raw}' not found")))?,
+                ),
+                None => None,
+            };
+            let is_spam = resolved_cat.as_deref() == Some(SPAM_CATEGORY_ID);
+            if is_spam {
+                conn.execute(
+                    "UPDATE threads
+                     SET category_id = ?2,
+                         is_archived = 0,
+                         ai_confidence = ?3,
+                         ai_provider_id = ?4,
+                         classification_source = ?5,
+                         updated_at = ?6
+                     WHERE id = ?1",
+                    params![
+                        thread_id,
+                        resolved_cat,
+                        confidence,
+                        provider_id,
+                        classification_source,
+                        now
+                    ],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE threads
+                     SET category_id = ?2,
+                         ai_confidence = ?3,
+                         ai_provider_id = ?4,
+                         classification_source = ?5,
+                         updated_at = ?6
+                     WHERE id = ?1",
+                    params![
+                        thread_id,
+                        resolved_cat,
+                        confidence,
+                        provider_id,
+                        classification_source,
+                        now
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn map_category_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Category> {
+    Ok(Category {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        name: row.get(2)?,
+        description: row.get(3)?,
+        sort_order: row.get(4)?,
+        is_system: row.get::<_, i64>(5)? != 0,
+        is_hidden: row.get::<_, i64>(6)? != 0,
+        color: row.get(7)?,
+        icon: row.get(8)?,
+    })
+}
+
+fn map_sender_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SenderRule> {
+    let source_raw: String = row.get(5)?;
+    let source = SenderRuleSource::parse(&source_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            5,
+            rusqlite::types::Type::Text,
+            format!("unknown sender_rules source '{source_raw}'").into(),
+        )
+    })?;
+    let hit_count = row.get::<_, i64>(6)?.max(0) as u64;
+    Ok(SenderRule {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        sender_key: row.get(2)?,
+        subject_pattern: row.get(3)?,
+        category_id: row.get(4)?,
+        source,
+        hit_count,
+        last_used_at: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+fn map_sender_bundle_pref_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SenderBundlePref> {
+    Ok(SenderBundlePref {
+        sender_key: row.get(0)?,
+        display_name: row.get(1)?,
+        enabled: row.get::<_, i64>(2)? != 0,
+        updated_at: row.get(3)?,
+    })
+}
+
+/// Resolves a visible (`is_hidden = 0`) category ID or slug on an open connection.
+pub fn resolve_visible_category_id_conn(
+    conn: &Connection,
+    slug_or_id: &str,
+) -> Result<Option<String>> {
+    let trimmed = slug_or_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT id FROM categories WHERE (id = ?1 OR slug = ?1) AND is_hidden = 0",
+        params![trimmed],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(HearthError::from)
+}
+
+/// Extracts the normalized lowercased primary/latest sender email for a thread using an open connection.
+pub fn extract_primary_sender_for_thread_conn(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<Option<String>> {
+    let meta: Option<(String, String)> = conn
+        .query_row(
+            "SELECT t.participants_json, LOWER(COALESCE(a.email, ''))
+             FROM threads t
+             LEFT JOIN accounts a ON a.id = t.account_id
+             WHERE t.id = ?1",
+            params![thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((participants_json, account_email)) = meta else {
+        return Ok(None);
+    };
+
+    let mut stmt = conn.prepare(
+        "SELECT from_json
+         FROM messages
+         WHERE thread_id = ?1
+         ORDER BY sent_at DESC, rowid DESC",
+    )?;
+    let rows = stmt.query_map(params![thread_id], |row| row.get::<_, String>(0))?;
+    for row in rows {
+        let raw = row?;
+        if let Some(email) = parse_email_from_json(&raw) {
+            if account_email.is_empty() || email != account_email {
+                return Ok(Some(email));
+            }
+        }
+    }
+
+    if let Ok(participants) = serde_json::from_str::<Vec<EmailAddress>>(&participants_json) {
+        for addr in participants {
+            if let Some(email) = normalize_sender_key(&addr.email) {
+                if account_email.is_empty() || email != account_email {
+                    return Ok(Some(email));
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn parse_email_from_json(raw: &str) -> Option<String> {
+    if let Ok(addr) = serde_json::from_str::<EmailAddress>(raw) {
+        return normalize_sender_key(&addr.email);
+    }
+    let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    val.get("email")
+        .and_then(|v| v.as_str())
+        .and_then(normalize_sender_key)
+}
+
+/// Inserts or replaces a `sender_rules` entry inside an active transaction/connection.
+pub fn upsert_sender_rule_conn(
+    conn: &Connection,
+    input: &UpsertSenderRule,
+    now_epoch: i64,
+) -> Result<UpsertSenderRuleOutcome> {
+    let sender_key = normalize_sender_key(&input.sender_key).ok_or_else(|| {
+        HearthError::Config("sender_key cannot be empty".to_string())
+    })?;
+    let account_id = input
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let subject_pattern = input
+        .subject_pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let category_id = resolve_visible_category_id_conn(conn, &input.category_id)?
+        .ok_or_else(|| {
+            HearthError::NotFound(format!(
+                "visible category '{}' not found",
+                input.category_id
+            ))
+        })?;
+    let source_str = input.source.as_str();
+
+    let replaced_rule: Option<SenderRule> = conn
+        .query_row(
+            "SELECT id, account_id, sender_key, subject_pattern, category_id, source,
+                    hit_count, last_used_at, created_at
+             FROM sender_rules
+             WHERE COALESCE(account_id, '') = COALESCE(?1, '')
+               AND sender_key = ?2
+               AND COALESCE(subject_pattern, '') = COALESCE(?3, '')
+               AND source = ?4",
+            params![account_id, sender_key, subject_pattern, source_str],
+            map_sender_rule_row,
+        )
+        .optional()?;
+
+    if let Some(ref existing) = replaced_rule {
+        conn.execute("DELETE FROM sender_rules WHERE id = ?1", params![existing.id])?;
+    }
+
+    let rule = SenderRule {
+        id: Uuid::new_v4().to_string(),
+        account_id,
+        sender_key,
+        subject_pattern,
+        category_id,
+        source: input.source,
+        hit_count: 0,
+        last_used_at: None,
+        created_at: now_epoch,
+    };
+
+    conn.execute(
+        "INSERT INTO sender_rules (
+            id, account_id, sender_key, subject_pattern, category_id, source,
+            hit_count, last_used_at, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            rule.id,
+            rule.account_id,
+            rule.sender_key,
+            rule.subject_pattern,
+            rule.category_id,
+            rule.source.as_str(),
+            rule.hit_count as i64,
+            rule.last_used_at,
+            rule.created_at,
+        ],
+    )?;
+
+    Ok(UpsertSenderRuleOutcome {
+        rule,
+        replaced_rule,
+    })
+}
+
+/// Deletes a `sender_rules` entry by ID using an open connection.
+pub fn delete_sender_rule_conn(conn: &Connection, rule_id: &str) -> Result<bool> {
+    let affected = conn.execute("DELETE FROM sender_rules WHERE id = ?1", params![rule_id])?;
+    Ok(affected > 0)
+}
+
+/// Restores a previously replaced `SenderRule` verbatim (used by undo).
+pub fn restore_sender_rule_conn(conn: &Connection, rule: &SenderRule) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sender_rules
+         WHERE COALESCE(account_id, '') = COALESCE(?1, '')
+           AND sender_key = ?2
+           AND COALESCE(subject_pattern, '') = COALESCE(?3, '')
+           AND source = ?4",
+        params![
+            rule.account_id,
+            rule.sender_key,
+            rule.subject_pattern,
+            rule.source.as_str(),
+        ],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sender_rules (
+            id, account_id, sender_key, subject_pattern, category_id, source,
+            hit_count, last_used_at, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            rule.id,
+            rule.account_id,
+            rule.sender_key,
+            rule.subject_pattern,
+            rule.category_id,
+            rule.source.as_str(),
+            rule.hit_count as i64,
+            rule.last_used_at,
+            rule.created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Re-files non-manual, non-spam inbox threads matching `(sender_key, subject_pattern)` inside an
+/// open transaction/connection, returning prior snapshots for every modified sibling thread.
+pub fn refile_inbox_threads_for_sender_rule_conn(
+    conn: &Connection,
+    account_id: Option<&str>,
+    sender_key: &str,
+    subject_pattern: Option<&str>,
+    category_id: &str,
+    exclude_thread_id: Option<&str>,
+    now_rfc3339: &str,
+) -> Result<Vec<SiblingThreadSnapshot>> {
+    let resolved_cat = resolve_visible_category_id_conn(conn, category_id)?.ok_or_else(|| {
+        HearthError::NotFound(format!("visible category '{category_id}' not found"))
+    })?;
+    if resolved_cat == SPAM_CATEGORY_ID {
+        return Ok(Vec::new());
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.subject, t.category_id, t.classification_source, t.ai_provider_id
+         FROM threads t
+         WHERE t.is_trashed = 0
+           AND t.is_archived = 0
+           AND COALESCE(t.classification_source, '') != ?1
+           AND COALESCE(t.category_id, '') != ?2
+           AND COALESCE(t.category_id, '') != ?3
+           AND (?4 IS NULL OR t.account_id = ?4)
+           AND (?5 IS NULL OR t.id != ?5)
+           AND NOT EXISTS (
+               SELECT 1
+               FROM thread_labels tl
+               JOIN labels l ON l.id = tl.label_id
+               WHERE tl.thread_id = t.id
+                 AND l.provider_label_id = 'SPAM'
+           )
+         ORDER BY t.last_message_at DESC, t.id ASC",
+    )?;
+    let candidates = stmt
+        .query_map(
+            params![
+                CLASSIFICATION_SOURCE_MANUAL,
+                SPAM_CATEGORY_ID,
+                resolved_cat,
+                account_id,
+                exclude_thread_id,
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut snapshots = Vec::new();
+    for (tid, subject, prev_cat, prev_source, prev_provider) in candidates {
+        if !matches_subject_pattern(&subject, subject_pattern) {
+            continue;
+        }
+        let Some(primary_sender) = extract_primary_sender_for_thread_conn(conn, &tid)? else {
+            continue;
+        };
+        if !matches_sender_key(&primary_sender, sender_key) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE threads
+             SET category_id = ?2,
+                 classification_source = ?3,
+                 ai_provider_id = 'sender-rule',
+                 ai_confidence = 1.0,
+                 updated_at = ?4
+             WHERE id = ?1",
+            params![
+                tid,
+                resolved_cat,
+                CLASSIFICATION_SOURCE_SENDER_RULE,
+                now_rfc3339
+            ],
+        )?;
+        snapshots.push(SiblingThreadSnapshot {
+            thread_id: tid,
+            previous_category_id: prev_cat,
+            previous_classification_source: prev_source,
+            previous_ai_provider_id: prev_provider,
+        });
+    }
+
+    Ok(snapshots)
+}
+
+fn run_v4_data_migration(tx: &Connection) -> Result<()> {
+    let now = Utc::now();
+    let now_epoch = now.timestamp();
+    let now_rfc3339 = now.to_rfc3339();
+
+    // 1. Stamp existing Gmail SPAM threads with classification_source = 'gmail_spam'.
+    tx.execute(
+        "UPDATE threads
+         SET classification_source = ?1
+         WHERE classification_source IS NULL
+           AND (
+               ai_provider_id = 'gmail-spam'
+               OR EXISTS (
+                   SELECT 1
+                   FROM thread_labels tl
+                   JOIN labels l ON l.id = tl.label_id
+                   WHERE tl.thread_id = threads.id
+                     AND l.provider_label_id = 'SPAM'
+               )
+           )",
+        params![CLASSIFICATION_SOURCE_GMAIL_SPAM],
+    )?;
+
+    // 2. Detect threads manually moved by the user from succeeded, non-undone `move_category` ops
+    //    whose current category is still valid and visible (not hidden `cat-important` / NULL).
+    let manual_ops: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT q.thread_id, t.account_id, t.category_id
+             FROM op_queue q
+             JOIN threads t ON t.id = q.thread_id
+             JOIN categories c ON c.id = t.category_id
+             WHERE q.op_kind = 'move_category'
+               AND q.status = 'succeeded'
+               AND q.undo_of_op_id IS NULL
+               AND c.is_hidden = 0
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM op_queue u
+                   WHERE u.undo_of_op_id = q.id
+                     AND u.status != 'undone'
+               )
+             ORDER BY q.created_at ASC, q.rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    // Keep the chronologically latest occurrence per thread so sender_rules reflect the newest move.
+    let mut last_idx_by_thread: HashMap<String, usize> = HashMap::new();
+    for (idx, (thread_id, _, _)) in manual_ops.iter().enumerate() {
+        last_idx_by_thread.insert(thread_id.clone(), idx);
+    }
+
+    for (idx, (thread_id, account_id, category_id)) in manual_ops.into_iter().enumerate() {
+        if last_idx_by_thread.get(&thread_id) != Some(&idx) {
+            continue;
+        }
+        tx.execute(
+            "UPDATE threads SET classification_source = ?1 WHERE id = ?2",
+            params![CLASSIFICATION_SOURCE_MANUAL, thread_id],
+        )?;
+        if category_id != SPAM_CATEGORY_ID {
+            if let Some(sender_key) = extract_primary_sender_for_thread_conn(tx, &thread_id)? {
+                let _ = upsert_sender_rule_conn(
+                    tx,
+                    &UpsertSenderRule {
+                        account_id: Some(account_id),
+                        sender_key,
+                        subject_pattern: None,
+                        category_id,
+                        source: SenderRuleSource::Correction,
+                    },
+                    now_epoch,
+                )?;
+            }
+        }
+    }
+
+    // 3. Check whether any non-manual, non-spam inbox threads exist to flag one-time reclassification.
+    let inbox_to_reclassify: i64 = tx.query_row(
+        "SELECT COUNT(*)
+         FROM threads t
+         WHERE t.is_trashed = 0
+           AND t.is_archived = 0
+           AND COALESCE(t.classification_source, '') != ?1
+           AND COALESCE(t.category_id, '') != ?2
+           AND NOT EXISTS (
+               SELECT 1
+               FROM thread_labels tl
+               JOIN labels l ON l.id = tl.label_id
+               WHERE tl.thread_id = t.id
+                 AND l.provider_label_id = 'SPAM'
+           )",
+        params![CLASSIFICATION_SOURCE_MANUAL, SPAM_CATEGORY_ID],
+        |row| row.get(0),
+    )?;
+
+    if inbox_to_reclassify > 0 {
+        // Remap former `cat-important` and `NULL` (Other) non-manual inbox threads to
+        // `cat-notifications` immediately so nothing is stranded in hidden/Other before AI runs,
+        // while clearing `ai_provider_id` so one-time v4 reclassification evaluates them.
+        tx.execute(
+            "UPDATE threads
+             SET category_id = ?1,
+                 ai_provider_id = NULL,
+                 ai_confidence = NULL,
+                 classification_source = ?2
+             WHERE is_trashed = 0
+               AND is_archived = 0
+               AND COALESCE(classification_source, '') != ?3
+               AND (category_id IS NULL OR category_id = ?4)
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM thread_labels tl
+                   JOIN labels l ON l.id = tl.label_id
+                   WHERE tl.thread_id = threads.id
+                     AND l.provider_label_id = 'SPAM'
+               )",
+            params![
+                NOTIFICATIONS_CATEGORY_ID,
+                CLASSIFICATION_SOURCE_FALLBACK,
+                CLASSIFICATION_SOURCE_MANUAL,
+                IMPORTANT_CATEGORY_ID,
+            ],
+        )?;
+
+        // Clear `ai_provider_id` on all other non-manual, non-spam inbox threads so the one-time
+        // v4 reclassification re-evaluates them with the new 9-category pipeline.
+        tx.execute(
+            "UPDATE threads
+             SET ai_provider_id = NULL,
+                 ai_confidence = NULL,
+                 classification_source = NULL
+             WHERE is_trashed = 0
+               AND is_archived = 0
+               AND COALESCE(classification_source, '') NOT IN (?1, ?2)
+               AND COALESCE(category_id, '') != ?3
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM thread_labels tl
+                   JOIN labels l ON l.id = tl.label_id
+                   WHERE tl.thread_id = threads.id
+                     AND l.provider_label_id = 'SPAM'
+               )",
+            params![
+                CLASSIFICATION_SOURCE_MANUAL,
+                CLASSIFICATION_SOURCE_FALLBACK,
+                SPAM_CATEGORY_ID,
+            ],
+        )?;
+
+        tx.execute(
+            "INSERT INTO app_metadata (key, value, updated_at)
+             VALUES (?1, '1', ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at",
+            params![METADATA_NEEDS_V4_RECLASSIFY, now_rfc3339],
+        )?;
+    }
+
+    Ok(())
 }
 
 fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Error> {
@@ -625,11 +1540,13 @@ mod tests {
     #[test]
     fn runs_initial_migration_and_creates_all_required_tables() {
         let db = Database::open_in_memory().expect("open in-memory db");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4]);
+        assert!(!db.needs_v4_reclassify().unwrap());
 
         let tables = db.table_names().unwrap();
         for required in [
             "accounts",
+            "app_metadata",
             "categories",
             "labels",
             "message_labels",
@@ -638,6 +1555,8 @@ mod tests {
             "op_queue",
             "schema_migrations",
             "send_intents",
+            "sender_bundle_prefs",
+            "sender_rules",
             "thread_labels",
             "threads",
         ] {
@@ -652,26 +1571,83 @@ mod tests {
     fn migration_is_idempotent_and_seeds_default_categories() {
         let db = Database::open_in_memory().expect("open in-memory db");
         db.run_migrations().expect("re-run migrations idempotently");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4]);
 
         let categories = db.list_categories().unwrap();
         let slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();
         assert_eq!(
             slugs,
             vec![
-                "important",
                 "needs-reply",
-                "newsletters",
                 "receipts",
+                "shipping",
+                "security",
+                "newsletters",
+                "promotions",
+                "social",
                 "notifications",
                 "spam",
             ]
         );
+        let sort_orders: Vec<i32> = categories.iter().map(|c| c.sort_order).collect();
+        assert_eq!(sort_orders, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert!(categories.iter().all(|c| !c.is_hidden));
+
+        let receipts = categories.iter().find(|c| c.id == "cat-receipts").unwrap();
+        assert_eq!(receipts.name, "Receipts & Purchases");
+
+        let shipping = categories.iter().find(|c| c.id == "cat-shipping").unwrap();
+        assert_eq!(shipping.name, "Shipping & Deliveries");
+
+        let security = categories.iter().find(|c| c.id == "cat-security").unwrap();
+        assert_eq!(security.name, "Security & Account");
+
+        let newsletters = categories
+            .iter()
+            .find(|c| c.id == "cat-newsletters")
+            .unwrap();
+        assert!(
+            !newsletters
+                .description
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("legitimate promotional mail"),
+            "newsletters description must not include promotional mail"
+        );
+
         let spam = categories.iter().find(|c| c.id == "cat-spam").unwrap();
         assert_eq!(spam.slug, "spam");
         assert_eq!(spam.name, "Spam");
-        assert_eq!(spam.sort_order, 99);
+        assert_eq!(spam.sort_order, 9);
         assert!(spam.is_system);
+
+        let all_categories = db.list_all_categories().unwrap();
+        let important = all_categories
+            .iter()
+            .find(|c| c.id == "cat-important")
+            .expect("cat-important row retained for FK safety");
+        assert!(important.is_hidden);
+
+        // Default allowlist entries & Robinhood bundle preference seeded.
+        let allowlist = db
+            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+            .unwrap();
+        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "hellosign.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "adobesign.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "pandadoc.com"));
+        assert!(allowlist
+            .iter()
+            .all(|r| r.category_id == "cat-needs-reply"));
+
+        let robinhood = db
+            .get_sender_bundle_pref("robinhood.com")
+            .unwrap()
+            .expect("robinhood.com bundle pref seeded");
+        assert_eq!(robinhood.display_name.as_deref(), Some("Robinhood"));
+        assert!(robinhood.enabled);
     }
 
     #[test]
@@ -891,5 +1867,325 @@ mod tests {
             ..Default::default()
         })
         .is_empty());
+    }
+
+    #[test]
+    fn migration_4_upgrades_v3_database_without_data_loss_and_preserves_manual_moves() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+
+        let now = "2026-12-14T12:00:00Z";
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 3) {
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(migration.sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![migration.version, migration.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        // Seed synthetic v0.11.0 (schema v3) state.
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES ('acc-1', 'gmail', 'owner@example.test', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+             VALUES ('acc-1:SPAM', 'acc-1', 'SPAM', 'SPAM', 'system', ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        let insert_thread = |id: &str,
+                             cat: Option<&str>,
+                             archived: i64,
+                             ai_provider: Option<&str>,
+                             sender: &str| {
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed,
+                    last_message_at, message_count, ai_confidence, ai_provider_id,
+                    created_at, updated_at
+                 ) VALUES (?1, 'acc-1', ?1, 'Synthetic Subject', 'Snippet', '[]', ?2, 1, 0, ?3, 0, ?4, 1, 0.9, ?5, ?4, ?4)",
+                params![id, cat, archived, now, ai_provider],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, subject,
+                    sent_at, created_at
+                 ) VALUES (?1, ?2, 'acc-1', ?1, ?3, 'Synthetic Subject', ?4, ?4)",
+                params![
+                    format!("msg-{id}"),
+                    id,
+                    format!(r#"{{"email":"{sender}"}}"#),
+                    now
+                ],
+            )
+            .unwrap();
+        };
+
+        insert_thread("thr-imp", Some("cat-important"), 0, Some("jev"), "alerts@svc.test");
+        insert_thread("thr-other", None, 0, Some("jev"), "digest@list.test");
+        insert_thread("thr-nr", Some("cat-needs-reply"), 0, Some("jev"), "news@promo.test");
+        insert_thread("thr-manual", Some("cat-receipts"), 0, Some("jev"), "Billing@Vendor.Test");
+        // Also add a later self-reply on thr-manual to verify non-self sender extraction!
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject,
+                sent_at, created_at
+             ) VALUES ('msg-manual-reply', 'thr-manual', 'acc-1', 'p-manual-reply', '{\"email\":\"owner@example.test\"}', 'Re: Synthetic Subject', '2026-12-14T13:00:00Z', '2026-12-14T13:00:00Z')",
+            [],
+        )
+        .unwrap();
+        insert_thread("thr-manual-imp", Some("cat-important"), 0, Some("jev"), "person@work.test");
+        insert_thread("thr-undone", Some("cat-newsletters"), 0, Some("jev"), "undo@news.test");
+        insert_thread("thr-spam", Some("cat-spam"), 0, Some("gmail-spam"), "junk@spam.test");
+        conn.execute(
+            "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-spam', 'acc-1:SPAM')",
+            [],
+        )
+        .unwrap();
+        insert_thread("thr-archived", Some("cat-important"), 1, Some("jev"), "old@archive.test");
+
+        // Succeeded manual move on thr-manual -> cat-receipts
+        conn.execute(
+            "INSERT INTO op_queue (
+                id, account_id, thread_id, op_kind, payload_json, status,
+                attempts, max_attempts, available_at, created_at, updated_at
+             ) VALUES ('op-manual-1', 'acc-1', 'thr-manual', 'move_category', '{\"category_id\":\"cat-receipts\"}', 'succeeded', 0, 5, ?1, ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        // Succeeded manual move to hidden cat-important (must NOT remain stranded in hidden category)
+        conn.execute(
+            "INSERT INTO op_queue (
+                id, account_id, thread_id, op_kind, payload_json, status,
+                attempts, max_attempts, available_at, created_at, updated_at
+             ) VALUES ('op-manual-imp', 'acc-1', 'thr-manual-imp', 'move_category', '{\"category_id\":\"cat-important\"}', 'succeeded', 0, 5, ?1, ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        // Succeeded move on thr-undone that was later compensated by an undo op
+        conn.execute(
+            "INSERT INTO op_queue (
+                id, account_id, thread_id, op_kind, payload_json, status,
+                attempts, max_attempts, available_at, created_at, updated_at
+             ) VALUES ('op-undone-orig', 'acc-1', 'thr-undone', 'move_category', '{\"category_id\":\"cat-receipts\"}', 'succeeded', 0, 5, ?1, ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO op_queue (
+                id, account_id, thread_id, op_kind, payload_json, status,
+                attempts, max_attempts, undo_of_op_id, available_at, created_at, updated_at
+             ) VALUES ('op-undone-comp', 'acc-1', 'thr-undone', 'move_category', '{\"category_id\":\"cat-newsletters\"}', 'succeeded', 0, 5, 'op-undone-orig', ?1, ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // Upgrade v3 -> v4 via Database::init
+        let db = Database::init(conn, false).expect("upgrade v3 -> v4 cleanly");
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4]);
+        assert!(db.needs_v4_reclassify().unwrap());
+
+        let read_thread = |id: &str| -> (Option<String>, Option<String>, Option<String>, bool) {
+            db.with_connection(|c| {
+                c.query_row(
+                    "SELECT category_id, ai_provider_id, classification_source, is_archived
+                     FROM threads WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap()
+        };
+
+        // Former Important & Other non-manual inbox threads remapped to cat-notifications + cleared for reclassify.
+        assert_eq!(
+            read_thread("thr-imp"),
+            (Some("cat-notifications".into()), None, Some("fallback".into()), false)
+        );
+        assert_eq!(
+            read_thread("thr-other"),
+            (Some("cat-notifications".into()), None, Some("fallback".into()), false)
+        );
+        assert_eq!(
+            read_thread("thr-manual-imp"),
+            (Some("cat-notifications".into()), None, Some("fallback".into()), false)
+        );
+
+        // Non-manual visible inbox thread keeps visible category temporarily with ai_provider_id cleared.
+        assert_eq!(
+            read_thread("thr-nr"),
+            (Some("cat-needs-reply".into()), None, None, false)
+        );
+
+        // Manual move to valid visible category preserved + seeded sender_rules from non-self sender.
+        assert_eq!(
+            read_thread("thr-manual"),
+            (Some("cat-receipts".into()), Some("jev".into()), Some("manual".into()), false)
+        );
+        let corrections = db
+            .list_sender_rules(Some("acc-1"), Some(SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(corrections[0].sender_key, "billing@vendor.test");
+        assert_eq!(corrections[0].category_id, "cat-receipts");
+        assert_eq!(corrections[0].account_id.as_deref(), Some("acc-1"));
+
+        // Undone move is NOT marked manual and did NOT seed a correction rule.
+        assert_eq!(
+            read_thread("thr-undone"),
+            (Some("cat-newsletters".into()), None, None, false)
+        );
+
+        // Gmail SPAM preserved with gmail_spam source.
+        assert_eq!(
+            read_thread("thr-spam"),
+            (Some("cat-spam".into()), Some("gmail-spam".into()), Some("gmail_spam".into()), false)
+        );
+
+        // Archived thread preserved untouched (zero data loss).
+        assert_eq!(
+            read_thread("thr-archived"),
+            (Some("cat-important".into()), Some("jev".into()), None, true)
+        );
+
+        // Clearing v4 reclassify flag works.
+        db.clear_v4_reclassify_flag().unwrap();
+        assert!(!db.needs_v4_reclassify().unwrap());
+    }
+
+    #[test]
+    fn sender_rules_crud_replacement_hits_and_pattern_matching() {
+        let db = Database::open_in_memory().unwrap();
+
+        // Upsert with slug normalization and case folding.
+        let first = db
+            .upsert_sender_rule(&UpsertSenderRule {
+                account_id: Some("acc-1".into()),
+                sender_key: "Billing@Shop.Test".into(),
+                subject_pattern: None,
+                category_id: "receipts".into(),
+                source: SenderRuleSource::Correction,
+            })
+            .unwrap();
+        assert!(first.replaced_rule.is_none());
+        assert_eq!(first.rule.sender_key, "billing@shop.test");
+        assert_eq!(first.rule.category_id, "cat-receipts");
+        assert_eq!(first.rule.hit_count, 0);
+        assert!(first.rule.last_used_at.is_none());
+
+        db.record_sender_rule_hit(&first.rule.id).unwrap();
+        let after_hit = db.get_sender_rule(&first.rule.id).unwrap().unwrap();
+        assert_eq!(after_hit.hit_count, 1);
+        assert!(after_hit.last_used_at.is_some());
+
+        // Newer correction for the same (account_id, sender_key, subject_pattern) replaces the old one.
+        let second = db
+            .upsert_sender_rule(&UpsertSenderRule {
+                account_id: Some("acc-1".into()),
+                sender_key: "billing@shop.test".into(),
+                subject_pattern: None,
+                category_id: "shipping".into(),
+                source: SenderRuleSource::Correction,
+            })
+            .unwrap();
+        assert_eq!(second.rule.category_id, "cat-shipping");
+        let replaced = second.replaced_rule.expect("old rule returned on replace");
+        assert_eq!(replaced.id, first.rule.id);
+        assert_eq!(replaced.hit_count, 1);
+        assert!(db.get_sender_rule(&first.rule.id).unwrap().is_none());
+
+        // Reject hidden legacy category.
+        let hidden_err = db.upsert_sender_rule(&UpsertSenderRule {
+            account_id: None,
+            sender_key: "person@example.test".into(),
+            subject_pattern: None,
+            category_id: "important".into(),
+            source: SenderRuleSource::Correction,
+        });
+        assert!(hidden_err.is_err());
+
+        // Delete works.
+        assert!(db.delete_sender_rule(&second.rule.id).unwrap());
+        assert!(!db.delete_sender_rule(&second.rule.id).unwrap());
+
+        // Sender-key and subject-pattern matcher verification against seeded allowlist rules.
+        let allowlist = db
+            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+            .unwrap();
+        let swappa = allowlist.iter().find(|r| r.sender_key == "swappa.com").unwrap();
+        assert!(matches_sender_key("no-reply@swappa.com", &swappa.sender_key));
+        assert!(matches_sender_key("mail@alerts.swappa.com", &swappa.sender_key));
+        assert!(!matches_sender_key("no-reply@notswappa.com", &swappa.sender_key));
+        assert!(matches_subject_pattern(
+            "New buyer comment on your listing",
+            swappa.subject_pattern.as_deref()
+        ));
+        assert!(!matches_subject_pattern(
+            "Weekly Swappa price guide",
+            swappa.subject_pattern.as_deref()
+        ));
+
+        let docusign = allowlist
+            .iter()
+            .find(|r| r.sender_key == "docusign.net")
+            .unwrap();
+        assert!(matches_sender_key("dse_na4@docusign.net", &docusign.sender_key));
+        assert!(matches_subject_pattern(
+            "Please sign: Rental Agreement",
+            docusign.subject_pattern.as_deref()
+        ));
+        assert!(!matches_subject_pattern(
+            "Completed: Please sign: Rental Agreement",
+            docusign.subject_pattern.as_deref()
+        ));
+        assert!(!matches_subject_pattern(
+            "Everyone has signed Rental Agreement",
+            docusign.subject_pattern.as_deref()
+        ));
+    }
+
+    #[test]
+    fn sender_bundle_prefs_defaults_and_toggle() {
+        let db = Database::open_in_memory().unwrap();
+        let prefs = db.list_sender_bundle_prefs().unwrap();
+        assert_eq!(prefs.len(), 1);
+        assert_eq!(prefs[0].sender_key, "robinhood.com");
+        assert_eq!(prefs[0].display_name.as_deref(), Some("Robinhood"));
+        assert!(prefs[0].enabled);
+
+        // Disabling preserves display_name when omitted.
+        let disabled = db
+            .set_sender_bundle_enabled("Robinhood.com", None, false)
+            .unwrap();
+        assert_eq!(disabled.sender_key, "robinhood.com");
+        assert_eq!(disabled.display_name.as_deref(), Some("Robinhood"));
+        assert!(!disabled.enabled);
+
+        // Adding another generic sender works.
+        let added = db
+            .set_sender_bundle_enabled("alerts.broker.test", Some("Broker Alerts"), true)
+            .unwrap();
+        assert_eq!(added.sender_key, "alerts.broker.test");
+        assert_eq!(added.display_name.as_deref(), Some("Broker Alerts"));
+        assert!(added.enabled);
+        assert_eq!(db.list_sender_bundle_prefs().unwrap().len(), 2);
     }
 }
