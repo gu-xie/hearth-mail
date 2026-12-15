@@ -594,6 +594,8 @@ export interface InstallLocationStatus {
 
 export type GmailOAuthClientSource = "keychain" | "env" | "none";
 
+export type GmailOAuthClientKind = "hearth" | "bring_your_own";
+
 export type AiServerKind =
   | "ollama"
   | "lm_studio"
@@ -652,6 +654,7 @@ export interface AccountHealth {
   smtp_host?: string | null;
   reconnect_required: boolean;
   reconnect_reason?: string | null;
+  oauth_client_kind?: GmailOAuthClientKind | null;
 }
 
 export interface AiEndpointHealth {
@@ -687,6 +690,8 @@ export interface GmailOAuthClientStatus {
   client_id_hint?: string | null;
   has_client_secret: boolean;
   project_id?: string | null;
+  /** True only when an official Hearth Google OAuth client was embedded at build time. */
+  hearth_oauth_available?: boolean;
 }
 
 export interface OAuthLoginStart {
@@ -795,4 +800,44 @@ export interface SendIntentCheckResult {
   found_in_sent: boolean;
   provider_message_id?: string | null;
   error_message?: string | null;
+}
+
+export type ContactSource = "mail" | "contacts" | "people" | "carddav";
+
+export type ContactMatchTier = "prefix" | "substring";
+
+export interface ContactSuggestion {
+  email: string;
+  display_name?: string | null;
+  primary_account_id: string;
+  primary_account_email?: string | null;
+  score: number;
+  match_tier: ContactMatchTier;
+  source: ContactSource;
+  last_sent_to_at?: number | null;
+  last_seen_at?: number | null;
+}
+
+export interface ContactSearchRequest {
+  query: string;
+  from_account_id: string;
+  space_account_ids?: string[];
+  self_aliases?: string[];
+  limit?: number | null;
+  now_ts?: number | null;
+}
+
+export interface ForgottenContact {
+  email: string;
+  display_name?: string | null;
+  account_ids: string[];
+  last_seen_at?: number | null;
+}
+
+export interface ContactIndexState {
+  account_id: string;
+  last_indexed_rowid: number;
+  backfill_complete: boolean;
+  indexed_message_count: number;
+  updated_at: number;
 }

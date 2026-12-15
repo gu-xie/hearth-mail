@@ -81,6 +81,12 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "open_email_link",
     "discover_ai_servers",
     "get_connections_health",
+    "search_contacts",
+    "forget_contact",
+    "restore_contact",
+    "list_forgotten_contacts",
+    "get_contact_index_status",
+    "set_contact_self_aliases",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -254,6 +260,14 @@ pub fn run() {
             }
             let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
             app.manage(scheduler);
+            {
+                let backfill_state = scheduler_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    // Wait briefly so first paint completes without SQLite contention.
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    commands::run_contact_backfill_background(&backfill_state).await;
+                });
+            }
             updater::spawn_auto_checker(app.handle().clone());
             Ok(())
         })
@@ -351,6 +365,12 @@ pub fn run() {
             onboarding::open_email_link,
             ai_discovery::discover_ai_servers,
             connections_health::get_connections_health,
+            commands::search_contacts,
+            commands::forget_contact,
+            commands::restore_contact,
+            commands::list_forgotten_contacts,
+            commands::get_contact_index_status,
+            commands::set_contact_self_aliases,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

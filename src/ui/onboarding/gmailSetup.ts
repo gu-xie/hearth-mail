@@ -1,5 +1,6 @@
 import {
   hearthApi,
+  type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
   type OAuthLoginStart,
 } from "../../contracts";
@@ -61,6 +62,7 @@ export const EMPTY_GMAIL_CLIENT_STATUS: GmailOAuthClientStatus = {
   client_id_hint: null,
   has_client_secret: false,
   project_id: null,
+  hearth_oauth_available: false,
 };
 
 /** Client-side sanity check before sending the file to the backend parser. */
@@ -112,7 +114,7 @@ export interface GmailSetupApi {
   ) => Promise<GmailOAuthClientStatus>;
   clear: () => Promise<GmailOAuthClientStatus>;
   openUrl: (url: string) => Promise<void>;
-  startGmailLogin: () => Promise<OAuthLoginStart>;
+  startGmailLogin: (clientKind?: GmailOAuthClientKind) => Promise<OAuthLoginStart>;
 }
 
 export const tauriGmailSetupApi: GmailSetupApi = {
@@ -121,7 +123,7 @@ export const tauriGmailSetupApi: GmailSetupApi = {
   setClientId: (id, secret) => hearthApi.setGmailOAuthClient(id, secret),
   clear: () => hearthApi.clearGmailOAuthClient(),
   openUrl: (url) => hearthApi.openExternalUrl(url),
-  startGmailLogin: () => hearthApi.startOAuthLogin("gmail"),
+  startGmailLogin: (clientKind) => hearthApi.startOAuthLogin("gmail", clientKind),
 };
 
 const desktopOnly = () =>

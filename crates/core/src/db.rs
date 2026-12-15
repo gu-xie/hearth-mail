@@ -243,6 +243,86 @@ pub const MIGRATIONS: &[Migration] = &[
             updated_at TEXT NOT NULL
         );",
     },
+    Migration {
+        version: 6,
+        name: "0006_contact_index",
+        sql: "CREATE TABLE IF NOT EXISTS contact_addresses (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            email_norm TEXT NOT NULL,
+            display_name TEXT,
+            first_name_norm TEXT,
+            last_name_norm TEXT,
+            name_source TEXT NOT NULL DEFAULT 'none' CHECK (name_source IN ('none', 'mail', 'contacts', 'people', 'carddav')),
+            name_seen_at INTEGER,
+            sent_to_count INTEGER NOT NULL DEFAULT 0,
+            sent_cc_bcc_count INTEGER NOT NULL DEFAULT 0,
+            received_from_count INTEGER NOT NULL DEFAULT 0,
+            co_recipient_count INTEGER NOT NULL DEFAULT 0,
+            score_weight_ref REAL NOT NULL DEFAULT 0.0,
+            last_sent_to_at INTEGER,
+            last_seen_at INTEGER,
+            is_bulk INTEGER NOT NULL DEFAULT 0 CHECK (is_bulk IN (0, 1)),
+            forgotten INTEGER NOT NULL DEFAULT 0 CHECK (forgotten IN (0, 1)),
+            source TEXT NOT NULL DEFAULT 'mail' CHECK (source IN ('mail', 'contacts', 'people', 'carddav')),
+            PRIMARY KEY (account_id, email_norm)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_contact_addresses_email_norm
+            ON contact_addresses (
+                email_norm,
+                account_id,
+                score_weight_ref,
+                forgotten,
+                is_bulk,
+                sent_to_count,
+                sent_cc_bcc_count
+            );
+
+        CREATE INDEX IF NOT EXISTS idx_contact_addresses_first_name
+            ON contact_addresses (first_name_norm, email_norm)
+            WHERE first_name_norm IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_contact_addresses_last_name
+            ON contact_addresses (last_name_norm, email_norm)
+            WHERE last_name_norm IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_contact_addresses_forgotten
+            ON contact_addresses (email_norm)
+            WHERE forgotten = 1;
+
+        CREATE TABLE IF NOT EXISTS contact_events (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL,
+            local_message_id TEXT,
+            thread_id TEXT,
+            email_norm TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('sent_to', 'sent_cc_bcc', 'received_from', 'co_recipient')),
+            weight REAL NOT NULL,
+            event_ts INTEGER NOT NULL,
+            display_name TEXT,
+            is_bulk_signal INTEGER NOT NULL DEFAULT 0 CHECK (is_bulk_signal IN (0, 1)),
+            PRIMARY KEY (account_id, message_id, email_norm, role)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_contact_events_account_email
+            ON contact_events (account_id, email_norm);
+
+        CREATE INDEX IF NOT EXISTS idx_contact_events_thread
+            ON contact_events (thread_id)
+            WHERE thread_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_contact_events_local_message
+            ON contact_events (local_message_id)
+            WHERE local_message_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS contact_index_state (
+            account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            last_indexed_rowid INTEGER NOT NULL DEFAULT 0,
+            backfill_complete INTEGER NOT NULL DEFAULT 0 CHECK (backfill_complete IN (0, 1)),
+            indexed_message_count INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        );",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -1989,7 +2069,7 @@ mod tests {
     #[test]
     fn runs_initial_migration_and_creates_all_required_tables() {
         let db = Database::open_in_memory().expect("open in-memory db");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
         assert!(!db.needs_v4_reclassify().unwrap());
 
         let tables = db.table_names().unwrap();
@@ -1997,6 +2077,9 @@ mod tests {
             "accounts",
             "app_metadata",
             "categories",
+            "contact_addresses",
+            "contact_events",
+            "contact_index_state",
             "imap_accounts",
             "labels",
             "message_labels",
@@ -2021,7 +2104,7 @@ mod tests {
     fn migration_is_idempotent_and_seeds_default_categories() {
         let db = Database::open_in_memory().expect("open in-memory db");
         db.run_migrations().expect("re-run migrations idempotently");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
 
         let categories = db.list_categories().unwrap();
         let slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();
@@ -2447,9 +2530,9 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v3 -> v5 via Database::init
-        let db = Database::init(conn, false).expect("upgrade v3 -> v5 cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
+        // Upgrade v3 -> latest via Database::init
+        let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
         assert!(db.needs_v4_reclassify().unwrap());
 
         let read_thread = |id: &str| -> (Option<String>, Option<String>, Option<String>, bool) {
@@ -2713,9 +2796,9 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v4 -> v5.
-        let db = Database::init(conn, false).expect("upgrade v4 -> v5 cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
+        // Upgrade v4 -> latest.
+        let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6]);
 
         // Existing Gmail OAuth account and child rows survive intact.
         let oauth = db.get_account("acc-oauth-1").unwrap().expect("oauth account survives");
