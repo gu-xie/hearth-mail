@@ -616,7 +616,7 @@ async fn router_enforces_ask_before_cloud_fallback_guard() {
                         kind: DraftProfileKind::OpenaiCompatible,
                         base_url: Some("https://api.example.invalid/v1".to_string()),
                         model: Some("cloud-model".to_string()),
-                        keychain_item: None,
+                        keychain_item: Some("hearth.cloud".to_string()),
                     },
                 ),
             ]),
@@ -626,6 +626,9 @@ async fn router_enforces_ask_before_cloud_fallback_guard() {
 
     let db = Database::open_in_memory().expect("in-memory db");
     let secrets = Arc::new(InMemorySecretStore::new());
+    secrets
+        .set_secret("hearth.cloud", "synthetic-cloud-key")
+        .expect("store synthetic cloud key");
     let sink = sqlite_network_log_sink(db.clone());
 
     // 1) Denied by approver -> 0 network calls to cloud host.
@@ -1110,4 +1113,194 @@ async fn continuation_ghost_supports_compose_subject_only_typed_prefix_truncatio
     let sent_tail = &after_start[..end_rel];
     assert_eq!(sent_tail.chars().count(), 1_000);
     assert!(sent_tail.ends_with("café ☕ Thanks "));
+}
+
+#[tokio::test]
+async fn cloud_draft_without_api_key_makes_zero_http_requests_and_zero_network_logs() {
+    let (local_fail_url, _local_captured) =
+        spawn_mock_server(vec![MockHttpResponse::status("500 Internal Server Error", "{}")]).await;
+    let (cloud_loopback_url, cloud_captured) = spawn_mock_server(vec![MockHttpResponse::ok_json(
+        serde_json::json!({
+            "id": "chatcmpl-cloud-1",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Sounds great, Tuesday at 10am works for me."
+                }
+            }]
+        }),
+    )])
+    .await;
+
+    let parsed_cloud_loopback = url::Url::parse(&cloud_loopback_url).expect("parse mock url");
+    let cloud_port = parsed_cloud_loopback.port().expect("mock port");
+    let cloud_addr: std::net::SocketAddr = format!("127.0.0.1:{cloud_port}").parse().unwrap();
+    let cloud_host_url = format!("http://api.cloud-draft.test:{cloud_port}/v1");
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let sink = sqlite_network_log_sink(db.clone());
+
+    // 1) Direct cloud provider with `keychain_item: None` -> 0 HTTP requests, 0 network logs.
+    let direct_no_item = OpenAiCompatibleDraftProvider::with_http_builder(
+        "cloud_direct",
+        cloud_host_url.clone(),
+        "gpt-4o-mini",
+        None,
+        Duration::from_secs(2),
+        secrets.clone(),
+        sink.clone(),
+        reqwest::Client::builder().resolve("api.cloud-draft.test", cloud_addr),
+    )
+    .expect("build cloud provider");
+    assert!(direct_no_item.privacy_badge().is_cloud);
+    assert!(matches!(
+        direct_no_item.draft(sample_draft_request(None)).await,
+        Err(HearthError::SecretStore(_))
+    ));
+    assert_eq!(
+        direct_no_item.health().await.expect("health").status,
+        HealthStatus::Degraded
+    );
+
+    // 2) Active cloud router with missing key and whitespace-only key -> 0 HTTP requests, 0 logs.
+    let cloud_active_cfg = AppConfig {
+        privacy: PrivacyConfig {
+            local_only_mode: false,
+            ask_before_cloud_fallback: false,
+            ..PrivacyConfig::default()
+        },
+        drafting: DraftingConfig {
+            active: "cloud".to_string(),
+            fallback: vec![],
+            timeout_ms: 2_000,
+            ask_before_cloud_fallback: false,
+            auto_draft_on_reply: false,
+            profiles: BTreeMap::from([(
+                "cloud".to_string(),
+                DraftProfile {
+                    kind: DraftProfileKind::OpenaiCompatible,
+                    base_url: Some(cloud_host_url.clone()),
+                    model: Some("gpt-4o-mini".to_string()),
+                    keychain_item: Some("hearth.cloud.draft".to_string()),
+                },
+            )]),
+        },
+        ..AppConfig::default()
+    };
+
+    let router_cloud = DraftRouter::from_config_with_builder(
+        &cloud_active_cfg,
+        secrets.clone(),
+        sink.clone(),
+        Arc::new(AllowCloudFallbackApprover),
+        || reqwest::Client::builder().resolve("api.cloud-draft.test", cloud_addr),
+    )
+    .expect("cloud router");
+
+    assert!(matches!(
+        router_cloud.draft(sample_draft_request(None)).await,
+        Err(HearthError::SecretStore(_))
+    ));
+    assert!(matches!(
+        router_cloud
+            .draft_with_profile("cloud", sample_draft_request(None))
+            .await,
+        Err(HearthError::SecretStore(_))
+    ));
+    assert_eq!(
+        router_cloud.health_for("cloud").await.expect("health").status,
+        HealthStatus::Unavailable
+    );
+
+    // Whitespace-only secret is also treated as missing.
+    secrets
+        .set_secret("hearth.cloud.draft", "   \n\t ")
+        .expect("set blank secret");
+    assert!(matches!(
+        router_cloud.draft(sample_draft_request(None)).await,
+        Err(HearthError::SecretStore(_))
+    ));
+
+    // 3) Failing local primary -> keyless cloud fallback (even with AllowCloudFallbackApprover):
+    //    0 HTTP requests to cloud mock server and 0 cloud network_log entries.
+    let fallback_cfg = AppConfig {
+        privacy: PrivacyConfig {
+            local_only_mode: false,
+            ask_before_cloud_fallback: false,
+            ..PrivacyConfig::default()
+        },
+        drafting: DraftingConfig {
+            active: "local".to_string(),
+            fallback: vec!["cloud".to_string()],
+            timeout_ms: 2_000,
+            ask_before_cloud_fallback: false,
+            auto_draft_on_reply: false,
+            profiles: BTreeMap::from([
+                (
+                    "local".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(local_fail_url),
+                        model: Some("local-model".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+                (
+                    "cloud".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(cloud_host_url),
+                        model: Some("gpt-4o-mini".to_string()),
+                        keychain_item: Some("hearth.cloud.draft".to_string()),
+                    },
+                ),
+            ]),
+        },
+        ..AppConfig::default()
+    };
+
+    let router_fb = DraftRouter::from_config_with_builder(
+        &fallback_cfg,
+        secrets.clone(),
+        sink,
+        Arc::new(AllowCloudFallbackApprover),
+        || reqwest::Client::builder().resolve("api.cloud-draft.test", cloud_addr),
+    )
+    .expect("fallback router");
+    assert!(matches!(
+        router_fb.draft(sample_draft_request(None)).await,
+        Err(HearthError::SecretStore(_))
+    ));
+
+    assert!(
+        cloud_captured.lock().unwrap().is_empty(),
+        "ZERO HTTP requests may hit cloud drafting host without an API key"
+    );
+    assert!(
+        db.list_network_log(50)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.host != "api.cloud-draft.test"),
+        "ZERO cloud network_log entries may be recorded without an API key"
+    );
+
+    // 4) Once user enters their own API key, drafting goes straight to the configured cloud provider.
+    secrets
+        .set_secret("hearth.cloud.draft", "user-own-draft-key")
+        .expect("set valid secret");
+    let resp = router_cloud
+        .draft(sample_draft_request(Some(DraftTone::Concise)))
+        .await
+        .expect("authed cloud draft succeeds");
+    assert!(resp.leaves_device);
+    assert!(resp.body_text.contains("Tuesday at 10am"));
+
+    let reqs = cloud_captured.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer user-own-draft-key")
+    );
 }

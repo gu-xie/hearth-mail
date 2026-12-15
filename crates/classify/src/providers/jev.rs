@@ -91,7 +91,10 @@ impl JevProvider {
             decide_path: DEFAULT_JEV_SYSTEMONE_PATH.to_string(),
             health_path: DEFAULT_JEV_HEALTH_PATH.to_string(),
             model: resolve_jev_model(model.as_deref()).to_string(),
-            keychain_item: keychain_item.or_else(|| Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())),
+            keychain_item: keychain_item
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())),
             leaves_device: badge.leaves_device,
             secret_store,
             network_log,

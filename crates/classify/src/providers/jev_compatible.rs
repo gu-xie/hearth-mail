@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use hearth_core::{
-    DecisionProvider, DecisionRequest, DecisionResponse, HearthError, ProviderHealth, Result,
-    SecretStore,
+    DecisionProvider, DecisionRequest, DecisionResponse, HealthStatus, HearthError, ProviderHealth,
+    Result, SecretStore,
 };
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -30,6 +31,7 @@ pub struct JevCompatibleProvider {
     model: String,
     keychain_item: Option<String>,
     leaves_device: bool,
+    is_cloud: bool,
     secret_store: Arc<dyn SecretStore>,
     network_log: Arc<dyn NetworkLogSink>,
     client: Client,
@@ -85,8 +87,11 @@ impl JevCompatibleProvider {
             decide_path: DEFAULT_JEV_COMPATIBLE_PATH.to_string(),
             health_path: DEFAULT_JEV_COMPATIBLE_HEALTH_PATH.to_string(),
             model: model.unwrap_or_else(|| DEFAULT_JEV_COMPATIBLE_MODEL.to_string()),
-            keychain_item,
+            keychain_item: keychain_item
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             leaves_device: badge.leaves_device,
+            is_cloud: badge.is_cloud,
             secret_store,
             network_log,
             client,
@@ -323,7 +328,7 @@ impl DecisionProvider for JevCompatibleProvider {
         let token = read_optional_secret(
             self.secret_store.as_ref(),
             self.keychain_item.as_deref(),
-            false,
+            self.is_cloud,
             &self.id,
         )?;
 
@@ -352,12 +357,23 @@ impl DecisionProvider for JevCompatibleProvider {
     }
 
     async fn health(&self) -> Result<ProviderHealth> {
-        let token = read_optional_secret(
+        let token = match read_optional_secret(
             self.secret_store.as_ref(),
             self.keychain_item.as_deref(),
-            false,
+            self.is_cloud,
             &self.id,
-        )?;
+        ) {
+            Ok(tok) => tok,
+            Err(err) => {
+                return Ok(ProviderHealth {
+                    provider_id: self.id.clone(),
+                    status: HealthStatus::Unavailable,
+                    latency_ms: Some(0),
+                    message: Some(err.to_string()),
+                    checked_at: Utc::now(),
+                });
+            }
+        };
         check_remote_health(
             &self.client,
             &self.network_log,

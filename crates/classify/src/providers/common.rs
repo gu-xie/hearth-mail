@@ -98,7 +98,8 @@ pub(crate) fn read_optional_secret(
     require_key: bool,
     provider_id: &str,
 ) -> Result<Option<String>> {
-    match keychain_item {
+    let normalized_item = keychain_item.map(str::trim).filter(|s| !s.is_empty());
+    match normalized_item {
         Some(item_key) => match secret_store.get_secret(item_key)? {
             Some(secret) if !secret.trim().is_empty() => Ok(Some(secret)),
             _ => Err(HearthError::SecretStore(format!(
@@ -106,7 +107,7 @@ pub(crate) fn read_optional_secret(
             ))),
         },
         None if require_key => Err(HearthError::SecretStore(format!(
-            "provider '{provider_id}' requires keychain_item to be configured"
+            "provider '{provider_id}' requires an API key in Keychain before any mail text can leave this device"
         ))),
         None => Ok(None),
     }
