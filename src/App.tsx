@@ -227,6 +227,10 @@ function MainApp() {
   const loadedThreadCount = useRef(100);
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
+  const activeFolderRef = useRef<{ folder: AccountFolder; accountId: string }>({
+    folder: "inbox",
+    accountId: ALL_ACCOUNT_ID,
+  });
   const loadSpamThreads = useCallback(async (accountId?: string | null) => {
     const generation = ++spamLoadGeneration.current;
     const rows = await hearthApi.listThreads({
@@ -518,7 +522,11 @@ function MainApp() {
     const [accts, cats, list] = await Promise.allSettled([
       hearthApi.listAccounts(), hearthApi.listCategories(), loadInboxPages(),
     ]);
-    void loadSpamThreads().catch(() => {});
+    const spamScope =
+      activeFolderRef.current.folder === "spam"
+        ? activeFolderRef.current.accountId
+        : ALL_ACCOUNT_ID;
+    void loadSpamThreads(spamScope).catch(() => {});
     void hearthApi
       .listAccountTabSources()
       .then((rows) => {
@@ -601,7 +609,11 @@ function MainApp() {
           reloadTimer = null;
           if (active) {
             void loadInboxPages().catch(() => {});
-            void loadSpamThreads().catch(() => {});
+            const spamScope =
+              activeFolderRef.current.folder === "spam"
+                ? activeFolderRef.current.accountId
+                : ALL_ACCOUNT_ID;
+            void loadSpamThreads(spamScope).catch(() => {});
           }
         }, 120);
       }),
@@ -968,6 +980,7 @@ function MainApp() {
 
   const handleFolderChange = useCallback(
     (folder: AccountFolder, accountId: string) => {
+      activeFolderRef.current = { folder, accountId };
       if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
       }

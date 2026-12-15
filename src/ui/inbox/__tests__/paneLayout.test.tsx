@@ -129,26 +129,19 @@ it("normalizes legacy hidden sidebar layout to rail and expands on toggle", () =
   expect(shell.getAttribute("data-sidebar")).toBe("expanded");
 });
 
-it("expands and collapses sidebar inbox categories and switches active list title", () => {
+it("renders sidebar inbox categories always expanded without a disclosure chevron and switches active list title", () => {
   render();
-  const chevron = document.querySelector<HTMLButtonElement>('button[aria-label="Toggle inbox categories"]')!;
-  expect(chevron.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector('button[aria-label="Toggle inbox categories"]')).toBeNull();
   expect(document.querySelector("#inbox-category-list")).not.toBeNull();
   expect(document.querySelector(".list-title")?.textContent).toBe("Needs Reply");
 
-  // Collapse category list
-  act(() => chevron.click());
-  expect(chevron.getAttribute("aria-expanded")).toBe("false");
-  expect(document.querySelector("#inbox-category-list")).toBeNull();
-
-  // Clicking Inbox selects All Inbox even when collapsed
+  // Clicking Inbox selects All Inbox
   const inboxBtn = document.querySelector<HTMLButtonElement>(".nav-inbox-btn")!;
   act(() => inboxBtn.click());
   expect(document.querySelector(".list-title")?.textContent).toBe("Inbox");
   expect(inboxBtn.getAttribute("aria-current")).toBe("page");
 
-  // Expand again and pick Updates via click, then return via keyboard 0
-  act(() => chevron.click());
+  // Pick Updates via click, then return via keyboard 0
   const updatesBtn = [...document.querySelectorAll<HTMLButtonElement>(".nav-category-item")]
     .find((btn) => btn.textContent?.includes("Updates"))!;
   act(() => updatesBtn.click());
