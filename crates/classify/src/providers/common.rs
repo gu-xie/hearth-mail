@@ -27,7 +27,7 @@ pub(crate) struct RemoteDecisionPayload<'a> {
 
 /// Returns a model-friendly criterion description for a category slug (including the built-in
 /// `spam` quarantine target), honoring optional overrides under `context["label_descriptions"]`.
-pub(crate) fn label_criterion_description(label: &str, context: Option<&Value>) -> String {
+pub fn label_criterion_description(label: &str, context: Option<&Value>) -> String {
     if let Some(custom) = context
         .and_then(|v| v.get("label_descriptions"))
         .and_then(|v| v.get(label))
@@ -39,25 +39,44 @@ pub(crate) fn label_criterion_description(label: &str, context: Option<&Value>) 
     }
 
     match label.trim().to_ascii_lowercase().as_str() {
-        "important" | "cat-important" => {
-            "Important — high-priority conversations from people you work with or personal contacts"
-                .to_string()
-        }
         "needs-reply" | "cat-needs-reply" => {
-            "Needs Reply — threads asking a direct question or waiting on your response".to_string()
-        }
-        "newsletters" | "cat-newsletters" => {
-            "Newsletters — opted-in subscriptions, digests, product updates, and legitimate promotional mail"
+            "Needs Reply — a real person (or an allowlisted marketplace buyer or e-signature request) is directly waiting on your reply or action. Calendar 'Accepted:' replies, brief thank-you notes, and bulk/automated mail do NOT qualify."
                 .to_string()
         }
         "receipts" | "cat-receipts" => {
-            "Receipts — orders, invoices, billing statements, and travel confirmations".to_string()
+            "Receipts & Purchases — money out, money back, or subscription changes: receipts, invoices, order confirmations, refunds, payments, billing statements, utility bills, autopay notices, renewals, and subscription cancellations (never sales or promotions)."
+                .to_string()
+        }
+        "shipping" | "cat-shipping" => {
+            "Shipping & Deliveries — package tracking, carrier updates (USPS, Informed Delivery, UPS, FedEx, DHL), shipped/out-for-delivery/delivered notices, and travel confirmations (flights, hotels, car rentals, boarding passes, e-tickets)."
+                .to_string()
+        }
+        "security" | "cat-security" => {
+            "Security & Account — sign-in alerts, new device logins, verification/2FA/OTP codes, password changes or resets, suspicious activity, data breaches, account access grants, and card fraud alerts."
+                .to_string()
+        }
+        "newsletters" | "cat-newsletters" => {
+            "Newsletters — opted-in editorial reading, essays, curated digests, and publications you subscribed to (never marketing sales, promotions, or surveys)."
+                .to_string()
+        }
+        "promotions" | "cat-promotions" => {
+            "Promotions — marketing mail, sales, discounts, coupons, credit card offers, surveys, feedback requests, and promotional outreach."
+                .to_string()
+        }
+        "social" | "cat-social" => {
+            "Social — Reddit digests and notifications, LinkedIn activity including 'messaged you' emails (excluding security alerts and LinkedIn Editors newsletters), and social network notifications."
+                .to_string()
         }
         "notifications" | "cat-notifications" => {
-            "Notifications — automated alerts, CI updates, and service notices".to_string()
+            "Notifications — automated status updates, trading/brokerage order alerts, CI/dev/app alerts, completed e-signature notices, calendar RSVP replies, and service notices that do not fit any category above."
+                .to_string()
         }
         "spam" | "cat-spam" => {
             "Spam — unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam that should be quarantined out of the inbox"
+                .to_string()
+        }
+        "important" | "cat-important" => {
+            "Important — legacy hidden category; prefer one of the 9 active categories instead"
                 .to_string()
         }
         _ => label.to_string(),

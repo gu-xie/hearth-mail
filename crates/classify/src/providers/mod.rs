@@ -13,6 +13,7 @@ use reqwest::Client;
 
 use crate::network_log::NetworkLogSink;
 
+pub use common::label_criterion_description;
 pub use jev::{
     JevProvider, DEFAULT_JEV_DECIDE_PATH, DEFAULT_JEV_HEALTH_PATH, DEFAULT_JEV_KEYCHAIN_ITEM,
     DEFAULT_JEV_MODEL, DEFAULT_JEV_SYSTEMONE_PATH,
