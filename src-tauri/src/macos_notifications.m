@@ -1,0 +1,222 @@
+#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
+#import <UserNotifications/UserNotifications.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef void (*HearthNotificationClickCallback)(const char *thread_id, const char *account_id);
+
+static HearthNotificationClickCallback g_click_callback = NULL;
+
+@interface HearthNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation HearthNotificationDelegate
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+    (void)center;
+    (void)notification;
+    if (@available(macOS 11.0, *)) {
+        completionHandler(
+            UNNotificationPresentationOptionBanner
+            | UNNotificationPresentationOptionList
+            | UNNotificationPresentationOptionSound
+        );
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        completionHandler(
+            UNNotificationPresentationOptionAlert
+            | UNNotificationPresentationOptionSound
+        );
+#pragma clang diagnostic pop
+    }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    (void)center;
+    @try {
+        if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+            NSDictionary *userInfo = response.notification.request.content.userInfo;
+            NSString *threadId = nil;
+            NSString *accountId = nil;
+
+            if ([userInfo isKindOfClass:[NSDictionary class]]) {
+                id rawThread = userInfo[@"thread_id"];
+                if ([rawThread isKindOfClass:[NSString class]]) {
+                    threadId = (NSString *)rawThread;
+                }
+                id rawAccount = userInfo[@"account_id"];
+                if ([rawAccount isKindOfClass:[NSString class]]) {
+                    accountId = (NSString *)rawAccount;
+                }
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (@available(macOS 14.0, *)) {
+                    [[NSApplication sharedApplication] activate];
+                } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                    [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+                }
+            });
+
+            HearthNotificationClickCallback cb = g_click_callback;
+            if (cb != NULL) {
+                const char *cThread = threadId != nil ? [threadId UTF8String] : "";
+                const char *cAccount = accountId != nil ? [accountId UTF8String] : "";
+                cb(cThread != NULL ? cThread : "", cAccount != NULL ? cAccount : "");
+            }
+        }
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+    completionHandler();
+}
+
+@end
+
+static HearthNotificationDelegate *g_delegate = nil;
+
+static BOOL hearth_is_bundled_app(void) {
+    NSBundle *bundle = [NSBundle mainBundle];
+    if (bundle == nil) {
+        return NO;
+    }
+    NSString *bundleId = [bundle bundleIdentifier];
+    if (bundleId == nil || [bundleId length] == 0) {
+        return NO;
+    }
+    NSString *bundlePath = [bundle bundlePath];
+    if (bundlePath == nil || ![bundlePath hasSuffix:@".app"]) {
+        return NO;
+    }
+    return YES;
+}
+
+static UNUserNotificationCenter *hearth_notification_center_if_available(void) {
+    if (!hearth_is_bundled_app()) {
+        return nil;
+    }
+    @try {
+        return [UNUserNotificationCenter currentNotificationCenter];
+    } @catch (NSException *exception) {
+        (void)exception;
+        return nil;
+    }
+}
+
+bool hearth_macos_notifications_is_bundled(void) {
+    @autoreleasepool {
+        return hearth_is_bundled_app() ? true : false;
+    }
+}
+
+bool hearth_macos_notifications_install_delegate(HearthNotificationClickCallback callback) {
+    @autoreleasepool {
+        g_click_callback = callback;
+        UNUserNotificationCenter *center = hearth_notification_center_if_available();
+        if (center == nil) {
+            return false;
+        }
+        if (g_delegate == nil) {
+            g_delegate = [[HearthNotificationDelegate alloc] init];
+        }
+        center.delegate = g_delegate;
+        return true;
+    }
+}
+
+bool hearth_macos_notifications_request_permission_if_not_determined(void) {
+    @autoreleasepool {
+        UNUserNotificationCenter *center = hearth_notification_center_if_available();
+        if (center == nil) {
+            return false;
+        }
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            if (settings.authorizationStatus == UNAuthorizationStatusNotDetermined) {
+                UNAuthorizationOptions options =
+                    UNAuthorizationOptionAlert
+                    | UNAuthorizationOptionSound
+                    | UNAuthorizationOptionBadge;
+                [center requestAuthorizationWithOptions:options
+                                      completionHandler:^(BOOL granted, NSError *error) {
+                                          (void)granted;
+                                          (void)error;
+                                      }];
+            }
+        }];
+        return true;
+    }
+}
+
+bool hearth_macos_notifications_deliver(
+    const char *identifier,
+    const char *title,
+    const char *subtitle,
+    const char *body,
+    const char *thread_id,
+    const char *account_id
+) {
+    @autoreleasepool {
+        if (identifier == NULL || title == NULL || body == NULL) {
+            return false;
+        }
+        UNUserNotificationCenter *center = hearth_notification_center_if_available();
+        if (center == nil) {
+            return false;
+        }
+
+        NSString *nsIdentifier = [NSString stringWithUTF8String:identifier];
+        NSString *nsTitle = [NSString stringWithUTF8String:title];
+        NSString *nsBody = [NSString stringWithUTF8String:body];
+        if (nsIdentifier == nil || [nsIdentifier length] == 0 || nsTitle == nil || nsBody == nil) {
+            return false;
+        }
+
+        UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+        content.title = nsTitle;
+        content.body = nsBody;
+        content.sound = [UNNotificationSound defaultSound];
+
+        if (subtitle != NULL && subtitle[0] != '\0') {
+            NSString *nsSubtitle = [NSString stringWithUTF8String:subtitle];
+            if (nsSubtitle != nil && [nsSubtitle length] > 0) {
+                content.subtitle = nsSubtitle;
+            }
+        }
+
+        NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+        if (thread_id != NULL && thread_id[0] != '\0') {
+            NSString *nsThreadId = [NSString stringWithUTF8String:thread_id];
+            if (nsThreadId != nil && [nsThreadId length] > 0) {
+                content.threadIdentifier = nsThreadId;
+                userInfo[@"thread_id"] = nsThreadId;
+            }
+        }
+        if (account_id != NULL && account_id[0] != '\0') {
+            NSString *nsAccountId = [NSString stringWithUTF8String:account_id];
+            if (nsAccountId != nil && [nsAccountId length] > 0) {
+                userInfo[@"account_id"] = nsAccountId;
+            }
+        }
+        if ([userInfo count] > 0) {
+            content.userInfo = userInfo;
+        }
+
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:nsIdentifier
+                                                                              content:content
+                                                                              trigger:nil];
+        [center addNotificationRequest:request
+                 withCompletionHandler:^(NSError *error) {
+                     (void)error;
+                 }];
+        return true;
+    }
+}

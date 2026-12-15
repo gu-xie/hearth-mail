@@ -196,6 +196,7 @@ pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_provider_health(&self, event: ProviderHealthEvent);
     fn emit_config_updated(&self, event: ConfigUpdatedEvent);
     fn emit_account_auth_changed(&self, _event: AccountAuthChangedEvent) {}
+    fn deliver_notification(&self, _notification: crate::notifications::LocalNotification) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -270,6 +271,10 @@ impl HearthEventSink for TauriEventSink {
 
     fn emit_account_auth_changed(&self, event: AccountAuthChangedEvent) {
         let _ = self.app.emit(EVENT_ACCOUNT_AUTH_CHANGED, event);
+    }
+
+    fn deliver_notification(&self, notification: crate::notifications::LocalNotification) {
+        let _ = crate::notifications::deliver_local_notification(&notification);
     }
 }
 
@@ -423,9 +428,23 @@ async fn sync_account(
     sink: Arc<dyn HearthEventSink>,
     account: &Account,
 ) -> Result<SyncResult, String> {
+    let was_initial_sync = account
+        .sync_cursor
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+    let mut new_notification_candidates: Vec<crate::notifications::NotificationCandidate> =
+        Vec::new();
+
     let result = if state.demo_mode {
         let details = state.fake_provider.sync_detailed(account).map_err(err_str)?;
-        storage::upsert_fetched_threads(&state.db, &details.fetched_threads, &[]).map_err(err_str)?;
+        let batch_new = storage::upsert_fetched_threads_with_new_messages(
+            &state.db,
+            &details.fetched_threads,
+            &[],
+        )
+        .map_err(err_str)?;
+        new_notification_candidates.extend(batch_new);
         storage::update_account_sync(
             &state.db,
             &account.id,
@@ -451,7 +470,9 @@ async fn sync_account(
                 // interrupted first sync simply resumes (upserts are idempotent).
                 let mut processed = 0usize;
                 let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
-                    storage::upsert_fetched_threads(&state.db, &batch, &[])?;
+                    let batch_new =
+                        storage::upsert_fetched_threads_with_new_messages(&state.db, &batch, &[])?;
+                    new_notification_candidates.extend(batch_new);
                     processed += batch.len();
                     for ft in &batch {
                         sink.on_thread_updated(OpsThreadUpdatedEvent {
@@ -501,9 +522,24 @@ async fn sync_account(
                             if !new_spam.is_empty() {
                                 let spam_msg_count: usize =
                                     new_spam.iter().map(|ft| ft.messages.len()).sum();
-                                if storage::upsert_fetched_threads(&state.db, &new_spam, &[])
-                                    .is_ok()
+                                if let Ok(spam_new_msgs) =
+                                    storage::upsert_fetched_threads_with_new_messages(
+                                        &state.db,
+                                        &new_spam,
+                                        &[],
+                                    )
                                 {
+                                    let spam_ids: Vec<String> = spam_new_msgs
+                                        .into_iter()
+                                        .map(|m| m.message_id)
+                                        .collect();
+                                    let _ = storage::mark_messages_notification_seen(
+                                        &state.db,
+                                        &account.id,
+                                        &spam_ids,
+                                        &std::collections::HashSet::new(),
+                                        Utc::now(),
+                                    );
                                     details.result.threads_upserted += new_spam.len();
                                     details.result.messages_upserted += spam_msg_count;
                                     for ft in &new_spam {
@@ -534,7 +570,9 @@ async fn sync_account(
                 ensure_imap_auth_allowed(state, sink.as_ref(), &account.id)?;
                 let mut processed = 0usize;
                 let mut on_batch = |batch: Vec<FetchedThread>| -> hearth_core::Result<()> {
-                    storage::upsert_fetched_threads(&state.db, &batch, &[])?;
+                    let batch_new =
+                        storage::upsert_fetched_threads_with_new_messages(&state.db, &batch, &[])?;
+                    new_notification_candidates.extend(batch_new);
                     processed += batch.len();
                     for ft in &batch {
                         sink.on_thread_updated(OpsThreadUpdatedEvent {
@@ -613,7 +651,79 @@ async fn sync_account(
         .await;
     }
 
+    dispatch_sync_notifications(
+        state,
+        sink.as_ref(),
+        account,
+        was_initial_sync,
+        &mut new_notification_candidates,
+        chrono::Local::now().time(),
+    );
+
     Ok(result)
+}
+
+pub(crate) fn dispatch_sync_notifications(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account: &Account,
+    was_initial_sync: bool,
+    candidates: &mut [crate::notifications::NotificationCandidate],
+    now_local: chrono::NaiveTime,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+
+    let now_utc = Utc::now();
+    if state.demo_mode {
+        let all_ids: Vec<String> = candidates.iter().map(|c| c.message_id.clone()).collect();
+        let _ = storage::mark_messages_notification_seen(
+            &state.db,
+            &account.id,
+            &all_ids,
+            &std::collections::HashSet::new(),
+            now_utc,
+        );
+        return;
+    }
+
+    let _ = storage::hydrate_notification_candidates(&state.db, candidates);
+
+    let candidate_ids: Vec<String> = candidates.iter().map(|c| c.message_id.clone()).collect();
+    let already_seen =
+        storage::list_seen_notification_message_ids(&state.db, &candidate_ids).unwrap_or_default();
+    let baseline_at = storage::ensure_notification_baseline(&state.db, now_utc).ok();
+    let notif_cfg = state
+        .read_config()
+        .map(|cfg| cfg.notifications)
+        .unwrap_or_default();
+
+    let plan = crate::notifications::plan_notifications(
+        candidates,
+        &crate::notifications::NotificationPlanContext {
+            config: &notif_cfg,
+            account_email: &account.email,
+            already_seen_message_ids: &already_seen,
+            baseline_at,
+            now_local,
+            is_initial_sync: was_initial_sync,
+        },
+    );
+
+    let notified_set: std::collections::HashSet<String> =
+        plan.notified_message_ids.iter().cloned().collect();
+    let _ = storage::mark_messages_notification_seen(
+        &state.db,
+        &account.id,
+        &plan.considered_message_ids,
+        &notified_set,
+        now_utc,
+    );
+
+    for alert in plan.alerts {
+        sink.deliver_notification(alert);
+    }
 }
 
 pub async fn get_thread_with_state(
@@ -632,8 +742,22 @@ pub async fn get_thread_with_state(
         .await
     {
         Ok(fetched) => {
-            storage::upsert_fetched_threads(&state.db, std::slice::from_ref(&fetched), &[])
-                .map_err(err_str)?;
+            let inserted = storage::upsert_fetched_threads_with_new_messages(
+                &state.db,
+                std::slice::from_ref(&fetched),
+                &[],
+            )
+            .map_err(err_str)?;
+            if !inserted.is_empty() {
+                let ids: Vec<String> = inserted.into_iter().map(|m| m.message_id).collect();
+                let _ = storage::mark_messages_notification_seen(
+                    &state.db,
+                    &account.id,
+                    &ids,
+                    &std::collections::HashSet::new(),
+                    Utc::now(),
+                );
+            }
             storage::get_fetched_thread(&state.db, &thread_id).map_err(err_str)
         }
         Err(_) => Ok(local),
@@ -2417,8 +2541,19 @@ pub async fn save_config(
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
+    let prev_notifications_enabled = state
+        .read_config()
+        .map(|cfg| cfg.notifications.enabled)
+        .unwrap_or(false);
     let saved = state.update_config(config)?;
     crate::window_craft::sync_app_theme(&app, saved.layout.theme);
+    if !prev_notifications_enabled && saved.notifications.enabled {
+        let _ = crate::notifications::request_permission_if_needed(
+            &state.db,
+            true,
+            state.demo_mode,
+        );
+    }
     let sink = TauriEventSink::new(app);
     sink.emit_config_updated(ConfigUpdatedEvent {
         config: saved.clone(),

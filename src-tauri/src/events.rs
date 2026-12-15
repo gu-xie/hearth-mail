@@ -15,6 +15,8 @@ pub const EVENT_UPDATE_STATUS: &str = "hearth://update-status";
 pub const EVENT_OAUTH_COMPLETE: &str = "hearth://oauth-complete";
 /// Payload: [`AccountAuthChangedEvent`], emitted when an account's auth/reconnect state changes.
 pub const EVENT_ACCOUNT_AUTH_CHANGED: &str = "hearth://account-auth-changed";
+/// Payload: [`NotificationOpenThreadEvent`], emitted when the user clicks a local macOS notification.
+pub const EVENT_NOTIFICATION_OPEN_THREAD: &str = "hearth://notification-open-thread";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -77,4 +79,12 @@ pub struct AccountAuthChangedEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// Emitted when the user clicks a local macOS Notification Center alert to open that thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationOpenThreadEvent {
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
