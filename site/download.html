@@ -20,7 +20,7 @@
         <span>Hearth Mail</span>
       </a>
       <nav class="site-nav" aria-label="Primary">
-        <a href="/#features">Features</a>
+        <a href="/#keyboard">Features</a>
         <a href="/#privacy" class="nav-hide-sm">Privacy</a>
         <a href="https://github.com/gu-xie/hearth-mail" class="nav-hide-sm">GitHub</a>
         <a class="nav-cta" href="https://github.com/gu-xie/hearth-mail/releases/latest">Download</a>
@@ -53,7 +53,7 @@
             <ol class="steps">
               <li><div><h3>Download the .dmg</h3><p>From the <a href="https://github.com/gu-xie/hearth-mail/releases/latest">latest GitHub release</a>.</p></div></li>
               <li><div><h3>Open it and drag Hearth Mail to Applications</h3><p>Releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled.</p></div></li>
-              <li><div><h3>Launch Hearth Mail</h3><p>Pick your provider (Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or Other IMAP), create an app password, and paste it in — no Google Cloud Console setup needed. Then choose your AI setup, or explore the demo inbox first.</p></div></li>
+              <li><div><h3>Launch Hearth Mail</h3><p>The setup wizard walks you through connecting your mail with an app password and choosing AI. You can also explore the demo inbox.</p></div></li>
             </ol>
           </div>
           <div class="card">
@@ -61,18 +61,12 @@
             <dl class="spec-list">
               <div><dt>Mac</dt><dd>Apple Silicon (aarch64)</dd></div>
               <div><dt>System</dt><dd>macOS</dd></div>
-              <div><dt>Account</dt><dd>Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or any TLS IMAP/SMTP server with an app password (Sign in with Google coming soon; bring-your-own Google OAuth under Advanced)</dd></div>
+              <div><dt>Account</dt><dd>Your mail provider, connected with an app password</dd></div>
               <div><dt>AI (optional)</dt><dd>Ollama, LM Studio, llama.cpp, or vLLM on your Mac or LAN; or a cloud provider with your own API key</dd></div>
               <div><dt>Price</dt><dd>Free, open source (AGPL-3.0)</dd></div>
             </dl>
           </div>
         </div>
-        <details class="disclose setup-advanced">
-          <summary>Advanced: bring your own Google OAuth client</summary>
-          <div class="disclose-body">
-            <p>App-password sign-in works out of the box with no Google Cloud Console setup, and <strong>Sign in with Google</strong> is coming soon once Hearth's Google OAuth verification completes. If you prefer Gmail OAuth today—or your Google Workspace admin provides an Internal OAuth client—select <strong>Use Google sign-in (Advanced)</strong> in setup to import your own Desktop <code>client_secret_*.json</code> file or Client ID into macOS Keychain.</p>
-          </div>
-        </details>
       </div>
     </section>
 
