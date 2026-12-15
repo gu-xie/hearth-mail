@@ -42,8 +42,9 @@ use crate::guard::{
 };
 use crate::imap_proto::{quote_imap_string, FetchedImapMessage, IdleOutcome, ImapProtoError, ImapSession};
 use crate::labels::{
-    classify_label_kind, derive_message_labels, discover_special_folders, hearth_label_to_gmail_xgm,
-    SpecialFolders,
+    classify_label_kind, derive_message_labels, discover_special_folders,
+    gmail_xgm_label_to_hearth, hearth_label_to_gmail_xgm, is_canonical_gmail_category_label,
+    SpecialFolders, GMAIL_IMAP_CATEGORY_QUERIES,
 };
 use crate::mime::{
     build_outbound_rfc822, deterministic_message_id, parse_date_header, parse_raw_attachments,
@@ -107,6 +108,11 @@ pub struct ImapSyncDetails {
     pub result: SyncResult,
     pub fetched_threads: Vec<FetchedThread>,
     pub deleted_thread_ids: Vec<String>,
+    /// Whether the IMAP server advertised Gmail's `X-GM-EXT-1` capability during this sync.
+    pub gmail_ext_supported: bool,
+    /// Whether canonical Gmail `CATEGORY_*` labels were obtained during this sync
+    /// (from `X-GM-LABELS` or batched `UID SEARCH X-GM-RAW "category:..."` queries).
+    pub gmail_categories_synced: bool,
 }
 
 /// Cached locator for an IMAP message so `apply_op`, `fetch_thread`, and attachments
@@ -578,7 +584,7 @@ impl ImapProvider {
     where
         F: FnMut(Vec<FetchedThread>) -> Result<()> + Send,
     {
-        let (_permit, mut session, endpoints, _cfg) = self
+        let (_permit, mut session, _endpoints, _cfg) = self
             .open_authenticated_imap(account, NetworkLogPurpose::MailSync)
             .await?;
 
@@ -587,7 +593,9 @@ impl ImapProvider {
             .await
             .map_err(ImapProtoError::into_hearth_error)?;
         let special = discover_special_folders(&mailboxes);
-        let gmail_mode = endpoints.is_google() || session.is_gmail_ext();
+        // Strictly capability-gated: only use `X-GM-THRID`, `X-GM-MSGID`, `X-GM-LABELS`,
+        // and `X-GM-RAW` when the server explicitly advertises `X-GM-EXT-1`.
+        let gmail_mode = session.is_gmail_ext();
 
         let mut cursor = ImapSyncCursor::parse_or_empty(account.sync_cursor.as_deref());
         let mut folders_to_sync: Vec<(String, usize)> = Vec::new();
@@ -669,6 +677,7 @@ impl ImapProvider {
             };
 
             let mut max_seen_uid = 0u32;
+            let mut folder_messages: Vec<FetchedImapMessage> = Vec::new();
             if !uids_to_fetch.is_empty() {
                 for chunk in uids_to_fetch.chunks(25) {
                     let fetched = session
@@ -682,9 +691,73 @@ impl ImapProvider {
                         .map_err(ImapProtoError::into_hearth_error)?;
                     for msg in fetched {
                         max_seen_uid = max_seen_uid.max(msg.uid);
-                        all_raw_messages.push((folder_name.clone(), selected.uid_validity, msg));
+                        folder_messages.push(msg);
                     }
                 }
+            }
+
+            // AC 8: When `X-GM-EXT-1` is advertised on INBOX and `X-GM-LABELS` did not already
+            // carry Gmail category labels, fall back to 5 batched `UID SEARCH X-GM-RAW "category:<name>"`
+            // queries (never per message). `NO`/`BAD` responses are ignored gracefully.
+            if gmail_mode
+                && folder_name.eq_ignore_ascii_case(&special.inbox)
+                && !folder_messages.is_empty()
+            {
+                let has_category_from_labels = folder_messages.iter().any(|msg| {
+                    msg.x_gm_labels.as_deref().is_some_and(|labels| {
+                        labels
+                            .iter()
+                            .filter_map(|raw| gmail_xgm_label_to_hearth(raw))
+                            .any(|mapped| is_canonical_gmail_category_label(&mapped))
+                    })
+                });
+
+                if !has_category_from_labels {
+                    let mut uid_categories: HashMap<u32, Vec<&'static str>> = HashMap::new();
+                    for &(raw_cat, canonical_label) in GMAIL_IMAP_CATEGORY_QUERIES {
+                        let query = format!("category:{raw_cat}");
+                        match session
+                            .uid_search_gmail_raw(
+                                &query,
+                                self.network_log.as_ref(),
+                                NetworkLogPurpose::MailSync,
+                            )
+                            .await
+                            .map_err(ImapProtoError::into_hearth_error)?
+                        {
+                            Some(matching_uids) => {
+                                for uid in matching_uids {
+                                    let entry = uid_categories.entry(uid).or_default();
+                                    if !entry.contains(&canonical_label) {
+                                        entry.push(canonical_label);
+                                    }
+                                }
+                            }
+                            None => {
+                                // Server returned NO/BAD to X-GM-RAW: stop issuing further X-GM-RAW
+                                // queries and fall back cleanly to local classification.
+                                break;
+                            }
+                        }
+                    }
+
+                    if !uid_categories.is_empty() {
+                        for msg in &mut folder_messages {
+                            if let Some(cats) = uid_categories.get(&msg.uid) {
+                                let labels = msg.x_gm_labels.get_or_insert_with(Vec::new);
+                                for &cat in cats {
+                                    if !labels.iter().any(|existing| existing == cat) {
+                                        labels.push(cat.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for msg in folder_messages {
+                all_raw_messages.push((folder_name.clone(), selected.uid_validity, msg));
             }
 
             let next_uid = selected
@@ -732,6 +805,12 @@ impl ImapProvider {
 
         let threads_upserted = fetched_threads.len();
         let messages_upserted: usize = fetched_threads.iter().map(|ft| ft.messages.len()).sum();
+        let gmail_categories_synced = fetched_threads.iter().any(|ft| {
+            ft.thread
+                .label_ids
+                .iter()
+                .any(|l| is_canonical_gmail_category_label(l))
+        });
 
         let batch_size = self.config.initial_sync_batch_size.max(1);
         let mut iter = fetched_threads.into_iter();
@@ -755,6 +834,8 @@ impl ImapProvider {
             result,
             fetched_threads: Vec::new(),
             deleted_thread_ids: Vec::new(),
+            gmail_ext_supported: gmail_mode,
+            gmail_categories_synced,
         })
     }
 
@@ -1117,7 +1198,7 @@ impl ImapProvider {
         provider_message_id: &str,
     ) -> Result<Vec<u8>> {
         let clean_mid = strip_account_prefix(&account.id, provider_message_id);
-        let (_permit, mut session, endpoints, _cfg) = self
+        let (_permit, mut session, _endpoints, _cfg) = self
             .open_authenticated_imap(account, NetworkLogPurpose::MailSync)
             .await?;
         let mailboxes = session
@@ -1125,7 +1206,7 @@ impl ImapProvider {
             .await
             .map_err(ImapProtoError::into_hearth_error)?;
         let special = discover_special_folders(&mailboxes);
-        let gmail_mode = endpoints.is_google() || session.is_gmail_ext();
+        let gmail_mode = session.is_gmail_ext();
 
         // 1. Check in-memory locator cache first.
         let cached = self.get_cached_locator(&account.id, clean_mid);
@@ -1713,6 +1794,10 @@ impl ImapProvider {
                     snippet: thread_snippet,
                     participants,
                     category_id,
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: false,
+                    needs_reply_source: None,
                     is_unread,
                     is_starred,
                     is_archived,
@@ -2181,7 +2266,7 @@ impl MailProvider for ImapProvider {
         provider_thread_id: &str,
     ) -> Result<FetchedThread> {
         let tid = strip_account_prefix(&account.id, provider_thread_id);
-        let (_permit, mut session, endpoints, _cfg) = self
+        let (_permit, mut session, _endpoints, _cfg) = self
             .open_authenticated_imap(account, NetworkLogPurpose::MailSync)
             .await?;
 
@@ -2190,7 +2275,7 @@ impl MailProvider for ImapProvider {
             .await
             .map_err(ImapProtoError::into_hearth_error)?;
         let special = discover_special_folders(&mailboxes);
-        let gmail_mode = endpoints.is_google() || session.is_gmail_ext();
+        let gmail_mode = session.is_gmail_ext();
 
         let matches = self
             .resolve_thread_uids_by_folder(
@@ -2240,8 +2325,16 @@ impl MailProvider for ImapProvider {
     }
 
     async fn apply_op(&self, account: &Account, op: &Operation) -> Result<()> {
+        // AC 9: Non-spam category moves and `needs_reply` toggles are strictly local and must
+        // send ZERO IMAP commands.
+        if matches!(op.kind, OpKind::SetNeedsReply)
+            || (matches!(op.kind, OpKind::MoveCategory) && !is_move_to_spam_category(op))
+        {
+            return Ok(());
+        }
+
         let provider_thread_id = resolve_provider_thread_id(account, op);
-        let (_permit, mut session, endpoints, _cfg) = self
+        let (_permit, mut session, _endpoints, _cfg) = self
             .open_authenticated_imap(account, NetworkLogPurpose::MailMutation)
             .await?;
 
@@ -2250,7 +2343,7 @@ impl MailProvider for ImapProvider {
             .await
             .map_err(ImapProtoError::into_hearth_error)?;
         let special = discover_special_folders(&mailboxes);
-        let gmail_mode = endpoints.is_google() || session.is_gmail_ext();
+        let gmail_mode = session.is_gmail_ext();
 
         let preferred: Vec<String> = match op.kind {
             OpKind::Archive | OpKind::Snooze => {
@@ -2582,6 +2675,7 @@ async fn apply_gmail_imap_op(
             }
             Ok(())
         }
+        OpKind::SetNeedsReply => Ok(()),
     }
 }
 
@@ -2675,7 +2769,7 @@ async fn apply_generic_imap_op(
             }
             Ok(())
         }
-        OpKind::ApplyLabel | OpKind::RemoveLabel => Ok(()),
+        OpKind::ApplyLabel | OpKind::RemoveLabel | OpKind::SetNeedsReply => Ok(()),
     }
 }
 

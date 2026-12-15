@@ -296,6 +296,8 @@ export interface BuildNotificationRowsOptions {
   expandedBundleIds: ReadonlySet<string>;
   fetchedThreadsById?: Record<string, FetchedThread>;
   getDayKey?: (iso: string) => string;
+  /** Optional filter controlling which threads are eligible for notification bundling (e.g. only Updates › Notifications when viewing Updates All). */
+  shouldBundleThread?: (thread: Thread) => boolean;
 }
 
 /**
@@ -314,6 +316,7 @@ export function buildNotificationListRows(
     expandedBundleIds,
     fetchedThreadsById,
     getDayKey = localCalendarDayKey,
+    shouldBundleThread,
   } = options;
 
   if (!bundlingActive) {
@@ -341,6 +344,15 @@ export function buildNotificationListRows(
   >();
 
   for (const thread of threads) {
+    const eligibleForBundling = !shouldBundleThread || shouldBundleThread(thread);
+    if (!eligibleForBundling) {
+      threadMeta.set(thread.id, {
+        senderKey: null,
+        displayName: null,
+        enabled: false,
+      });
+      continue;
+    }
     const senderEmail = extractPrimarySenderEmail(thread);
     const matchedPref = matchSenderBundlePref(senderEmail, prefs);
     const canonicalKey = canonicalBundleSenderKey(senderEmail, prefs);

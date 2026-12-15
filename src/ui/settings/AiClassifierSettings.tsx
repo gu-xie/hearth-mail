@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import "./connectionMotion.css";
 import {
   hearthApi,
+  type Account,
+  type AccountTabSource,
   type AppConfig,
   type Category,
   type ClassifierProfile,
@@ -15,8 +17,10 @@ import {
 import {
   DEFAULT_SPLIT_CATEGORIES,
   SPAM_CATEGORY,
+  isTopLevelTabRef,
   resolveCategories,
   resolveThreadCategory,
+  resolveUpdatesSubCategories,
 } from "../inbox/inboxState";
 import { PrivacyBadge, UrlPrivacyBadge } from "../privacy/PrivacyBadge.tsx";
 import {
@@ -55,6 +59,8 @@ export interface ClassifierBackfillContextValue {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
   onOpenNetworkLog?: () => void;
+  accounts?: readonly Account[];
+  accountTabSources?: Record<string, AccountTabSource>;
   categories?: readonly Category[];
   senderRules?: readonly SenderRule[];
   onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
@@ -82,6 +88,8 @@ export interface AiClassifierSettingsProps {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
   onOpenNetworkLog?: () => void;
+  accounts?: readonly Account[];
+  accountTabSources?: Record<string, AccountTabSource>;
   categories?: readonly Category[];
   senderRules?: readonly SenderRule[];
   onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
@@ -119,6 +127,21 @@ function formatRuleTimestamp(epochSeconds: number | null | undefined): string {
   });
 }
 
+function isRuleInactiveForGmail(
+  rule: SenderRule,
+  accounts: readonly Account[],
+  tabSources: Record<string, AccountTabSource>,
+): boolean {
+  if (!isTopLevelTabRef(rule.category_id)) {
+    return false;
+  }
+  if (rule.account_id) {
+    return tabSources[rule.account_id] === "gmail";
+  }
+  if (accounts.length === 0) return false;
+  return accounts.every((acct) => tabSources[acct.id] === "gmail");
+}
+
 export function AiClassifierSettings({
   config,
   onChange,
@@ -131,6 +154,8 @@ export function AiClassifierSettings({
   unclassifiedCount,
   onClassifyBacklog,
   onOpenNetworkLog,
+  accounts,
+  accountTabSources,
   categories,
   senderRules,
   onUpsertSenderRule,
@@ -152,6 +177,10 @@ export function AiClassifierSettings({
     Boolean(config.classifier.compare?.enabled),
   );
   const [localRules, setLocalRules] = useState<SenderRule[]>([]);
+  const [localAccounts, setLocalAccounts] = useState<Account[]>([]);
+  const [localTabSources, setLocalTabSources] = useState<
+    Record<string, AccountTabSource>
+  >({});
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
   const [allowlistSender, setAllowlistSender] = useState("");
@@ -179,6 +208,11 @@ export function AiClassifierSettings({
   const effectiveOpenNetworkLog =
     onOpenNetworkLog ?? backfillCtx?.onOpenNetworkLog;
 
+  const providedAccounts = accounts ?? backfillCtx?.accounts;
+  const effectiveAccounts = providedAccounts ?? localAccounts;
+  const providedTabSources = accountTabSources ?? backfillCtx?.accountTabSources;
+  const effectiveTabSources = providedTabSources ?? localTabSources;
+
   const providedRules = senderRules ?? backfillCtx?.senderRules;
   const effectiveRules = providedRules ?? localRules;
   const effectiveUpsertRule =
@@ -186,10 +220,25 @@ export function AiClassifierSettings({
   const effectiveDeleteRule =
     onDeleteSenderRule ?? backfillCtx?.onDeleteSenderRule;
 
-  const visibleCategories = useMemo(() => {
+  const rawCategories = useMemo(() => {
     const raw = categories ?? backfillCtx?.categories;
-    return resolveCategories(raw && raw.length > 0 ? [...raw] : DEFAULT_SPLIT_CATEGORIES);
+    return raw && raw.length > 0 ? [...raw] : DEFAULT_SPLIT_CATEGORIES;
   }, [categories, backfillCtx?.categories]);
+
+  const visibleCategories = useMemo(
+    () => resolveCategories(rawCategories),
+    [rawCategories],
+  );
+
+  const updatesSubCategories = useMemo(
+    () => resolveUpdatesSubCategories(rawCategories),
+    [rawCategories],
+  );
+
+  const allResolvableCategories = useMemo(
+    () => [...visibleCategories, ...updatesSubCategories],
+    [visibleCategories, updatesSubCategories],
+  );
 
   const allDisplayCategories = useMemo(
     () => [...visibleCategories, SPAM_CATEGORY],
@@ -197,21 +246,43 @@ export function AiClassifierSettings({
   );
 
   useEffect(() => {
-    if (providedRules !== undefined) return;
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       return;
     }
     let active = true;
-    void hearthApi
-      .listSenderRules()
-      .then((rows) => {
-        if (active) setLocalRules(rows);
-      })
-      .catch(() => {});
+    if (providedRules === undefined) {
+      void hearthApi
+        .listSenderRules()
+        .then((rows) => {
+          if (active) setLocalRules(rows);
+        })
+        .catch(() => {});
+    }
+    if (providedAccounts === undefined) {
+      void hearthApi
+        .listAccounts()
+        .then((rows) => {
+          if (active) setLocalAccounts(rows);
+        })
+        .catch(() => {});
+    }
+    if (providedTabSources === undefined) {
+      void hearthApi
+        .listAccountTabSources()
+        .then((rows) => {
+          if (!active) return;
+          const map: Record<string, AccountTabSource> = {};
+          for (const item of rows) {
+            map[item.account_id] = item.tab_source;
+          }
+          setLocalTabSources(map);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
-  }, [providedRules]);
+  }, [providedRules, providedAccounts, providedTabSources]);
 
   const learnedRules = useMemo(
     () => effectiveRules.filter((rule) => rule.source === "correction"),
@@ -414,17 +485,7 @@ export function AiClassifierSettings({
             thread_id: "settings-health-sample",
             subject: "Your receipt from Hearth Cloud #1042",
             body_excerpt: "Total charged: $12.00. View your invoice online.",
-            labels: [
-              "needs-reply",
-              "receipts",
-              "shipping",
-              "security",
-              "newsletters",
-              "promotions",
-              "social",
-              "notifications",
-              "spam",
-            ],
+            labels: ["receipts", "shipping", "security", "notifications"],
             profile_id: profileId,
           });
         } catch {
@@ -706,10 +767,11 @@ export function AiClassifierSettings({
           <strong>Verify it is working:</strong>{" "}
           1) Run <em>Test connection</em> below for a live{" "}
           <code className="hearth-mono">DecisionResponse</code>. 2) Check Split
-          Inbox category counts update across all 9 categories (undecided mail
-          falls back to <code className="hearth-mono">Notifications</code>). 3)
+          Inbox tabs and Updates sub-labels update cleanly (undecided Updates
+          mail falls back to <code className="hearth-mono">Notifications</code>). 3)
           Inspect every <code className="hearth-mono">classify</code> request in{" "}
-          <em>What Left My Mac</em> (rule-decided mail makes zero network calls)
+          <em>What Left My Mac</em> (Gmail-tabbed mail outside Updates and
+          rule-decided mail make zero network calls)
           {effectiveOpenNetworkLog && (
             <>
               {" "}
@@ -726,6 +788,60 @@ export function AiClassifierSettings({
         </div>
       </div>
 
+      <div className="hearth-section-card" data-testid="account-tab-sources-card">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">
+            Inbox Tab Source by Account
+          </span>
+          <span className="hearth-section-meta">Local read-only · zero Gmail write-back</span>
+        </div>
+        <p className="hearth-section-copy">
+          Gmail accounts with inbox categories enabled inherit Gmail&apos;s top-level
+          tabs locally without writing back to Gmail; Hearth only splits{" "}
+          <strong>Updates</strong> into four sub-labels and flags{" "}
+          <strong>Needs Reply</strong> on your Mac. Non-Gmail accounts (or Gmail
+          with categories turned off) have their tabs sorted locally by Hearth.
+        </p>
+
+        {effectiveAccounts.length === 0 ? (
+          <div className="hearth-chain-empty">
+            No accounts connected yet. Connect Gmail or IMAP to see how tabs are
+            assigned per account.
+          </div>
+        ) : (
+          <div className="hearth-rule-list" role="list" aria-label="Account tab sources">
+            {effectiveAccounts.map((acct) => {
+              const source: AccountTabSource =
+                effectiveTabSources[acct.id] ?? "hearth";
+              const isGmail = source === "gmail";
+              return (
+                <div
+                  key={acct.id}
+                  role="listitem"
+                  className="hearth-rule-row"
+                  data-testid={`account-tab-source-${acct.id}`}
+                >
+                  <div className="hearth-rule-info">
+                    <div className="hearth-rule-primary">
+                      <span>{acct.display_name || acct.email}</span>
+                      <code className="hearth-mono hearth-rule-sender">
+                        {acct.email}
+                      </code>
+                    </div>
+                  </div>
+                  <span
+                    className={`hearth-badge ${isGmail ? "badge-mac" : "hearth-badge-neutral"}`}
+                    data-tab-source={source}
+                  >
+                    {isGmail ? "Tabs from Gmail" : "Tabs by Hearth"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       <div className="hearth-section-card" data-testid="learned-sender-rules-section">
         <div className="hearth-section-head">
           <span className="hearth-section-title">
@@ -734,10 +850,10 @@ export function AiClassifierSettings({
           <span className="hearth-section-meta">Local SQLite · beats AI &amp; rules</span>
         </div>
         <p className="hearth-section-copy">
-          Moving a thread with <code className="hearth-mono">V</code> teaches
-          Hearth Mail a local sender rule so future mail from that sender is
-          filed immediately without calling a model. Delete any rule that goes
-          stale.
+          Moving a thread inside <strong>Updates</strong> with{" "}
+          <code className="hearth-mono">V</code> teaches Hearth Mail a local
+          sender rule so future Updates mail from that sender is filed
+          immediately without calling a model. Delete any rule that goes stale.
         </p>
 
         {ruleError && (
@@ -749,13 +865,17 @@ export function AiClassifierSettings({
         {learnedRules.length === 0 ? (
           <div className="hearth-chain-empty">
             No learned sender rules yet. Press <code className="hearth-mono">V</code>{" "}
-            followed by a category key in the inbox to teach Hearth Mail where a
-            sender belongs.
+            on a thread in Updates to teach Hearth Mail where a sender belongs.
           </div>
         ) : (
           <div className="hearth-rule-list" role="list" aria-label="Learned sender rules">
             {learnedRules.map((rule) => {
-              const cat = resolveThreadCategory(rule.category_id, visibleCategories);
+              const cat = resolveThreadCategory(rule.category_id, allResolvableCategories);
+              const inactive = isRuleInactiveForGmail(
+                rule,
+                effectiveAccounts,
+                effectiveTabSources,
+              );
               return (
                 <div
                   key={rule.id}
@@ -778,6 +898,14 @@ export function AiClassifierSettings({
                         )}
                         {cat?.name ?? rule.category_id}
                       </span>
+                      {inactive && (
+                        <span
+                          className="hearth-badge badge-cloud"
+                          data-testid={`rule-inactive-badge-${rule.id}`}
+                        >
+                          Not used: Gmail decides this tab
+                        </span>
+                      )}
                     </div>
                     <div className="hearth-rule-meta">
                       {rule.subject_pattern && (
@@ -828,7 +956,7 @@ export function AiClassifierSettings({
         ) : (
           <div className="hearth-rule-list hearth-section-gap" role="list" aria-label="Relay allowlist entries">
             {allowlistRules.map((rule) => {
-              const cat = resolveThreadCategory(rule.category_id, visibleCategories);
+              const cat = resolveThreadCategory(rule.category_id, allResolvableCategories);
               return (
                 <div
                   key={rule.id}
@@ -927,7 +1055,7 @@ export function AiClassifierSettings({
                 value={allowlistCategoryId}
                 onChange={(e) => setAllowlistCategoryId(e.target.value)}
               >
-                {visibleCategories.map((cat) => (
+                {allResolvableCategories.map((cat) => (
                   <option key={cat.id} value={cat.slug}>
                     {cat.name}
                   </option>
@@ -957,11 +1085,11 @@ export function AiClassifierSettings({
       <div className="hearth-section-card" data-testid="classifier-categories-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">
-            Split Inbox Categories ({allDisplayCategories.length})
+            Inbox Tabs &amp; Updates Sub-labels
           </span>
-          <span className="hearth-section-meta">Deterministic rules + AI criteria</span>
+          <span className="hearth-section-meta">Gmail tabs + 4 local Updates sub-labels</span>
         </div>
-        <div className="hearth-cat-criteria-list">
+        <div className="hearth-cat-criteria-list" data-testid="classifier-top-level-tabs-list">
           {allDisplayCategories.map((cat) => (
             <div key={cat.id} className="hearth-cat-criteria-row">
               <span className="hearth-cat-criteria-name">
@@ -974,6 +1102,30 @@ export function AiClassifierSettings({
               </span>
               <span className="hearth-cat-criteria-desc">
                 {cat.description ?? ""}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="hearth-section-head hearth-section-gap">
+          <span className="hearth-section-title">
+            Updates Sub-labels ({updatesSubCategories.length})
+          </span>
+          <span className="hearth-section-meta">Local split inside Updates only</span>
+        </div>
+        <div className="hearth-cat-criteria-list" data-testid="classifier-updates-sublabels-list">
+          {updatesSubCategories.map((sub) => (
+            <div key={sub.id} className="hearth-cat-criteria-row">
+              <span className="hearth-cat-criteria-name">
+                <span
+                  className="hearth-rule-cat-dot"
+                  style={{ background: sub.color ?? "var(--text-muted)" }}
+                  aria-hidden="true"
+                />
+                <span>{sub.name}</span>
+              </span>
+              <span className="hearth-cat-criteria-desc">
+                {sub.description ?? ""}
               </span>
             </div>
           ))}

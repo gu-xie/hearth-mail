@@ -14,6 +14,7 @@ import {
   hearthApi,
   listenHearthEvent,
   type Account,
+  type AccountTabSource,
   type AppConfig,
   type Category,
   type ClassifyBacklogResult,
@@ -31,6 +32,7 @@ import {
 } from "./AiClassifierSettings";
 import { type DraftConnectionTestResult } from "./AiDraftingSettings";
 import { AiSettings, type AiSubtabId } from "./AiSettings";
+import { ContactsSettings, type ContactsSettingsApi } from "./ContactsSettings";
 import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
@@ -45,6 +47,7 @@ import "./settings.css";
 
 export type SettingsTabId =
   | "accounts"
+  | "contacts"
   | "ai"
   | "classification"
   | "drafting"
@@ -125,6 +128,7 @@ function handleSettingsTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
 
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
   "accounts",
+  "contacts",
   "ai",
   "notifications",
   "layout",
@@ -138,6 +142,7 @@ export interface SettingsPanelProps {
   config?: AppConfig | null;
   initialTab?: SettingsTabId;
   accounts?: readonly Account[];
+  accountTabSources?: Record<string, AccountTabSource>;
   categories?: readonly Category[];
   networkEntries?: NetworkLogEntry[];
   onConfigChange?: (nextConfig: AppConfig) => void;
@@ -176,12 +181,15 @@ export interface SettingsPanelProps {
   senderRules?: readonly SenderRule[];
   onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
   onDeleteSenderRule?: (ruleId: string) => Promise<void>;
+  /** Optional contacts API override for tests or custom environments. */
+  contactsApi?: ContactsSettingsApi;
 }
 
 export function SettingsPanel({
   config: controlledConfig,
   initialTab = "accounts",
   accounts: providedAccounts,
+  accountTabSources: providedAccountTabSources,
   categories: providedCategories,
   networkEntries: providedNetworkEntries,
   onConfigChange,
@@ -209,6 +217,7 @@ export function SettingsPanel({
   senderRules,
   onUpsertSenderRule,
   onDeleteSenderRule,
+  contactsApi,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -239,6 +248,9 @@ export function SettingsPanel({
   const [accounts, setAccounts] = useState<Account[]>(
     () => (providedAccounts ? [...providedAccounts] : []),
   );
+  const [accountTabSources, setAccountTabSources] = useState<
+    Record<string, AccountTabSource>
+  >(() => (providedAccountTabSources ? { ...providedAccountTabSources } : {}));
   const [categories, setCategories] = useState<Category[]>(
     () => (providedCategories ? [...providedCategories] : []),
   );
@@ -261,6 +273,12 @@ export function SettingsPanel({
       setAccounts([...providedAccounts]);
     }
   }, [providedAccounts]);
+
+  useEffect(() => {
+    if (providedAccountTabSources) {
+      setAccountTabSources({ ...providedAccountTabSources });
+    }
+  }, [providedAccountTabSources]);
 
   useEffect(() => {
     if (providedCategories) {
@@ -296,6 +314,20 @@ export function SettingsPanel({
         .listAccounts()
         .then((list) => {
           if (active) setAccounts(list);
+        })
+        .catch(() => {});
+    }
+
+    if (!providedAccountTabSources) {
+      hearthApi
+        .listAccountTabSources()
+        .then((list) => {
+          if (!active) return;
+          const map: Record<string, AccountTabSource> = {};
+          for (const item of list) {
+            map[item.account_id] = item.tab_source;
+          }
+          setAccountTabSources(map);
         })
         .catch(() => {});
     }
@@ -351,6 +383,7 @@ export function SettingsPanel({
   }, [
     controlledConfig,
     providedAccounts,
+    providedAccountTabSources,
     providedCategories,
     providedNetworkEntries,
   ]);
@@ -461,7 +494,7 @@ export function SettingsPanel({
   type TabItem = {
     id: NormalizedSettingsTabId;
     label: string;
-    icon: "mail" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
+    icon: "mail" | "layers" | "sparkle" | "settings" | "sun" | "lock" | "server" | "sync";
     meta: string;
   };
 
@@ -477,6 +510,12 @@ export function SettingsPanel({
           label: "Accounts & Connections",
           icon: "mail",
           meta: String(accounts.length),
+        },
+        {
+          id: "contacts",
+          label: "Contacts",
+          icon: "layers",
+          meta: "Local",
         },
         {
           id: "ai",
@@ -541,6 +580,8 @@ export function SettingsPanel({
       unclassifiedCount: unclassifiedInboxCount,
       onClassifyBacklog,
       onOpenNetworkLog: () => setActiveTab("network_log"),
+      accounts,
+      accountTabSources,
       categories,
       senderRules,
       onUpsertSenderRule,
@@ -553,6 +594,8 @@ export function SettingsPanel({
       classifyError,
       unclassifiedInboxCount,
       onClassifyBacklog,
+      accounts,
+      accountTabSources,
       categories,
       senderRules,
       onUpsertSenderRule,
@@ -674,6 +717,13 @@ export function SettingsPanel({
                 onRerunSetup={onRerunSetup}
                 initialReconnectAccountId={initialReconnectAccountId}
                 aliasesSection={<SelfAliasesSettings />}
+              />
+            )}
+
+            {activeTab === "contacts" && (
+              <ContactsSettings
+                accounts={accounts}
+                contactsApi={contactsApi}
               />
             )}
 

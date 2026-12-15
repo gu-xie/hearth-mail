@@ -7,11 +7,14 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use hearth_core::{
-    delete_sender_rule_conn, extract_primary_sender_for_thread_conn, normalize_sender_key,
-    refile_inbox_threads_for_sender_rule_conn, restore_sender_rule_conn, upsert_sender_rule_conn,
-    Account, Database, HearthError, MailProvider, MailProviderKind, OpKind, OpStatus, Operation,
-    ProviderErrorKind, Result, SenderRuleSource, UpsertSenderRule, CLASSIFICATION_SOURCE_MANUAL,
-    SPAM_CATEGORY_ID,
+    delete_sender_rule_conn, extract_primary_sender_for_thread_conn, get_account_tab_source_conn,
+    is_needs_reply_category_ref, is_spam_category_ref, is_top_level_tab_ref,
+    is_updates_sub_category_ref, normalize_sender_key, refile_inbox_threads_for_sender_rule_conn,
+    restore_sender_rule_conn, upsert_sender_rule_conn, Account, AccountTabSource, Database,
+    HearthError, MailProvider, MailProviderKind, OpKind, OpStatus, Operation, ProviderErrorKind,
+    Result, SenderRuleSource, UpsertSenderRule, CLASSIFICATION_SOURCE_FALLBACK,
+    CLASSIFICATION_SOURCE_MANUAL, NEEDS_REPLY_CATEGORY_ID, NOTIFICATIONS_CATEGORY_ID,
+    SPAM_CATEGORY_ID, UPDATES_CATEGORY_ID,
 };
 
 use crate::types::{
@@ -132,10 +135,21 @@ impl OpEngine {
                 req.message_id.as_deref(),
             )?;
 
+            let mut resolved_move_target: Option<String> = None;
             if matches!(req.kind, OpKind::MoveCategory) {
                 if let Some(cat_ref) = extract_category_id(&payload_map)? {
                     let resolved = resolve_category_id(&tx, &cat_ref)?;
-                    payload_map.insert("category_id".to_string(), Value::String(resolved));
+                    payload_map.insert("category_id".to_string(), Value::String(resolved.clone()));
+                    resolved_move_target = Some(resolved);
+                }
+                if let Some(sub_ref) = extract_optional_sub_category_id(&payload_map)? {
+                    let resolved_sub = resolve_category_id(&tx, &sub_ref)?;
+                    if !is_updates_sub_category_ref(&resolved_sub) {
+                        return Err(HearthError::Serialization(format!(
+                            "sub_category_id '{sub_ref}' is not a valid Updates sub-label"
+                        )));
+                    }
+                    payload_map.insert("sub_category_id".to_string(), Value::String(resolved_sub));
                 }
             } else if matches!(req.kind, OpKind::Snooze) {
                 let normalized_ts = extract_snoozed_until(&payload_map)?;
@@ -153,115 +167,170 @@ impl OpEngine {
             )?;
 
             let mut extra_thread_events = Vec::new();
-            if matches!(req.kind, OpKind::MoveCategory) {
-                let is_undo = payload_map
-                    .get(INTERNAL_IS_UNDO_KEY)
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let create_sender_rule = !is_undo
-                    && payload_map
-                        .get("create_sender_rule")
-                        .or_else(|| payload_map.get("learn_sender"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true);
+            let is_undo = payload_map
+                .get(INTERNAL_IS_UNDO_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let learning_target: Option<String> = if is_undo {
+                None
+            } else {
+                match req.kind {
+                    OpKind::MoveCategory => {
+                        let requested_learn = payload_map
+                            .get("create_sender_rule")
+                            .or_else(|| payload_map.get("learn_sender"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        if !requested_learn {
+                            None
+                        } else if let Some(ref target_cat) = resolved_move_target {
+                            if target_cat == SPAM_CATEGORY_ID
+                                || is_category_hidden(&tx, target_cat)?
+                            {
+                                None
+                            } else if is_updates_sub_category_ref(target_cat)
+                                || is_needs_reply_category_ref(target_cat)
+                            {
+                                // Updates sub-labels and Needs Reply always learn locally unless opted out.
+                                Some(target_cat.clone())
+                            } else if is_top_level_tab_ref(target_cat) {
+                                // On Gmail categories-on accounts, top-level moves are local-only
+                                // overrides on this thread and NEVER create sender rules (AC 11).
+                                let tab_source =
+                                    get_account_tab_source_conn(&tx, &req.account_id)?;
+                                if tab_source == AccountTabSource::Gmail {
+                                    None
+                                } else {
+                                    Some(target_cat.clone())
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    OpKind::SetNeedsReply => {
+                        let flag = extract_needs_reply(&payload_map)?;
+                        let requested_learn = payload_map
+                            .get("create_sender_rule")
+                            .or_else(|| payload_map.get("learn_sender"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if flag && requested_learn {
+                            Some(NEEDS_REPLY_CATEGORY_ID.to_string())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+
+            if let Some(ref target_cat) = learning_target {
                 let refile_siblings = payload_map
                     .get("refile_siblings")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
+                let account_email: String = tx
+                    .query_row(
+                        "SELECT LOWER(COALESCE(email, '')) FROM accounts WHERE id = ?1",
+                        params![req.account_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+                let explicit_sender = payload_map
+                    .get("sender_key")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_sender_key)
+                    .filter(|k| account_email.is_empty() || k != &account_email);
+                let sender_key = match explicit_sender {
+                    Some(k) => Some(k),
+                    None => extract_primary_sender_for_thread_conn(&tx, &req.thread_id)?,
+                };
+                let subject_pattern = payload_map
+                    .get("subject_pattern")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
 
-                if create_sender_rule {
-                    if let Some(ref target_cat) = resulting_category_id {
-                        if target_cat != SPAM_CATEGORY_ID && !is_category_hidden(&tx, target_cat)? {
-                            let account_email: String = tx
-                                .query_row(
-                                    "SELECT LOWER(COALESCE(email, '')) FROM accounts WHERE id = ?1",
-                                    params![req.account_id],
-                                    |row| row.get(0),
-                                )
-                                .optional()?
-                                .unwrap_or_default();
-                            let explicit_sender = payload_map
-                                .get("sender_key")
-                                .and_then(Value::as_str)
-                                .and_then(normalize_sender_key)
-                                .filter(|k| account_email.is_empty() || k != &account_email);
-                            let sender_key = match explicit_sender {
-                                Some(k) => Some(k),
-                                None => {
-                                    extract_primary_sender_for_thread_conn(&tx, &req.thread_id)?
-                                }
-                            };
-                            let subject_pattern = payload_map
-                                .get("subject_pattern")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string);
+                if let Some(sender_key) = sender_key {
+                    let outcome = upsert_sender_rule_conn(
+                        &tx,
+                        &UpsertSenderRule {
+                            account_id: Some(req.account_id.clone()),
+                            sender_key: sender_key.clone(),
+                            subject_pattern: subject_pattern.clone(),
+                            category_id: target_cat.clone(),
+                            source: SenderRuleSource::Correction,
+                        },
+                        now.timestamp(),
+                    )?;
 
-                            if let Some(sender_key) = sender_key {
-                                let outcome = upsert_sender_rule_conn(
-                                    &tx,
-                                    &UpsertSenderRule {
-                                        account_id: Some(req.account_id.clone()),
-                                        sender_key: sender_key.clone(),
-                                        subject_pattern: subject_pattern.clone(),
-                                        category_id: target_cat.clone(),
-                                        source: SenderRuleSource::Correction,
-                                    },
-                                    now.timestamp(),
-                                )?;
+                    let refiled_siblings = if refile_siblings {
+                        refile_inbox_threads_for_sender_rule_conn(
+                            &tx,
+                            Some(&req.account_id),
+                            &sender_key,
+                            subject_pattern.as_deref(),
+                            target_cat,
+                            Some(&req.thread_id),
+                            &now_str,
+                        )?
+                    } else {
+                        Vec::new()
+                    };
 
-                                let refiled_siblings = if refile_siblings {
-                                    refile_inbox_threads_for_sender_rule_conn(
-                                        &tx,
-                                        Some(&req.account_id),
-                                        &sender_key,
-                                        subject_pattern.as_deref(),
-                                        target_cat,
-                                        Some(&req.thread_id),
-                                        &now_str,
-                                    )?
-                                } else {
-                                    Vec::new()
-                                };
-
-                                let refiled_ids: Vec<Value> = refiled_siblings
-                                    .iter()
-                                    .map(|sib| Value::String(sib.thread_id.clone()))
-                                    .collect();
-                                for sib in &refiled_siblings {
-                                    extra_thread_events.push(ThreadUpdatedEvent {
-                                        account_id: req.account_id.clone(),
-                                        thread_id: sib.thread_id.clone(),
-                                        category_id: Some(target_cat.clone()),
-                                        reason: "sender_rule_refiled".to_string(),
-                                    });
-                                }
-
-                                let rule_val = serde_json::to_value(&outcome.rule)
-                                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
-                                payload_map
-                                    .insert("created_sender_rule".to_string(), rule_val);
-                                payload_map.insert(
-                                    "refiled_thread_ids".to_string(),
-                                    Value::Array(refiled_ids),
-                                );
-
-                                snapshot.move_category_learning =
-                                    Some(MoveCategoryLearningSnapshot {
-                                        created_rule_id: outcome.rule.id,
-                                        replaced_rule: outcome.replaced_rule,
-                                        refiled_siblings,
-                                    });
-                            }
-                        }
+                    let refiled_ids: Vec<Value> = refiled_siblings
+                        .iter()
+                        .map(|sib| Value::String(sib.thread_id.clone()))
+                        .collect();
+                    for sib in &refiled_siblings {
+                        let event_cat = if is_updates_sub_category_ref(target_cat) {
+                            Some(UPDATES_CATEGORY_ID.to_string())
+                        } else if is_needs_reply_category_ref(target_cat) {
+                            sib.previous_category_id.clone()
+                        } else {
+                            Some(target_cat.clone())
+                        };
+                        extra_thread_events.push(ThreadUpdatedEvent {
+                            account_id: req.account_id.clone(),
+                            thread_id: sib.thread_id.clone(),
+                            category_id: event_cat,
+                            reason: "sender_rule_refiled".to_string(),
+                        });
                     }
+
+                    let rule_val = serde_json::to_value(&outcome.rule)
+                        .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                    payload_map.insert("created_sender_rule".to_string(), rule_val);
+                    payload_map.insert(
+                        "refiled_thread_ids".to_string(),
+                        Value::Array(refiled_ids),
+                    );
+
+                    snapshot.move_category_learning = Some(MoveCategoryLearningSnapshot {
+                        created_rule_id: outcome.rule.id,
+                        replaced_rule: outcome.replaced_rule,
+                        refiled_siblings,
+                    });
                 }
             }
 
             let snapshot_val = serde_json::to_value(&snapshot)
                 .map_err(|e| HearthError::Serialization(e.to_string()))?;
             payload_map.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), snapshot_val);
+
+            // AC 9 / AC 11: Category moves (non-spam) and Needs Reply flag updates stay 100% local
+            // and never enqueue remote provider writes.
+            let initial_status = if is_local_only_op(&req.kind, &payload_map) {
+                OpStatus::Succeeded
+            } else {
+                OpStatus::Pending
+            };
 
             let op = Operation {
                 id: op_id.clone(),
@@ -270,7 +339,7 @@ impl OpEngine {
                 message_id: req.message_id.clone(),
                 kind: req.kind.clone(),
                 payload_json: Some(Value::Object(payload_map)),
-                status: OpStatus::Pending,
+                status: initial_status,
                 attempts: 0,
                 max_attempts,
                 last_error: None,
@@ -355,22 +424,58 @@ impl OpEngine {
                 }
 
                 let previous = extract_previous_snapshot(&target)?;
+                let target_is_local_only = target
+                    .payload_json
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .map(|m| is_local_only_op(&target.kind, m))
+                    .unwrap_or_else(|| matches!(target.kind, OpKind::SetNeedsReply));
 
                 match target.status {
                     OpStatus::Pending | OpStatus::Failed => {
                         let resulting_category_id =
                             revert_thread_from_snapshot(&tx, &target, &previous, &now_str)?;
 
-                        let extra_events = if matches!(target.kind, OpKind::MoveCategory) {
-                            revert_move_category_learning(
-                                &tx,
-                                &target.account_id,
-                                previous.move_category_learning.as_ref(),
-                                &now_str,
-                            )?
-                        } else {
-                            Vec::new()
-                        };
+                        let extra_events =
+                            if matches!(target.kind, OpKind::MoveCategory | OpKind::SetNeedsReply) {
+                                revert_move_category_learning(
+                                    &tx,
+                                    &target.account_id,
+                                    previous.move_category_learning.as_ref(),
+                                    &now_str,
+                                )?
+                            } else {
+                                Vec::new()
+                            };
+
+                        tx.execute(
+                            "UPDATE op_queue SET status = 'undone', updated_at = ?2 WHERE id = ?1",
+                            params![target.id, now_str],
+                        )?;
+
+                        let mut updated = target;
+                        updated.status = OpStatus::Undone;
+                        updated.updated_at = now;
+
+                        let reason = format!("op_undone:{}", op_kind_to_str(&updated.kind));
+                        tx.commit()?;
+                        Ok((updated, resulting_category_id, reason, extra_events))
+                    }
+                    OpStatus::Succeeded if target_is_local_only => {
+                        let resulting_category_id =
+                            revert_thread_from_snapshot(&tx, &target, &previous, &now_str)?;
+
+                        let extra_events =
+                            if matches!(target.kind, OpKind::MoveCategory | OpKind::SetNeedsReply) {
+                                revert_move_category_learning(
+                                    &tx,
+                                    &target.account_id,
+                                    previous.move_category_learning.as_ref(),
+                                    &now_str,
+                                )?
+                            } else {
+                                Vec::new()
+                            };
 
                         tx.execute(
                             "UPDATE op_queue SET status = 'undone', updated_at = ?2 WHERE id = ?1",
@@ -409,16 +514,17 @@ impl OpEngine {
                             &now_str,
                         )?;
 
-                        let extra_events = if matches!(target.kind, OpKind::MoveCategory) {
-                            revert_move_category_learning(
-                                &tx,
-                                &target.account_id,
-                                previous.move_category_learning.as_ref(),
-                                &now_str,
-                            )?
-                        } else {
-                            Vec::new()
-                        };
+                        let extra_events =
+                            if matches!(target.kind, OpKind::MoveCategory | OpKind::SetNeedsReply) {
+                                revert_move_category_learning(
+                                    &tx,
+                                    &target.account_id,
+                                    previous.move_category_learning.as_ref(),
+                                    &now_str,
+                                )?
+                            } else {
+                                Vec::new()
+                            };
 
                         let compensating_op = Operation {
                             id: Uuid::new_v4().to_string(),
@@ -496,9 +602,9 @@ impl OpEngine {
             let tx = conn.unchecked_transaction()?;
             let target = load_operation(&tx, op_id)?
                 .ok_or_else(|| HearthError::NotFound(format!("operation '{op_id}' not found")))?;
-            if target.kind != OpKind::MoveCategory {
+            if !matches!(target.kind, OpKind::MoveCategory | OpKind::SetNeedsReply) {
                 return Err(HearthError::Unsupported(format!(
-                    "operation '{op_id}' is not a move_category operation"
+                    "operation '{op_id}' is not a move_category or set_needs_reply operation"
                 )));
             }
             if target.status == OpStatus::Undone {
@@ -1430,6 +1536,21 @@ fn payload_to_object(payload: Option<Value>) -> Result<Map<String, Value>> {
     }
 }
 
+/// Returns `true` when an operation is purely local and must never be dispatched to a remote
+/// mail provider (AC 9, AC 11: no category write-back to Gmail or any other provider).
+fn is_local_only_op(kind: &OpKind, payload: &Map<String, Value>) -> bool {
+    match kind {
+        OpKind::SetNeedsReply => true,
+        OpKind::MoveCategory => {
+            !extract_category_id(payload)
+                .ok()
+                .flatten()
+                .is_some_and(|cat| is_spam_category_ref(&cat))
+        }
+        _ => false,
+    }
+}
+
 fn validate_payload_for_kind(kind: &OpKind, payload: &Map<String, Value>) -> Result<()> {
     match kind {
         OpKind::ApplyLabel | OpKind::RemoveLabel => {
@@ -1442,6 +1563,10 @@ fn validate_payload_for_kind(kind: &OpKind, payload: &Map<String, Value>) -> Res
                 ));
             }
             extract_category_id(payload)?;
+            extract_optional_sub_category_id(payload)?;
+        }
+        OpKind::SetNeedsReply => {
+            extract_needs_reply(payload)?;
         }
         OpKind::Snooze => {
             extract_snoozed_until(payload)?;
@@ -1459,6 +1584,34 @@ fn validate_payload_for_kind(kind: &OpKind, payload: &Map<String, Value>) -> Res
         | OpKind::UnmarkSpam => {}
     }
     Ok(())
+}
+
+fn extract_needs_reply(payload: &Map<String, Value>) -> Result<bool> {
+    payload
+        .get("needs_reply")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            HearthError::Serialization(
+                "set_needs_reply requires boolean 'needs_reply' in payload_json".to_string(),
+            )
+        })
+}
+
+fn extract_optional_sub_category_id(payload: &Map<String, Value>) -> Result<Option<String>> {
+    match payload.get("sub_category_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(HearthError::Serialization(
+            "move_category 'sub_category_id' must be a string or null".to_string(),
+        )),
+    }
 }
 
 fn extract_label_id(payload: &Map<String, Value>) -> Result<String> {
@@ -1553,7 +1706,9 @@ fn capture_thread_snapshot(
 ) -> Result<ThreadStateSnapshot> {
     let thread_row = conn
         .query_row(
-            "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until, classification_source
+            "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until,
+                    classification_source, sub_category_id, sub_classification_source,
+                    needs_reply, needs_reply_source
              FROM threads
              WHERE id = ?1 AND account_id = ?2",
             params![thread_id, account_id],
@@ -1566,6 +1721,10 @@ fn capture_thread_snapshot(
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, i64>(9)? != 0,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             },
         )
@@ -1608,7 +1767,11 @@ fn capture_thread_snapshot(
         is_starred: thread_row.2,
         is_trashed: thread_row.3,
         category_id: thread_row.4,
+        sub_category_id: thread_row.7,
         classification_source: thread_row.6,
+        sub_classification_source: thread_row.8,
+        needs_reply: thread_row.9,
+        needs_reply_source: thread_row.10,
         snoozed_until: thread_row.5,
         label_ids,
         message_is_unread,
@@ -1733,25 +1896,161 @@ fn apply_optimistic_mutation(
         }
         OpKind::MoveCategory => {
             let category_id = extract_category_id(payload)?;
+            let explicit_sub_id = extract_optional_sub_category_id(payload)?;
             let is_undo = payload
                 .get(INTERNAL_IS_UNDO_KEY)
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let next_source: Option<String> = if is_undo {
+
+            match category_id.as_deref() {
+                Some(target) if is_updates_sub_category_ref(target) => {
+                    // Moving to an Updates sub-label: keep top-level classification_source if already
+                    // in cat-updates (e.g. 'gmail_category'), otherwise move top-level into cat-updates.
+                    let (cur_cat, cur_src): (Option<String>, Option<String>) = conn.query_row(
+                        "SELECT category_id, classification_source FROM threads WHERE id = ?1",
+                        params![thread_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    let next_top_src = if cur_cat.as_deref() == Some(UPDATES_CATEGORY_ID) {
+                        cur_src
+                    } else {
+                        Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                    };
+                    let next_sub_src = if is_undo {
+                        payload
+                            .get(INTERNAL_RESTORE_SOURCE_KEY)
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    } else {
+                        Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                    };
+                    conn.execute(
+                        "UPDATE threads
+                         SET category_id = ?1,
+                             classification_source = ?2,
+                             sub_category_id = ?3,
+                             sub_classification_source = ?4,
+                             updated_at = ?5
+                         WHERE id = ?6",
+                        params![
+                            UPDATES_CATEGORY_ID,
+                            next_top_src,
+                            target,
+                            next_sub_src,
+                            now_str,
+                            thread_id,
+                        ],
+                    )?;
+                }
+                Some(target) if is_needs_reply_category_ref(target) => {
+                    // Needs Reply is a cross-category flag; never clobber top-level tab or sub-label.
+                    conn.execute(
+                        "UPDATE threads
+                         SET needs_reply = 1,
+                             needs_reply_source = ?1,
+                             updated_at = ?2
+                         WHERE id = ?3",
+                        params![CLASSIFICATION_SOURCE_MANUAL, now_str, thread_id],
+                    )?;
+                }
+                Some(target) if target == UPDATES_CATEGORY_ID => {
+                    let (cur_sub, cur_sub_src): (Option<String>, Option<String>) = conn.query_row(
+                        "SELECT sub_category_id, sub_classification_source FROM threads WHERE id = ?1",
+                        params![thread_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    let (next_sub, next_sub_src) = if let Some(sub) = explicit_sub_id {
+                        (Some(sub), Some(CLASSIFICATION_SOURCE_MANUAL.to_string()))
+                    } else if let Some(existing_sub) = cur_sub {
+                        (Some(existing_sub), cur_sub_src)
+                    } else {
+                        (
+                            Some(NOTIFICATIONS_CATEGORY_ID.to_string()),
+                            Some(CLASSIFICATION_SOURCE_FALLBACK.to_string()),
+                        )
+                    };
+                    let next_source = if is_undo {
+                        payload
+                            .get(INTERNAL_RESTORE_SOURCE_KEY)
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    } else {
+                        Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                    };
+                    conn.execute(
+                        "UPDATE threads
+                         SET category_id = ?1,
+                             classification_source = ?2,
+                             sub_category_id = ?3,
+                             sub_classification_source = ?4,
+                             updated_at = ?5
+                         WHERE id = ?6",
+                        params![
+                            target,
+                            next_source,
+                            next_sub,
+                            next_sub_src,
+                            now_str,
+                            thread_id,
+                        ],
+                    )?;
+                }
+                Some(target) => {
+                    let next_source = if is_undo {
+                        payload
+                            .get(INTERNAL_RESTORE_SOURCE_KEY)
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    } else {
+                        Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                    };
+                    // Moving outside Updates clears Updates sub-label (no sub-labels outside Updates).
+                    conn.execute(
+                        "UPDATE threads
+                         SET category_id = ?1,
+                             classification_source = ?2,
+                             sub_category_id = NULL,
+                             sub_classification_source = NULL,
+                             updated_at = ?3
+                         WHERE id = ?4",
+                        params![target, next_source, now_str, thread_id],
+                    )?;
+                }
+                None => {
+                    conn.execute(
+                        "UPDATE threads
+                         SET category_id = NULL,
+                             classification_source = NULL,
+                             sub_category_id = NULL,
+                             sub_classification_source = NULL,
+                             updated_at = ?1
+                         WHERE id = ?2",
+                        params![now_str, thread_id],
+                    )?;
+                }
+            }
+        }
+        OpKind::SetNeedsReply => {
+            let needs_reply = extract_needs_reply(payload)?;
+            let is_undo = payload
+                .get(INTERNAL_IS_UNDO_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let next_source = if is_undo {
                 payload
                     .get(INTERNAL_RESTORE_SOURCE_KEY)
                     .and_then(Value::as_str)
                     .map(ToString::to_string)
-            } else if category_id.is_some() {
-                Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
             } else {
-                None
+                Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
             };
             conn.execute(
                 "UPDATE threads
-                 SET category_id = ?1, classification_source = ?2, updated_at = ?3
+                 SET needs_reply = ?1,
+                     needs_reply_source = ?2,
+                     updated_at = ?3
                  WHERE id = ?4",
-                params![category_id, next_source, now_str, thread_id],
+                params![if needs_reply { 1 } else { 0 }, next_source, now_str, thread_id],
             )?;
         }
         OpKind::Snooze => {
@@ -1769,7 +2068,15 @@ fn apply_optimistic_mutation(
         }
         OpKind::MarkSpam => {
             conn.execute(
-                "UPDATE threads SET category_id = ?1, is_archived = 0, updated_at = ?2 WHERE id = ?3",
+                "UPDATE threads
+                 SET category_id = ?1,
+                     sub_category_id = NULL,
+                     sub_classification_source = NULL,
+                     needs_reply = 0,
+                     needs_reply_source = NULL,
+                     is_archived = 0,
+                     updated_at = ?2
+                 WHERE id = ?3",
                 params![hearth_core::types::SPAM_CATEGORY_ID, now_str, thread_id],
             )?;
             let spam_label_id =
@@ -1903,14 +2210,24 @@ fn revert_thread_from_snapshot(
                 params![if previous.is_trashed { 1 } else { 0 }, now_str, op.thread_id],
             )?;
         }
-        OpKind::MoveCategory => {
+        OpKind::MoveCategory | OpKind::SetNeedsReply => {
             conn.execute(
                 "UPDATE threads
-                 SET category_id = ?1, classification_source = ?2, updated_at = ?3
-                 WHERE id = ?4",
+                 SET category_id = ?1,
+                     classification_source = ?2,
+                     sub_category_id = ?3,
+                     sub_classification_source = ?4,
+                     needs_reply = ?5,
+                     needs_reply_source = ?6,
+                     updated_at = ?7
+                 WHERE id = ?8",
                 params![
                     previous.category_id,
                     previous.classification_source,
+                    previous.sub_category_id,
+                    previous.sub_classification_source,
+                    if previous.needs_reply { 1 } else { 0 },
+                    previous.needs_reply_source,
                     now_str,
                     op.thread_id
                 ],
@@ -1943,9 +2260,23 @@ fn revert_thread_from_snapshot(
         }
         OpKind::MarkSpam | OpKind::UnmarkSpam => {
             conn.execute(
-                "UPDATE threads SET category_id = ?1, is_archived = ?2, updated_at = ?3 WHERE id = ?4",
+                "UPDATE threads
+                 SET category_id = ?1,
+                     classification_source = ?2,
+                     sub_category_id = ?3,
+                     sub_classification_source = ?4,
+                     needs_reply = ?5,
+                     needs_reply_source = ?6,
+                     is_archived = ?7,
+                     updated_at = ?8
+                 WHERE id = ?9",
                 params![
                     previous.category_id,
+                    previous.classification_source,
+                    previous.sub_category_id,
+                    previous.sub_classification_source,
+                    if previous.needs_reply { 1 } else { 0 },
+                    previous.needs_reply_source,
                     if previous.is_archived { 1 } else { 0 },
                     now_str,
                     op.thread_id
@@ -2040,10 +2371,24 @@ fn build_inverse_op(
                 None => Value::Null,
             };
             payload.insert("category_id".to_string(), cat_val);
+            if let Some(ref sub) = previous.sub_category_id {
+                payload.insert("sub_category_id".to_string(), Value::String(sub.clone()));
+            }
             payload.insert("create_sender_rule".to_string(), Value::Bool(false));
             payload.insert(INTERNAL_IS_UNDO_KEY.to_string(), Value::Bool(true));
             payload.insert(INTERNAL_RESTORE_SOURCE_KEY.to_string(), source_val);
             OpKind::MoveCategory
+        }
+        OpKind::SetNeedsReply => {
+            let source_val = match &previous.needs_reply_source {
+                Some(src) => Value::String(src.clone()),
+                None => Value::Null,
+            };
+            payload.insert("needs_reply".to_string(), Value::Bool(previous.needs_reply));
+            payload.insert("create_sender_rule".to_string(), Value::Bool(false));
+            payload.insert(INTERNAL_IS_UNDO_KEY.to_string(), Value::Bool(true));
+            payload.insert(INTERNAL_RESTORE_SOURCE_KEY.to_string(), source_val);
+            OpKind::SetNeedsReply
         }
         OpKind::Snooze | OpKind::Unsnooze => match &previous.snoozed_until {
             Some(ts) => {
@@ -2090,13 +2435,21 @@ fn revert_move_category_learning(
         conn.execute(
             "UPDATE threads
              SET category_id = ?1,
-                 classification_source = ?2,
-                 ai_provider_id = ?3,
-                 updated_at = ?4
-             WHERE id = ?5",
+                 sub_category_id = ?2,
+                 classification_source = ?3,
+                 sub_classification_source = ?4,
+                 needs_reply = ?5,
+                 needs_reply_source = ?6,
+                 ai_provider_id = ?7,
+                 updated_at = ?8
+             WHERE id = ?9",
             params![
                 sib.previous_category_id,
+                sib.previous_sub_category_id,
                 sib.previous_classification_source,
+                sib.previous_sub_classification_source,
+                if sib.previous_needs_reply { 1 } else { 0 },
+                sib.previous_needs_reply_source,
                 sib.previous_ai_provider_id,
                 now_str,
                 sib.thread_id,
@@ -2271,6 +2624,7 @@ fn op_kind_to_str(kind: &OpKind) -> &'static str {
         OpKind::ApplyLabel => "apply_label",
         OpKind::RemoveLabel => "remove_label",
         OpKind::MoveCategory => "move_category",
+        OpKind::SetNeedsReply => "set_needs_reply",
         OpKind::Snooze => "snooze",
         OpKind::Unsnooze => "unsnooze",
         OpKind::MarkSpam => "mark_spam",
@@ -2291,6 +2645,7 @@ fn parse_op_kind(value: &str) -> rusqlite::Result<OpKind> {
         "apply_label" => Ok(OpKind::ApplyLabel),
         "remove_label" => Ok(OpKind::RemoveLabel),
         "move_category" => Ok(OpKind::MoveCategory),
+        "set_needs_reply" => Ok(OpKind::SetNeedsReply),
         "snooze" => Ok(OpKind::Snooze),
         "unsnooze" => Ok(OpKind::Unsnooze),
         "mark_spam" => Ok(OpKind::MarkSpam),

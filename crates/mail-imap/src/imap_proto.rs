@@ -507,8 +507,30 @@ impl ImapSession {
         Ok(uids)
     }
 
+    /// Executes Gmail's `UID SEARCH X-GM-RAW "<query>"` (strictly gated on `X-GM-EXT-1`).
+    ///
+    /// Returns `Ok(None)` when the server does not advertise `X-GM-EXT-1` or replies `NO`/`BAD`
+    /// to the `X-GM-RAW` search, allowing callers to fall back cleanly to local classification.
+    pub async fn uid_search_gmail_raw(
+        &mut self,
+        raw_query: &str,
+        sink: &dyn NetworkLogSink,
+        purpose: NetworkLogPurpose,
+    ) -> ProtoResult<Option<Vec<u32>>> {
+        if !self.is_gmail_ext() {
+            return Ok(None);
+        }
+        let criteria = format!("X-GM-RAW {}", quote_imap_string(raw_query));
+        match self.uid_search(&criteria, sink, purpose).await {
+            Ok(uids) => Ok(Some(uids)),
+            Err(ImapProtoError::Protocol(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Fetches full RFC 822 messages + metadata (`UID`, `FLAGS`, `INTERNALDATE`, and Gmail
-    /// `X-GM-THRID`, `X-GM-MSGID`, `X-GM-LABELS` when `gmail_ext` is enabled).
+    /// `X-GM-THRID`, `X-GM-MSGID`, `X-GM-LABELS` ONLY when `gmail_ext` is requested and
+    /// `X-GM-EXT-1` was advertised by the server).
     pub async fn uid_fetch_messages(
         &mut self,
         uids: &[u32],
@@ -520,7 +542,8 @@ impl ImapSession {
             return Ok(Vec::new());
         }
         let uid_set = format_uid_set(uids);
-        let items = if gmail_ext {
+        let use_gmail_ext = gmail_ext && self.is_gmail_ext();
+        let items = if use_gmail_ext {
             "(UID FLAGS INTERNALDATE X-GM-THRID X-GM-MSGID X-GM-LABELS BODY.PEEK[])"
         } else {
             "(UID FLAGS INTERNALDATE BODY.PEEK[])"

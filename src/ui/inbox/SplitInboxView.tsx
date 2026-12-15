@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AccountTabSource,
   ClassifierProfileKind,
   ColorPalette,
   ListThreadsRequest,
@@ -47,23 +48,37 @@ import { CommandPalette } from "./CommandPalette";
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
+  DEFAULT_SPLIT_CATEGORIES,
   computeAccountFolderCounts,
   computeAccountUnreadCounts,
   computeCategoryCounts,
+  computeUpdatesSubCategoryCounts,
   createInitialInboxState,
   defaultInboxApi,
   extractPrimarySenderEmail,
   filterInboxThreads,
   formatOpToastLabel,
+  getCategoryShortcutDigit,
+  isNeedsReplyCategory,
   isSpamCategory,
   isSpamThread,
+  isThreadNeedsReply,
+  isTopLevelTabRef,
   isUnclassifiedInboxThread,
+  isUpdatesCategory,
+  isUpdatesSubCategory,
+  isUpdatesThread,
+  normalizeCategorySlug,
   type AccountFolder,
   type MoveRuleToastMeta,
   type UndoEntry,
   inboxReducer,
   resolveCategories,
   resolveThreadCategory,
+  resolveThreadSubCategory,
+  resolveThreadSubCategorySlug,
+  resolveUpdatesSubCategories,
+  resolveVisibleTopLevelCategories,
   type InboxApiAdapter,
   type InboxTheme,
 } from "./inboxState";
@@ -105,7 +120,10 @@ export interface SplitInboxViewProps {
   initialAccountId?: string;
   initialFolder?: AccountFolder;
   initialCategoryId?: string;
+  initialSubCategoryId?: string | null;
   initialTheme?: InboxTheme;
+  /** Per-account tab source (`"gmail"` -> Tabs from Gmail, `"hearth"` -> Tabs by Hearth). */
+  accountTabSources?: Record<string, AccountTabSource>;
   /** @deprecated Legacy palette prop kept optional for backwards compatibility; ignored. */
   colorPalette?: ColorPalette;
   dense?: boolean;
@@ -311,7 +329,9 @@ export function SplitInboxView({
   initialAccountId,
   initialFolder,
   initialCategoryId,
+  initialSubCategoryId,
   initialTheme = "dark",
+  accountTabSources,
   colorPalette: _ignoredColorPalette,
   dense = false,
   isLoadingList = false,
@@ -433,19 +453,29 @@ export function SplitInboxView({
     }).then((stop) => { if (active) unlisten = stop; else stop(); });
     return () => { active = false; unlisten?.(); };
   }, [nativeWindow, shortcutsEnabled, setLayout, toggleSidebar]);
-  const resolvedCategories = useMemo(
-    () => resolveCategories(categories),
+  const allCategories = useMemo(
+    () => (categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES),
     [categories],
   );
+  const resolvedCategories = useMemo(
+    () => resolveCategories(allCategories),
+    [allCategories],
+  );
+  const updatesSubCategories = useMemo(
+    () => resolveUpdatesSubCategories(allCategories),
+    [allCategories],
+  );
+  const updatesSubTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const [state, dispatch] = useReducer(
     inboxReducer,
     {
       threads,
-      categories: resolvedCategories,
+      categories: allCategories,
       initialAccountId,
       initialFolder,
       initialCategoryId,
+      initialSubCategoryId,
       initialTheme,
     },
     createInitialInboxState,
@@ -532,10 +562,18 @@ export function SplitInboxView({
       filterInboxThreads(state.threads, {
         accountId: state.accountId,
         categoryId: state.categoryId,
-        categories: resolvedCategories,
+        subCategoryId: state.subCategoryId,
+        categories: allCategories,
         folder: state.folder,
       }),
-    [state.threads, state.accountId, state.categoryId, resolvedCategories, state.folder],
+    [
+      state.threads,
+      state.accountId,
+      state.categoryId,
+      state.subCategoryId,
+      allCategories,
+      state.folder,
+    ],
   );
 
   useEffect(() => {
@@ -595,13 +633,22 @@ export function SplitInboxView({
 
   const categoryCounts = useMemo(
     () =>
-      computeCategoryCounts(state.threads, resolvedCategories, state.accountId),
-    [state.threads, resolvedCategories, state.accountId],
+      computeCategoryCounts(state.threads, allCategories, state.accountId),
+    [state.threads, allCategories, state.accountId],
+  );
+
+  const visibleTopLevelCategories = useMemo(
+    () => resolveVisibleTopLevelCategories(allCategories, state.threads, state.accountId),
+    [allCategories, state.threads, state.accountId],
   );
 
   const sidebarCategories = useMemo(
-    () => resolvedCategories.map((cat, idx) => ({ cat, shortcutIndex: idx })),
-    [resolvedCategories],
+    () =>
+      visibleTopLevelCategories.map((cat, idx) => ({
+        cat,
+        shortcut: getCategoryShortcutDigit(cat, idx),
+      })),
+    [visibleTopLevelCategories],
   );
 
   const cycleCategoryIds = useMemo(
@@ -609,16 +656,24 @@ export function SplitInboxView({
     [sidebarCategories],
   );
 
-  const activeCategoryForBundling = useMemo(
-    () => resolvedCategories.find((c) => c.id === state.categoryId) ?? null,
-    [resolvedCategories, state.categoryId],
+  const isUpdatesView =
+    state.folder === "inbox" && isUpdatesCategory(state.categoryId);
+
+  const updatesSubCounts = useMemo(
+    () => computeUpdatesSubCategoryCounts(state.threads, allCategories, state.accountId),
+    [state.threads, allCategories, state.accountId],
+  );
+
+  const updatesSubCycleIds = useMemo(
+    () => [ALL_CATEGORY_ID, ...updatesSubCategories.map((c) => c.id)],
+    [updatesSubCategories],
   );
 
   const isNotificationsCategory =
-    state.folder === "inbox" &&
-    (activeCategoryForBundling?.slug === "notifications" ||
-      state.categoryId === "notifications" ||
-      state.categoryId === "cat-notifications");
+    isUpdatesView &&
+    (!state.subCategoryId ||
+      state.subCategoryId === ALL_CATEGORY_ID ||
+      normalizeCategorySlug(state.subCategoryId) === "notifications");
 
   const listItems = useMemo(
     () =>
@@ -627,6 +682,8 @@ export function SplitInboxView({
         prefs: effectiveBundlePrefs,
         expandedBundleIds,
         fetchedThreadsById: fetchedThreadsById ?? loadedFetchedMap,
+        shouldBundleThread: (thread) =>
+          resolveThreadSubCategorySlug(thread) === "notifications",
       }),
     [
       visibleThreads,
@@ -741,6 +798,10 @@ export function SplitInboxView({
         kind === "snooze" ||
         (kind === "unarchive" && state.folder === "archived") ||
         (kind === "unstar" && state.folder === "starred") ||
+        (kind === "set_needs_reply" &&
+          state.folder === "inbox" &&
+          isNeedsReplyCategory(state.categoryId) &&
+          payload?.needs_reply === false) ||
         (kind === "move_category" &&
           state.folder === "inbox" &&
           state.categoryId !== ALL_CATEGORY_ID &&
@@ -757,8 +818,9 @@ export function SplitInboxView({
         thread,
         kind,
         payload,
-        categories: resolvedCategories,
+        categories: allCategories,
         selfEmails,
+        accountTabSources,
       });
 
       operations.enqueue(localId, {
@@ -816,7 +878,7 @@ export function SplitInboxView({
         triageChannelRef.current?.postMessage({ type: "settled", id: localId, threadId: thread.id } satisfies TriageMessage);
       });
     },
-    [operations, resolvedCategories, selfEmails, state.folder, state.categoryId, onSenderRulesChanged],
+    [operations, allCategories, selfEmails, accountTabSources, state.folder, state.categoryId, onSenderRulesChanged],
   );
 
   const handleArchive = useCallback(
@@ -1173,7 +1235,27 @@ export function SplitInboxView({
         type: "SET_ACCOUNT_FOLDER",
         accountId: nextAccountId,
         folder: "inbox",
-        categories: resolvedCategories,
+        categories: allCategories,
+      });
+    }
+    const visibleInCurrentCategory =
+      state.folder === "inbox" &&
+      filterInboxThreads([target], {
+        accountId:
+          state.accountId !== ALL_ACCOUNT_ID && state.accountId !== target.account_id
+            ? ALL_ACCOUNT_ID
+            : state.accountId,
+        categoryId: state.categoryId,
+        subCategoryId: state.subCategoryId,
+        categories: allCategories,
+        folder: "inbox",
+      }).length > 0;
+    if (!visibleInCurrentCategory) {
+      dispatch({
+        type: "SET_CATEGORY",
+        categoryId: target.category_id ?? ALL_CATEGORY_ID,
+        subCategoryId: null,
+        categories: allCategories,
       });
     }
     handleSelectThread(target);
@@ -1182,7 +1264,9 @@ export function SplitInboxView({
     state.threads,
     state.folder,
     state.accountId,
-    resolvedCategories,
+    state.categoryId,
+    state.subCategoryId,
+    allCategories,
     handleSelectThread,
   ]);
 
@@ -1359,32 +1443,65 @@ export function SplitInboxView({
     [runOptimisticOp],
   );
 
+  const handleBulkToggleNeedsReply = useCallback(
+    (targets: Thread[], needsReply: boolean) => {
+      if (targets.length === 0) return;
+      const changedIds = new Set<string>();
+      for (const thread of targets) {
+        if (isThreadNeedsReply(thread) !== needsReply) {
+          runOptimisticOp(thread, "set_needs_reply", { needs_reply: needsReply });
+          changedIds.add(thread.id);
+        }
+      }
+      if (changedIds.size > 0 && isNeedsReplyCategory(state.categoryId) && !needsReply) {
+        setSelectedThreadIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set(prev);
+          for (const id of changedIds) next.delete(id);
+          return next;
+        });
+      }
+    },
+    [runOptimisticOp, state.categoryId],
+  );
+
   const handleBulkMoveCategory = useCallback(
     (targets: Thread[], categoryId: string) => {
       if (isSpamCategory({ id: categoryId, slug: categoryId })) {
         handleBulkMarkSpam(targets);
         return;
       }
-      const targetCat = resolvedCategories.find(
-        (c) => c.id === categoryId || c.slug === categoryId,
-      );
+      if (isNeedsReplyCategory(categoryId)) {
+        handleBulkToggleNeedsReply(targets, true);
+        return;
+      }
+      const targetIsSubLabel = isUpdatesSubCategory(categoryId);
+      const targetIsTopLevel = isTopLevelTabRef(categoryId);
+      const targetSlug = normalizeCategorySlug(categoryId);
       const movedIds = new Set<string>();
       for (const thread of targets) {
-        if (
-          thread.category_id !== categoryId &&
-          (!targetCat || thread.category_id !== targetCat.slug)
-        ) {
+        const alreadyMatches = targetIsSubLabel
+          ? isUpdatesThread(thread) && resolveThreadSubCategorySlug(thread) === targetSlug
+          : normalizeCategorySlug(thread.category_id) === targetSlug;
+        if (!alreadyMatches) {
           const senderKey = extractPrimarySenderEmail(thread, selfEmails);
+          const tabSource = accountTabSources?.[thread.account_id] ?? "hearth";
+          const isGmailLocalOnly = targetIsTopLevel && tabSource === "gmail";
           runOptimisticOp(thread, "move_category", {
             category_id: categoryId,
-            ...(senderKey
+            ...(isGmailLocalOnly
               ? {
-                  create_sender_rule: true,
-                  sender_key: senderKey,
-                  subject_pattern: null,
-                  refile_siblings: true,
+                  create_sender_rule: false,
+                  refile_siblings: false,
                 }
-              : {}),
+              : senderKey
+                ? {
+                    create_sender_rule: true,
+                    sender_key: senderKey,
+                    subject_pattern: null,
+                    refile_siblings: true,
+                  }
+                : {}),
           });
           movedIds.add(thread.id);
         }
@@ -1398,7 +1515,14 @@ export function SplitInboxView({
         });
       }
     },
-    [runOptimisticOp, handleBulkMarkSpam, resolvedCategories, selfEmails, state.categoryId],
+    [
+      runOptimisticOp,
+      handleBulkMarkSpam,
+      handleBulkToggleNeedsReply,
+      selfEmails,
+      accountTabSources,
+      state.categoryId,
+    ],
   );
 
   const handleToggleBundleExpanded = useCallback((bundle: NotificationBundle) => {
@@ -1674,6 +1798,49 @@ export function SplitInboxView({
   const handlePrevCategory = useCallback(() => handleCycleCategory(-1), [handleCycleCategory]);
   const handleNextCategory = useCallback(() => handleCycleCategory(1), [handleCycleCategory]);
 
+  const handleSwitchUpdatesSubCategory = useCallback(
+    (subCategoryId: string) => {
+      manuallyMarkedUnreadRef.current = null;
+      dispatch({
+        type: "SET_SUB_CATEGORY",
+        subCategoryId: subCategoryId === ALL_CATEGORY_ID ? null : subCategoryId,
+        categories: allCategories,
+      });
+      if (state.folder !== "inbox") {
+        onFolderChange?.("inbox", state.accountId);
+      }
+    },
+    [allCategories, state.folder, state.accountId, onFolderChange],
+  );
+
+  const handleCycleUpdatesSubCategory = useCallback(
+    (delta: 1 | -1) => {
+      if (updatesSubCycleIds.length === 0) return;
+      const currentKey = state.subCategoryId ?? ALL_CATEGORY_ID;
+      const currentIdx = updatesSubCycleIds.findIndex(
+        (id) =>
+          id === currentKey ||
+          (id !== ALL_CATEGORY_ID &&
+            normalizeCategorySlug(id) === normalizeCategorySlug(currentKey)),
+      );
+      const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+      const nextIdx =
+        (baseIdx + delta + updatesSubCycleIds.length) % updatesSubCycleIds.length;
+      const nextId = updatesSubCycleIds[nextIdx];
+      handleSwitchUpdatesSubCategory(nextId);
+    },
+    [updatesSubCycleIds, state.subCategoryId, handleSwitchUpdatesSubCategory],
+  );
+
+  const handlePrevUpdatesSubCategory = useCallback(
+    () => handleCycleUpdatesSubCategory(-1),
+    [handleCycleUpdatesSubCategory],
+  );
+  const handleNextUpdatesSubCategory = useCallback(
+    () => handleCycleUpdatesSubCategory(1),
+    [handleCycleUpdatesSubCategory],
+  );
+
   const handleSwitchAccount = useCallback(
     (accountId: string) => {
       manuallyMarkedUnreadRef.current = null;
@@ -1820,9 +1987,10 @@ export function SplitInboxView({
       !movePickerOpen &&
       !shortcutsHudOpen,
     paletteOpen: state.paletteOpen,
-    categories: resolvedCategories,
+    categories: visibleTopLevelCategories,
     accounts,
     selectedThread,
+    updatesSubCategoriesActive: isUpdatesView,
     onMoveSelection: handleMoveSelection,
     onExtendSelection: handleExtendSelection,
     onToggleSelect: handleToggleMultiSelect,
@@ -1864,6 +2032,9 @@ export function SplitInboxView({
     },
     onScrollReader: handleScrollReader,
     onSwitchCategory: handleSwitchCategory,
+    onSwitchUpdatesSubCategory: handleSwitchUpdatesSubCategory,
+    onPrevUpdatesSubCategory: handlePrevUpdatesSubCategory,
+    onNextUpdatesSubCategory: handleNextUpdatesSubCategory,
     onPrevCategory: handlePrevCategory,
     onNextCategory: handleNextCategory,
     onSwitchAccount: handleSwitchAccount,
@@ -1890,7 +2061,8 @@ export function SplitInboxView({
   const paletteItems = useMemo(() => {
     const builtIn = buildCommandPaletteItems({
       selectedThread,
-      categories: resolvedCategories,
+      categories: visibleTopLevelCategories,
+      updatesSubCategories,
       accounts,
       canUndo: state.undoStack.length > 0,
       onArchive: (thread) => {
@@ -1909,6 +2081,9 @@ export function SplitInboxView({
         if (selectedThreadsForBulk.length > 0) handleBulkUnmarkSpam(selectedThreadsForBulk);
         else handleUnmarkSpam(thread);
       },
+      onToggleNeedsReply: (thread) => {
+        handleBulkToggleNeedsReply([thread], !isThreadNeedsReply(thread));
+      },
       onOpenSpamFolder: () => handleSelectAccountFolder(state.accountId, "spam"),
       onOpenMovePicker: () => handleOpenMovePicker(),
       onReply: handleReply,
@@ -1920,6 +2095,7 @@ export function SplitInboxView({
       onUndo: handleUndo,
       onOpenSearch: () => setSearchOpen(true),
       onSwitchCategory: handleSwitchCategory,
+      onSwitchUpdatesSubCategory: handleSwitchUpdatesSubCategory,
       onPrevCategory: handlePrevCategory,
       onNextCategory: handleNextCategory,
       onSwitchAccount: handleSwitchAccount,
@@ -1974,7 +2150,8 @@ export function SplitInboxView({
     drafts,
     state.accountId,
     selectedThread,
-    resolvedCategories,
+    visibleTopLevelCategories,
+    updatesSubCategories,
     accounts,
     state.undoStack.length,
     selectedThreadsForBulk,
@@ -1986,6 +2163,7 @@ export function SplitInboxView({
     handleUnmarkSpam,
     handleBulkMarkSpam,
     handleBulkUnmarkSpam,
+    handleBulkToggleNeedsReply,
     handleSelectAccountFolder,
     handleOpenMovePicker,
     handleReply,
@@ -1996,6 +2174,7 @@ export function SplitInboxView({
     handleToggleUnread,
     handleUndo,
     handleSwitchCategory,
+    handleSwitchUpdatesSubCategory,
     handlePrevCategory,
     handleNextCategory,
     handleSwitchAccount,
@@ -2071,8 +2250,12 @@ export function SplitInboxView({
 
   const selectedThreadCategory = resolveThreadCategory(
     selectedThread?.category_id,
-    resolvedCategories,
+    allCategories,
   );
+  const selectedThreadSubCategory =
+    selectedThread && isUpdatesThread(selectedThread)
+      ? resolveThreadSubCategory(selectedThread, allCategories)
+      : null;
 
   const activeAiPrivacyBadge = useMemo(() => {
     if (!selectedThread) return null;
@@ -2081,8 +2264,8 @@ export function SplitInboxView({
   }, [selectedThread, resolveAiPrivacyBadge, aiPrivacyBadge]);
 
   const assignableCategories = useMemo(
-    () => resolvedCategories,
-    [resolvedCategories],
+    () => allCategories,
+    [allCategories],
   );
 
   const resolvedTheme = onThemeChange ? initialTheme : state.theme;
@@ -2343,10 +2526,9 @@ export function SplitInboxView({
 
             {inboxExpanded && (
               <div id="inbox-category-list" className="nav-category-list">
-                {sidebarCategories.map(({ cat, shortcutIndex }) => {
+                {sidebarCategories.map(({ cat, shortcut }) => {
                   const count = categoryCounts[cat.id] ?? 0;
                   const active = state.folder === "inbox" && state.categoryId === cat.id;
-                  const shortcut = shortcutIndex < 9 ? String(shortcutIndex + 1) : null;
                   const dotColor = cat.color ?? "var(--text-muted)";
                   return (
                     <button
@@ -2355,6 +2537,7 @@ export function SplitInboxView({
                       className={`nav-item nav-category-item ${active ? "active" : ""}`}
                       onClick={() => handleSwitchCategory(cat.id)}
                       aria-current={active ? "page" : undefined}
+                      data-testid={`sidebar-cat-${cat.slug}`}
                       title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
                     >
                       <span className="nav-item-left">
@@ -2386,7 +2569,7 @@ export function SplitInboxView({
                   className={`nav-item nav-spam-item ${spamActive ? "active" : ""}`}
                   aria-current={spamActive ? "page" : undefined}
                   data-testid="sidebar-spam-nav"
-                  title={spamCount > 0 ? `Spam · ${spamCount} quarantined` : "Spam"}
+                  title={spamCount > 0 ? `Spam (9) · ${spamCount} quarantined` : "Spam (9)"}
                   onClick={() => handleSelectAccountFolder(ALL_ACCOUNT_ID, "spam")}
                 >
                   <span className="nav-item-left">
@@ -2394,9 +2577,7 @@ export function SplitInboxView({
                     <span className="truncate">Spam</span>
                   </span>
                   <span className="nav-item-right">
-                    {sidebarCategories.length === 8 && (
-                      <KeyboardHint subtle>9</KeyboardHint>
-                    )}
+                    <KeyboardHint subtle>9</KeyboardHint>
                     <span className="count-pill count-pill-muted tabular">
                       {spamCount > 0 ? spamCount : ""}
                     </span>
@@ -2658,6 +2839,108 @@ export function SplitInboxView({
               </button>
             </div>
           </div>
+
+          {isUpdatesView && (
+            <div
+              className="updates-sublabel-bar"
+              role="tablist"
+              aria-label="Updates sub-labels"
+              data-testid="updates-sublabel-bar"
+              onKeyDown={(event) => {
+                if (
+                  event.key === "ArrowRight" ||
+                  event.key === "ArrowLeft" ||
+                  event.key === "Home" ||
+                  event.key === "End"
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const currentKey = state.subCategoryId ?? ALL_CATEGORY_ID;
+                  const currentIdx = updatesSubCycleIds.findIndex(
+                    (id) =>
+                      id === currentKey ||
+                      (id !== ALL_CATEGORY_ID &&
+                        normalizeCategorySlug(id) === normalizeCategorySlug(currentKey)),
+                  );
+                  let nextIdx = currentIdx >= 0 ? currentIdx : 0;
+                  if (event.key === "ArrowRight") {
+                    nextIdx = (nextIdx + 1) % updatesSubCycleIds.length;
+                  } else if (event.key === "ArrowLeft") {
+                    nextIdx =
+                      (nextIdx - 1 + updatesSubCycleIds.length) %
+                      updatesSubCycleIds.length;
+                  } else if (event.key === "Home") {
+                    nextIdx = 0;
+                  } else if (event.key === "End") {
+                    nextIdx = updatesSubCycleIds.length - 1;
+                  }
+                  const targetId = updatesSubCycleIds[nextIdx];
+                  handleSwitchUpdatesSubCategory(targetId);
+                  updatesSubTabRefs.current[targetId]?.focus({ preventScroll: true });
+                }
+              }}
+            >
+              {(() => {
+                const allActive = !state.subCategoryId || state.subCategoryId === ALL_CATEGORY_ID;
+                return (
+                  <button
+                    ref={(el) => {
+                      updatesSubTabRefs.current[ALL_CATEGORY_ID] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={allActive}
+                    tabIndex={allActive ? 0 : -1}
+                    data-testid="updates-sublabel-all"
+                    className={`updates-sublabel-tab ${allActive ? "active" : ""}`}
+                    title="All Updates (⌥0 · [ / ])"
+                    onClick={() => handleSwitchUpdatesSubCategory(ALL_CATEGORY_ID)}
+                  >
+                    <span>All</span>
+                    <span className="updates-sublabel-count tabular">
+                      {updatesSubCounts.all}
+                    </span>
+                  </button>
+                );
+              })()}
+              {updatesSubCategories.map((sub, idx) => {
+                const subActive =
+                  Boolean(state.subCategoryId) &&
+                  normalizeCategorySlug(state.subCategoryId) ===
+                    normalizeCategorySlug(sub.slug || sub.id);
+                const subCount =
+                  updatesSubCounts.bySlug[
+                    normalizeCategorySlug(sub.slug || sub.id) as keyof typeof updatesSubCounts.bySlug
+                  ] ?? 0;
+                return (
+                  <button
+                    key={sub.id}
+                    ref={(el) => {
+                      updatesSubTabRefs.current[sub.id] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={subActive}
+                    tabIndex={subActive ? 0 : -1}
+                    data-testid={`updates-sublabel-${sub.slug}`}
+                    className={`updates-sublabel-tab ${subActive ? "active" : ""}`}
+                    title={`${sub.name} (⌥${idx + 1} · [ / ])`}
+                    onClick={() => handleSwitchUpdatesSubCategory(sub.id)}
+                  >
+                    <span
+                      className="cat-nav-dot"
+                      style={{ background: sub.color ?? "var(--text-muted)" }}
+                      aria-hidden="true"
+                    />
+                    <span>{sub.name}</span>
+                    <span className="updates-sublabel-count tabular">
+                      {subCount > 0 ? subCount : ""}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {showSyncFeedback && (
             <div className="sync-feedback" role="status">
@@ -2931,16 +3214,18 @@ export function SplitInboxView({
             inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !hasAnySyncFailure &&
               !state.threads.some((t) => !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
                 (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId))}
-            categories={resolvedCategories}
+            categories={allCategories}
             accounts={accounts}
             selectedThreadId={selectedThread?.id ?? null}
             selectedThreadIds={selectedThreadIds}
             activeCategoryName={activeCategoryName}
-            listViewKey={`${state.accountId}:${state.folder}:${state.categoryId}`}
+            listViewKey={`${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}`}
             showCategoryPills={
               (state.folder !== "inbox" && state.folder !== "spam") ||
-              state.categoryId === ALL_CATEGORY_ID
+              state.categoryId === ALL_CATEGORY_ID ||
+              isNeedsReplyCategory(state.categoryId)
             }
+            showSubCategoryPills={isUpdatesView && !state.subCategoryId}
             dense={dense}
             isLoading={isLoadingList}
             onSelectThread={handleSelectThread}
@@ -2959,6 +3244,7 @@ export function SplitInboxView({
             onOpenMovePicker={handleOpenMovePicker}
             onMarkThreadsUnread={handleBulkMarkUnread}
             onStarThreads={handleBulkStar}
+            onToggleNeedsReplyThreads={handleBulkToggleNeedsReply}
             onMoveThreadsToCategory={handleBulkMoveCategory}
             onReplyThread={handleReply}
             onReplyAllThread={handleReplyAll}
@@ -2995,6 +3281,7 @@ export function SplitInboxView({
           thread={activeFetchedThread}
           account={selectedThreadAccount}
           category={selectedThreadCategory}
+          subCategory={selectedThreadSubCategory}
           isPreview={Boolean(selectedThread && !selectedFetchedThread && !fetchedThreadsById?.[selectedThread.id] && !loadedFetchedMap[selectedThread.id])}
           onRetry={selectedThread && api.getThread ? () => loadThreadDetails(selectedThread, true) : undefined}
           isLoading={
@@ -3050,7 +3337,9 @@ export function SplitInboxView({
         open={movePickerOpen}
         targetThreads={movePickerTargets ?? []}
         categories={assignableCategories}
+        accountTabSources={accountTabSources}
         onMove={handleBulkMoveCategory}
+        onToggleNeedsReply={handleBulkToggleNeedsReply}
         onMarkSpam={handleBulkMarkSpam}
         onClose={() => setMovePickerTargets(null)}
       />

@@ -12,6 +12,7 @@ import {
   type AttachmentProgressEvent,
   type ClassifyBacklogRequest,
   type ClassifyBacklogResult,
+  type ContactSourcesStatus,
   type DecisionRequest,
   type DecisionResponse,
   type DraftReplyMode,
@@ -19,7 +20,10 @@ import {
   type DraftSuggestionKind,
   type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
+  type GooglePeopleAccountStatus,
   type ListThreadsRequest,
+  type MacOsContactsPermission,
+  type MacOsContactsSourceStatus,
   type NetworkLogEntry,
   type OpQueueItem,
   type OpStatusEvent,
@@ -36,6 +40,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(ALLOWED_OP_KINDS).toContain("move_category");
     expect(ALLOWED_OP_KINDS).toContain("mark_spam");
     expect(ALLOWED_OP_KINDS).toContain("unmark_spam");
+    expect(ALLOWED_OP_KINDS).toContain("set_needs_reply");
   });
 
   it("rejects sendMessage unless user_confirmed_send is explicitly true", async () => {
@@ -294,6 +299,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
   });
 
   it("exposes sender-rule and notification-bundling commands and contracts", () => {
+    expect(HEARTH_COMMANDS.LIST_ACCOUNT_TAB_SOURCES).toBe("list_account_tab_sources");
+    expect(typeof hearthApi.listAccountTabSources).toBe("function");
     expect(HEARTH_COMMANDS.LIST_SENDER_RULES).toBe("list_sender_rules");
     expect(HEARTH_COMMANDS.UPSERT_SENDER_RULE).toBe("upsert_sender_rule");
     expect(HEARTH_COMMANDS.DELETE_SENDER_RULE).toBe("delete_sender_rule");
@@ -458,5 +465,61 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(item.op_id).toBe("op-1");
     expect(check.reconnect_required).toBe(true);
     expect(logEntry.repair_count).toBe(7);
+  });
+
+  it("exposes optional contact-source commands and status contracts", () => {
+    expect(HEARTH_COMMANDS.GET_CONTACT_SOURCES_STATUS).toBe(
+      "get_contact_sources_status",
+    );
+    expect(HEARTH_COMMANDS.SET_MACOS_CONTACTS_ENABLED).toBe(
+      "set_macos_contacts_enabled",
+    );
+    expect(HEARTH_COMMANDS.REFRESH_MACOS_CONTACTS).toBe("refresh_macos_contacts");
+    expect(HEARTH_COMMANDS.SET_GOOGLE_PEOPLE_CONTACTS_ENABLED).toBe(
+      "set_google_people_contacts_enabled",
+    );
+    expect(HEARTH_COMMANDS.REFRESH_GOOGLE_PEOPLE_CONTACTS).toBe(
+      "refresh_google_people_contacts",
+    );
+    expect(typeof hearthApi.getContactSourcesStatus).toBe("function");
+    expect(typeof hearthApi.setMacosContactsEnabled).toBe("function");
+    expect(typeof hearthApi.refreshMacosContacts).toBe("function");
+    expect(typeof hearthApi.setGooglePeopleContactsEnabled).toBe("function");
+    expect(typeof hearthApi.refreshGooglePeopleContacts).toBe("function");
+
+    const perms: MacOsContactsPermission[] = [
+      "not_determined",
+      "authorized",
+      "denied",
+      "restricted",
+      "unsupported",
+    ];
+    expect(perms).toHaveLength(5);
+
+    const macos: MacOsContactsSourceStatus = {
+      supported: true,
+      enabled: false,
+      permission: "not_determined",
+      synced_count: 0,
+      last_synced_at: null,
+      last_error: null,
+    };
+    const people: GooglePeopleAccountStatus = {
+      account_id: "acc-byo-1",
+      email: "alex@example.com",
+      eligible: true,
+      ineligible_reason: null,
+      enabled: false,
+      authorized: false,
+      synced_count: 0,
+      last_synced_at: null,
+      last_error: null,
+    };
+    const sources: ContactSourcesStatus = {
+      macos_contacts: macos,
+      google_people: [people],
+    };
+    expect(sources.macos_contacts.enabled).toBe(false);
+    expect(sources.google_people[0].eligible).toBe(true);
   });
 });

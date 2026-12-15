@@ -151,6 +151,8 @@ export interface Label {
   created_at: string;
 }
 
+export type CategoryKind = "tab" | "view" | "sub_label" | "system" | "legacy";
+
 export interface Category {
   id: string;
   slug: string;
@@ -159,11 +161,22 @@ export interface Category {
   sort_order: number;
   is_system: boolean;
   is_hidden?: boolean;
+  parent_slug?: string | null;
+  kind?: CategoryKind;
   color?: string | null;
   icon?: string | null;
 }
 
+export type AccountTabSource = "gmail" | "hearth";
+
+export interface AccountTabSourceInfo {
+  account_id: string;
+  tab_source: AccountTabSource;
+}
+
 export type ClassificationSource =
+  | "gmail_category"
+  | "bulk_guard"
   | "manual"
   | "sender_rule"
   | "allowlist"
@@ -210,6 +223,10 @@ export interface Thread {
   participants: EmailAddress[];
   category_id?: string | null;
   classification_source?: ClassificationSource | string | null;
+  sub_category_id?: string | null;
+  sub_classification_source?: ClassificationSource | string | null;
+  needs_reply?: boolean;
+  needs_reply_source?: ClassificationSource | string | null;
   is_unread: boolean;
   is_starred: boolean;
   is_archived: boolean;
@@ -264,6 +281,7 @@ export const ALLOWED_OP_KINDS = [
   "apply_label",
   "remove_label",
   "move_category",
+  "set_needs_reply",
   "snooze",
   "unsnooze",
 ] as const;
@@ -683,6 +701,7 @@ export interface AccountHealth {
   smtp_host?: string | null;
   reconnect_required: boolean;
   reconnect_reason?: string | null;
+  tab_source?: AccountTabSource;
   oauth_client_kind?: GmailOAuthClientKind | null;
 }
 
@@ -733,6 +752,8 @@ export interface OAuthLoginStart {
 export interface ListThreadsRequest {
   account_id?: string | null;
   category_id?: string | null;
+  sub_category_id?: string | null;
+  needs_reply?: boolean | null;
   folder?: "inbox" | "archived" | "starred" | "all" | "all_mail" | "spam" | null;
   limit?: number | null;
   before?: [string, string] | null;
@@ -869,4 +890,49 @@ export interface ContactIndexState {
   backfill_complete: boolean;
   indexed_message_count: number;
   updated_at: number;
+}
+
+export type MacOsContactsPermission =
+  | "not_determined"
+  | "authorized"
+  | "denied"
+  | "restricted"
+  | "unsupported";
+
+export interface MacOsContactsSourceStatus {
+  /** True on macOS (false on other platforms). */
+  supported: boolean;
+  /** Off by default; persisted locally in SQLite app_metadata. */
+  enabled: boolean;
+  permission: MacOsContactsPermission;
+  /** Number of distinct contact addresses currently imported from macOS Contacts. */
+  synced_count: number;
+  /** RFC 3339 UTC timestamp of the last completed sync, if any. */
+  last_synced_at?: string | null;
+  /** Human-readable status/error detail from the most recent sync or permission check. */
+  last_error?: string | null;
+}
+
+export interface GooglePeopleAccountStatus {
+  account_id: string;
+  email: string;
+  /** True only for connected bring-your-own (BYO) Google OAuth accounts. */
+  eligible: boolean;
+  /** Explanation when the account cannot enable Google People (e.g. official Hearth sign-in). */
+  ineligible_reason?: string | null;
+  /** Off by default; persisted locally per account in SQLite app_metadata. */
+  enabled: boolean;
+  /** Whether incremental People API consent tokens are stored in Keychain. */
+  authorized: boolean;
+  /** Number of distinct contact addresses currently imported from Google People for this account. */
+  synced_count: number;
+  /** RFC 3339 UTC timestamp of the last completed sync, if any. */
+  last_synced_at?: string | null;
+  /** Human-readable status/error detail from the most recent sync or consent attempt. */
+  last_error?: string | null;
+}
+
+export interface ContactSourcesStatus {
+  macos_contacts: MacOsContactsSourceStatus;
+  google_people: GooglePeopleAccountStatus[];
 }

@@ -8,17 +8,27 @@ use uuid::Uuid;
 
 use crate::error::{HearthError, Result};
 use crate::types::{
-    matches_sender_key, matches_subject_pattern, normalize_sender_key, Account, Category,
-    EmailAddress, ImapAccountConfig, ImapPreset, ImapTlsMode, MailProviderKind, NetworkLogEntry,
+    gmail_category_label_to_category_id, is_needs_reply_category_ref, is_spam_category_ref,
+    is_top_level_tab_ref, is_updates_sub_category_ref, matches_sender_key, matches_subject_pattern,
+    normalize_sender_key, Account, AccountTabSource, Category, CategoryKind, EmailAddress,
+    ImapAccountConfig, ImapPreset, ImapTlsMode, MailProviderKind, NetworkLogEntry,
     NetworkLogPurpose, SenderBundlePref, SenderRule, SenderRuleSource, SiblingThreadSnapshot,
-    Thread, UpsertSenderRule, UpsertSenderRuleOutcome, CLASSIFICATION_SOURCE_FALLBACK,
+    Thread, ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome,
+    CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
     CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
-    CLASSIFICATION_SOURCE_SENDER_RULE, IMPORTANT_CATEGORY_ID, NOTIFICATIONS_CATEGORY_ID,
-    SPAM_CATEGORY_ID,
+    CLASSIFICATION_SOURCE_SENDER_RULE, FORUMS_CATEGORY_ID, IMPORTANT_CATEGORY_ID,
+    NEEDS_REPLY_CATEGORY_ID, NEWSLETTERS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_ID,
+    PRIMARY_CATEGORY_ID, PROMOTIONS_CATEGORY_ID, RECEIPTS_CATEGORY_ID, SECURITY_CATEGORY_ID,
+    SHIPPING_CATEGORY_ID, SOCIAL_CATEGORY_ID, SPAM_CATEGORY_ID, UPDATES_CATEGORY_ID,
 };
 
 /// `app_metadata` key indicating a one-time post-migration v4 inbox reclassification is pending.
 pub const METADATA_NEEDS_V4_RECLASSIFY: &str = "needs_v4_reclassify";
+/// `app_metadata` key indicating a one-time post-migration v6 simple-labels inbox reclassification is pending.
+pub const METADATA_NEEDS_V6_RECLASSIFY: &str = "needs_v6_reclassify";
+
+/// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v1).
+pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -322,7 +332,12 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 7,
-        name: "0007_sync_quota_and_reconnect",
+        name: "0007_simple_labels",
+        sql: include_str!("../migrations/0007_simple_labels.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "0008_sync_quota_and_reconnect",
         sql: "ALTER TABLE accounts ADD COLUMN reconnect_required INTEGER NOT NULL DEFAULT 0 CHECK (reconnect_required IN (0, 1));
         ALTER TABLE accounts ADD COLUMN reconnect_reason TEXT;
         ALTER TABLE network_log ADD COLUMN throttled INTEGER NOT NULL DEFAULT 0 CHECK (throttled IN (0, 1));
@@ -341,6 +356,8 @@ pub struct Database {
 pub struct ThreadQuery<'a> {
     pub account_id: Option<&'a str>,
     pub category_id: Option<&'a str>,
+    pub sub_category_id: Option<&'a str>,
+    pub needs_reply: Option<bool>,
     pub folder: Option<&'a str>,
     pub text: Option<&'a str>,
     pub sender: Option<&'a str>,
@@ -408,6 +425,8 @@ impl Database {
                     tx.execute_batch(migration.sql)?;
                     if migration.version == 4 {
                         run_v4_data_migration(&tx)?;
+                    } else if migration.version == 7 {
+                        run_v6_data_migration(&tx)?;
                     }
                     tx.execute(
                         "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
@@ -420,7 +439,7 @@ impl Database {
                     let _ = conn.pragma_update(None, "foreign_keys", "ON");
                 }
                 step_res?;
-                if rebuilds_fk_parent {
+                if rebuilds_fk_parent || migration.version == 7 {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
                         .query_map([], |row| row.get::<_, String>(0))?
@@ -435,7 +454,24 @@ impl Database {
                 }
             }
         }
+        run_snippet_cleanup_v1_if_needed(&mut conn)?;
         Ok(())
+    }
+
+    /// Recomputes stored message and thread preview snippets from stored message bodies
+    /// (falling back to sanitizing existing snippet text when no body is stored).
+    ///
+    /// Safe and idempotent to call multiple times: only rows whose snippet actually changes
+    /// are updated, and no other columns are modified.
+    pub fn regenerate_stored_snippets(&self) -> Result<usize> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
+        let tx = conn.transaction()?;
+        let updated = regenerate_stored_snippets_tx(&tx)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     pub fn applied_migration_versions(&self) -> Result<Vec<i64>> {
@@ -476,7 +512,7 @@ impl Database {
             .lock()
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon
+            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon, parent_slug, kind
              FROM categories
              WHERE is_hidden = 0
              ORDER BY sort_order ASC, name ASC",
@@ -489,14 +525,14 @@ impl Database {
         Ok(out)
     }
 
-    /// Lists all categories including hidden legacy rows (such as `cat-important`).
+    /// Lists all categories including hidden legacy rows (such as `cat-important`, `cat-newsletters`).
     pub fn list_all_categories(&self) -> Result<Vec<Category>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon
+            "SELECT id, slug, name, description, sort_order, is_system, is_hidden, color, icon, parent_slug, kind
              FROM categories
              ORDER BY is_hidden ASC, sort_order ASC, name ASC",
         )?;
@@ -506,6 +542,57 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Reads the persisted per-account tab source (`gmail` -> "Tabs from Gmail" vs `hearth` -> "Tabs by Hearth").
+    pub fn get_account_tab_source(&self, account_id: &str) -> Result<AccountTabSource> {
+        self.with_connection(|conn| get_account_tab_source_conn(conn, account_id))
+    }
+
+    /// Persists the per-account tab source in `accounts.tab_source`.
+    pub fn set_account_tab_source(
+        &self,
+        account_id: &str,
+        source: AccountTabSource,
+    ) -> Result<()> {
+        self.with_connection(|conn| set_account_tab_source_conn(conn, account_id, source))
+    }
+
+    /// Lists `account_id -> AccountTabSource` for all configured accounts.
+    pub fn list_account_tab_sources(&self) -> Result<HashMap<String, AccountTabSource>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare("SELECT id, tab_source FROM accounts")?;
+            let rows = stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let raw: String = row.get(1)?;
+                Ok((id, AccountTabSource::parse(&raw).unwrap_or_default()))
+            })?;
+            let mut out = HashMap::new();
+            for row in rows {
+                let (id, src) = row?;
+                out.insert(id, src);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Detects whether `account_id` has Gmail `CATEGORY_*` labels on any non-trashed inbox thread
+    /// (`message_labels` or `thread_labels`), persists the result in `accounts.tab_source`, and returns it.
+    pub fn detect_and_persist_account_tab_source(
+        &self,
+        account_id: &str,
+    ) -> Result<AccountTabSource> {
+        self.with_connection(|conn| detect_and_persist_account_tab_source_conn(conn, account_id))
+    }
+
+    /// Resolves a thread's top-level Hearth category ID (`cat-primary`, etc.) from stored Gmail
+    /// `CATEGORY_*` labels, preferring the latest message's label via `message_labels` and falling
+    /// back to `thread_labels`.
+    pub fn resolve_gmail_category_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<&'static str>> {
+        self.with_connection(|conn| resolve_gmail_category_for_thread_conn(conn, thread_id))
     }
 
     /// Resolves a visible category ID or slug to its canonical `cat-*` ID.
@@ -812,35 +899,86 @@ impl Database {
             .filter(|s| !s.is_empty())
             .map(str::to_ascii_lowercase);
         let category_norm = query.category_id.map(str::trim).filter(|s| !s.is_empty());
-        let category_is_spam = category_norm.is_some_and(crate::types::is_spam_category_ref);
+        let category_is_spam = category_norm.is_some_and(is_spam_category_ref);
+        let category_is_needs_reply = category_norm.is_some_and(is_needs_reply_category_ref);
+        let category_is_updates_sub = category_norm.is_some_and(is_updates_sub_category_ref);
+
+        let canonical_cat_ref = |raw: &str| -> String {
+            let lower = raw.trim().to_ascii_lowercase();
+            if lower.starts_with("cat-") {
+                lower
+            } else if is_top_level_tab_ref(&lower) || is_updates_sub_category_ref(&lower) {
+                format!("cat-{lower}")
+            } else {
+                raw.trim().to_string()
+            }
+        };
+
+        let explicit_sub_cat = query
+            .sub_category_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(canonical_cat_ref);
+
+        let (effective_category_param, effective_sub_category_param, effective_needs_reply): (
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+        ) = if category_is_spam {
+            (None, explicit_sub_cat, query.needs_reply)
+        } else if category_is_needs_reply {
+            // Needs Reply is a cross-category view tab listing all non-spam threads with needs_reply = 1.
+            (None, explicit_sub_cat, Some(true))
+        } else if category_is_updates_sub && explicit_sub_cat.is_none() {
+            // Querying by an Updates sub-label directly filters on sub_category_id.
+            (
+                None,
+                category_norm.map(canonical_cat_ref),
+                query.needs_reply,
+            )
+        } else {
+            (
+                category_norm.map(canonical_cat_ref),
+                explicit_sub_cat,
+                query.needs_reply,
+            )
+        };
 
         let spam_expr = "(COALESCE(t.category_id, '') = 'cat-spam' OR EXISTS (SELECT 1 FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.thread_id = t.id AND l.provider_label_id = 'SPAM'))";
-        let (folder_clause, category_param): (String, Option<&str>) = match folder_norm.as_deref() {
+        let (folder_clause, category_param): (String, Option<String>) = match folder_norm.as_deref()
+        {
             Some("spam") => (
                 format!("AND {spam_expr}"),
-                if category_is_spam { None } else { category_norm },
+                if category_is_spam {
+                    None
+                } else {
+                    effective_category_param
+                },
             ),
             Some("inbox") => (
                 format!("AND t.is_archived = 0 AND NOT {spam_expr}"),
-                category_norm,
+                if category_is_spam {
+                    Some(SPAM_CATEGORY_ID.to_string())
+                } else {
+                    effective_category_param
+                },
             ),
             Some("archived") => (
                 format!("AND t.is_archived = 1 AND NOT {spam_expr}"),
-                category_norm,
+                effective_category_param,
             ),
             Some("starred") => (
                 format!("AND t.is_starred = 1 AND NOT {spam_expr}"),
-                category_norm,
+                effective_category_param,
             ),
-            Some("all") | Some("all_mail") => (
-                format!("AND NOT {spam_expr}"),
-                category_norm,
-            ),
+            Some("all") | Some("all_mail") => {
+                (format!("AND NOT {spam_expr}"), effective_category_param)
+            }
             None => {
                 if category_is_spam {
                     (format!("AND {spam_expr}"), None)
                 } else {
-                    (format!("AND NOT {spam_expr}"), category_norm)
+                    (format!("AND NOT {spam_expr}"), effective_category_param)
                 }
             }
             Some(other) => {
@@ -849,12 +987,14 @@ impl Database {
                 )));
             }
         };
+        let needs_reply_param: Option<i64> = effective_needs_reply.map(|b| if b { 1 } else { 0 });
 
         let sql = format!(
             "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
                     category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
                     last_message_at, message_count, ai_confidence, ai_provider_id,
-                    classification_source, created_at, updated_at
+                    classification_source, created_at, updated_at,
+                    sub_category_id, sub_classification_source, needs_reply, needs_reply_source
              FROM (SELECT *,
                      unixepoch(substr(last_message_at, 1, 19) ||
                        CASE WHEN upper(substr(last_message_at, -1)) = 'Z' THEN 'Z'
@@ -867,6 +1007,8 @@ impl Database {
                    FROM threads) t
              WHERE (?1 IS NULL OR t.account_id = ?1)
                AND (?2 IS NULL OR t.category_id = ?2)
+               AND (?10 IS NULL OR t.sub_category_id = ?10)
+               AND (?11 IS NULL OR t.needs_reply = ?11)
                AND t.is_trashed = 0
                {folder_clause}
                AND (?4 IS NULL OR instr(lower(t.subject || ' ' || t.snippet), lower(?4)) > 0 OR EXISTS
@@ -883,43 +1025,62 @@ impl Database {
             .lock()
             .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![query.account_id, category_param, query.limit.min(100) as i64, query.text.filter(|s| !s.trim().is_empty()), query.sender.filter(|s| !s.trim().is_empty()), query.has_attachments, before.as_ref().map(|v| v.0), before.as_ref().map(|v| v.1.as_str()), before.as_ref().map(|v| v.2)], |row| {
-            let participants_raw: String = row.get(5)?;
-            let participants: Vec<EmailAddress> =
-                serde_json::from_str(&participants_raw).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        5,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-            let snoozed_until: Option<String> = row.get(11)?;
-            let last_message_at: String = row.get(12)?;
-            let created_at: String = row.get(17)?;
-            let updated_at: String = row.get(18)?;
-            Ok(Thread {
-                id: row.get(0)?,
-                account_id: row.get(1)?,
-                provider_thread_id: row.get(2)?,
-                subject: row.get(3)?,
-                snippet: row.get(4)?,
-                participants,
-                category_id: row.get(6)?,
-                is_unread: row.get::<_, i64>(7)? != 0,
-                is_starred: row.get::<_, i64>(8)? != 0,
-                is_archived: row.get::<_, i64>(9)? != 0,
-                is_trashed: row.get::<_, i64>(10)? != 0,
-                snoozed_until: snoozed_until.as_deref().map(parse_rfc3339).transpose()?,
-                last_message_at: parse_rfc3339(&last_message_at)?,
-                message_count: row.get::<_, i64>(13)? as u32,
-                label_ids: Vec::new(),
-                ai_confidence: row.get(14)?,
-                ai_provider_id: row.get(15)?,
-                classification_source: row.get(16)?,
-                created_at: parse_rfc3339(&created_at)?,
-                updated_at: parse_rfc3339(&updated_at)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![
+                query.account_id,
+                category_param,
+                query.limit.min(100) as i64,
+                query.text.filter(|s| !s.trim().is_empty()),
+                query.sender.filter(|s| !s.trim().is_empty()),
+                query.has_attachments,
+                before.as_ref().map(|v| v.0),
+                before.as_ref().map(|v| v.1.as_str()),
+                before.as_ref().map(|v| v.2),
+                effective_sub_category_param,
+                needs_reply_param,
+            ],
+            |row| {
+                let participants_raw: String = row.get(5)?;
+                let participants: Vec<EmailAddress> =
+                    serde_json::from_str(&participants_raw).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            5,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                let snoozed_until: Option<String> = row.get(11)?;
+                let last_message_at: String = row.get(12)?;
+                let created_at: String = row.get(17)?;
+                let updated_at: String = row.get(18)?;
+                Ok(Thread {
+                    id: row.get(0)?,
+                    account_id: row.get(1)?,
+                    provider_thread_id: row.get(2)?,
+                    subject: row.get(3)?,
+                    snippet: row.get(4)?,
+                    participants,
+                    category_id: row.get(6)?,
+                    sub_category_id: row.get(19)?,
+                    needs_reply: row.get::<_, i64>(21)? != 0,
+                    needs_reply_source: row.get(22)?,
+                    is_unread: row.get::<_, i64>(7)? != 0,
+                    is_starred: row.get::<_, i64>(8)? != 0,
+                    is_archived: row.get::<_, i64>(9)? != 0,
+                    is_trashed: row.get::<_, i64>(10)? != 0,
+                    snoozed_until: snoozed_until.as_deref().map(parse_rfc3339).transpose()?,
+                    last_message_at: parse_rfc3339(&last_message_at)?,
+                    message_count: row.get::<_, i64>(13)? as u32,
+                    label_ids: Vec::new(),
+                    ai_confidence: row.get(14)?,
+                    ai_provider_id: row.get(15)?,
+                    classification_source: row.get(16)?,
+                    sub_classification_source: row.get(20)?,
+                    created_at: parse_rfc3339(&created_at)?,
+                    updated_at: parse_rfc3339(&updated_at)?,
+                })
+            },
+        )?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -1284,6 +1445,165 @@ impl Database {
         self.set_metadata(METADATA_NEEDS_V4_RECLASSIFY, "0")
     }
 
+    /// Returns `true` when migration 6 flagged existing inbox threads for one-time simple-labels reclassification.
+    pub fn needs_v6_reclassify(&self) -> Result<bool> {
+        Ok(self.get_metadata(METADATA_NEEDS_V6_RECLASSIFY)?.as_deref() == Some("1"))
+    }
+
+    /// Clears the pending one-time v6 reclassification metadata flag.
+    pub fn clear_v6_reclassify_flag(&self) -> Result<()> {
+        self.set_metadata(METADATA_NEEDS_V6_RECLASSIFY, "0")
+    }
+
+    /// Updates any combination of top-level tab (`category_id`), Updates sub-label
+    /// (`sub_category_id`), and cross-category `needs_reply` flag on a thread, independently
+    /// protecting each dimension whose stored provenance is `'manual'` when `respect_manual` is true.
+    pub fn update_thread_classification_v6(
+        &self,
+        thread_id: &str,
+        update: &ThreadClassificationUpdate,
+    ) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            struct ExistingClassificationRow {
+                cat_id: Option<String>,
+                cat_src: Option<String>,
+                sub_id: Option<String>,
+                sub_src: Option<String>,
+                needs_reply: bool,
+                nr_src: Option<String>,
+                ai_conf: Option<f64>,
+                ai_prov: Option<String>,
+                is_archived: bool,
+            }
+            let existing = conn
+                .query_row(
+                    "SELECT category_id, classification_source, sub_category_id, sub_classification_source,
+                            needs_reply, needs_reply_source, ai_confidence, ai_provider_id, is_archived
+                     FROM threads
+                     WHERE id = ?1",
+                    params![thread_id],
+                    |row| {
+                        Ok(ExistingClassificationRow {
+                            cat_id: row.get(0)?,
+                            cat_src: row.get(1)?,
+                            sub_id: row.get(2)?,
+                            sub_src: row.get(3)?,
+                            needs_reply: row.get::<_, i64>(4)? != 0,
+                            nr_src: row.get(5)?,
+                            ai_conf: row.get(6)?,
+                            ai_prov: row.get(7)?,
+                            is_archived: row.get::<_, i64>(8)? != 0,
+                        })
+                    },
+                )
+                .optional()?;
+            let Some(ExistingClassificationRow {
+                mut cat_id,
+                mut cat_src,
+                mut sub_id,
+                mut sub_src,
+                mut needs_reply,
+                mut nr_src,
+                mut ai_conf,
+                mut ai_prov,
+                mut is_archived,
+            }) = existing
+            else {
+                return Ok(false);
+            };
+
+            let top_is_manual =
+                update.respect_manual && cat_src.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL);
+            let sub_is_manual =
+                update.respect_manual && sub_src.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL);
+            let nr_is_manual =
+                update.respect_manual && nr_src.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL);
+
+            if !top_is_manual {
+                if let Some(ref next_cat) = update.category_id {
+                    let resolved = match next_cat.as_deref() {
+                        Some(raw) => Some(
+                            resolve_visible_category_id_conn(conn, raw)?.ok_or_else(|| {
+                                HearthError::NotFound(format!("category '{raw}' not found"))
+                            })?,
+                        ),
+                        None => None,
+                    };
+                    if resolved.as_deref() == Some(SPAM_CATEGORY_ID) {
+                        is_archived = false;
+                    }
+                    cat_id = resolved;
+                    if let Some(ref next_src) = update.classification_source {
+                        cat_src = next_src.clone();
+                    }
+                }
+            }
+
+            if !sub_is_manual {
+                if let Some(ref next_sub) = update.sub_category_id {
+                    let resolved = match next_sub.as_deref() {
+                        Some(raw) => Some(
+                            resolve_visible_category_id_conn(conn, raw)?.ok_or_else(|| {
+                                HearthError::NotFound(format!("sub-category '{raw}' not found"))
+                            })?,
+                        ),
+                        None => None,
+                    };
+                    sub_id = resolved;
+                    if let Some(ref next_src) = update.sub_classification_source {
+                        sub_src = next_src.clone();
+                    }
+                }
+            }
+
+            if !nr_is_manual {
+                if let Some(next_nr) = update.needs_reply {
+                    needs_reply = next_nr;
+                    if let Some(ref next_src) = update.needs_reply_source {
+                        nr_src = next_src.clone();
+                    }
+                }
+            }
+
+            if let Some(ref next_conf) = update.ai_confidence {
+                ai_conf = *next_conf;
+            }
+            if let Some(ref next_prov) = update.ai_provider_id {
+                ai_prov = next_prov.clone();
+            }
+
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = ?2,
+                     classification_source = ?3,
+                     sub_category_id = ?4,
+                     sub_classification_source = ?5,
+                     needs_reply = ?6,
+                     needs_reply_source = ?7,
+                     ai_confidence = ?8,
+                     ai_provider_id = ?9,
+                     is_archived = ?10,
+                     updated_at = ?11
+                 WHERE id = ?1",
+                params![
+                    thread_id,
+                    cat_id,
+                    cat_src,
+                    sub_id,
+                    sub_src,
+                    if needs_reply { 1 } else { 0 },
+                    nr_src,
+                    ai_conf,
+                    ai_prov,
+                    if is_archived { 1 } else { 0 },
+                    now,
+                ],
+            )?;
+            Ok(true)
+        })
+    }
+
     /// Updates a thread's classification columns including `classification_source`.
     pub fn update_thread_classification_with_source(
         &self,
@@ -1347,6 +1667,15 @@ impl Database {
 }
 
 fn map_category_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Category> {
+    let parent_slug: Option<String> = row.get(9)?;
+    let kind_raw: String = row.get(10)?;
+    let kind = CategoryKind::parse(&kind_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            10,
+            rusqlite::types::Type::Text,
+            format!("unknown category kind '{kind_raw}'").into(),
+        )
+    })?;
     Ok(Category {
         id: row.get(0)?,
         slug: row.get(1)?,
@@ -1357,7 +1686,157 @@ fn map_category_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Category> {
         is_hidden: row.get::<_, i64>(6)? != 0,
         color: row.get(7)?,
         icon: row.get(8)?,
+        parent_slug,
+        kind,
     })
+}
+
+/// Reads an account's `tab_source` using an open connection (defaults to `AccountTabSource::Hearth`).
+pub fn get_account_tab_source_conn(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<AccountTabSource> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT tab_source FROM accounts WHERE id = ?1",
+            params![account_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .as_deref()
+        .and_then(AccountTabSource::parse)
+        .unwrap_or_default())
+}
+
+/// Persists an account's `tab_source` using an open connection.
+pub fn set_account_tab_source_conn(
+    conn: &Connection,
+    account_id: &str,
+    source: AccountTabSource,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET tab_source = ?2 WHERE id = ?1",
+        params![account_id, source.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Detects whether `account_id` has Gmail `CATEGORY_*` labels on any non-trashed inbox thread
+/// (`message_labels` or `thread_labels`), persists the result in `accounts.tab_source`, and returns it.
+pub fn detect_and_persist_account_tab_source_conn(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<AccountTabSource> {
+    let has_gmail_categories: bool = conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM threads t
+             JOIN thread_labels tl ON tl.thread_id = t.id
+             JOIN labels l ON l.id = tl.label_id
+             WHERE t.account_id = ?1
+               AND t.is_trashed = 0
+               AND t.is_archived = 0
+               AND l.provider_label_id IN (
+                   'CATEGORY_PERSONAL',
+                   'CATEGORY_SOCIAL',
+                   'CATEGORY_PROMOTIONS',
+                   'CATEGORY_UPDATES',
+                   'CATEGORY_FORUMS'
+               )
+             UNION ALL
+             SELECT 1
+             FROM threads t
+             JOIN messages m ON m.thread_id = t.id
+             JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id
+             WHERE t.account_id = ?1
+               AND t.is_trashed = 0
+               AND t.is_archived = 0
+               AND l.provider_label_id IN (
+                   'CATEGORY_PERSONAL',
+                   'CATEGORY_SOCIAL',
+                   'CATEGORY_PROMOTIONS',
+                   'CATEGORY_UPDATES',
+                   'CATEGORY_FORUMS'
+               )
+         )",
+        params![account_id],
+        |row| row.get(0),
+    )?;
+    let source = if has_gmail_categories {
+        AccountTabSource::Gmail
+    } else {
+        AccountTabSource::Hearth
+    };
+    set_account_tab_source_conn(conn, account_id, source)?;
+    Ok(source)
+}
+
+/// Resolves a thread's canonical Hearth top-level category ID (`cat-primary`, etc.) from stored
+/// Gmail `CATEGORY_*` labels, preferring the chronologically latest message's label via
+/// `message_labels` and falling back to `thread_labels`.
+pub fn resolve_gmail_category_for_thread_conn(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<Option<&'static str>> {
+    // 1. Prefer per-message labels ordered by latest message (`sent_at DESC, rowid DESC`).
+    let msg_label: Option<String> = conn
+        .query_row(
+            "SELECT l.provider_label_id
+             FROM messages m
+             JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id
+             WHERE m.thread_id = ?1
+               AND l.provider_label_id IN (
+                   'CATEGORY_PERSONAL',
+                   'CATEGORY_SOCIAL',
+                   'CATEGORY_PROMOTIONS',
+                   'CATEGORY_UPDATES',
+                   'CATEGORY_FORUMS'
+               )
+             ORDER BY m.sent_at DESC, m.rowid DESC
+             LIMIT 1",
+            params![thread_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(ref lbl) = msg_label {
+        if let Some(cat_id) = gmail_category_label_to_category_id(lbl) {
+            return Ok(Some(cat_id));
+        }
+    }
+
+    // 2. Fallback to thread_labels (e.g., v5 DBs where only thread_labels were populated).
+    let thread_label: Option<String> = conn
+        .query_row(
+            "SELECT l.provider_label_id
+             FROM thread_labels tl
+             JOIN labels l ON l.id = tl.label_id
+             WHERE tl.thread_id = ?1
+               AND l.provider_label_id IN (
+                   'CATEGORY_PERSONAL',
+                   'CATEGORY_SOCIAL',
+                   'CATEGORY_PROMOTIONS',
+                   'CATEGORY_UPDATES',
+                   'CATEGORY_FORUMS'
+               )
+             ORDER BY CASE l.provider_label_id
+                 WHEN 'CATEGORY_PERSONAL' THEN 1
+                 WHEN 'CATEGORY_UPDATES' THEN 2
+                 WHEN 'CATEGORY_PROMOTIONS' THEN 3
+                 WHEN 'CATEGORY_SOCIAL' THEN 4
+                 WHEN 'CATEGORY_FORUMS' THEN 5
+                 ELSE 99
+             END ASC
+             LIMIT 1",
+            params![thread_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(thread_label
+        .as_deref()
+        .and_then(gmail_category_label_to_category_id))
 }
 
 fn map_sender_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SenderRule> {
@@ -1595,6 +2074,16 @@ pub fn restore_sender_rule_conn(conn: &Connection, rule: &SenderRule) -> Result<
 
 /// Re-files non-manual, non-spam inbox threads matching `(sender_key, subject_pattern)` inside an
 /// open transaction/connection, returning prior snapshots for every modified sibling thread.
+///
+/// Scope depends on `category_id`:
+/// - Updates sub-label (`cat-receipts`/`cat-shipping`/`cat-security`/`cat-notifications`):
+///   only re-files inbox threads currently in `cat-updates` whose `sub_classification_source != 'manual'`,
+///   updating `sub_category_id` + `sub_classification_source = 'sender_rule'` without touching top-level tab.
+/// - `cat-needs-reply`:
+///   sets `needs_reply = 1` + `needs_reply_source = 'sender_rule'` on matching non-manual inbox threads
+///   without touching top-level tab or Updates sub-label.
+/// - Top-level tab (`cat-primary`/`cat-social`/`cat-promotions`/`cat-updates`/`cat-forums`):
+///   re-files matching non-manual inbox threads' top-level `category_id`.
 pub fn refile_inbox_threads_for_sender_rule_conn(
     conn: &Connection,
     account_id: Option<&str>,
@@ -1611,14 +2100,30 @@ pub fn refile_inbox_threads_for_sender_rule_conn(
         return Ok(Vec::new());
     }
 
-    let mut stmt = conn.prepare(
-        "SELECT t.id, t.subject, t.category_id, t.classification_source, t.ai_provider_id
+    let is_updates_sub = is_updates_sub_category_ref(&resolved_cat);
+    let is_needs_reply = is_needs_reply_category_ref(&resolved_cat);
+
+    let extra_where = if is_updates_sub {
+        "AND COALESCE(t.category_id, '') = 'cat-updates'
+         AND COALESCE(t.sub_classification_source, '') != ?1
+         AND COALESCE(t.sub_category_id, '') != ?3"
+    } else if is_needs_reply {
+        "AND COALESCE(t.needs_reply_source, '') != ?1
+         AND t.needs_reply = 0"
+    } else {
+        "AND COALESCE(t.classification_source, '') != ?1
+         AND COALESCE(t.category_id, '') != ?3"
+    };
+
+    let sql = format!(
+        "SELECT t.id, t.subject, t.category_id, t.sub_category_id,
+                t.classification_source, t.sub_classification_source,
+                t.needs_reply, t.needs_reply_source, t.ai_provider_id
          FROM threads t
          WHERE t.is_trashed = 0
            AND t.is_archived = 0
-           AND COALESCE(t.classification_source, '') != ?1
            AND COALESCE(t.category_id, '') != ?2
-           AND COALESCE(t.category_id, '') != ?3
+           {extra_where}
            AND (?4 IS NULL OR t.account_id = ?4)
            AND (?5 IS NULL OR t.id != ?5)
            AND NOT EXISTS (
@@ -1628,8 +2133,10 @@ pub fn refile_inbox_threads_for_sender_rule_conn(
                WHERE tl.thread_id = t.id
                  AND l.provider_label_id = 'SPAM'
            )
-         ORDER BY t.last_message_at DESC, t.id ASC",
-    )?;
+         ORDER BY t.last_message_at DESC, t.id ASC"
+    );
+
+    let mut stmt = conn.prepare(&sql)?;
     let candidates = stmt
         .query_map(
             params![
@@ -1646,6 +2153,10 @@ pub fn refile_inbox_threads_for_sender_rule_conn(
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)? != 0,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
                 ))
             },
         )?
@@ -1653,7 +2164,18 @@ pub fn refile_inbox_threads_for_sender_rule_conn(
     drop(stmt);
 
     let mut snapshots = Vec::new();
-    for (tid, subject, prev_cat, prev_source, prev_provider) in candidates {
+    for (
+        tid,
+        subject,
+        prev_cat,
+        prev_sub_cat,
+        prev_source,
+        prev_sub_source,
+        prev_needs_reply,
+        prev_needs_reply_source,
+        prev_provider,
+    ) in candidates
+    {
         if !matches_subject_pattern(&subject, subject_pattern) {
             continue;
         }
@@ -1663,25 +2185,72 @@ pub fn refile_inbox_threads_for_sender_rule_conn(
         if !matches_sender_key(&primary_sender, sender_key) {
             continue;
         }
-        conn.execute(
-            "UPDATE threads
-             SET category_id = ?2,
-                 classification_source = ?3,
-                 ai_provider_id = 'sender-rule',
-                 ai_confidence = 1.0,
-                 updated_at = ?4
-             WHERE id = ?1",
-            params![
-                tid,
-                resolved_cat,
-                CLASSIFICATION_SOURCE_SENDER_RULE,
-                now_rfc3339
-            ],
-        )?;
+        if is_updates_sub {
+            conn.execute(
+                "UPDATE threads
+                 SET sub_category_id = ?2,
+                     sub_classification_source = ?3,
+                     ai_provider_id = 'sender-rule',
+                     ai_confidence = 1.0,
+                     updated_at = ?4
+                 WHERE id = ?1",
+                params![
+                    tid,
+                    resolved_cat,
+                    CLASSIFICATION_SOURCE_SENDER_RULE,
+                    now_rfc3339
+                ],
+            )?;
+        } else if is_needs_reply {
+            conn.execute(
+                "UPDATE threads
+                 SET needs_reply = 1,
+                     needs_reply_source = ?2,
+                     updated_at = ?3
+                 WHERE id = ?1",
+                params![tid, CLASSIFICATION_SOURCE_SENDER_RULE, now_rfc3339],
+            )?;
+        } else {
+            let next_sub: Option<&str> = if resolved_cat == UPDATES_CATEGORY_ID {
+                prev_sub_cat.as_deref().or(Some(NOTIFICATIONS_CATEGORY_ID))
+            } else {
+                None
+            };
+            let next_sub_src: Option<&str> = if resolved_cat == UPDATES_CATEGORY_ID {
+                prev_sub_source
+                    .as_deref()
+                    .or(Some(CLASSIFICATION_SOURCE_FALLBACK))
+            } else {
+                None
+            };
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = ?2,
+                     classification_source = ?3,
+                     sub_category_id = ?4,
+                     sub_classification_source = ?5,
+                     ai_provider_id = 'sender-rule',
+                     ai_confidence = 1.0,
+                     updated_at = ?6
+                 WHERE id = ?1",
+                params![
+                    tid,
+                    resolved_cat,
+                    CLASSIFICATION_SOURCE_SENDER_RULE,
+                    next_sub,
+                    next_sub_src,
+                    now_rfc3339
+                ],
+            )?;
+        }
         snapshots.push(SiblingThreadSnapshot {
             thread_id: tid,
             previous_category_id: prev_cat,
+            previous_sub_category_id: prev_sub_cat,
             previous_classification_source: prev_source,
+            previous_sub_classification_source: prev_sub_source,
+            previous_needs_reply: prev_needs_reply,
+            previous_needs_reply_source: prev_needs_reply_source,
             previous_ai_provider_id: prev_provider,
         });
     }
@@ -1863,6 +2432,479 @@ fn run_v4_data_migration(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn run_v6_data_migration(tx: &Connection) -> Result<()> {
+    let now_rfc3339 = Utc::now().to_rfc3339();
+
+    // 1. Detect and persist per-account tab_source ('gmail' vs 'hearth').
+    let account_ids: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM accounts")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        ids
+    };
+    let mut tab_sources: HashMap<String, AccountTabSource> = HashMap::new();
+    for account_id in account_ids {
+        let detected = detect_and_persist_account_tab_source_conn(tx, &account_id)?;
+        tab_sources.insert(account_id, detected);
+    }
+
+    // 2. Delete obsolete sender_rules for newsletters, promotions, social, and legacy important
+    //    (Gu's decision 2). Rules for receipts, shipping, security, notifications, needs-reply,
+    //    and all allowlist entries carry over untouched.
+    tx.execute(
+        "DELETE FROM sender_rules
+         WHERE LOWER(category_id) IN (
+             'cat-newsletters', 'newsletters',
+             'cat-promotions', 'promotions',
+             'cat-social', 'social',
+             'cat-important', 'important'
+         )",
+        [],
+    )?;
+
+    // 3. Migrate all non-spam threads to the simple-labels taxonomy.
+    struct ThreadRowV5 {
+        id: String,
+        account_id: String,
+        category_id: Option<String>,
+        classification_source: Option<String>,
+        sub_category_id: Option<String>,
+        sub_classification_source: Option<String>,
+        needs_reply: bool,
+        needs_reply_source: Option<String>,
+        is_archived: bool,
+        is_trashed: bool,
+        ai_provider_id: Option<String>,
+        ai_confidence: Option<f64>,
+    }
+
+    let threads: Vec<ThreadRowV5> = {
+        let mut stmt = tx.prepare(
+            "SELECT t.id, t.account_id, t.category_id, t.classification_source,
+                    t.sub_category_id, t.sub_classification_source,
+                    t.needs_reply, t.needs_reply_source,
+                    t.is_archived, t.is_trashed, t.ai_provider_id, t.ai_confidence
+             FROM threads t
+             WHERE COALESCE(t.category_id, '') != ?1
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM thread_labels tl
+                   JOIN labels l ON l.id = tl.label_id
+                   WHERE tl.thread_id = t.id
+                     AND l.provider_label_id = 'SPAM'
+               )",
+        )?;
+        let rows = stmt.query_map(params![SPAM_CATEGORY_ID], |row| {
+            Ok(ThreadRowV5 {
+                id: row.get(0)?,
+                account_id: row.get(1)?,
+                category_id: row.get(2)?,
+                classification_source: row.get(3)?,
+                sub_category_id: row.get(4)?,
+                sub_classification_source: row.get(5)?,
+                needs_reply: row.get::<_, i64>(6)? != 0,
+                needs_reply_source: row.get(7)?,
+                is_archived: row.get::<_, i64>(8)? != 0,
+                is_trashed: row.get::<_, i64>(9)? != 0,
+                ai_provider_id: row.get(10)?,
+                ai_confidence: row.get(11)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        out
+    };
+
+    let mut inbox_to_reclassify: usize = 0;
+
+    for row in threads {
+        let tab_source = tab_sources
+            .get(&row.account_id)
+            .copied()
+            .unwrap_or(AccountTabSource::Hearth);
+        let is_manual = row.classification_source.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL);
+
+        let next_cat: Option<String>;
+        let next_src: Option<String>;
+        let mut next_sub: Option<String> = row.sub_category_id.clone();
+        let mut next_sub_src: Option<String> = row.sub_classification_source.clone();
+        let mut next_nr: bool = row.needs_reply;
+        let mut next_nr_src: Option<String> = row.needs_reply_source.clone();
+
+        match tab_source {
+            AccountTabSource::Gmail => {
+                let gmail_cat = resolve_gmail_category_for_thread_conn(tx, &row.id)?;
+                let gmail_tab = gmail_cat.unwrap_or(PRIMARY_CATEGORY_ID);
+                let gmail_src = if gmail_cat.is_some() {
+                    CLASSIFICATION_SOURCE_GMAIL_CATEGORY
+                } else {
+                    CLASSIFICATION_SOURCE_FALLBACK
+                };
+
+                match row.category_id.as_deref() {
+                    Some(NEEDS_REPLY_CATEGORY_ID) => {
+                        next_nr = true;
+                        next_nr_src = if is_manual {
+                            Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                        } else {
+                            row.classification_source
+                                .clone()
+                                .or_else(|| Some("rule".to_string()))
+                        };
+                        next_cat = Some(gmail_tab.to_string());
+                        next_src = Some(gmail_src.to_string());
+                        if gmail_tab == UPDATES_CATEGORY_ID {
+                            if next_sub.is_none() {
+                                next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                                next_sub_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                            }
+                        } else {
+                            next_sub = None;
+                            next_sub_src = None;
+                        }
+                    }
+                    Some(sub @ (RECEIPTS_CATEGORY_ID | SHIPPING_CATEGORY_ID | SECURITY_CATEGORY_ID)) => {
+                        next_cat = Some(gmail_tab.to_string());
+                        next_src = Some(gmail_src.to_string());
+                        if is_manual {
+                            // Spec section 8: manual receipts/shipping/security keeps sub-label,
+                            // stays on Gmail's tab for Gmail accounts.
+                            next_sub = Some(sub.to_string());
+                            next_sub_src = Some(CLASSIFICATION_SOURCE_MANUAL.to_string());
+                        } else if gmail_tab == UPDATES_CATEGORY_ID {
+                            next_sub = Some(sub.to_string());
+                            next_sub_src = row
+                                .classification_source
+                                .clone()
+                                .or_else(|| Some("rule".to_string()));
+                        } else {
+                            next_sub = None;
+                            next_sub_src = None;
+                        }
+                    }
+                    Some(NOTIFICATIONS_CATEGORY_ID) => {
+                        next_cat = Some(gmail_tab.to_string());
+                        next_src = Some(gmail_src.to_string());
+                        if gmail_tab == UPDATES_CATEGORY_ID {
+                            next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                            next_sub_src = if is_manual {
+                                Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                            } else {
+                                row.classification_source
+                                    .clone()
+                                    .or_else(|| Some(CLASSIFICATION_SOURCE_FALLBACK.to_string()))
+                            };
+                        } else {
+                            next_sub = None;
+                            next_sub_src = None;
+                        }
+                    }
+                    Some(
+                        top @ (PRIMARY_CATEGORY_ID
+                        | SOCIAL_CATEGORY_ID
+                        | PROMOTIONS_CATEGORY_ID
+                        | UPDATES_CATEGORY_ID
+                        | FORUMS_CATEGORY_ID),
+                    ) => {
+                        let sub_is_manual = row.sub_classification_source.as_deref()
+                            == Some(CLASSIFICATION_SOURCE_MANUAL);
+                        if is_manual {
+                            next_cat = Some(top.to_string());
+                            next_src = Some(CLASSIFICATION_SOURCE_MANUAL.to_string());
+                            if top == UPDATES_CATEGORY_ID && next_sub.is_none() {
+                                next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                                next_sub_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                            }
+                        } else {
+                            next_cat = Some(gmail_tab.to_string());
+                            next_src = Some(gmail_src.to_string());
+                            if gmail_tab == UPDATES_CATEGORY_ID {
+                                if next_sub.is_none() {
+                                    next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                                    next_sub_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                                }
+                            } else if !sub_is_manual {
+                                next_sub = None;
+                                next_sub_src = None;
+                            }
+                        }
+                    }
+                    Some(NEWSLETTERS_CATEGORY_ID) => {
+                        if is_manual && gmail_cat.is_none() {
+                            next_cat = Some(PROMOTIONS_CATEGORY_ID.to_string());
+                            next_src = Some(CLASSIFICATION_SOURCE_MANUAL.to_string());
+                            next_sub = None;
+                            next_sub_src = None;
+                        } else {
+                            next_cat = Some(gmail_tab.to_string());
+                            next_src = Some(gmail_src.to_string());
+                            if gmail_tab == UPDATES_CATEGORY_ID {
+                                if next_sub.is_none() {
+                                    next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                                    next_sub_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                                }
+                            } else {
+                                next_sub = None;
+                                next_sub_src = None;
+                            }
+                        }
+                    }
+                    Some(IMPORTANT_CATEGORY_ID) | None | Some(_) => {
+                        next_cat = Some(gmail_tab.to_string());
+                        next_src = Some(gmail_src.to_string());
+                        if gmail_tab == UPDATES_CATEGORY_ID {
+                            if next_sub.is_none() {
+                                next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                                next_sub_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                            }
+                        } else {
+                            next_sub = None;
+                            next_sub_src = None;
+                        }
+                    }
+                }
+            }
+            AccountTabSource::Hearth => {
+                match row.category_id.as_deref() {
+                    Some(NEEDS_REPLY_CATEGORY_ID) => {
+                        next_nr = true;
+                        next_nr_src = if is_manual {
+                            Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                        } else {
+                            row.classification_source
+                                .clone()
+                                .or_else(|| Some("rule".to_string()))
+                        };
+                        next_cat = Some(PRIMARY_CATEGORY_ID.to_string());
+                        next_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                        next_sub = None;
+                        next_sub_src = None;
+                    }
+                    Some(
+                        sub @ (RECEIPTS_CATEGORY_ID
+                        | SHIPPING_CATEGORY_ID
+                        | SECURITY_CATEGORY_ID
+                        | NOTIFICATIONS_CATEGORY_ID),
+                    ) => {
+                        next_cat = Some(UPDATES_CATEGORY_ID.to_string());
+                        next_src = if is_manual {
+                            Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                        } else {
+                            row.classification_source
+                                .clone()
+                                .or_else(|| Some(CLASSIFICATION_SOURCE_FALLBACK.to_string()))
+                        };
+                        next_sub = Some(sub.to_string());
+                        next_sub_src = if is_manual {
+                            Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                        } else {
+                            row.classification_source
+                                .clone()
+                                .or_else(|| Some(CLASSIFICATION_SOURCE_FALLBACK.to_string()))
+                        };
+                    }
+                    Some(NEWSLETTERS_CATEGORY_ID) => {
+                        next_cat = Some(PROMOTIONS_CATEGORY_ID.to_string());
+                        next_src = if is_manual {
+                            Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+                        } else {
+                            row.classification_source
+                                .clone()
+                                .or_else(|| Some("rule".to_string()))
+                        };
+                        next_sub = None;
+                        next_sub_src = None;
+                    }
+                    Some(
+                        top @ (PRIMARY_CATEGORY_ID
+                        | SOCIAL_CATEGORY_ID
+                        | PROMOTIONS_CATEGORY_ID
+                        | FORUMS_CATEGORY_ID),
+                    ) => {
+                        next_cat = Some(top.to_string());
+                        next_src = row.classification_source.clone();
+                        next_sub = None;
+                        next_sub_src = None;
+                    }
+                    Some(UPDATES_CATEGORY_ID) => {
+                        next_cat = Some(UPDATES_CATEGORY_ID.to_string());
+                        next_src = row.classification_source.clone();
+                        if next_sub.is_none() {
+                            next_sub = Some(NOTIFICATIONS_CATEGORY_ID.to_string());
+                            next_sub_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                        }
+                    }
+                    Some(IMPORTANT_CATEGORY_ID) | None | Some(_) => {
+                        next_cat = Some(PRIMARY_CATEGORY_ID.to_string());
+                        next_src = Some(CLASSIFICATION_SOURCE_FALLBACK.to_string());
+                        next_sub = None;
+                        next_sub_src = None;
+                    }
+                }
+            }
+        }
+
+        let is_inbox = !row.is_archived && !row.is_trashed;
+        let has_any_manual = next_src.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL)
+            || next_sub_src.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL)
+            || next_nr_src.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL);
+
+        let (next_ai_provider, next_ai_conf) = if is_inbox && !has_any_manual {
+            inbox_to_reclassify += 1;
+            (None, None)
+        } else {
+            (row.ai_provider_id, row.ai_confidence)
+        };
+
+        tx.execute(
+            "UPDATE threads
+             SET category_id = ?2,
+                 classification_source = ?3,
+                 sub_category_id = ?4,
+                 sub_classification_source = ?5,
+                 needs_reply = ?6,
+                 needs_reply_source = ?7,
+                 ai_provider_id = ?8,
+                 ai_confidence = ?9
+             WHERE id = ?1",
+            params![
+                row.id,
+                next_cat,
+                next_src,
+                next_sub,
+                next_sub_src,
+                if next_nr { 1 } else { 0 },
+                next_nr_src,
+                next_ai_provider,
+                next_ai_conf,
+            ],
+        )?;
+    }
+
+    if inbox_to_reclassify > 0 {
+        tx.execute(
+            "INSERT INTO app_metadata (key, value, updated_at)
+             VALUES (?1, '1', ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at",
+            params![METADATA_NEEDS_V6_RECLASSIFY, now_rfc3339],
+        )?;
+    }
+
+    Ok(())
+}
+
+fn run_snippet_cleanup_v1_if_needed(conn: &mut Connection) -> Result<usize> {
+    let already_done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key = ?1",
+            params![METADATA_SNIPPET_CLEANUP_V1],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if already_done.as_deref() == Some("1") {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction()?;
+    let updated = regenerate_stored_snippets_tx(&tx)?;
+    tx.execute(
+        "INSERT INTO app_metadata (key, value, updated_at)
+         VALUES (?1, '1', ?2)
+         ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at",
+        params![METADATA_SNIPPET_CLEANUP_V1, Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()?;
+    Ok(updated)
+}
+
+fn regenerate_stored_snippets_tx(tx: &Connection) -> Result<usize> {
+    struct StoredMessageRow {
+        id: String,
+        thread_id: String,
+        snippet: String,
+        body_text: Option<String>,
+        body_html: Option<String>,
+    }
+
+    let messages: Vec<StoredMessageRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, thread_id, snippet, body_text, body_html
+             FROM messages
+             ORDER BY sent_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredMessageRow {
+                id: row.get(0)?,
+                thread_id: row.get(1)?,
+                snippet: row.get(2)?,
+                body_text: row.get(3)?,
+                body_html: row.get(4)?,
+            })
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    let mut updated_rows = 0usize;
+    let mut latest_snippet_by_thread: HashMap<String, String> = HashMap::new();
+
+    for msg in messages {
+        let rebuilt = crate::snippet::build_snippet(
+            msg.body_text.as_deref(),
+            msg.body_html.as_deref(),
+            Some(msg.snippet.as_str()),
+        );
+        if rebuilt != msg.snippet {
+            tx.execute(
+                "UPDATE messages SET snippet = ?1 WHERE id = ?2",
+                params![rebuilt, msg.id],
+            )?;
+            updated_rows += 1;
+        }
+        if !rebuilt.is_empty() && !latest_snippet_by_thread.contains_key(&msg.thread_id) {
+            latest_snippet_by_thread.insert(msg.thread_id, rebuilt);
+        }
+    }
+
+    let threads: Vec<(String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, snippet FROM threads")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    for (thread_id, old_snippet) in threads {
+        let new_snippet = match latest_snippet_by_thread.get(&thread_id) {
+            Some(s) => s.clone(),
+            None => crate::snippet::sanitize_snippet_text(&old_snippet),
+        };
+        if new_snippet != old_snippet {
+            tx.execute(
+                "UPDATE threads SET snippet = ?1 WHERE id = ?2",
+                params![new_snippet, thread_id],
+            )?;
+            updated_rows += 1;
+        }
+    }
+
+    Ok(updated_rows)
+}
+
 fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let provider_str: String = row.get(1)?;
     let provider = MailProviderKind::parse(&provider_str).ok_or_else(|| {
@@ -2042,8 +3084,12 @@ mod tests {
     #[test]
     fn runs_initial_migration_and_creates_all_required_tables() {
         let db = Database::open_in_memory().expect("open in-memory db");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
         assert!(!db.needs_v4_reclassify().unwrap());
+        assert!(!db.needs_v6_reclassify().unwrap());
 
         let tables = db.table_names().unwrap();
         for required in [
@@ -2077,55 +3123,67 @@ mod tests {
     fn migration_is_idempotent_and_seeds_default_categories() {
         let db = Database::open_in_memory().expect("open in-memory db");
         db.run_migrations().expect("re-run migrations idempotently");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
 
         let categories = db.list_categories().unwrap();
         let slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();
         assert_eq!(
             slugs,
             vec![
+                "primary",
                 "needs-reply",
+                "social",
+                "promotions",
+                "updates",
+                "forums",
                 "receipts",
                 "shipping",
                 "security",
-                "newsletters",
-                "promotions",
-                "social",
                 "notifications",
                 "spam",
             ]
         );
-        let sort_orders: Vec<i32> = categories.iter().map(|c| c.sort_order).collect();
-        assert_eq!(sort_orders, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert!(categories.iter().all(|c| !c.is_hidden));
 
-        let receipts = categories.iter().find(|c| c.id == "cat-receipts").unwrap();
-        assert_eq!(receipts.name, "Receipts & Purchases");
-
-        let shipping = categories.iter().find(|c| c.id == "cat-shipping").unwrap();
-        assert_eq!(shipping.name, "Shipping & Deliveries");
-
-        let security = categories.iter().find(|c| c.id == "cat-security").unwrap();
-        assert_eq!(security.name, "Security & Account");
-
-        let newsletters = categories
+        let top_tabs: Vec<&str> = categories
             .iter()
-            .find(|c| c.id == "cat-newsletters")
-            .unwrap();
-        assert!(
-            !newsletters
-                .description
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .contains("legitimate promotional mail"),
-            "newsletters description must not include promotional mail"
+            .filter(|c| c.kind == CategoryKind::Tab)
+            .map(|c| c.slug.as_str())
+            .collect();
+        assert_eq!(
+            top_tabs,
+            vec!["primary", "social", "promotions", "updates", "forums"]
+        );
+
+        let views: Vec<&str> = categories
+            .iter()
+            .filter(|c| c.kind == CategoryKind::View)
+            .map(|c| c.slug.as_str())
+            .collect();
+        assert_eq!(views, vec!["needs-reply"]);
+
+        let sub_labels: Vec<(&str, Option<&str>)> = categories
+            .iter()
+            .filter(|c| c.kind == CategoryKind::SubLabel)
+            .map(|c| (c.slug.as_str(), c.parent_slug.as_deref()))
+            .collect();
+        assert_eq!(
+            sub_labels,
+            vec![
+                ("receipts", Some("updates")),
+                ("shipping", Some("updates")),
+                ("security", Some("updates")),
+                ("notifications", Some("updates")),
+            ]
         );
 
         let spam = categories.iter().find(|c| c.id == "cat-spam").unwrap();
         assert_eq!(spam.slug, "spam");
         assert_eq!(spam.name, "Spam");
-        assert_eq!(spam.sort_order, 9);
+        assert_eq!(spam.kind, CategoryKind::System);
         assert!(spam.is_system);
 
         let all_categories = db.list_all_categories().unwrap();
@@ -2134,6 +3192,14 @@ mod tests {
             .find(|c| c.id == "cat-important")
             .expect("cat-important row retained for FK safety");
         assert!(important.is_hidden);
+        assert_eq!(important.kind, CategoryKind::Legacy);
+
+        let newsletters = all_categories
+            .iter()
+            .find(|c| c.id == "cat-newsletters")
+            .expect("cat-newsletters row retained for FK safety");
+        assert!(newsletters.is_hidden);
+        assert_eq!(newsletters.kind, CategoryKind::Legacy);
 
         // Default allowlist entries & Robinhood bundle preference seeded.
         let allowlist = db
@@ -2509,48 +3575,112 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v3 -> latest via Database::init
+        // Upgrade v3 -> latest (v7) via Database::init (account has no CATEGORY_* labels -> fallback mode).
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
         assert!(db.needs_v4_reclassify().unwrap());
+        assert!(db.needs_v6_reclassify().unwrap());
 
-        let read_thread = |id: &str| -> (Option<String>, Option<String>, Option<String>, bool) {
+        type V4ThreadRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<String>,
+            bool,
+        );
+        let read_thread = |id: &str| -> V4ThreadRow {
             db.with_connection(|c| {
                 c.query_row(
-                    "SELECT category_id, ai_provider_id, classification_source, is_archived
+                    "SELECT category_id, sub_category_id, ai_provider_id, classification_source,
+                            needs_reply, needs_reply_source, is_archived
                      FROM threads WHERE id = ?1",
                     params![id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get::<_, i64>(4)? != 0,
+                            r.get(5)?,
+                            r.get::<_, i64>(6)? != 0,
+                        ))
+                    },
                 )
                 .map_err(Into::into)
             })
             .unwrap()
         };
 
-        // Former Important & Other non-manual inbox threads remapped to cat-notifications + cleared for reclassify.
+        // Former Important & Other non-manual inbox threads remapped through v4 -> v6 into Updates/Notifications.
         assert_eq!(
             read_thread("thr-imp"),
-            (Some("cat-notifications".into()), None, Some("fallback".into()), false)
+            (
+                Some("cat-updates".into()),
+                Some("cat-notifications".into()),
+                None,
+                Some("fallback".into()),
+                false,
+                None,
+                false,
+            )
         );
         assert_eq!(
             read_thread("thr-other"),
-            (Some("cat-notifications".into()), None, Some("fallback".into()), false)
+            (
+                Some("cat-updates".into()),
+                Some("cat-notifications".into()),
+                None,
+                Some("fallback".into()),
+                false,
+                None,
+                false,
+            )
         );
         assert_eq!(
             read_thread("thr-manual-imp"),
-            (Some("cat-notifications".into()), None, Some("fallback".into()), false)
+            (
+                Some("cat-updates".into()),
+                Some("cat-notifications".into()),
+                None,
+                Some("fallback".into()),
+                false,
+                None,
+                false,
+            )
         );
 
-        // Non-manual visible inbox thread keeps visible category temporarily with ai_provider_id cleared.
+        // Non-manual Needs Reply inbox thread gets needs_reply = true + Primary tab.
         assert_eq!(
             read_thread("thr-nr"),
-            (Some("cat-needs-reply".into()), None, None, false)
+            (
+                Some("cat-primary".into()),
+                None,
+                None,
+                Some("fallback".into()),
+                true,
+                Some("rule".into()),
+                false,
+            )
         );
 
-        // Manual move to valid visible category preserved + seeded sender_rules from non-self sender.
+        // Manual move to Receipts preserved in Updates › Receipts + seeded sender_rules from non-self sender.
         assert_eq!(
             read_thread("thr-manual"),
-            (Some("cat-receipts".into()), Some("jev".into()), Some("manual".into()), false)
+            (
+                Some("cat-updates".into()),
+                Some("cat-receipts".into()),
+                Some("jev".into()),
+                Some("manual".into()),
+                false,
+                None,
+                false,
+            )
         );
         let corrections = db
             .list_sender_rules(Some("acc-1"), Some(SenderRuleSource::Correction))
@@ -2560,27 +3690,53 @@ mod tests {
         assert_eq!(corrections[0].category_id, "cat-receipts");
         assert_eq!(corrections[0].account_id.as_deref(), Some("acc-1"));
 
-        // Undone move is NOT marked manual and did NOT seed a correction rule.
+        // Undone move (was newsletters) migrates to Promotions and did NOT seed a correction rule.
         assert_eq!(
             read_thread("thr-undone"),
-            (Some("cat-newsletters".into()), None, None, false)
+            (
+                Some("cat-promotions".into()),
+                None,
+                None,
+                Some("rule".into()),
+                false,
+                None,
+                false,
+            )
         );
 
         // Gmail SPAM preserved with gmail_spam source.
         assert_eq!(
             read_thread("thr-spam"),
-            (Some("cat-spam".into()), Some("gmail-spam".into()), Some("gmail_spam".into()), false)
+            (
+                Some("cat-spam".into()),
+                None,
+                Some("gmail-spam".into()),
+                Some("gmail_spam".into()),
+                false,
+                None,
+                false,
+            )
         );
 
-        // Archived thread preserved untouched (zero data loss).
+        // Archived thread preserved (zero data loss, legacy Important mapped to Primary).
         assert_eq!(
             read_thread("thr-archived"),
-            (Some("cat-important".into()), Some("jev".into()), None, true)
+            (
+                Some("cat-primary".into()),
+                None,
+                Some("jev".into()),
+                Some("fallback".into()),
+                false,
+                None,
+                true,
+            )
         );
 
-        // Clearing v4 reclassify flag works.
+        // Clearing v4 & v6 reclassify flags works.
         db.clear_v4_reclassify_flag().unwrap();
         assert!(!db.needs_v4_reclassify().unwrap());
+        db.clear_v6_reclassify_flag().unwrap();
+        assert!(!db.needs_v6_reclassify().unwrap());
     }
 
     #[test]
@@ -2775,9 +3931,12 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v4 -> latest.
+        // Upgrade v4 -> latest (v7).
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
 
         // Existing Gmail OAuth account and child rows survive intact.
         let oauth = db.get_account("acc-oauth-1").unwrap().expect("oauth account survives");
@@ -2871,5 +4030,658 @@ mod tests {
         .unwrap();
         assert!(db.get_imap_account_config("acc-imap-1").unwrap().is_none());
         assert!(db.list_threads(None, None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_6_upgrades_v5_database_with_gmail_and_fallback_accounts_idempotently() {
+        // Construct a synthetic v0.11.4 / schema v5 database covering BOTH Gmail categories-on
+        // and non-Gmail IMAP fallback accounts, every old category, manual moves, multi-message
+        // CATEGORY_* labels, and old sender_rules (AC 10 + Gu's decision 2).
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        let now = "2026-12-15T12:00:00Z";
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 5) {
+            let rebuilds = m.version == 5;
+            if rebuilds {
+                conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(m.sql).unwrap();
+            if m.version == 4 {
+                run_v4_data_migration(&tx).unwrap();
+            }
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![m.version, m.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            if rebuilds {
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+
+        // Two accounts: Gmail with CATEGORY_* labels, and iCloud IMAP without CATEGORY_* labels.
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES
+                ('acc-gmail', 'gmail', 'alex@example.com', ?1, ?1),
+                ('acc-imap', 'imap', 'alex.icloud@example.com', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // Seed Gmail labels for acc-gmail.
+        for (lbl_id, prov_id, kind) in [
+            ("acc-gmail:CATEGORY_PERSONAL", "CATEGORY_PERSONAL", "category"),
+            ("acc-gmail:CATEGORY_SOCIAL", "CATEGORY_SOCIAL", "category"),
+            ("acc-gmail:CATEGORY_PROMOTIONS", "CATEGORY_PROMOTIONS", "category"),
+            ("acc-gmail:CATEGORY_UPDATES", "CATEGORY_UPDATES", "category"),
+            ("acc-gmail:CATEGORY_FORUMS", "CATEGORY_FORUMS", "category"),
+            ("acc-gmail:SPAM", "SPAM", "system"),
+        ] {
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES (?1, 'acc-gmail', ?2, ?2, ?3, ?4)",
+                params![lbl_id, prov_id, kind, now],
+            )
+            .unwrap();
+        }
+
+        let insert_v5_thread = |id: &str,
+                                acc: &str,
+                                cat: Option<&str>,
+                                src: Option<&str>,
+                                sender: &str,
+                                thread_label: Option<&str>| {
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed,
+                    last_message_at, message_count, ai_confidence, ai_provider_id,
+                    classification_source, created_at, updated_at
+                 ) VALUES (?1, ?2, ?1, 'Subject', 'Snippet', '[]', ?3, 1, 0, 0, 0, ?4, 1, 0.9, 'local', ?5, ?4, ?4)",
+                params![id, acc, cat, now, src],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, subject,
+                    sent_at, created_at
+                 ) VALUES (?1, ?2, ?3, ?1, ?4, 'Subject', ?5, ?5)",
+                params![format!("msg-{id}"), id, acc, format!(r#"{{"email":"{sender}"}}"#), now],
+            )
+            .unwrap();
+            if let Some(lbl) = thread_label {
+                conn.execute(
+                    "INSERT INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                    params![id, lbl],
+                )
+                .unwrap();
+            }
+        };
+
+        // --- Account 1: Gmail categories-on ---
+        insert_v5_thread("g-personal", "acc-gmail", Some("cat-notifications"), Some("rule"), "friend@example.com", Some("acc-gmail:CATEGORY_PERSONAL"));
+        insert_v5_thread("g-social", "acc-gmail", Some("cat-newsletters"), Some("rule"), "social@example.com", Some("acc-gmail:CATEGORY_SOCIAL"));
+        insert_v5_thread("g-promo", "acc-gmail", Some("cat-newsletters"), Some("rule"), "news@example.com", Some("acc-gmail:CATEGORY_PROMOTIONS"));
+        insert_v5_thread("g-forums", "acc-gmail", Some("cat-notifications"), Some("rule"), "list@example.com", Some("acc-gmail:CATEGORY_FORUMS"));
+        insert_v5_thread("g-upd-receipt", "acc-gmail", Some("cat-receipts"), Some("rule"), "store@example.com", Some("acc-gmail:CATEGORY_UPDATES"));
+        insert_v5_thread("g-upd-other", "acc-gmail", Some("cat-newsletters"), Some("rule"), "digest@example.com", Some("acc-gmail:CATEGORY_UPDATES"));
+        insert_v5_thread("g-no-cat", "acc-gmail", Some("cat-notifications"), Some("rule"), "plain@example.com", None);
+        insert_v5_thread("g-nr", "acc-gmail", Some("cat-needs-reply"), Some("allowlist"), "buyer@example.com", Some("acc-gmail:CATEGORY_UPDATES"));
+        insert_v5_thread("g-manual-nr", "acc-gmail", Some("cat-needs-reply"), Some("manual"), "vip@example.com", Some("acc-gmail:CATEGORY_PERSONAL"));
+        // Spec section 8: manual receipt on Gmail account whose Gmail tab is Primary keeps sub_category_id = cat-receipts, stays in Gmail's tab (cat-primary).
+        insert_v5_thread("g-manual-rcpt-primary", "acc-gmail", Some("cat-receipts"), Some("manual"), "invoice@example.com", Some("acc-gmail:CATEGORY_PERSONAL"));
+        // Manual shipping inside Gmail Updates.
+        insert_v5_thread("g-manual-ship-upd", "acc-gmail", Some("cat-shipping"), Some("manual"), "carrier@example.com", Some("acc-gmail:CATEGORY_UPDATES"));
+        // Manual top-level tab move on Gmail account.
+        insert_v5_thread("g-manual-promo", "acc-gmail", Some("cat-promotions"), Some("manual"), "brand@example.com", Some("acc-gmail:CATEGORY_PERSONAL"));
+        // Spam thread on Gmail account.
+        insert_v5_thread("g-spam", "acc-gmail", Some("cat-spam"), Some("gmail_spam"), "junk@example.com", Some("acc-gmail:SPAM"));
+
+        // Multi-message thread: older message has CATEGORY_PROMOTIONS, newer message has CATEGORY_UPDATES -> latest wins!
+        insert_v5_thread("g-multi", "acc-gmail", Some("cat-promotions"), Some("rule"), "multi@example.com", Some("acc-gmail:CATEGORY_PROMOTIONS"));
+        conn.execute(
+            "INSERT INTO message_labels (message_id, label_id) VALUES ('msg-g-multi', 'acc-gmail:CATEGORY_PROMOTIONS')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject,
+                sent_at, created_at
+             ) VALUES ('msg-g-multi-2', 'g-multi', 'acc-gmail', 'p-g-multi-2', '{\"email\":\"multi@example.com\"}', 'Subject', '2026-12-15T13:00:00Z', '2026-12-15T13:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message_labels (message_id, label_id) VALUES ('msg-g-multi-2', 'acc-gmail:CATEGORY_UPDATES')",
+            [],
+        )
+        .unwrap();
+
+        // --- Account 2: Non-Gmail IMAP fallback ---
+        insert_v5_thread("f-newsletter", "acc-imap", Some("cat-newsletters"), Some("rule"), "essay@example.com", None);
+        insert_v5_thread("f-receipt", "acc-imap", Some("cat-receipts"), Some("rule"), "shop@example.com", None);
+        insert_v5_thread("f-shipping", "acc-imap", Some("cat-shipping"), Some("rule"), "ups@example.com", None);
+        insert_v5_thread("f-manual-sec", "acc-imap", Some("cat-security"), Some("manual"), "auth@example.com", None);
+        insert_v5_thread("f-notif", "acc-imap", Some("cat-notifications"), Some("rule"), "ci@example.com", None);
+        insert_v5_thread("f-social", "acc-imap", Some("cat-social"), Some("rule"), "forum@example.com", None);
+        insert_v5_thread("f-promo", "acc-imap", Some("cat-promotions"), Some("rule"), "deals@example.com", None);
+        insert_v5_thread("f-nr", "acc-imap", Some("cat-needs-reply"), Some("model"), "colleague@example.com", None);
+        insert_v5_thread("f-manual-nr", "acc-imap", Some("cat-needs-reply"), Some("manual"), "boss@example.com", None);
+        insert_v5_thread("f-important", "acc-imap", Some("cat-important"), None, "old@example.com", None);
+        insert_v5_thread("f-spam", "acc-imap", Some("cat-spam"), Some("rule"), "scam@example.com", None);
+
+        // Seed old v5 sender_rules (mix of categories to DELETE vs PRESERVE).
+        for (rule_id, sender, cat) in [
+            ("r-news", "nl@example.com", "cat-newsletters"),
+            ("r-promo", "sale@example.com", "cat-promotions"),
+            ("r-social", "soc@example.com", "cat-social"),
+            ("r-rcpt", "rcpt@example.com", "cat-receipts"),
+            ("r-ship", "ship@example.com", "cat-shipping"),
+            ("r-sec", "sec@example.com", "cat-security"),
+            ("r-notif", "notif@example.com", "cat-notifications"),
+            ("r-nr", "nr@example.com", "cat-needs-reply"),
+        ] {
+            conn.execute(
+                "INSERT INTO sender_rules (id, account_id, sender_key, subject_pattern, category_id, source, hit_count, created_at)
+                 VALUES (?1, 'acc-gmail', ?2, NULL, ?3, 'correction', 1, 1700000000)",
+                params![rule_id, sender, cat],
+            )
+            .unwrap();
+        }
+
+        // Run v5 -> latest upgrade.
+        let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert!(db.needs_v6_reclassify().unwrap());
+
+        // Account tab sources detected accurately.
+        assert_eq!(
+            db.get_account_tab_source("acc-gmail").unwrap(),
+            AccountTabSource::Gmail
+        );
+        assert_eq!(
+            db.get_account_tab_source("acc-imap").unwrap(),
+            AccountTabSource::Hearth
+        );
+        let all_sources = db.list_account_tab_sources().unwrap();
+        assert_eq!(all_sources["acc-gmail"], AccountTabSource::Gmail);
+        assert_eq!(all_sources["acc-imap"], AccountTabSource::Hearth);
+
+        // Sender rules: newsletters, promotions, social DELETED; Updates sub-labels, needs-reply, allowlist PRESERVED.
+        let corrections = db
+            .list_sender_rules(Some("acc-gmail"), Some(SenderRuleSource::Correction))
+            .unwrap();
+        let kept_rule_ids: Vec<&str> = corrections.iter().map(|r| r.id.as_str()).collect();
+        for deleted in ["r-news", "r-promo", "r-social"] {
+            assert!(
+                !kept_rule_ids.contains(&deleted),
+                "rule {deleted} must be deleted by migration 6"
+            );
+        }
+        for kept in ["r-rcpt", "r-ship", "r-sec", "r-notif", "r-nr"] {
+            assert!(
+                kept_rule_ids.contains(&kept),
+                "rule {kept} must be preserved by migration 6"
+            );
+        }
+        let allowlist = db
+            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+            .unwrap();
+        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
+
+        type ThreadSnap = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<String>,
+            Option<String>,
+        );
+        let snap = |id: &str| -> ThreadSnap {
+            db.with_connection(|c| {
+                c.query_row(
+                    "SELECT category_id, classification_source, sub_category_id, sub_classification_source,
+                            needs_reply, needs_reply_source, ai_provider_id
+                     FROM threads WHERE id = ?1",
+                    params![id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get::<_, i64>(4)? != 0,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .map_err(Into::into)
+            })
+            .unwrap()
+        };
+
+        // Verify Gmail account threads.
+        assert_eq!(snap("g-personal"), (Some("cat-primary".into()), Some("gmail_category".into()), None, None, false, None, None));
+        assert_eq!(snap("g-social"), (Some("cat-social".into()), Some("gmail_category".into()), None, None, false, None, None));
+        assert_eq!(snap("g-promo"), (Some("cat-promotions".into()), Some("gmail_category".into()), None, None, false, None, None));
+        assert_eq!(snap("g-forums"), (Some("cat-forums".into()), Some("gmail_category".into()), None, None, false, None, None));
+        assert_eq!(snap("g-upd-receipt"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-receipts".into()), Some("rule".into()), false, None, None));
+        assert_eq!(snap("g-upd-other"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
+        assert_eq!(snap("g-no-cat"), (Some("cat-primary".into()), Some("fallback".into()), None, None, false, None, None));
+        assert_eq!(snap("g-multi"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
+        assert_eq!(snap("g-nr"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), true, Some("allowlist".into()), None));
+        assert_eq!(snap("g-manual-nr"), (Some("cat-primary".into()), Some("gmail_category".into()), None, None, true, Some("manual".into()), Some("local".into())));
+        assert_eq!(snap("g-manual-rcpt-primary"), (Some("cat-primary".into()), Some("gmail_category".into()), Some("cat-receipts".into()), Some("manual".into()), false, None, Some("local".into())));
+        assert_eq!(snap("g-manual-ship-upd"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-shipping".into()), Some("manual".into()), false, None, Some("local".into())));
+        assert_eq!(snap("g-manual-promo"), (Some("cat-promotions".into()), Some("manual".into()), None, None, false, None, Some("local".into())));
+        assert_eq!(snap("g-spam"), (Some("cat-spam".into()), Some("gmail_spam".into()), None, None, false, None, Some("local".into())));
+
+        // Verify fallback IMAP account threads.
+        assert_eq!(snap("f-newsletter"), (Some("cat-promotions".into()), Some("rule".into()), None, None, false, None, None));
+        assert_eq!(snap("f-receipt"), (Some("cat-updates".into()), Some("rule".into()), Some("cat-receipts".into()), Some("rule".into()), false, None, None));
+        assert_eq!(snap("f-shipping"), (Some("cat-updates".into()), Some("rule".into()), Some("cat-shipping".into()), Some("rule".into()), false, None, None));
+        assert_eq!(snap("f-manual-sec"), (Some("cat-updates".into()), Some("manual".into()), Some("cat-security".into()), Some("manual".into()), false, None, Some("local".into())));
+        assert_eq!(snap("f-notif"), (Some("cat-updates".into()), Some("rule".into()), Some("cat-notifications".into()), Some("rule".into()), false, None, None));
+        assert_eq!(snap("f-social"), (Some("cat-social".into()), Some("rule".into()), None, None, false, None, None));
+        assert_eq!(snap("f-promo"), (Some("cat-promotions".into()), Some("rule".into()), None, None, false, None, None));
+        assert_eq!(snap("f-nr"), (Some("cat-primary".into()), Some("fallback".into()), None, None, true, Some("model".into()), None));
+        assert_eq!(snap("f-manual-nr"), (Some("cat-primary".into()), Some("fallback".into()), None, None, true, Some("manual".into()), Some("local".into())));
+        assert_eq!(snap("f-important"), (Some("cat-primary".into()), Some("fallback".into()), None, None, false, None, None));
+        assert_eq!(snap("f-spam"), (Some("cat-spam".into()), Some("rule".into()), None, None, false, None, Some("local".into())));
+
+        // Capture full state before idempotency checks.
+        let snapshot_all = || -> (Vec<(String, ThreadSnap)>, Vec<SenderRule>, Vec<Category>) {
+            let mut thread_rows = Vec::new();
+            db.with_connection(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT id, category_id, classification_source, sub_category_id, sub_classification_source,
+                            needs_reply, needs_reply_source, ai_provider_id
+                     FROM threads ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get::<_, i64>(5)? != 0,
+                            r.get(6)?,
+                            r.get(7)?,
+                        ),
+                    ))
+                })?;
+                for row in rows {
+                    thread_rows.push(row?);
+                }
+                Ok(())
+            })
+            .unwrap();
+            (
+                thread_rows,
+                db.list_sender_rules(None, None).unwrap(),
+                db.list_all_categories().unwrap(),
+            )
+        };
+
+        let before_rerun = snapshot_all();
+
+        // Running run_migrations() again AND re-running run_v6_data_migration must change NOTHING.
+        db.run_migrations().expect("idempotent run_migrations");
+        db.with_connection(|c| {
+            let tx = c.unchecked_transaction()?;
+            run_v6_data_migration(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .expect("idempotent run_v6_data_migration");
+
+        let after_rerun = snapshot_all();
+        assert_eq!(before_rerun, after_rerun);
+    }
+
+    #[test]
+    fn query_threads_supports_cross_category_needs_reply_and_updates_sub_labels() {
+        let db = Database::open_in_memory().unwrap();
+        let now = "2026-12-15T12:00:00Z";
+        db.with_connection(|c| {
+            c.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'owner@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            for (id, cat, sub, nr, ts) in [
+                ("t-prim-nr", "cat-primary", None, 1, "2026-12-15T12:05:00Z"),
+                ("t-prim-plain", "cat-primary", None, 0, "2026-12-15T12:04:00Z"),
+                ("t-upd-rcpt", "cat-updates", Some("cat-receipts"), 0, "2026-12-15T12:03:00Z"),
+                ("t-upd-notif-nr", "cat-updates", Some("cat-notifications"), 1, "2026-12-15T12:02:00Z"),
+                ("t-spam-nr", "cat-spam", None, 1, "2026-12-15T12:01:00Z"),
+            ] {
+                c.execute(
+                    "INSERT INTO threads (
+                        id, account_id, provider_thread_id, subject, category_id, sub_category_id,
+                        needs_reply, is_archived, is_trashed, last_message_at, created_at, updated_at
+                     ) VALUES (?1, 'acc-1', ?1, 'Subject', ?2, ?3, ?4, 0, 0, ?5, ?5, ?5)",
+                    params![id, cat, sub, nr, ts],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let ids = |q: ThreadQuery<'_>| -> Vec<String> {
+            db.query_threads(q).unwrap().into_iter().map(|t| t.id).collect()
+        };
+
+        // Needs Reply view tab lists flagged non-spam threads across all categories.
+        assert_eq!(
+            ids(ThreadQuery { account_id: Some("acc-1"), category_id: Some("needs-reply"), folder: Some("inbox"), limit: 50, ..Default::default() }),
+            vec!["t-prim-nr", "t-upd-notif-nr"]
+        );
+        // Those flagged threads ALSO remain in their own top-level tabs!
+        assert_eq!(
+            ids(ThreadQuery { account_id: Some("acc-1"), category_id: Some("primary"), folder: Some("inbox"), limit: 50, ..Default::default() }),
+            vec!["t-prim-nr", "t-prim-plain"]
+        );
+        // Updates tab lists all Updates threads; sub_category_id filters strictly inside Updates.
+        assert_eq!(
+            ids(ThreadQuery { account_id: Some("acc-1"), category_id: Some("updates"), folder: Some("inbox"), limit: 50, ..Default::default() }),
+            vec!["t-upd-rcpt", "t-upd-notif-nr"]
+        );
+        assert_eq!(
+            ids(ThreadQuery { account_id: Some("acc-1"), category_id: Some("updates"), sub_category_id: Some("receipts"), folder: Some("inbox"), limit: 50, ..Default::default() }),
+            vec!["t-upd-rcpt"]
+        );
+        // Direct sub-label query works too.
+        assert_eq!(
+            ids(ThreadQuery { account_id: Some("acc-1"), category_id: Some("receipts"), folder: Some("inbox"), limit: 50, ..Default::default() }),
+            vec!["t-upd-rcpt"]
+        );
+    }
+
+    #[test]
+    fn update_thread_classification_v6_protects_manual_dimensions_independently() {
+        let db = Database::open_in_memory().unwrap();
+        let now = "2026-12-15T12:00:00Z";
+        db.with_connection(|c| {
+            c.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'owner@example.com', ?1, ?1)",
+                params![now],
+            )?;
+            c.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, category_id, classification_source,
+                    sub_category_id, sub_classification_source, needs_reply, needs_reply_source,
+                    last_message_at, created_at, updated_at
+                 ) VALUES (
+                    't-1', 'acc-1', 'p-1', 'Order', 'cat-updates', 'gmail_category',
+                    'cat-receipts', 'manual', 0, 'manual', ?1, ?1, ?1
+                 )",
+                params![now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Sync/classifier tries to change top-level tab, overwrite manual sub-label, and set manual needs_reply.
+        let updated = db
+            .update_thread_classification_v6(
+                "t-1",
+                &ThreadClassificationUpdate {
+                    category_id: Some(Some("cat-primary".into())),
+                    classification_source: Some(Some("gmail_category".into())),
+                    sub_category_id: Some(Some("cat-notifications".into())),
+                    sub_classification_source: Some(Some("fallback".into())),
+                    needs_reply: Some(true),
+                    needs_reply_source: Some(Some("rule".into())),
+                    ai_confidence: Some(Some(0.85)),
+                    ai_provider_id: Some(Some("local".into())),
+                    respect_manual: true,
+                },
+            )
+            .unwrap();
+        assert!(updated);
+
+        let threads = db.list_threads(Some("acc-1"), None, 10).unwrap();
+        let t = &threads[0];
+        // Top-level tab WAS refreshed (was gmail_category, not manual).
+        assert_eq!(t.category_id.as_deref(), Some("cat-primary"));
+        assert_eq!(t.classification_source.as_deref(), Some("gmail_category"));
+        // Manual sub-label and manual needs_reply = false were BOTH preserved!
+        assert_eq!(t.sub_category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(t.sub_classification_source.as_deref(), Some("manual"));
+        assert!(!t.needs_reply);
+        assert_eq!(t.needs_reply_source.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    fn snippet_cleanup_migration_rebuilds_css_previews_and_is_idempotent() {
+        // Build a v5 database without the snippet_cleanup_v1_done marker, simulating an
+        // existing user upgrading from v0.11.6 / v0.11.8 with CSS-polluted snippets.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        let now = "2026-12-15T12:00:00Z";
+        for m in MIGRATIONS {
+            let rebuilds_fk_parent = m.version == 5;
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(m.sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![m.version, m.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES ('acc-1', 'imap', 'reader@example.test', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // 1. HTML-only newsletter whose stored snippet was truncated raw CSS.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, is_starred, created_at, updated_at
+             ) VALUES (
+                'thr-html-css', 'acc-1', 'p-1', 'Weekly Digest',
+                'body {width: 600px;margin: 0 auto;} table {border-...', ?1, 1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-html-css', 'thr-html-css', 'acc-1', 'pm-1',
+                '{\"email\":\"news@example.test\"}', 'Weekly Digest',
+                'body {width: 600px;margin: 0 auto;} table {border-...',
+                NULL,
+                '<html><head><style>body {width: 600px;margin: 0 auto;} table {border-collapse: collapse;}</style></head><body><!--[if mso]><style>sup { font-size: 100% !important; }</style><![endif]--><p>View this post on the web</p><p>Top stories &amp; insights for this week.</p></body></html>',
+                ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 2. Multipart email where text/plain should be preferred over HTML.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-plain-pref', 'acc-1', 'p-2', 'Meeting Notes',
+                'sup { font-size: 100% !important; } body { p...', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-plain-pref', 'thr-plain-pref', 'acc-1', 'pm-2',
+                '{\"email\":\"sam@example.test\"}', 'Meeting Notes',
+                'sup { font-size: 100% !important; } body { p...',
+                'Plain text summary with {placeholder} kept intact.',
+                '<style>sup { font-size: 100% !important; }</style><p>HTML fallback</p>',
+                ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 3. Legacy row with no stored body_text / body_html and CSS-only snippet.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-no-body', 'acc-1', 'p-3', 'CSS Only Fallback',
+                'body {width: 600px;margin: 0 auto;} table {border-...', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-no-body', 'thr-no-body', 'acc-1', 'pm-3',
+                '{\"email\":\"legacy@example.test\"}', 'CSS Only Fallback',
+                'body {width: 600px;margin: 0 auto;} table {border-...',
+                NULL, NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 4. Clean plain-text row must remain completely unchanged.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-clean', 'acc-1', 'p-4', 'Lunch?',
+                'Want to grab tacos at noon?', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-clean', 'thr-clean', 'acc-1', 'pm-4',
+                '{\"email\":\"pat@example.test\"}', 'Lunch?',
+                'Want to grab tacos at noon?',
+                'Want to grab tacos at noon?', NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // First run: Database::init executes run_migrations() and regenerates stored snippets.
+        let db = Database::init(conn, false).expect("init upgrades and cleans snippets");
+        assert_eq!(
+            db.get_metadata(METADATA_SNIPPET_CLEANUP_V1)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let read_snippets = |tid: &str, mid: &str| -> (String, String, i64) {
+            db.with_connection(|c| {
+                let (t_snip, is_starred): (String, i64) = c.query_row(
+                    "SELECT snippet, is_starred FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let m_snip: String = c.query_row(
+                    "SELECT snippet FROM messages WHERE id = ?1",
+                    params![mid],
+                    |r| r.get(0),
+                )?;
+                Ok((t_snip, m_snip, is_starred))
+            })
+            .unwrap()
+        };
+
+        let (t1, m1, starred1) = read_snippets("thr-html-css", "msg-html-css");
+        assert_eq!(t1, "View this post on the web Top stories & insights for this week.");
+        assert_eq!(m1, "View this post on the web Top stories & insights for this week.");
+        assert_eq!(starred1, 1, "unrelated thread columns must not be modified");
+
+        let (t2, m2, _) = read_snippets("thr-plain-pref", "msg-plain-pref");
+        assert_eq!(t2, "Plain text summary with {placeholder} kept intact.");
+        assert_eq!(m2, "Plain text summary with {placeholder} kept intact.");
+
+        let (t3, m3, _) = read_snippets("thr-no-body", "msg-no-body");
+        assert_eq!(t3, "");
+        assert_eq!(m3, "");
+
+        let (t4, m4, _) = read_snippets("thr-clean", "msg-clean");
+        assert_eq!(t4, "Want to grab tacos at noon?");
+        assert_eq!(m4, "Want to grab tacos at noon?");
+
+        // Second run: calling both run_migrations() and regenerate_stored_snippets() again
+        // must be completely idempotent (0 updates, identical values).
+        db.run_migrations().expect("second run_migrations is a no-op");
+        assert_eq!(
+            db.regenerate_stored_snippets().unwrap(),
+            0,
+            "second regeneration pass must update zero rows"
+        );
+        assert_eq!(
+            read_snippets("thr-html-css", "msg-html-css"),
+            (t1, m1, 1)
+        );
+        assert_eq!(
+            read_snippets("thr-plain-pref", "msg-plain-pref"),
+            (t2, m2, 0)
+        );
+        assert_eq!(read_snippets("thr-no-body", "msg-no-body"), (t3, m3, 0));
+        assert_eq!(read_snippets("thr-clean", "msg-clean"), (t4, m4, 0));
     }
 }

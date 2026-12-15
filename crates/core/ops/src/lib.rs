@@ -195,6 +195,10 @@ mod tests {
         is_starred: bool,
         is_trashed: bool,
         category_id: Option<String>,
+        sub_category_id: Option<String>,
+        needs_reply: bool,
+        needs_reply_source: Option<String>,
+        sub_classification_source: Option<String>,
         snoozed_until: Option<String>,
         labels: Vec<String>,
     }
@@ -202,7 +206,9 @@ mod tests {
     fn read_thread_state(db: &Database, thread_id: &str) -> ThreadRowState {
         db.with_connection(|conn| {
             let row = conn.query_row(
-                "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until
+                "SELECT is_archived, is_unread, is_starred, is_trashed, category_id,
+                        sub_category_id, needs_reply, needs_reply_source,
+                        sub_classification_source, snoozed_until
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| {
@@ -213,6 +219,10 @@ mod tests {
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
+                        r.get::<_, i64>(6)? != 0,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
                     ))
                 },
             )?;
@@ -230,7 +240,11 @@ mod tests {
                 is_starred: row.2,
                 is_trashed: row.3,
                 category_id: row.4,
-                snoozed_until: row.5,
+                sub_category_id: row.5,
+                needs_reply: row.6,
+                needs_reply_source: row.7,
+                sub_classification_source: row.8,
+                snoozed_until: row.9,
                 labels,
             })
         })
@@ -409,7 +423,7 @@ mod tests {
             .unwrap();
         assert!(read_thread_state(&db, "thr-1").labels.is_empty());
 
-        // 6. MoveCategory (slug resolution & explicit null)
+        // 6. MoveCategory (slug resolution into Updates sub-label, local-only)
         let (op_cat, cat_ev, _) = engine
             .enqueue_op(EnqueueOpRequest {
                 account_id: "acc-1".into(),
@@ -419,11 +433,11 @@ mod tests {
                 payload_json: Some(json!({ "category_id": "receipts" })),
             })
             .unwrap();
-        assert_eq!(
-            read_thread_state(&db, "thr-1").category_id.as_deref(),
-            Some("cat-receipts")
-        );
-        assert_eq!(cat_ev.category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(op_cat.status, OpStatus::Succeeded);
+        let after_cat = read_thread_state(&db, "thr-1");
+        assert_eq!(after_cat.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(after_cat.sub_category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(cat_ev.category_id.as_deref(), Some("cat-updates"));
         assert_eq!(
             op_cat.payload_json.as_ref().unwrap()["category_id"],
             "cat-receipts"
@@ -455,7 +469,8 @@ mod tests {
 
         assert_eq!(sink.thread_events().len(), 13);
         assert_eq!(sink.status_events().len(), 13);
-        assert_eq!(engine.summary().unwrap().pending, 13);
+        // MoveCategory is local-only (immediately Succeeded), so 12 remote ops remain pending.
+        assert_eq!(engine.summary().unwrap().pending, 12);
     }
 
     #[tokio::test]
@@ -578,8 +593,9 @@ mod tests {
             )
             .unwrap();
 
+        // MoveCategory is local-only (immediately Succeeded, never sent to provider), so 4 remote ops drain.
         let synced = engine.drain_due_at(&provider, t(5)).await.unwrap();
-        assert_eq!(synced.len(), 5);
+        assert_eq!(synced.len(), 4);
         assert!(synced.iter().all(|o| o.status == OpStatus::Succeeded));
 
         // Undo Snooze #2 -> compensating Snooze back to 2026-12-20T09:00:00Z
@@ -604,18 +620,16 @@ mod tests {
         assert_eq!(comp_arch.undo_of_op_id.as_deref(), Some(op_arch.id.as_str()));
         assert!(!read_thread_state(&db, "thr-1").is_archived);
 
-        // Undo MoveCategory -> compensating MoveCategory restoring cat-important
-        let (comp_cat, cat_ev, _) = engine.undo_op_at(&op_cat.id, t(13)).unwrap();
-        assert_eq!(comp_cat.kind, OpKind::MoveCategory);
-        assert_eq!(
-            comp_cat.payload_json.as_ref().unwrap()["category_id"],
-            "cat-important"
-        );
+        // Undo MoveCategory -> instant local undo restoring cat-important with zero provider write
+        let (undone_cat, cat_ev, _) = engine.undo_op_at(&op_cat.id, t(13)).unwrap();
+        assert_eq!(undone_cat.kind, OpKind::MoveCategory);
+        assert_eq!(undone_cat.status, OpStatus::Undone);
         assert_eq!(cat_ev.category_id.as_deref(), Some("cat-important"));
         assert_eq!(
             read_thread_state(&db, "thr-1").category_id.as_deref(),
             Some("cat-important")
         );
+        assert_eq!(read_thread_state(&db, "thr-1").sub_category_id, None);
 
         // Undo ApplyLabel -> compensating RemoveLabel
         let (comp_lbl, _, _) = engine.undo_op_at(&op_lbl.id, t(14)).unwrap();
@@ -623,18 +637,18 @@ mod tests {
         assert_eq!(comp_lbl.payload_json.as_ref().unwrap()["label_id"], "lbl-2");
         assert!(read_thread_state(&db, "thr-1").labels.is_empty());
 
-        // Drain compensating ops to fake provider
+        // Drain compensating remote ops to fake provider (zero MoveCategory ops!)
         let comp_synced = engine.drain_due_at(&provider, t(15)).await.unwrap();
-        assert_eq!(comp_synced.len(), 5);
+        assert_eq!(comp_synced.len(), 4);
         assert!(comp_synced.iter().all(|o| o.status == OpStatus::Succeeded));
 
         let applied = provider.applied_ops();
-        assert_eq!(applied.len(), 10);
-        assert_eq!(applied[5].1, OpKind::Snooze);
-        assert_eq!(applied[6].1, OpKind::Unsnooze);
-        assert_eq!(applied[7].1, OpKind::Unarchive);
-        assert_eq!(applied[8].1, OpKind::MoveCategory);
-        assert_eq!(applied[9].1, OpKind::RemoveLabel);
+        assert_eq!(applied.len(), 8);
+        assert!(applied.iter().all(|(_, kind, _)| *kind != OpKind::MoveCategory));
+        assert_eq!(applied[4].1, OpKind::Snooze);
+        assert_eq!(applied[5].1, OpKind::Unsnooze);
+        assert_eq!(applied[6].1, OpKind::Unarchive);
+        assert_eq!(applied[7].1, OpKind::RemoveLabel);
     }
 
     #[test]
@@ -1033,7 +1047,11 @@ mod tests {
         for (idx, op) in ops.iter().enumerate() {
             let (comp, _, _) = engine.undo_op_at(&op.id, t(10 + idx as i64)).unwrap();
             assert_eq!(comp.kind, expected_inverses[idx]);
-            assert_eq!(comp.undo_of_op_id.as_deref(), Some(op.id.as_str()));
+            if op.kind == OpKind::MoveCategory {
+                assert_eq!(comp.status, OpStatus::Undone);
+            } else {
+                assert_eq!(comp.undo_of_op_id.as_deref(), Some(op.id.as_str()));
+            }
         }
 
         let reverted = read_thread_state(&db, "thr-2");
@@ -1249,22 +1267,49 @@ mod tests {
         classification_source: Option<&str>,
         is_archived: bool,
     ) {
+        seed_sibling_thread_v6(
+            db,
+            thread_id,
+            subject,
+            sender,
+            category_id,
+            classification_source,
+            None,
+            None,
+            is_archived,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seed_sibling_thread_v6(
+        db: &Database,
+        thread_id: &str,
+        subject: &str,
+        sender: &str,
+        category_id: Option<&str>,
+        classification_source: Option<&str>,
+        sub_category_id: Option<&str>,
+        sub_classification_source: Option<&str>,
+        is_archived: bool,
+    ) {
         let now = Utc.with_ymd_and_hms(2026, 12, 14, 12, 5, 0).unwrap().to_rfc3339();
         db.with_connection(|conn| {
             conn.execute(
                 "INSERT INTO threads (
                     id, account_id, provider_thread_id, subject, snippet, participants_json,
-                    category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
-                    last_message_at, message_count, ai_provider_id, classification_source,
-                    created_at, updated_at
-                 ) VALUES (?1, 'acc-1', ?1, ?2, 'Snippet', '[]', ?3, 1, 0, ?4, 0, NULL, ?5, 1, 'jev', ?6, ?5, ?5)",
+                    category_id, sub_category_id, is_unread, is_starred, is_archived, is_trashed,
+                    snoozed_until, last_message_at, message_count, ai_provider_id,
+                    classification_source, sub_classification_source, created_at, updated_at
+                 ) VALUES (?1, 'acc-1', ?1, ?2, 'Snippet', '[]', ?3, ?4, 1, 0, ?5, 0, NULL, ?6, 1, 'jev', ?7, ?8, ?6, ?6)",
                 params![
                     thread_id,
                     subject,
                     category_id,
+                    sub_category_id,
                     if is_archived { 1 } else { 0 },
                     now,
-                    classification_source
+                    classification_source,
+                    sub_classification_source,
                 ],
             )?;
             conn.execute(
@@ -1289,38 +1334,49 @@ mod tests {
     fn move_category_marks_manual_learns_sender_refiles_siblings_and_undoes_while_pending() {
         let db = Database::open_in_memory().unwrap();
         seed_fixture(&db);
-        // Set initial classification_source on thr-1
+        // Set initial Updates thread state on thr-1.
         db.with_connection(|conn| {
             conn.execute(
-                "UPDATE threads SET category_id = 'cat-notifications', classification_source = 'rule' WHERE id = 'thr-1'",
+                "UPDATE threads
+                 SET category_id = 'cat-updates',
+                     classification_source = 'gmail_category',
+                     sub_category_id = 'cat-notifications',
+                     sub_classification_source = 'rule'
+                 WHERE id = 'thr-1'",
                 [],
             )?;
             Ok(())
         })
         .unwrap();
-        seed_sibling_thread(
+        seed_sibling_thread_v6(
             &db,
             "thr-sib-1",
             "Monthly Invoice #102",
             "sender@example.com",
+            Some("cat-updates"),
+            Some("gmail_category"),
             Some("cat-notifications"),
             Some("model"),
             false,
         );
-        seed_sibling_thread(
+        seed_sibling_thread_v6(
             &db,
             "thr-sib-manual",
             "Special Note",
             "sender@example.com",
-            Some("cat-newsletters"),
+            Some("cat-updates"),
+            Some("gmail_category"),
+            Some("cat-security"),
             Some("manual"),
             false,
         );
-        seed_sibling_thread(
+        seed_sibling_thread_v6(
             &db,
             "thr-sib-archived",
             "Old Invoice",
             "sender@example.com",
+            Some("cat-updates"),
+            Some("gmail_category"),
             Some("cat-notifications"),
             Some("model"),
             true,
@@ -1339,14 +1395,14 @@ mod tests {
             })
             .unwrap();
 
-        // Moved thread is manual in cat-receipts
-        assert_eq!(
-            read_thread_state(&db, "thr-1").category_id.as_deref(),
-            Some("cat-receipts")
-        );
+        // Moved thread stays in cat-updates (preserving gmail_category top-level source) with manual cat-receipts sub-label.
+        let moved = read_thread_state(&db, "thr-1");
+        assert_eq!(moved.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(moved.sub_category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(moved.sub_classification_source.as_deref(), Some("manual"));
         assert_eq!(
             read_classification_source(&db, "thr-1").as_deref(),
-            Some("manual")
+            Some("gmail_category")
         );
 
         // Sender rule created for sender@example.com -> cat-receipts
@@ -1357,56 +1413,36 @@ mod tests {
         assert_eq!(rules[0].sender_key, "sender@example.com");
         assert_eq!(rules[0].category_id, "cat-receipts");
 
-        // Non-manual inbox sibling re-filed; manual & archived siblings untouched!
-        assert_eq!(
-            read_thread_state(&db, "thr-sib-1").category_id.as_deref(),
-            Some("cat-receipts")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-sib-1").as_deref(),
-            Some("sender_rule")
-        );
-        assert_eq!(
-            read_thread_state(&db, "thr-sib-manual").category_id.as_deref(),
-            Some("cat-newsletters")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-sib-manual").as_deref(),
-            Some("manual")
-        );
-        assert_eq!(
-            read_thread_state(&db, "thr-sib-archived").category_id.as_deref(),
-            Some("cat-notifications")
-        );
+        // Non-manual inbox Updates sibling re-filed; manual & archived siblings untouched!
+        let sib1 = read_thread_state(&db, "thr-sib-1");
+        assert_eq!(sib1.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(sib1.sub_category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(sib1.sub_classification_source.as_deref(), Some("sender_rule"));
+        let sib_manual = read_thread_state(&db, "thr-sib-manual");
+        assert_eq!(sib_manual.sub_category_id.as_deref(), Some("cat-security"));
+        assert_eq!(sib_manual.sub_classification_source.as_deref(), Some("manual"));
+        let sib_arch = read_thread_state(&db, "thr-sib-archived");
+        assert_eq!(sib_arch.sub_category_id.as_deref(), Some("cat-notifications"));
 
         // Payload exposes created_sender_rule & refiled_thread_ids
         let payload = op.payload_json.as_ref().unwrap();
         assert_eq!(payload["created_sender_rule"]["id"], rules[0].id);
         assert_eq!(payload["refiled_thread_ids"], json!(["thr-sib-1"]));
 
-        // Undo while pending restores moved thread, deletes rule, and restores sibling!
+        // Undo restores moved thread, deletes rule, and restores sibling!
         let (undone, _, _) = engine.undo_op(&op.id).unwrap();
         assert_eq!(undone.status, OpStatus::Undone);
-        assert_eq!(
-            read_thread_state(&db, "thr-1").category_id.as_deref(),
-            Some("cat-notifications")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-1").as_deref(),
-            Some("rule")
-        );
+        let reverted = read_thread_state(&db, "thr-1");
+        assert_eq!(reverted.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(reverted.sub_category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(reverted.sub_classification_source.as_deref(), Some("rule"));
         assert!(db
             .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
             .unwrap()
             .is_empty());
-        assert_eq!(
-            read_thread_state(&db, "thr-sib-1").category_id.as_deref(),
-            Some("cat-notifications")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-sib-1").as_deref(),
-            Some("model")
-        );
+        let sib1_after = read_thread_state(&db, "thr-sib-1");
+        assert_eq!(sib1_after.sub_category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(sib1_after.sub_classification_source.as_deref(), Some("model"));
     }
 
     #[tokio::test]
@@ -1415,18 +1451,25 @@ mod tests {
         seed_fixture(&db);
         db.with_connection(|conn| {
             conn.execute(
-                "UPDATE threads SET category_id = 'cat-promotions', classification_source = 'sender_rule' WHERE id = 'thr-1'",
+                "UPDATE threads
+                 SET category_id = 'cat-updates',
+                     classification_source = 'gmail_category',
+                     sub_category_id = 'cat-shipping',
+                     sub_classification_source = 'sender_rule'
+                 WHERE id = 'thr-1'",
                 [],
             )?;
             Ok(())
         })
         .unwrap();
-        seed_sibling_thread(
+        seed_sibling_thread_v6(
             &db,
             "thr-sib",
             "Order #42",
             "sender@example.com",
-            Some("cat-promotions"),
+            Some("cat-updates"),
+            Some("gmail_category"),
+            Some("cat-shipping"),
             Some("sender_rule"),
             false,
         );
@@ -1437,7 +1480,7 @@ mod tests {
                 account_id: Some("acc-1".into()),
                 sender_key: "sender@example.com".into(),
                 subject_pattern: None,
-                category_id: "promotions".into(),
+                category_id: "shipping".into(),
                 source: hearth_core::SenderRuleSource::Correction,
             })
             .unwrap()
@@ -1461,10 +1504,11 @@ mod tests {
             )
             .unwrap();
 
-        // Drain so op becomes Succeeded.
+        // Local-only op already succeeded with ZERO remote provider calls.
+        assert_eq!(op.status, OpStatus::Succeeded);
         let drained = engine.drain_due_at(&provider, t(1)).await.unwrap();
-        assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0].status, OpStatus::Succeeded);
+        assert!(drained.is_empty());
+        assert!(provider.applied_ops().is_empty());
 
         // New rule replaced the old one.
         let rules_after_move = db
@@ -1474,55 +1518,63 @@ mod tests {
         assert_eq!(rules_after_move[0].category_id, "cat-receipts");
         assert_ne!(rules_after_move[0].id, prior.id);
 
-        // Compensating undo restores thread category + source (NOT manual!), restores prior rule
-        // verbatim with hit_count = 2, and restores sibling thread.
-        let (comp_op, _, _) = engine.undo_op_at(&op.id, t(2)).unwrap();
-        assert_eq!(comp_op.kind, OpKind::MoveCategory);
-        assert_eq!(comp_op.undo_of_op_id.as_deref(), Some(op.id.as_str()));
-        assert_eq!(
-            read_thread_state(&db, "thr-1").category_id.as_deref(),
-            Some("cat-promotions")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-1").as_deref(),
-            Some("sender_rule")
-        );
-        assert_eq!(
-            read_thread_state(&db, "thr-sib").category_id.as_deref(),
-            Some("cat-promotions")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-sib").as_deref(),
-            Some("sender_rule")
-        );
+        // Undo restores thread sub-label + source (NOT manual!), restores prior rule verbatim
+        // with hit_count = 2, and restores sibling thread, still with zero provider calls.
+        let (undone_op, _, _) = engine.undo_op_at(&op.id, t(2)).unwrap();
+        assert_eq!(undone_op.kind, OpKind::MoveCategory);
+        assert_eq!(undone_op.status, OpStatus::Undone);
+        let thr1 = read_thread_state(&db, "thr-1");
+        assert_eq!(thr1.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(thr1.sub_category_id.as_deref(), Some("cat-shipping"));
+        assert_eq!(thr1.sub_classification_source.as_deref(), Some("sender_rule"));
+        let sib = read_thread_state(&db, "thr-sib");
+        assert_eq!(sib.sub_category_id.as_deref(), Some("cat-shipping"));
+        assert_eq!(sib.sub_classification_source.as_deref(), Some("sender_rule"));
 
         let restored_rules = db
             .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
             .unwrap();
         assert_eq!(restored_rules.len(), 1);
         assert_eq!(restored_rules[0].id, prior.id);
-        assert_eq!(restored_rules[0].category_id, "cat-promotions");
+        assert_eq!(restored_rules[0].category_id, "cat-shipping");
         assert_eq!(restored_rules[0].hit_count, 2);
+        assert!(provider.applied_ops().is_empty());
     }
 
     #[test]
     fn revert_move_category_sender_rule_keeps_thread_move_and_respects_opt_out_and_subject_pattern() {
         let db = Database::open_in_memory().unwrap();
         seed_fixture(&db);
-        seed_sibling_thread(
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = 'cat-updates',
+                     sub_category_id = 'cat-notifications',
+                     sub_classification_source = 'rule'
+                 WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        seed_sibling_thread_v6(
             &db,
             "thr-sib-inv",
             "Invoice #200",
             "sender@example.com",
+            Some("cat-updates"),
+            Some("gmail_category"),
             Some("cat-notifications"),
             Some("rule"),
             false,
         );
-        seed_sibling_thread(
+        seed_sibling_thread_v6(
             &db,
             "thr-sib-other",
             "Weekly Digest",
             "sender@example.com",
+            Some("cat-updates"),
+            Some("gmail_category"),
             Some("cat-notifications"),
             Some("rule"),
             false,
@@ -1544,11 +1596,11 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            read_thread_state(&db, "thr-sib-inv").category_id.as_deref(),
+            read_thread_state(&db, "thr-sib-inv").sub_category_id.as_deref(),
             Some("cat-receipts")
         );
         assert_eq!(
-            read_thread_state(&db, "thr-sib-other").category_id.as_deref(),
+            read_thread_state(&db, "thr-sib-other").sub_category_id.as_deref(),
             Some("cat-notifications")
         );
 
@@ -1556,20 +1608,16 @@ mod tests {
         let reverted_events = engine.revert_move_category_sender_rule(&op.id).unwrap();
         assert_eq!(reverted_events.len(), 1);
         assert_eq!(reverted_events[0].thread_id, "thr-sib-inv");
-        assert_eq!(
-            read_thread_state(&db, "thr-1").category_id.as_deref(),
-            Some("cat-receipts")
-        );
-        assert_eq!(
-            read_classification_source(&db, "thr-1").as_deref(),
-            Some("manual")
-        );
+        let thr1 = read_thread_state(&db, "thr-1");
+        assert_eq!(thr1.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(thr1.sub_category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(thr1.sub_classification_source.as_deref(), Some("manual"));
         assert!(db
             .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
             .unwrap()
             .is_empty());
         assert_eq!(
-            read_thread_state(&db, "thr-sib-inv").category_id.as_deref(),
+            read_thread_state(&db, "thr-sib-inv").sub_category_id.as_deref(),
             Some("cat-notifications")
         );
 
@@ -1581,14 +1629,14 @@ mod tests {
                 message_id: None,
                 kind: OpKind::MoveCategory,
                 payload_json: Some(json!({
-                    "category_id": "newsletters",
+                    "category_id": "promotions",
                     "create_sender_rule": false
                 })),
             })
             .unwrap();
         assert_eq!(
             read_thread_state(&db, "thr-sib-other").category_id.as_deref(),
-            Some("cat-newsletters")
+            Some("cat-promotions")
         );
         assert_eq!(
             read_classification_source(&db, "thr-sib-other").as_deref(),
@@ -1692,6 +1740,367 @@ mod tests {
             .unwrap();
         assert_eq!(rules_after.len(), 1);
         assert_eq!(rules_after[0].sender_key, "partner@vendor.test");
+    }
+
+    #[tokio::test]
+    async fn ac11_updates_move_learns_rule_refiles_updates_siblings_only_and_undo_reverts() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        db.set_account_tab_source("acc-1", hearth_core::AccountTabSource::Gmail)
+            .unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = 'cat-updates',
+                     classification_source = 'gmail_category',
+                     sub_category_id = 'cat-notifications',
+                     sub_classification_source = 'fallback'
+                 WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        // Sibling in Updates (should be re-filed to Receipts).
+        seed_sibling_thread_v6(
+            &db,
+            "thr-upd-sib",
+            "Order #900",
+            "sender@example.com",
+            Some("cat-updates"),
+            Some("gmail_category"),
+            Some("cat-notifications"),
+            Some("fallback"),
+            false,
+        );
+        // Sibling in Primary from the SAME sender (MUST NOT be pulled into Updates!).
+        seed_sibling_thread_v6(
+            &db,
+            "thr-prim-sib",
+            "Quick question",
+            "sender@example.com",
+            Some("cat-primary"),
+            Some("gmail_category"),
+            None,
+            None,
+            false,
+        );
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": "receipts" })),
+            })
+            .unwrap();
+        assert_eq!(op.status, OpStatus::Succeeded);
+
+        // Zero provider writes on drain.
+        assert!(engine.drain_due(&provider).await.unwrap().is_empty());
+        assert!(provider.applied_ops().is_empty());
+
+        // Moved thread & Updates sibling updated; Primary sibling untouched.
+        assert_eq!(
+            read_thread_state(&db, "thr-1").sub_category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-upd-sib").sub_category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        let prim = read_thread_state(&db, "thr-prim-sib");
+        assert_eq!(prim.category_id.as_deref(), Some("cat-primary"));
+        assert_eq!(prim.sub_category_id, None);
+
+        // Rule created for sender@example.com -> cat-receipts.
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].category_id, "cat-receipts");
+
+        // Undo reverts thread, Updates sibling, and deletes sender rule with zero provider writes.
+        let (undone, _, _) = engine.undo_op(&op.id).unwrap();
+        assert_eq!(undone.status, OpStatus::Undone);
+        assert_eq!(
+            read_thread_state(&db, "thr-1").sub_category_id.as_deref(),
+            Some("cat-notifications")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-upd-sib").sub_category_id.as_deref(),
+            Some("cat-notifications")
+        );
+        assert!(db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+        assert!(engine.drain_due(&provider).await.unwrap().is_empty());
+        assert!(provider.applied_ops().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ac11_gmail_top_level_move_creates_no_sender_rule_and_no_provider_op() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        db.set_account_tab_source("acc-1", hearth_core::AccountTabSource::Gmail)
+            .unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = 'cat-updates',
+                     classification_source = 'gmail_category',
+                     sub_category_id = 'cat-notifications',
+                     sub_classification_source = 'fallback'
+                 WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        seed_sibling_thread_v6(
+            &db,
+            "thr-other-from-same-sender",
+            "Another message",
+            "sender@example.com",
+            Some("cat-updates"),
+            Some("gmail_category"),
+            Some("cat-notifications"),
+            Some("fallback"),
+            false,
+        );
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        // Move top-level tab on Gmail categories-on account: updates -> primary.
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": "primary" })),
+            })
+            .unwrap();
+        assert_eq!(op.status, OpStatus::Succeeded);
+
+        // Local override on thr-1 ONLY, sub_category_id cleared when leaving Updates.
+        let thr1 = read_thread_state(&db, "thr-1");
+        assert_eq!(thr1.category_id.as_deref(), Some("cat-primary"));
+        assert_eq!(thr1.sub_category_id, None);
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("manual")
+        );
+
+        // NO sender rule created and sibling NOT touched!
+        assert!(db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+        assert!(op
+            .payload_json
+            .as_ref()
+            .unwrap()
+            .get("created_sender_rule")
+            .is_none());
+        let sib = read_thread_state(&db, "thr-other-from-same-sender");
+        assert_eq!(sib.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(sib.sub_category_id.as_deref(), Some("cat-notifications"));
+
+        // ZERO provider ops sent on drain!
+        assert!(engine.drain_due(&provider).await.unwrap().is_empty());
+        assert!(provider.applied_ops().is_empty());
+
+        // Undo restores original Updates tab + sub-label + gmail_category source.
+        let (undone, _, _) = engine.undo_op(&op.id).unwrap();
+        assert_eq!(undone.status, OpStatus::Undone);
+        let reverted = read_thread_state(&db, "thr-1");
+        assert_eq!(reverted.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(reverted.sub_category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("gmail_category")
+        );
+        assert!(provider.applied_ops().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fallback_account_top_level_move_learns_sender_rule_locally_and_undoes() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        // acc-1 defaults to AccountTabSource::Hearth (fallback mode).
+        assert_eq!(
+            db.get_account_tab_source("acc-1").unwrap(),
+            hearth_core::AccountTabSource::Hearth
+        );
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = 'cat-primary',
+                     classification_source = 'fallback'
+                 WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        seed_sibling_thread_v6(
+            &db,
+            "thr-fb-sib",
+            "Weekend deals",
+            "sender@example.com",
+            Some("cat-primary"),
+            Some("fallback"),
+            None,
+            None,
+            false,
+        );
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": "promotions" })),
+            })
+            .unwrap();
+        assert_eq!(op.status, OpStatus::Succeeded);
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-promotions")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-fb-sib").category_id.as_deref(),
+            Some("cat-promotions")
+        );
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].category_id, "cat-promotions");
+
+        // Zero provider writes even on fallback account.
+        assert!(engine.drain_due(&provider).await.unwrap().is_empty());
+        assert!(provider.applied_ops().is_empty());
+
+        // Undo restores thread, sibling, and removes rule.
+        engine.undo_op(&op.id).unwrap();
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-primary")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-fb-sib").category_id.as_deref(),
+            Some("cat-primary")
+        );
+        assert!(db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn set_needs_reply_updates_flag_without_changing_tab_and_sends_zero_provider_ops() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = 'cat-updates',
+                     classification_source = 'gmail_category',
+                     sub_category_id = 'cat-security',
+                     sub_classification_source = 'rule',
+                     needs_reply = 0,
+                     needs_reply_source = NULL
+                 WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        // Flag needs_reply = true.
+        let (op_on, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::SetNeedsReply,
+                payload_json: Some(json!({ "needs_reply": true })),
+            })
+            .unwrap();
+        assert_eq!(op_on.status, OpStatus::Succeeded);
+        let state = read_thread_state(&db, "thr-1");
+        assert!(state.needs_reply);
+        assert_eq!(state.needs_reply_source.as_deref(), Some("manual"));
+        // Top-level tab and Updates sub-label MUST remain untouched!
+        assert_eq!(state.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(state.sub_category_id.as_deref(), Some("cat-security"));
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("gmail_category")
+        );
+        // Zero provider writes.
+        assert!(engine.drain_due(&provider).await.unwrap().is_empty());
+        assert!(provider.applied_ops().is_empty());
+
+        // Undo reverts needs_reply back to false + None source.
+        let (undone, _, _) = engine.undo_op(&op_on.id).unwrap();
+        assert_eq!(undone.status, OpStatus::Undone);
+        let reverted = read_thread_state(&db, "thr-1");
+        assert!(!reverted.needs_reply);
+        assert_eq!(reverted.needs_reply_source, None);
+        assert_eq!(reverted.category_id.as_deref(), Some("cat-updates"));
+        assert_eq!(reverted.sub_category_id.as_deref(), Some("cat-security"));
+
+        // Double undo rejected cleanly.
+        assert!(matches!(
+            engine.undo_op(&op_on.id),
+            Err(HearthError::Unsupported(_))
+        ));
+
+        // Clearing needs_reply on an allowlisted thread stamps needs_reply = false, source = manual.
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads SET needs_reply = 1, needs_reply_source = 'allowlist' WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let (op_off, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::SetNeedsReply,
+                payload_json: Some(json!({ "needs_reply": false })),
+            })
+            .unwrap();
+        let after_off = read_thread_state(&db, "thr-1");
+        assert!(!after_off.needs_reply);
+        assert_eq!(after_off.needs_reply_source.as_deref(), Some("manual"));
+
+        engine.undo_op(&op_off.id).unwrap();
+        let after_undo_off = read_thread_state(&db, "thr-1");
+        assert!(after_undo_off.needs_reply);
+        assert_eq!(
+            after_undo_off.needs_reply_source.as_deref(),
+            Some("allowlist")
+        );
     }
 
     struct StructuredErrorProvider {

@@ -1,6 +1,7 @@
 import {
   hearthApi,
   type Account,
+  type AccountTabSource,
   type Category,
   type EnqueueOpRequest,
   type FetchedThread,
@@ -18,6 +19,137 @@ export const SPAM_CATEGORY_ID = "cat-spam";
 export const SPAM_CATEGORY_SLUG = "spam";
 export const GMAIL_SPAM_LABEL = "SPAM";
 
+export const PRIMARY_CATEGORY_SLUG = "primary";
+export const PRIMARY_CATEGORY_ID = "cat-primary";
+export const SOCIAL_CATEGORY_SLUG = "social";
+export const SOCIAL_CATEGORY_ID = "cat-social";
+export const PROMOTIONS_CATEGORY_SLUG = "promotions";
+export const PROMOTIONS_CATEGORY_ID = "cat-promotions";
+export const UPDATES_CATEGORY_SLUG = "updates";
+export const UPDATES_CATEGORY_ID = "cat-updates";
+export const FORUMS_CATEGORY_SLUG = "forums";
+export const FORUMS_CATEGORY_ID = "cat-forums";
+export const NEEDS_REPLY_CATEGORY_SLUG = "needs-reply";
+export const NEEDS_REPLY_CATEGORY_ID = "cat-needs-reply";
+
+export const TOP_LEVEL_TAB_SLUGS = [
+  PRIMARY_CATEGORY_SLUG,
+  SOCIAL_CATEGORY_SLUG,
+  PROMOTIONS_CATEGORY_SLUG,
+  UPDATES_CATEGORY_SLUG,
+  FORUMS_CATEGORY_SLUG,
+] as const;
+
+export const UPDATES_SUB_CATEGORY_SLUGS = [
+  "receipts",
+  "shipping",
+  "security",
+  "notifications",
+] as const;
+
+export type UpdatesSubCategorySlug = (typeof UPDATES_SUB_CATEGORY_SLUGS)[number];
+
+const TOP_LEVEL_TAB_SLUG_SET = new Set<string>(TOP_LEVEL_TAB_SLUGS);
+const UPDATES_SUB_CATEGORY_SLUG_SET = new Set<string>(UPDATES_SUB_CATEGORY_SLUGS);
+
+const CANONICAL_TOP_LEVEL_ORDER: Record<string, number> = {
+  primary: 1,
+  social: 2,
+  promotions: 3,
+  updates: 4,
+  forums: 5,
+  "needs-reply": 6,
+};
+
+const CANONICAL_SHORTCUT_BY_SLUG: Record<string, string> = {
+  primary: "1",
+  social: "2",
+  promotions: "3",
+  updates: "4",
+  forums: "5",
+  "needs-reply": "6",
+};
+
+const CANONICAL_SLUG_BY_SHORTCUT: Record<string, string> = {
+  "1": "primary",
+  "2": "social",
+  "3": "promotions",
+  "4": "updates",
+  "5": "forums",
+  "6": "needs-reply",
+};
+
+export function normalizeCategorySlug(ref: string | null | undefined): string {
+  if (!ref) return "";
+  const trimmed = ref.trim().toLowerCase();
+  if (trimmed.startsWith("cat-")) return trimmed.slice(4);
+  return trimmed;
+}
+
+export function isTopLevelTabRef(ref: string | null | undefined): boolean {
+  return TOP_LEVEL_TAB_SLUG_SET.has(normalizeCategorySlug(ref));
+}
+
+export function isUpdatesCategory(
+  refOrCategory: string | Pick<Category, "id" | "slug"> | null | undefined,
+): boolean {
+  if (!refOrCategory) return false;
+  if (typeof refOrCategory === "string") {
+    return normalizeCategorySlug(refOrCategory) === UPDATES_CATEGORY_SLUG;
+  }
+  return (
+    normalizeCategorySlug(refOrCategory.slug) === UPDATES_CATEGORY_SLUG ||
+    normalizeCategorySlug(refOrCategory.id) === UPDATES_CATEGORY_SLUG
+  );
+}
+
+export function isForumsCategory(
+  refOrCategory: string | Pick<Category, "id" | "slug"> | null | undefined,
+): boolean {
+  if (!refOrCategory) return false;
+  if (typeof refOrCategory === "string") {
+    return normalizeCategorySlug(refOrCategory) === FORUMS_CATEGORY_SLUG;
+  }
+  return (
+    normalizeCategorySlug(refOrCategory.slug) === FORUMS_CATEGORY_SLUG ||
+    normalizeCategorySlug(refOrCategory.id) === FORUMS_CATEGORY_SLUG
+  );
+}
+
+export function isNeedsReplyCategory(
+  refOrCategory: string | Pick<Category, "id" | "slug"> | null | undefined,
+): boolean {
+  if (!refOrCategory) return false;
+  if (typeof refOrCategory === "string") {
+    return normalizeCategorySlug(refOrCategory) === NEEDS_REPLY_CATEGORY_SLUG;
+  }
+  return (
+    normalizeCategorySlug(refOrCategory.slug) === NEEDS_REPLY_CATEGORY_SLUG ||
+    normalizeCategorySlug(refOrCategory.id) === NEEDS_REPLY_CATEGORY_SLUG
+  );
+}
+
+export function isUpdatesSubCategory(
+  refOrCategory:
+    | string
+    | Pick<Category, "id" | "slug" | "parent_slug" | "kind">
+    | null
+    | undefined,
+): boolean {
+  if (!refOrCategory) return false;
+  if (typeof refOrCategory === "string") {
+    return UPDATES_SUB_CATEGORY_SLUG_SET.has(normalizeCategorySlug(refOrCategory));
+  }
+  if (refOrCategory.kind === "sub_label") return true;
+  if (normalizeCategorySlug(refOrCategory.parent_slug) === UPDATES_CATEGORY_SLUG) {
+    return true;
+  }
+  return (
+    UPDATES_SUB_CATEGORY_SLUG_SET.has(normalizeCategorySlug(refOrCategory.slug)) ||
+    UPDATES_SUB_CATEGORY_SLUG_SET.has(normalizeCategorySlug(refOrCategory.id))
+  );
+}
+
 export function isSpamCategory(
   category: Pick<Category, "id" | "slug">,
 ): boolean {
@@ -29,17 +161,18 @@ export function isSpamCategory(
 }
 
 export function isHiddenCategory(
-  category: Pick<Category, "id" | "slug" | "is_hidden">,
+  category: Pick<Category, "id" | "slug" | "is_hidden" | "kind">,
 ): boolean {
-  if (category.is_hidden) return true;
-  const id = category.id.trim().toLowerCase();
-  const slug = category.slug.trim().toLowerCase();
+  if (category.is_hidden || category.kind === "legacy") return true;
+  const id = normalizeCategorySlug(category.id);
+  const slug = normalizeCategorySlug(category.slug);
   return (
     id === OTHER_CATEGORY_ID ||
     slug === OTHER_CATEGORY_ID ||
     id === "important" ||
-    id === "cat-important" ||
-    slug === "important"
+    slug === "important" ||
+    id === "newsletters" ||
+    slug === "newsletters"
   );
 }
 
@@ -51,6 +184,38 @@ export function isSpamThread(
     thread.category_id === SPAM_CATEGORY_SLUG ||
     Boolean(thread.label_ids?.includes(GMAIL_SPAM_LABEL))
   );
+}
+
+export function isThreadNeedsReply(
+  thread: Pick<Thread, "category_id" | "label_ids" | "needs_reply">,
+): boolean {
+  if (isSpamThread(thread)) return false;
+  return (
+    Boolean(thread.needs_reply) ||
+    normalizeCategorySlug(thread.category_id) === NEEDS_REPLY_CATEGORY_SLUG
+  );
+}
+
+export function isUpdatesThread(
+  thread: Pick<Thread, "category_id" | "label_ids">,
+): boolean {
+  if (isSpamThread(thread)) return false;
+  const slug = normalizeCategorySlug(thread.category_id);
+  return slug === UPDATES_CATEGORY_SLUG || UPDATES_SUB_CATEGORY_SLUG_SET.has(slug);
+}
+
+export function resolveThreadSubCategorySlug(
+  thread: Pick<Thread, "category_id" | "sub_category_id">,
+): UpdatesSubCategorySlug | null {
+  const fromSub = normalizeCategorySlug(thread.sub_category_id);
+  if (UPDATES_SUB_CATEGORY_SLUG_SET.has(fromSub)) {
+    return fromSub as UpdatesSubCategorySlug;
+  }
+  const fromLegacyCat = normalizeCategorySlug(thread.category_id);
+  if (UPDATES_SUB_CATEGORY_SLUG_SET.has(fromLegacyCat)) {
+    return fromLegacyCat as UpdatesSubCategorySlug;
+  }
+  return null;
 }
 
 export function isUnclassifiedInboxThread(thread: Thread): boolean {
@@ -71,6 +236,7 @@ export const OTHER_CATEGORY: Category = {
   sort_order: Number.MAX_SAFE_INTEGER,
   is_system: true,
   is_hidden: true,
+  kind: "legacy",
   color: null,
   icon: null,
 };
@@ -80,113 +246,158 @@ export const SPAM_CATEGORY: Category = {
   slug: SPAM_CATEGORY_SLUG,
   name: "Spam",
   description: "Spam and junk mail quarantined out of your inbox",
-  sort_order: 9,
+  sort_order: 99,
   is_system: true,
   is_hidden: false,
+  kind: "system",
   color: "#ef4444",
   icon: "shield",
 };
 
-export const DEFAULT_SPLIT_CATEGORIES: Category[] = [
-  {
-    id: "needs-reply",
-    slug: "needs-reply",
-    name: "Needs Reply",
-    description: "A person, or an allowlisted marketplace/e-signature relay, is waiting on your reply",
-    sort_order: 1,
-    is_system: true,
-    is_hidden: false,
-    color: "#6366f1",
-    icon: "reply",
-  },
+export const DEFAULT_UPDATES_SUB_CATEGORIES: Category[] = [
   {
     id: "receipts",
     slug: "receipts",
-    name: "Receipts & Purchases",
+    name: "Receipts",
     description: "Receipts, invoices, refunds, payments, statements, bills, and subscription changes",
-    sort_order: 2,
+    sort_order: 11,
     is_system: true,
     is_hidden: false,
+    parent_slug: "updates",
+    kind: "sub_label",
     color: "#10b981",
     icon: null,
   },
   {
     id: "shipping",
     slug: "shipping",
-    name: "Shipping & Deliveries",
+    name: "Shipping",
     description: "Package tracking, USPS Informed Delivery, carrier updates, and travel confirmations",
-    sort_order: 3,
+    sort_order: 12,
     is_system: true,
     is_hidden: false,
+    parent_slug: "updates",
+    kind: "sub_label",
     color: "#0ea5e9",
     icon: null,
   },
   {
     id: "security",
     slug: "security",
-    name: "Security & Account",
+    name: "Security",
     description: "Sign-in alerts, verification codes, password changes, access grants, and fraud alerts",
-    sort_order: 4,
+    sort_order: 13,
     is_system: true,
     is_hidden: false,
+    parent_slug: "updates",
+    kind: "sub_label",
     color: "#f43f5e",
     icon: "lock",
-  },
-  {
-    id: "newsletters",
-    slug: "newsletters",
-    name: "Newsletters",
-    description: "Editorial digests and publications you subscribed to and read (not promotional sales)",
-    sort_order: 5,
-    is_system: true,
-    is_hidden: false,
-    color: "#38bdf8",
-    icon: null,
-  },
-  {
-    id: "promotions",
-    slug: "promotions",
-    name: "Promotions",
-    description: "Marketing campaigns, sales, card offers, surveys, and promotional deals",
-    sort_order: 6,
-    is_system: true,
-    is_hidden: false,
-    color: "#ec4899",
-    icon: null,
-  },
-  {
-    id: "social",
-    slug: "social",
-    name: "Social",
-    description: "Reddit digests, LinkedIn messages and network updates, and social activity",
-    sort_order: 7,
-    is_system: true,
-    is_hidden: false,
-    color: "#a855f7",
-    icon: null,
   },
   {
     id: "notifications",
     slug: "notifications",
     name: "Notifications",
     description: "Automated alerts, trading executions, CI/service updates, and general status notices",
-    sort_order: 8,
+    sort_order: 14,
     is_system: true,
     is_hidden: false,
+    parent_slug: "updates",
+    kind: "sub_label",
     color: "#f59e0b",
     icon: null,
   },
 ];
 
+export const DEFAULT_SPLIT_CATEGORIES: Category[] = [
+  {
+    id: "primary",
+    slug: "primary",
+    name: "Primary",
+    description: "Person-to-person conversations and mail Gmail places in your Primary tab",
+    sort_order: 1,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "tab",
+    color: "#6366f1",
+    icon: "inbox",
+  },
+  {
+    id: "social",
+    slug: "social",
+    name: "Social",
+    description: "Social networks, Reddit digests, LinkedIn messages, and community updates",
+    sort_order: 2,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "tab",
+    color: "#a855f7",
+    icon: null,
+  },
+  {
+    id: "promotions",
+    slug: "promotions",
+    name: "Promotions",
+    description: "Deals, marketing campaigns, sales, and newsletters",
+    sort_order: 3,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "tab",
+    color: "#ec4899",
+    icon: null,
+  },
+  {
+    id: "updates",
+    slug: "updates",
+    name: "Updates",
+    description: "Receipts, shipping updates, security alerts, and automated notifications",
+    sort_order: 4,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "tab",
+    color: "#f59e0b",
+    icon: null,
+  },
+  {
+    id: "forums",
+    slug: "forums",
+    name: "Forums",
+    description: "Mailing lists, discussion groups, and forum threads (hidden when empty)",
+    sort_order: 5,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "tab",
+    color: "#14b8a6",
+    icon: null,
+  },
+  {
+    id: "needs-reply",
+    slug: "needs-reply",
+    name: "Needs Reply",
+    description: "Cross-category view of threads where a person or allowlisted relay is waiting on your reply",
+    sort_order: 6,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "view",
+    color: "#f97316",
+    icon: "reply",
+  },
+  ...DEFAULT_UPDATES_SUB_CATEGORIES,
+];
+
 export const SPLIT_CATEGORY_KEY_ORDER = [
-  "needs-reply",
-  "receipts",
-  "shipping",
-  "security",
-  "newsletters",
-  "promotions",
+  "primary",
   "social",
-  "notifications",
+  "promotions",
+  "updates",
+  "forums",
+  "needs-reply",
 ] as const;
 
 export const ALL_CATEGORY_BAR_SLUGS = [
@@ -287,6 +498,8 @@ export interface SiblingThreadRestore {
   threadId: string;
   previousCategoryId: string | null | undefined;
   previousClassificationSource: string | null | undefined;
+  previousSubCategoryId?: string | null | undefined;
+  previousSubClassificationSource?: string | null | undefined;
 }
 
 export interface MoveRuleToastMeta {
@@ -342,6 +555,7 @@ export interface InboxState {
   accountId: string;
   folder: AccountFolder;
   categoryId: string;
+  subCategoryId: string | null;
   selectedThreadId: string | null;
   theme: InboxTheme;
   paletteOpen: boolean;
@@ -351,11 +565,92 @@ export interface InboxState {
   landingPending: boolean;
 }
 
+function topLevelSortOrder(cat: Category): number {
+  const slug = normalizeCategorySlug(cat.slug || cat.id);
+  return CANONICAL_TOP_LEVEL_ORDER[slug] ?? (100 + cat.sort_order);
+}
+
+/**
+ * Resolves visible top-level inbox bar categories (`Primary`, `Social`, `Promotions`,
+ * `Updates`, `Forums`, plus cross-category `Needs Reply`).
+ * NEVER returns Updates sub-labels (`Receipts`, `Shipping`, `Security`, `Notifications`),
+ * `Newsletters`, `Important`, `Other`, or `Spam`.
+ */
 export function resolveCategories(categories: Category[]): Category[] {
   const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
   return source
-    .filter((c) => !isHiddenCategory(c) && !isSpamCategory(c))
-    .sort((a, b) => a.sort_order - b.sort_order);
+    .filter(
+      (c) =>
+        !isHiddenCategory(c) &&
+        !isSpamCategory(c) &&
+        !isUpdatesSubCategory(c),
+    )
+    .sort((a, b) => topLevelSortOrder(a) - topLevelSortOrder(b));
+}
+
+/**
+ * Resolves the exact 4 Updates sub-labels (`Receipts`, `Shipping`, `Security`, `Notifications`).
+ */
+export function resolveUpdatesSubCategories(categories: Category[]): Category[] {
+  const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
+  const fromSource = source.filter(
+    (c) => !isHiddenCategory(c) && !isSpamCategory(c) && isUpdatesSubCategory(c),
+  );
+  const bySlug = new Map<string, Category>();
+  for (const cat of fromSource) {
+    bySlug.set(normalizeCategorySlug(cat.slug || cat.id), cat);
+  }
+  return UPDATES_SUB_CATEGORY_SLUGS.map((slug) => {
+    const found = bySlug.get(slug);
+    if (found) return found;
+    return DEFAULT_UPDATES_SUB_CATEGORIES.find((c) => c.slug === slug)!;
+  });
+}
+
+export function computeForumsInboxCount(
+  threads: Thread[],
+  accountId: string,
+): number {
+  let count = 0;
+  for (const thread of threads) {
+    if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) continue;
+    if (
+      accountId &&
+      accountId !== ALL_ACCOUNT_ID &&
+      thread.account_id !== accountId
+    ) {
+      continue;
+    }
+    if (normalizeCategorySlug(thread.category_id) === FORUMS_CATEGORY_SLUG) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Returns visible top-level categories with `Forums` hidden when empty (AC 2).
+ */
+export function resolveVisibleTopLevelCategories(
+  categories: Category[],
+  threads: Thread[],
+  accountId: string,
+): Category[] {
+  const topLevel = resolveCategories(categories);
+  const hasForums = computeForumsInboxCount(threads, accountId) > 0;
+  if (hasForums) return topLevel;
+  return topLevel.filter((c) => !isForumsCategory(c));
+}
+
+export function getCategoryShortcutDigit(
+  category: Pick<Category, "id" | "slug">,
+  index: number,
+): string | null {
+  const slug = normalizeCategorySlug(category.slug || category.id);
+  if (slug in CANONICAL_SHORTCUT_BY_SLUG) {
+    return CANONICAL_SHORTCUT_BY_SLUG[slug];
+  }
+  return index < 8 ? String(index + 1) : null;
 }
 
 /**
@@ -375,13 +670,29 @@ export function resolveThreadCategory(
     (c) => c.id === categoryId || c.slug === categoryId,
   );
   if (exact) return exact;
-  if (categoryId.startsWith("cat-")) {
-    const slug = categoryId.slice(4);
-    if (!slug || slug === SPAM_CATEGORY_SLUG) return null;
-    const bySlug = visible.find((c) => c.slug === slug);
-    if (bySlug) return bySlug;
+  const normalized = normalizeCategorySlug(categoryId);
+  if (!normalized || normalized === SPAM_CATEGORY_SLUG) return null;
+  const bySlug = visible.find(
+    (c) => normalizeCategorySlug(c.slug) === normalized || normalizeCategorySlug(c.id) === normalized,
+  );
+  if (bySlug) return bySlug;
+  if (UPDATES_SUB_CATEGORY_SLUG_SET.has(normalized)) {
+    return (
+      DEFAULT_UPDATES_SUB_CATEGORIES.find((c) => c.slug === normalized) ?? null
+    );
   }
   return null;
+}
+
+export function resolveThreadSubCategory(
+  thread: Pick<Thread, "category_id" | "sub_category_id"> | null | undefined,
+  categories: Category[],
+): Category | null {
+  if (!thread) return null;
+  const subSlug = resolveThreadSubCategorySlug(thread);
+  if (!subSlug) return null;
+  const subs = resolveUpdatesSubCategories(categories);
+  return subs.find((c) => normalizeCategorySlug(c.slug || c.id) === subSlug) ?? null;
 }
 
 function categoryMatchesThreadValue(
@@ -392,7 +703,8 @@ function categoryMatchesThreadValue(
   return (
     threadCategoryId === cat.id ||
     threadCategoryId === cat.slug ||
-    threadCategoryId === `cat-${cat.slug}`
+    threadCategoryId === `cat-${cat.slug}` ||
+    normalizeCategorySlug(threadCategoryId) === normalizeCategorySlug(cat.slug)
   );
 }
 
@@ -400,15 +712,29 @@ export function matchesCategory(
   thread: Thread,
   categoryId: string,
   categories: Category[],
+  subCategoryId?: string | null,
 ): boolean {
   if (isSpamThread(thread)) {
     return categoryId === SPAM_CATEGORY_ID || categoryId === SPAM_CATEGORY_SLUG;
   }
   if (!categoryId || categoryId === ALL_CATEGORY_ID) return true;
-  const visible = categories.filter(
-    (c) => !isHiddenCategory(c) && !isSpamCategory(c),
-  );
+  if (isNeedsReplyCategory(categoryId)) {
+    return isThreadNeedsReply(thread);
+  }
+  if (isUpdatesSubCategory(categoryId)) {
+    return (
+      isUpdatesThread(thread) &&
+      resolveThreadSubCategorySlug(thread) === normalizeCategorySlug(categoryId)
+    );
+  }
+  if (isUpdatesCategory(categoryId)) {
+    if (!isUpdatesThread(thread)) return false;
+    if (!subCategoryId || subCategoryId === ALL_CATEGORY_ID) return true;
+    return resolveThreadSubCategorySlug(thread) === normalizeCategorySlug(subCategoryId);
+  }
+  const visible = resolveCategories(categories);
   if (categoryId === OTHER_CATEGORY_ID) {
+    if (isUpdatesThread(thread) || isThreadNeedsReply(thread)) return false;
     return !visible.some((c) => categoryMatchesThreadValue(thread.category_id, c));
   }
   if (thread.category_id === categoryId) {
@@ -418,7 +744,11 @@ export function matchesCategory(
     if (!hiddenMatch) return true;
   }
   const cat = visible.find(
-    (c) => c.id === categoryId || c.slug === categoryId || `cat-${c.slug}` === categoryId,
+    (c) =>
+      c.id === categoryId ||
+      c.slug === categoryId ||
+      `cat-${c.slug}` === categoryId ||
+      normalizeCategorySlug(c.slug) === normalizeCategorySlug(categoryId),
   );
   if (!cat) return false;
   return categoryMatchesThreadValue(thread.category_id, cat);
@@ -429,6 +759,7 @@ export function filterInboxThreads(
   options: {
     accountId: string;
     categoryId: string;
+    subCategoryId?: string | null;
     categories?: Category[];
     folder?: AccountFolder;
   },
@@ -460,7 +791,7 @@ export function filterInboxThreads(
       case "inbox":
       default:
         if (thread.is_archived) return false;
-        return matchesCategory(thread, options.categoryId, cats);
+        return matchesCategory(thread, options.categoryId, cats, options.subCategoryId);
     }
   });
 }
@@ -507,6 +838,9 @@ export function computeCategoryCounts(
   }
   counts[OTHER_CATEGORY_ID] = 0;
 
+  const updatesCat = visible.find((c) => isUpdatesCategory(c));
+  const needsReplyCat = visible.find((c) => isNeedsReplyCategory(c));
+
   for (const thread of threads) {
     if (thread.is_archived || thread.is_trashed || !thread.is_unread || isSpamThread(thread)) continue;
     if (
@@ -517,14 +851,71 @@ export function computeCategoryCounts(
       continue;
     }
     counts[ALL_CATEGORY_ID] += 1;
-    const category = visible.find((cat) =>
-      categoryMatchesThreadValue(thread.category_id, cat),
+
+    if (needsReplyCat && isThreadNeedsReply(thread)) {
+      counts[needsReplyCat.id] = (counts[needsReplyCat.id] ?? 0) + 1;
+    }
+
+    if (updatesCat && isUpdatesThread(thread)) {
+      counts[updatesCat.id] = (counts[updatesCat.id] ?? 0) + 1;
+      continue;
+    }
+
+    const category = visible.find(
+      (cat) => !isNeedsReplyCategory(cat) && categoryMatchesThreadValue(thread.category_id, cat),
     );
-    const id = category?.id ?? OTHER_CATEGORY_ID;
-    counts[id] = (counts[id] ?? 0) + 1;
+    if (category) {
+      counts[category.id] = (counts[category.id] ?? 0) + 1;
+    } else if (!isThreadNeedsReply(thread)) {
+      counts[OTHER_CATEGORY_ID] = (counts[OTHER_CATEGORY_ID] ?? 0) + 1;
+    }
   }
 
   return counts;
+}
+
+export function computeUpdatesSubCategoryCounts(
+  threads: Thread[],
+  categories: Category[],
+  accountId: string,
+): { all: number; bySlug: Record<UpdatesSubCategorySlug, number>; byId: Record<string, number> } {
+  const subCategories = resolveUpdatesSubCategories(categories);
+  const bySlug: Record<UpdatesSubCategorySlug, number> = {
+    receipts: 0,
+    shipping: 0,
+    security: 0,
+    notifications: 0,
+  };
+  const byId: Record<string, number> = {};
+  for (const sub of subCategories) {
+    byId[sub.id] = 0;
+  }
+
+  let all = 0;
+  for (const thread of threads) {
+    if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) continue;
+    if (
+      accountId &&
+      accountId !== ALL_ACCOUNT_ID &&
+      thread.account_id !== accountId
+    ) {
+      continue;
+    }
+    if (!isUpdatesThread(thread)) continue;
+    all += 1;
+    const slug = resolveThreadSubCategorySlug(thread);
+    if (slug) {
+      bySlug[slug] += 1;
+      const subCat = subCategories.find(
+        (c) => normalizeCategorySlug(c.slug || c.id) === slug,
+      );
+      if (subCat) {
+        byId[subCat.id] = (byId[subCat.id] ?? 0) + 1;
+      }
+    }
+  }
+
+  return { all, bySlug, byId };
 }
 
 export function computeAccountUnreadCounts(
@@ -551,16 +942,39 @@ export function resolveCategoryByShortcutDigit(
   categories: Category[],
 ): string | null {
   if (digit === "0") return ALL_CATEGORY_ID;
+  if (digit === "9") return SPAM_CATEGORY_ID;
   const idx = Number.parseInt(digit, 10) - 1;
-  if (!Number.isInteger(idx) || idx < 0 || idx > 8) return null;
+  if (!Number.isInteger(idx) || idx < 0 || idx > 7) return null;
   const resolved = resolveCategories(categories);
+  const usesCanonical = resolved.some((c) => {
+    const slug = normalizeCategorySlug(c.slug || c.id);
+    return slug in CANONICAL_SHORTCUT_BY_SLUG;
+  });
+  if (usesCanonical) {
+    const targetSlug = CANONICAL_SLUG_BY_SHORTCUT[digit];
+    if (!targetSlug) return null;
+    const match = resolved.find(
+      (c) => normalizeCategorySlug(c.slug || c.id) === targetSlug,
+    );
+    return match?.id ?? null;
+  }
   if (idx < resolved.length) {
     return resolved[idx].id;
   }
-  if (idx === resolved.length && idx === 8) {
-    return SPAM_CATEGORY_ID;
-  }
   return null;
+}
+
+export function resolveUpdatesSubCategoryByShortcutDigit(
+  digit: string,
+  categories: Category[],
+): string | null {
+  if (digit === "0") return ALL_CATEGORY_ID;
+  const idx = Number.parseInt(digit, 10) - 1;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= UPDATES_SUB_CATEGORY_SLUGS.length) {
+    return null;
+  }
+  const subs = resolveUpdatesSubCategories(categories);
+  return subs[idx]?.id ?? null;
 }
 
 /**
@@ -625,10 +1039,47 @@ export function applyOptimisticOpToThread(
         typeof payload?.category_id === "string"
           ? payload.category_id
           : thread.category_id;
+      if (!nextCat) return thread;
+      if (isNeedsReplyCategory(nextCat)) {
+        return {
+          ...thread,
+          needs_reply: true,
+          needs_reply_source: "manual",
+        };
+      }
+      if (isUpdatesSubCategory(nextCat)) {
+        const alreadyInUpdates = isUpdatesThread(thread);
+        const updatesCatId = alreadyInUpdates
+          ? (normalizeCategorySlug(thread.category_id) === UPDATES_CATEGORY_SLUG
+              ? thread.category_id
+              : nextCat.startsWith("cat-")
+                ? UPDATES_CATEGORY_ID
+                : UPDATES_CATEGORY_SLUG)
+          : nextCat.startsWith("cat-")
+            ? UPDATES_CATEGORY_ID
+            : UPDATES_CATEGORY_SLUG;
+        return {
+          ...thread,
+          category_id: updatesCatId,
+          classification_source: alreadyInUpdates
+            ? thread.classification_source
+            : "manual",
+          sub_category_id: nextCat,
+          sub_classification_source: "manual",
+        };
+      }
       return {
         ...thread,
         category_id: nextCat,
         classification_source: "manual",
+      };
+    }
+    case "set_needs_reply": {
+      const nextVal = Boolean(payload?.needs_reply);
+      return {
+        ...thread,
+        needs_reply: nextVal,
+        needs_reply_source: "manual",
       };
     }
     case "snooze": {
@@ -690,6 +1141,8 @@ export function formatOpToastLabel(
       return categoryName
         ? `Moved to ${categoryName}`
         : `Moved "${shortSubject}"`;
+    case "set_needs_reply":
+      return categoryName || `Updated "${shortSubject}"`;
     default:
       return `Updated "${shortSubject}"`;
   }
@@ -718,7 +1171,17 @@ export type InboxAction =
       folder: AccountFolder;
       categories?: Category[];
     }
-  | { type: "SET_CATEGORY"; categoryId: string; categories?: Category[] }
+  | {
+      type: "SET_CATEGORY";
+      categoryId: string;
+      subCategoryId?: string | null;
+      categories?: Category[];
+    }
+  | {
+      type: "SET_SUB_CATEGORY";
+      subCategoryId: string | null;
+      categories?: Category[];
+    }
   | { type: "TOGGLE_THEME" }
   | { type: "SET_THEME"; theme: InboxTheme }
   | { type: "SET_PALETTE_OPEN"; open: boolean }
@@ -731,6 +1194,7 @@ export type InboxAction =
       payload?: Record<string, unknown> | null;
       categories?: Category[];
       selfEmails?: string[];
+      accountTabSources?: Record<string, AccountTabSource>;
       /** When true, applies optimistically and protects via pendingTriage without pushing undo/toast. */
       silent?: boolean;
     }
@@ -777,15 +1241,25 @@ export function createInitialInboxState(options: {
   initialAccountId?: string;
   initialFolder?: AccountFolder;
   initialCategoryId?: string;
+  initialSubCategoryId?: string | null;
   initialTheme?: InboxTheme;
 }): InboxState {
-  const categories = resolveCategories(options.categories ?? []);
+  const rawCategories = options.categories ?? [];
+  const categories = resolveCategories(rawCategories);
   const accountId = options.initialAccountId ?? ALL_ACCOUNT_ID;
   const folder: AccountFolder = options.initialFolder ?? "inbox";
-  const categoryId = options.initialCategoryId ?? pickLandingCategory(options.threads, accountId, categories);
+  let categoryId =
+    options.initialCategoryId ?? pickLandingCategory(options.threads, accountId, categories);
+  let subCategoryId: string | null = options.initialSubCategoryId ?? null;
+  if (isUpdatesSubCategory(categoryId)) {
+    const updatesCat = categories.find((c) => isUpdatesCategory(c));
+    subCategoryId = categoryId;
+    categoryId = updatesCat?.id ?? UPDATES_CATEGORY_SLUG;
+  }
   const visible = filterInboxThreads(options.threads, {
     accountId,
     categoryId,
+    subCategoryId,
     categories,
     folder,
   });
@@ -795,6 +1269,7 @@ export function createInitialInboxState(options: {
     accountId,
     folder,
     categoryId,
+    subCategoryId,
     selectedThreadId: visible[0]?.id ?? null,
     theme: options.initialTheme ?? "dark",
     paletteOpen: false,
@@ -806,10 +1281,11 @@ export function createInitialInboxState(options: {
 }
 
 function pickLandingCategory(threads: Thread[], accountId: string, categories: Category[]): string {
-  const inbox = filterInboxThreads(threads, { accountId, categoryId: ALL_CATEGORY_ID, categories });
-  if (inbox.some((thread) => thread.is_unread && matchesCategory(thread, OTHER_CATEGORY_ID, categories))) return ALL_CATEGORY_ID;
-  for (const category of categories) {
-    if (category.id !== OTHER_CATEGORY_ID && inbox.some((thread) => thread.is_unread && matchesCategory(thread, category.id, categories))) return category.id;
+  const visibleTop = resolveVisibleTopLevelCategories(categories, threads, accountId);
+  const inbox = filterInboxThreads(threads, { accountId, categoryId: ALL_CATEGORY_ID, categories: visibleTop });
+  if (inbox.some((thread) => thread.is_unread && matchesCategory(thread, OTHER_CATEGORY_ID, visibleTop))) return ALL_CATEGORY_ID;
+  for (const category of visibleTop) {
+    if (category.id !== OTHER_CATEGORY_ID && inbox.some((thread) => thread.is_unread && matchesCategory(thread, category.id, visibleTop))) return category.id;
   }
   return ALL_CATEGORY_ID;
 }
@@ -821,7 +1297,17 @@ function fieldsForKind(kind: OpKind): Array<keyof Thread> {
     case "mark_read": case "mark_unread": return ["is_unread"];
     case "trash": case "untrash": return ["is_trashed"];
     case "mark_spam": case "unmark_spam": return ["category_id", "is_archived", "label_ids"];
-    case "move_category": return ["category_id", "classification_source"];
+    case "move_category":
+      return [
+        "category_id",
+        "classification_source",
+        "sub_category_id",
+        "sub_classification_source",
+        "needs_reply",
+        "needs_reply_source",
+      ];
+    case "set_needs_reply":
+      return ["needs_reply", "needs_reply_source"];
     case "snooze": case "unsnooze": return ["snoozed_until"];
     case "apply_label": case "remove_label": return ["label_ids"];
   }
@@ -845,6 +1331,29 @@ function restoreThread(threads: Thread[], previous: Thread, kind: OpKind): Threa
   return next;
 }
 
+function restoreSiblings(
+  threads: Thread[],
+  siblingRestores: SiblingThreadRestore[] | undefined,
+): Thread[] {
+  if (!siblingRestores || siblingRestores.length === 0) return threads;
+  const restoreById = new Map(siblingRestores.map((r) => [r.threadId, r]));
+  return threads.map((t) => {
+    const restore = restoreById.get(t.id);
+    if (!restore) return t;
+    return {
+      ...t,
+      category_id: restore.previousCategoryId ?? null,
+      classification_source: restore.previousClassificationSource ?? null,
+      ...(restore.previousSubCategoryId !== undefined
+        ? { sub_category_id: restore.previousSubCategoryId }
+        : {}),
+      ...(restore.previousSubClassificationSource !== undefined
+        ? { sub_classification_source: restore.previousSubClassificationSource }
+        : {}),
+    };
+  });
+}
+
 export function inboxReducer(state: InboxState, action: InboxAction): InboxState {
   switch (action.type) {
     case "SET_THREADS": {
@@ -862,9 +1371,11 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const categoryId = state.landingPending && threads.length > 0
         ? pickLandingCategory(threads, state.accountId, cats)
         : categoryStillExists ? state.categoryId : ALL_CATEGORY_ID;
+      const subCategoryId = isUpdatesCategory(categoryId) ? state.subCategoryId : null;
       const visible = filterInboxThreads(threads, {
         accountId: state.accountId,
         categoryId,
+        subCategoryId,
         categories: cats,
         folder: state.folder,
       });
@@ -874,11 +1385,12 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const moved = state.folder === "inbox" && !stillVisible && categoryId === state.categoryId &&
         threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
           (state.accountId === ALL_ACCOUNT_ID || state.accountId === t.account_id) &&
-          !matchesCategory(t, categoryId, cats));
+          !matchesCategory(t, categoryId, cats, subCategoryId));
       return {
         ...state,
         threads,
         categoryId,
+        subCategoryId,
         landingPending: state.landingPending && threads.length === 0,
         selectedThreadId: stillVisible || moved
           ? state.selectedThreadId
@@ -897,6 +1409,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const visible = filterInboxThreads(state.threads, {
         accountId: state.accountId,
         categoryId: state.categoryId,
+        subCategoryId: state.subCategoryId,
         categories: cats,
         folder: state.folder,
       });
@@ -917,6 +1430,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const visible = filterInboxThreads(state.threads, {
         accountId: action.accountId,
         categoryId: state.categoryId,
+        subCategoryId: state.subCategoryId,
         categories: cats,
         folder: state.folder,
       });
@@ -936,6 +1450,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const visible = filterInboxThreads(state.threads, {
         accountId: action.accountId,
         categoryId: state.categoryId,
+        subCategoryId: state.subCategoryId,
         categories: cats,
         folder: action.folder,
       });
@@ -953,9 +1468,24 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
 
     case "SET_CATEGORY": {
       const cats = resolveCategories(action.categories ?? []);
+      let nextCategoryId = action.categoryId;
+      let nextSubCategoryId: string | null =
+        action.subCategoryId !== undefined
+          ? action.subCategoryId === ALL_CATEGORY_ID
+            ? null
+            : action.subCategoryId
+          : null;
+      if (isUpdatesSubCategory(nextCategoryId)) {
+        const updatesCat = cats.find((c) => isUpdatesCategory(c));
+        nextSubCategoryId = nextCategoryId;
+        nextCategoryId = updatesCat?.id ?? UPDATES_CATEGORY_SLUG;
+      } else if (!isUpdatesCategory(nextCategoryId)) {
+        nextSubCategoryId = null;
+      }
       const visible = filterInboxThreads(state.threads, {
         accountId: state.accountId,
-        categoryId: action.categoryId,
+        categoryId: nextCategoryId,
+        subCategoryId: nextSubCategoryId,
         categories: cats,
         folder: "inbox",
       });
@@ -964,7 +1494,38 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         ...state,
         landingPending: false,
         folder: "inbox",
-        categoryId: action.categoryId,
+        categoryId: nextCategoryId,
+        subCategoryId: nextSubCategoryId,
+        selectedThreadId: stillVisible
+          ? state.selectedThreadId
+          : (visible[0]?.id ?? null),
+      };
+    }
+
+    case "SET_SUB_CATEGORY": {
+      const cats = resolveCategories(action.categories ?? []);
+      const nextSub =
+        action.subCategoryId && action.subCategoryId !== ALL_CATEGORY_ID
+          ? action.subCategoryId
+          : null;
+      const updatesCat = cats.find((c) => isUpdatesCategory(c));
+      const nextCategoryId = isUpdatesCategory(state.categoryId)
+        ? state.categoryId
+        : (updatesCat?.id ?? UPDATES_CATEGORY_SLUG);
+      const visible = filterInboxThreads(state.threads, {
+        accountId: state.accountId,
+        categoryId: nextCategoryId,
+        subCategoryId: nextSub,
+        categories: cats,
+        folder: "inbox",
+      });
+      const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
+      return {
+        ...state,
+        landingPending: false,
+        folder: "inbox",
+        categoryId: nextCategoryId,
+        subCategoryId: nextSub,
         selectedThreadId: stillVisible
           ? state.selectedThreadId
           : (visible[0]?.id ?? null),
@@ -993,10 +1554,13 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const target = state.threads.find((t) => t.id === action.threadId) ?? action.thread;
       if (!target) return state;
 
-      const cats = resolveCategories(action.categories ?? []);
+      const rawCats = action.categories ?? [];
+      const cats = resolveCategories(rawCats);
+      const subCats = resolveUpdatesSubCategories(rawCats);
       const visibleBefore = filterInboxThreads(state.threads, {
         accountId: state.accountId,
         categoryId: state.categoryId,
+        subCategoryId: state.subCategoryId,
         categories: cats,
         folder: state.folder,
       });
@@ -1013,12 +1577,17 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         action.kind === "move_category" && typeof action.payload?.category_id === "string"
           ? action.payload.category_id
           : null;
+      const moveIsSubLabel = Boolean(moveCategoryId && isUpdatesSubCategory(moveCategoryId));
+      const moveIsTopLevelTab = Boolean(moveCategoryId && isTopLevelTabRef(moveCategoryId));
+      const accountTabSource = action.accountTabSources?.[target.account_id] ?? "hearth";
+      const isGmailLocalOnlyMove = moveIsTopLevelTab && accountTabSource === "gmail";
       const moveCategoryObj = moveCategoryId
-        ? cats.find(
+        ? [...cats, ...subCats].find(
             (c) =>
               c.id === moveCategoryId ||
               c.slug === moveCategoryId ||
-              `cat-${c.slug}` === moveCategoryId,
+              `cat-${c.slug}` === moveCategoryId ||
+              normalizeCategorySlug(c.slug) === normalizeCategorySlug(moveCategoryId),
           ) ?? null
         : null;
       const moveSenderKey =
@@ -1031,6 +1600,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         action.kind === "move_category" &&
         Boolean(moveCategoryId) &&
         Boolean(moveSenderKey) &&
+        !isGmailLocalOnlyMove &&
         action.payload?.create_sender_rule !== false &&
         !isSpamCategory({ id: moveCategoryId ?? "", slug: moveCategoryId ?? "" });
 
@@ -1046,13 +1616,35 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
             t.account_id !== target.account_id ||
             t.is_archived ||
             t.is_trashed ||
-            isSpamThread(t) ||
-            t.classification_source === "manual"
+            isSpamThread(t)
           ) {
             return t;
           }
           const siblingSender = extractPrimarySenderEmail(t, action.selfEmails);
           if (!siblingSender || siblingSender !== moveSenderKey) return t;
+
+          if (moveIsSubLabel) {
+            if (!isUpdatesThread(t) || t.sub_classification_source === "manual") {
+              return t;
+            }
+            if (resolveThreadSubCategorySlug(t) === normalizeCategorySlug(moveCategoryId)) {
+              return t;
+            }
+            restores.push({
+              threadId: t.id,
+              previousCategoryId: t.category_id,
+              previousClassificationSource: t.classification_source,
+              previousSubCategoryId: t.sub_category_id ?? null,
+              previousSubClassificationSource: t.sub_classification_source ?? null,
+            });
+            return {
+              ...t,
+              sub_category_id: moveCategoryId,
+              sub_classification_source: "sender_rule",
+            };
+          }
+
+          if (t.classification_source === "manual") return t;
           if (
             t.category_id === moveCategoryId ||
             (moveCategoryObj && categoryMatchesThreadValue(t.category_id, moveCategoryObj))
@@ -1105,10 +1697,14 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         (action.kind === "mark_spam" && state.folder !== "spam") ||
         (action.kind === "unmark_spam" && state.folder === "spam") ||
         (action.kind === "unstar" && state.folder === "starred") ||
+        (action.kind === "set_needs_reply" &&
+          state.folder === "inbox" &&
+          isNeedsReplyCategory(state.categoryId) &&
+          !updatedThread.needs_reply) ||
         (action.kind === "move_category" &&
           state.folder === "inbox" &&
           state.categoryId !== ALL_CATEGORY_ID &&
-          !matchesCategory(updatedThread, state.categoryId, cats));
+          !matchesCategory(updatedThread, state.categoryId, cats, state.subCategoryId));
 
       let nextSelected = state.selectedThreadId;
       if (hidesThread && state.selectedThreadId === action.threadId) {
@@ -1118,7 +1714,19 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         );
       }
 
-      const label = formatOpToastLabel(action.kind, target, moveCategoryObj?.name);
+      const needsReplyLabel =
+        action.kind === "set_needs_reply"
+          ? updatedThread.needs_reply
+            ? "Flagged as Needs Reply"
+            : "Removed from Needs Reply"
+          : null;
+      const baseLabel =
+        action.kind === "set_needs_reply"
+          ? needsReplyLabel!
+          : isGmailLocalOnlyMove && moveCategoryObj
+            ? `Moved to ${moveCategoryObj.name} · Local override only`
+            : formatOpToastLabel(action.kind, target, moveCategoryObj?.name);
+
       // Group only consecutive archives while the previous notification is visible.
       // Each operation retains its own Undo entry and provider acknowledgement.
       const previous = state.undoStack[0];
@@ -1133,7 +1741,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         accountId: target.account_id,
         kind: action.kind,
         previousThread: target,
-        label,
+        label: baseLabel,
         payload: action.payload,
         siblingRestores,
         createdRuleId: null,
@@ -1152,7 +1760,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         ? formatMoveRuleToastMessage(moveRuleMeta)
         : archiveCount && archiveCount > 1
           ? `Archived ${archiveCount} conversations`
-          : label;
+          : baseLabel;
 
       return {
         ...state,
@@ -1242,20 +1850,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       let nextThreads = state.threads;
       if (shouldRestoreSiblings) {
         const entry = state.undoStack.find((u) => u.localId === action.localId);
-        if (entry?.siblingRestores && entry.siblingRestores.length > 0) {
-          const restoreById = new Map(
-            entry.siblingRestores.map((r) => [r.threadId, r]),
-          );
-          nextThreads = nextThreads.map((t) => {
-            const restore = restoreById.get(t.id);
-            if (!restore) return t;
-            return {
-              ...t,
-              category_id: restore.previousCategoryId ?? null,
-              classification_source: restore.previousClassificationSource ?? null,
-            };
-          });
-        }
+        nextThreads = restoreSiblings(nextThreads, entry?.siblingRestores);
       }
       return {
         ...state,
@@ -1282,18 +1877,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         ?? state.pendingTriage.find((p) => p.entry.localId === action.localId && p.phase === "enqueue")?.entry;
       if (!entry) return { ...state, pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId || p.phase === "undo") };
       let nextThreads = restoreThread(state.threads, entry.previousThread, entry.kind);
-      if (entry.siblingRestores && entry.siblingRestores.length > 0) {
-        const restoreById = new Map(entry.siblingRestores.map((r) => [r.threadId, r]));
-        nextThreads = nextThreads.map((t) => {
-          const restore = restoreById.get(t.id);
-          if (!restore) return t;
-          return {
-            ...t,
-            category_id: restore.previousCategoryId ?? null,
-            classification_source: restore.previousClassificationSource ?? null,
-          };
-        });
-      }
+      nextThreads = restoreSiblings(nextThreads, entry.siblingRestores);
       const index = state.undoStack.findIndex((item) => item.localId === entry.localId);
       const newer = state.undoStack.slice(0, index < 0 ? undefined : index).reverse();
       for (const later of newer) {
@@ -1324,18 +1908,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       if (!entry) return state;
 
       let nextThreads = restoreThread(state.threads, entry.previousThread, entry.kind);
-      if (entry.siblingRestores && entry.siblingRestores.length > 0) {
-        const restoreById = new Map(entry.siblingRestores.map((r) => [r.threadId, r]));
-        nextThreads = nextThreads.map((t) => {
-          const restore = restoreById.get(t.id);
-          if (!restore) return t;
-          return {
-            ...t,
-            category_id: restore.previousCategoryId ?? null,
-            classification_source: restore.previousClassificationSource ?? null,
-          };
-        });
-      }
+      nextThreads = restoreSiblings(nextThreads, entry.siblingRestores);
 
       return {
         ...state,

@@ -122,11 +122,15 @@ describe("compose interactions", () => {
     let saved: import("../ReplyDraftCard").ReplyDraftState | undefined;
     const view = (draft?: import("../ReplyDraftCard").ReplyDraftState) => <ReplyDraftCard accountId="a" threadId="t" subject="Topic" to={[{email:"b@example.com"}]} initialBody="Hello" initialDraft={draft} onCollapse={(value) => { saved = value; }} onSend={send} />;
     await act(async () => root.render(view()));
+    const removeExisting = container.querySelector<HTMLButtonElement>('button[aria-label="Remove b@example.com"]')!;
+    await act(async () => { removeExisting.click(); });
     await edit(container.querySelector<HTMLInputElement>("#reply-To")!, "new@example.com");
     await edit(container.querySelector<HTMLInputElement>("#reply-Cc")!, "copy@example.com");
     await act(async () => container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true})));
     await act(async () => { root.unmount(); root = createRoot(container); root.render(view(saved)); });
-    expect(container.querySelector<HTMLInputElement>("#reply-To")!.value).toBe("new@example.com");
+    const restoredToField = container.querySelector<HTMLInputElement>("#reply-To")!.closest<HTMLElement>(".recipient-field")!;
+    expect(restoredToField.dataset.recipientValue).toBe("new@example.com");
+    expect(restoredToField.querySelector('[data-recipient-raw="new@example.com"]')).not.toBeNull();
     await click("Send");
     expect(send).toHaveBeenCalledWith(expect.objectContaining({to: [{email:"new@example.com"}], cc: [{email:"copy@example.com"}], user_confirmed_send: true}));
   });

@@ -1,5 +1,6 @@
 import type {
   Account,
+  AccountTabSource,
   AppConfig,
   AttachmentInfo,
   AttachmentSaveResult,
@@ -54,6 +55,11 @@ export const BROWSER_DEMO_ACCOUNTS: Account[] = [
   },
 ];
 
+export const BROWSER_DEMO_ACCOUNT_TAB_SOURCES: Record<string, AccountTabSource> = {
+  "acc-demo-personal": "gmail",
+  "acc-demo-work": "gmail",
+};
+
 export const BROWSER_DEMO_THREADS: Thread[] = [
   {
     id: "thr-demo-1",
@@ -66,7 +72,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Maya Lin", email: "maya.lin@northstar-demo.example" },
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
-    category_id: "needs-reply",
+    category_id: "primary",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: true,
+    needs_reply_source: "model",
     is_unread: true,
     is_starred: true,
     is_archived: false,
@@ -74,7 +85,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T12:18:00Z",
     message_count: 2,
-    label_ids: ["INBOX", "UNREAD", "STARRED"],
+    label_ids: ["INBOX", "UNREAD", "STARRED", "CATEGORY_PERSONAL"],
     ai_confidence: 0.93,
     ai_provider_id: "local",
     created_at: "2026-12-14T09:30:00Z",
@@ -91,8 +102,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Swappa Marketplace", email: "no-reply@swappa.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "needs-reply",
-    classification_source: "allowlist",
+    category_id: "primary",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: true,
+    needs_reply_source: "allowlist",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -100,7 +115,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T18:10:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_PERSONAL"],
     ai_confidence: 1.0,
     ai_provider_id: "rules",
     created_at: "2026-12-14T18:10:00Z",
@@ -117,8 +132,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "DocuSign", email: "dse@docusign.net" },
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
-    category_id: "needs-reply",
-    classification_source: "allowlist",
+    category_id: "primary",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: true,
+    needs_reply_source: "allowlist",
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -126,7 +145,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T17:35:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_PERSONAL"],
     ai_confidence: 1.0,
     ai_provider_id: "rules",
     created_at: "2026-12-14T17:35:00Z",
@@ -145,8 +164,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "receipts",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "receipts",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -154,7 +177,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T16:40:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.98,
     ai_provider_id: "rules",
     created_at: "2026-12-14T16:40:00Z",
@@ -171,8 +194,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Parcel Express", email: "tracking@shipping-demo.example" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "shipping",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "shipping",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -180,7 +207,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T16:15:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T16:15:00Z",
@@ -197,8 +224,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Account Security", email: "security@accounts-demo.example" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "security",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "security",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -206,7 +237,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T15:55:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T15:55:00Z",
@@ -226,8 +257,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "newsletters",
-    classification_source: "sender_rule",
+    category_id: "promotions",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -235,7 +270,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T15:30:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"],
     ai_confidence: 0.91,
     ai_provider_id: "rules",
     created_at: "2026-12-14T15:30:00Z",
@@ -253,7 +288,11 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
     category_id: "promotions",
-    classification_source: "rule",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -279,7 +318,11 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
     category_id: "social",
-    classification_source: "rule",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -287,7 +330,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T14:50:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_SOCIAL"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T14:50:00Z",
@@ -305,7 +348,11 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
     category_id: "social",
-    classification_source: "rule",
+    classification_source: "gmail_category",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -313,7 +360,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T14:30:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_SOCIAL"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T14:30:00Z",
@@ -329,8 +376,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -338,7 +389,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T18:55:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T18:55:00Z",
@@ -354,8 +405,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -363,7 +418,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T18:30:00Z",
     message_count: 1,
-    label_ids: ["INBOX", "UNREAD"],
+    label_ids: ["INBOX", "UNREAD", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T18:30:00Z",
@@ -379,8 +434,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -388,7 +447,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T17:45:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T17:45:00Z",
@@ -404,8 +463,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -413,7 +476,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T17:10:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T17:10:00Z",
@@ -429,8 +492,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -438,7 +505,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T16:30:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T16:30:00Z",
@@ -454,8 +521,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -463,7 +534,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T15:50:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T15:50:00Z",
@@ -479,8 +550,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -488,7 +563,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T15:15:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T15:15:00Z",
@@ -504,8 +579,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Robinhood", email: "alerts@robinhood.com" },
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -513,7 +592,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T14:40:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.99,
     ai_provider_id: "rules",
     created_at: "2026-12-14T14:40:00Z",
@@ -530,8 +609,12 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Build Runner", email: "ci@northstar-demo.example" },
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
-    category_id: "notifications",
-    classification_source: "rule",
+    category_id: "updates",
+    classification_source: "gmail_category",
+    sub_category_id: "notifications",
+    sub_classification_source: "rule",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -539,7 +622,7 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     snoozed_until: null,
     last_message_at: "2026-12-14T14:05:00Z",
     message_count: 1,
-    label_ids: ["INBOX"],
+    label_ids: ["INBOX", "CATEGORY_UPDATES"],
     ai_confidence: 0.96,
     ai_provider_id: "rules",
     created_at: "2026-12-14T14:05:00Z",
@@ -557,6 +640,10 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
     category_id: "cat-spam",
+    sub_category_id: null,
+    sub_classification_source: null,
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -697,11 +784,11 @@ export const BROWSER_DEMO_SENDER_RULES: SenderRule[] = [
     created_at: NOW_EPOCH - 86400 * 7,
   },
   {
-    id: "rule-demo-corr-weekly",
+    id: "rule-demo-corr-billing",
     account_id: "acc-demo-personal",
-    sender_key: "digest@localfirst-demo.example",
+    sender_key: "billing@cedarridge-demo.example",
     subject_pattern: null,
-    category_id: "newsletters",
+    category_id: "receipts",
     source: "correction",
     hit_count: 4,
     last_used_at: NOW_EPOCH - 7200,
@@ -755,72 +842,135 @@ export function matchesDemoSenderRule(
   return true;
 }
 
+export interface DemoClassificationDecision {
+  category_id: string;
+  classification_source: NonNullable<Thread["classification_source"]>;
+  sub_category_id: string | null;
+  sub_classification_source: Thread["sub_classification_source"];
+  needs_reply: boolean;
+  needs_reply_source: Thread["needs_reply_source"];
+}
+
 export function classifyDemoThread(
   thread: Thread,
   activeRules: readonly SenderRule[],
   selfEmails?: readonly string[],
-): { category_id: string; classification_source: NonNullable<Thread["classification_source"]> } {
+): DemoClassificationDecision {
   const senderEmail = extractPrimarySenderEmail(thread, selfEmails) ?? "";
   const senderDomain = senderEmail.includes("@")
     ? senderEmail.slice(senderEmail.lastIndexOf("@") + 1)
     : "";
   const text = `${thread.subject} ${thread.snippet}`.toLowerCase();
+  const labels = thread.label_ids ?? [];
 
-  const correction = activeRules.find(
-    (r) => r.source === "correction" && matchesDemoSenderRule(r, thread, selfEmails),
-  );
-  if (correction) {
-    return { category_id: correction.category_id, classification_source: "sender_rule" };
+  // 1. Determine top-level tab (Gmail CATEGORY_* label first, else fallback rules)
+  let categoryId = "primary";
+  let classificationSource: NonNullable<Thread["classification_source"]> = "fallback";
+  if (labels.includes("CATEGORY_PERSONAL")) {
+    categoryId = "primary";
+    classificationSource = "gmail_category";
+  } else if (labels.includes("CATEGORY_SOCIAL")) {
+    categoryId = "social";
+    classificationSource = "gmail_category";
+  } else if (labels.includes("CATEGORY_PROMOTIONS")) {
+    categoryId = "promotions";
+    classificationSource = "gmail_category";
+  } else if (labels.includes("CATEGORY_UPDATES")) {
+    categoryId = "updates";
+    classificationSource = "gmail_category";
+  } else if (labels.includes("CATEGORY_FORUMS")) {
+    categoryId = "forums";
+    classificationSource = "gmail_category";
+  } else if (
+    /\b(?:sale|coupon|promo|deal|limited-time offer)\b|% off|newsletter|weekly|digest/.test(text)
+  ) {
+    categoryId = "promotions";
+    classificationSource = "rule";
+  } else if (/reddit|linkedin/.test(senderEmail) || /messaged you|r\//.test(text)) {
+    categoryId = "social";
+    classificationSource = "rule";
+  } else if (
+    /security|sign-in|verification code|password|fraud|delivered|out for delivery|shipped|tracking|receipt|invoice|refund|payment|statement|bill|charged|\[ci\]|alert|notification|build|passed/.test(
+      text,
+    ) ||
+    senderDomain === "robinhood.com" ||
+    senderDomain.endsWith(".robinhood.com")
+  ) {
+    categoryId = "updates";
+    classificationSource = "rule";
   }
 
+  // 2. Updates sub-label (ONLY inside Updates)
+  let subCategoryId: string | null = null;
+  let subClassificationSource: Thread["sub_classification_source"] = null;
+  if (categoryId === "updates") {
+    const subCorrection = activeRules.find(
+      (r) =>
+        r.source === "correction" &&
+        ["receipts", "shipping", "security", "notifications"].includes(
+          r.category_id.replace(/^cat-/, ""),
+        ) &&
+        matchesDemoSenderRule(r, thread, selfEmails),
+    );
+    if (subCorrection) {
+      subCategoryId = subCorrection.category_id.replace(/^cat-/, "");
+      subClassificationSource = "sender_rule";
+    } else if (/security|sign-in|verification code|password|fraud/.test(text)) {
+      subCategoryId = "security";
+      subClassificationSource = "rule";
+    } else if (/delivered|out for delivery|shipped|tracking|flight confirmation|usps/.test(text)) {
+      subCategoryId = "shipping";
+      subClassificationSource = "rule";
+    } else if (senderDomain === "robinhood.com" || senderDomain.endsWith(".robinhood.com")) {
+      if (/(?:card|credit).*(?:statement|payment|bill)|statement is ready/.test(text)) {
+        subCategoryId = "receipts";
+      } else {
+        subCategoryId = "notifications";
+      }
+      subClassificationSource = "rule";
+    } else if (/receipt|invoice|refund|payment|statement|bill|charged/.test(text)) {
+      subCategoryId = "receipts";
+      subClassificationSource = "rule";
+    } else {
+      subCategoryId = "notifications";
+      subClassificationSource = "fallback";
+    }
+  }
+
+  // 3. Cross-category Needs Reply flag
+  let needsReply = false;
+  let needsReplySource: Thread["needs_reply_source"] = null;
   const allowlist = activeRules.find(
-    (r) => r.source === "allowlist" && matchesDemoSenderRule(r, thread, selfEmails),
+    (r) =>
+      r.source === "allowlist" &&
+      r.category_id.replace(/^cat-/, "") === "needs-reply" &&
+      matchesDemoSenderRule(r, thread, selfEmails),
   );
   if (allowlist) {
-    return { category_id: allowlist.category_id, classification_source: "allowlist" };
+    needsReply = true;
+    needsReplySource = "allowlist";
+  } else {
+    const isAutomatedRelaySender =
+      /(?:^|[._+-])(?:no-?reply|donotreply|do-not-reply|mailer-daemon|dse)(?:@|$)/.test(
+        senderEmail,
+      ) ||
+      /(?:^|\.)(?:docusign\.(?:net|com)|swappa\.com|hellosign\.com|dropboxsign\.com|adobesign\.com|echosign\.com|pandadoc\.com|signnow\.com)$/.test(
+        senderDomain,
+      );
+    if (!isAutomatedRelaySender && /\?|confirm|reply|review/.test(text)) {
+      needsReply = true;
+      needsReplySource = "model";
+    }
   }
 
-  if (/security|sign-in|verification code|password|fraud/.test(text)) {
-    return { category_id: "security", classification_source: "rule" };
-  }
-  if (/delivered|out for delivery|shipped|tracking|flight confirmation|usps/.test(text)) {
-    return { category_id: "shipping", classification_source: "rule" };
-  }
-  if (senderDomain === "robinhood.com" || senderDomain.endsWith(".robinhood.com")) {
-    if (/(?:card|credit).*(?:statement|payment|bill)|statement is ready/.test(text)) {
-      return { category_id: "receipts", classification_source: "rule" };
-    }
-    return { category_id: "notifications", classification_source: "rule" };
-  }
-  if (
-    thread.label_ids?.includes("CATEGORY_PROMOTIONS") ||
-    /\b(?:sale|coupon|promo|deal|limited-time offer)\b|% off/.test(text)
-  ) {
-    return { category_id: "promotions", classification_source: "rule" };
-  }
-  if (/receipt|invoice|refund|payment|statement|bill|charged/.test(text)) {
-    return { category_id: "receipts", classification_source: "rule" };
-  }
-  if (/reddit|linkedin/.test(senderEmail) || /messaged you|r\//.test(text)) {
-    return { category_id: "social", classification_source: "rule" };
-  }
-  if (/newsletter|weekly|digest/.test(text)) {
-    return { category_id: "newsletters", classification_source: "rule" };
-  }
-  if (/\[ci\]|alert|notification|build|passed/.test(text)) {
-    return { category_id: "notifications", classification_source: "rule" };
-  }
-  const isAutomatedRelaySender =
-    /(?:^|[._+-])(?:no-?reply|donotreply|do-not-reply|mailer-daemon|dse)(?:@|$)/.test(
-      senderEmail,
-    ) ||
-    /(?:^|\.)(?:docusign\.(?:net|com)|swappa\.com|hellosign\.com|dropboxsign\.com|adobesign\.com|echosign\.com|pandadoc\.com|signnow\.com)$/.test(
-      senderDomain,
-    );
-  if (!isAutomatedRelaySender && /\?|confirm|reply|review/.test(text)) {
-    return { category_id: "needs-reply", classification_source: "model" };
-  }
-  return { category_id: "notifications", classification_source: "fallback" };
+  return {
+    category_id: categoryId,
+    classification_source: classificationSource,
+    sub_category_id: subCategoryId,
+    sub_classification_source: subClassificationSource,
+    needs_reply: needsReply,
+    needs_reply_source: needsReplySource,
+  };
 }
 
 export interface BrowserFallbackRuleCallbacks {

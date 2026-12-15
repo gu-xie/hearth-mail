@@ -248,6 +248,8 @@ export function formatOpKindLabel(kind: OpKind): string {
       return "Add label";
     case "remove_label":
       return "Remove label";
+    case "set_needs_reply":
+      return "Needs Reply";
   }
 }
 

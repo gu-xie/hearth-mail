@@ -95,8 +95,9 @@
       <ul>
         <li>Displaying your inbox, threads, messages, labels, and attachments.</li>
         <li>Indexing your synced mail locally on your Mac for fast offline search.</li>
-        <li>Syncing your triage actions (archive, trash, star, read/unread, labels) and outgoing emails you explicitly send back to Gmail.</li>
-        <li>Optionally sorting incoming threads into split-inbox categories and assisting with review-only reply drafts, using the AI configuration you control (detailed below).</li>
+        <li>Reading Gmail's category labels (Primary, Social, Promotions, Updates, and Forums) into your local database to display split-inbox tabs. Hearth Mail never writes category changes back to Gmail.</li>
+        <li>Syncing your triage actions (archive, trash, spam, star, read/unread) and outgoing emails you explicitly send back to Gmail.</li>
+        <li>Sorting Updates threads into sub-labels (Receipts, Shipping, Security, and Notifications), detecting threads that need a reply (Needs Reply), and assisting with review-only reply drafts locally on your Mac by default, using the AI configuration you control (detailed below).</li>
         <li>Optionally providing recipient autocomplete when you enable Google Contacts.</li>
       </ul>
       <p>
@@ -109,9 +110,10 @@
       <ul>
         <li>
           <strong>Local SQLite database:</strong> Synced account metadata, threads, messages,
-          labels, local category assignments, pending offline triage operations, and the local
-          outbound network audit log are stored on your Mac at
-          <code>~/Library/Application Support/Hearth Mail/hearth.db</code>.
+          Gmail category labels, local Updates sub-label and Needs Reply assignments, pending
+          offline triage operations, and the local outbound network audit log are stored on your
+          Mac at <code>~/Library/Application Support/Hearth Mail/hearth.db</code>. Category changes
+          stay local and are never written back to Gmail.
         </li>
         <li>
           <strong>macOS Keychain:</strong> Google OAuth access and refresh tokens, any
@@ -199,10 +201,13 @@
           <strong>Inbox classifier (sorting):</strong> Receives the message's
           <strong>subject</strong> plus up to <strong>1,200 characters of the message body</strong>
           (plain text, or HTML with tags stripped when no plain-text body exists), formatted as
-          <code>Subject: ...</code> followed by the excerpt, together with the category names and
-          descriptions (<code>important</code>, <code>needs-reply</code>,
-          <code>newsletters</code>, <code>receipts</code>, <code>notifications</code>,
-          <code>spam</code>). Attachments, full email headers, and OAuth tokens are never sent.
+          <code>Subject: ...</code> followed by the excerpt, together with the active category names
+          and descriptions: top-level categories (<code>primary</code>, <code>social</code>,
+          <code>promotions</code>, <code>updates</code>, <code>forums</code> — used for non-Gmail
+          accounts or Gmail accounts without category labels), Updates sub-labels
+          (<code>receipts</code>, <code>shipping</code>, <code>security</code>,
+          <code>notifications</code>), cross-category <code>needs-reply</code> detection, and
+          <code>spam</code>. Attachments, full email headers, and OAuth tokens are never sent.
           Connection health checks send only a synthetic sample message, never your real mail.
         </li>
         <li>

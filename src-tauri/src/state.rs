@@ -170,6 +170,7 @@ pub struct AppState {
     rate_limited_until: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     spam_synced_accounts: Arc<Mutex<HashSet<String>>>,
     pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
+    pub v6_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub draft_cancels: DraftCancelRegistry,
 }
 
@@ -228,6 +229,7 @@ impl AppState {
             rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
             spam_synced_accounts: Arc::new(Mutex::new(HashSet::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
+            v6_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             draft_cancels: DraftCancelRegistry::default(),
         };
 
@@ -293,6 +295,7 @@ impl AppState {
                 details.result.new_sync_cursor.as_deref(),
                 Utc::now(),
             )?;
+            let _ = storage::refresh_gmail_categories_for_account(&self.db, &account.id)?;
         }
         Ok(())
     }

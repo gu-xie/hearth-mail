@@ -2,7 +2,13 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hearthApi, type SenderRule, type UpsertSenderRuleRequest } from "../../../contracts";
+import {
+  hearthApi,
+  type Account,
+  type AccountTabSource,
+  type SenderRule,
+  type UpsertSenderRuleRequest,
+} from "../../../contracts";
 import { readSelfAliases } from "../../compose/selfAliases";
 import {
   AiClassifierSettings,
@@ -743,7 +749,7 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     const learnedSection = container.querySelector('[data-testid="learned-sender-rules-section"]')!;
     expect(learnedSection).not.toBeNull();
     expect(learnedSection.textContent).toContain("billing@vendor-demo.example");
-    expect(learnedSection.textContent).toContain("Receipts & Purchases");
+    expect(learnedSection.textContent).toContain("Receipts");
     expect(learnedSection.textContent).toContain("5 hits");
 
     // 2. Relay Allowlist section displays Swappa entry
@@ -753,14 +759,23 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(allowlistSection.textContent).toContain("buyer comment|new offer");
     expect(allowlistSection.textContent).toContain("Needs Reply");
 
-    // 3. Split Inbox Categories card lists all 9 categories and notes manual moves are preserved
+    // 3. Inbox Tabs & Updates Sub-labels card lists top-level tabs + 4 Updates sub-labels (no Important/Newsletters)
     const catCard = container.querySelector('[data-testid="classifier-categories-card"]')!;
-    expect(catCard.textContent).toContain("Split Inbox Categories (9)");
-    expect(catCard.textContent).toContain("Shipping & Deliveries");
-    expect(catCard.textContent).toContain("Security & Account");
-    expect(catCard.textContent).toContain("Promotions");
+    expect(catCard.textContent).toContain("Inbox Tabs & Updates Sub-labels");
+    expect(catCard.textContent).toContain("Updates Sub-labels (4)");
+    expect(catCard.textContent).toContain("Primary");
     expect(catCard.textContent).toContain("Social");
+    expect(catCard.textContent).toContain("Promotions");
+    expect(catCard.textContent).toContain("Updates");
+    expect(catCard.textContent).toContain("Forums");
+    expect(catCard.textContent).toContain("Needs Reply");
+    const subList = container.querySelector('[data-testid="classifier-updates-sublabels-list"]')!;
+    expect(subList.textContent).toContain("Receipts");
+    expect(subList.textContent).toContain("Shipping");
+    expect(subList.textContent).toContain("Security");
+    expect(subList.textContent).toContain("Notifications");
     expect(catCard.textContent).not.toContain("Important");
+    expect(catCard.textContent).not.toContain("Newsletters");
     expect(container.textContent).toContain("Manually moved threads are always preserved");
 
     // 4. Delete learned sender rule
@@ -805,5 +820,131 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       deleteAllowBtn.click();
     });
     expect(onDeleteSenderRule).toHaveBeenCalledWith("rule-allow-1");
+  });
+
+  it("displays per-account tab source ('Tabs from Gmail' vs 'Tabs by Hearth') and marks inactive top-level Gmail rules (AC 12)", async () => {
+    const accounts: Account[] = [
+      {
+        id: "acc-gmail",
+        provider: "gmail",
+        email: "alex@gmail-demo.example",
+        display_name: "Personal Gmail",
+        created_at: "2026-12-14T09:00:00Z",
+        updated_at: "2026-12-14T09:00:00Z",
+      },
+      {
+        id: "acc-imap",
+        provider: "imap",
+        email: "work@studio-demo.example",
+        display_name: "Work IMAP",
+        created_at: "2026-12-14T09:00:00Z",
+        updated_at: "2026-12-14T09:00:00Z",
+      },
+    ];
+    const accountTabSources: Record<string, AccountTabSource> = {
+      "acc-gmail": "gmail",
+      "acc-imap": "hearth",
+    };
+    const rules: SenderRule[] = [
+      {
+        id: "rule-gmail-promo",
+        account_id: "acc-gmail",
+        sender_key: "deals@shop-demo.example",
+        subject_pattern: null,
+        category_id: "promotions",
+        source: "correction",
+        hit_count: 3,
+        last_used_at: 1734200000,
+        created_at: 1734100000,
+      },
+      {
+        id: "rule-gmail-receipts",
+        account_id: "acc-gmail",
+        sender_key: "billing@vendor-demo.example",
+        subject_pattern: null,
+        category_id: "receipts",
+        source: "correction",
+        hit_count: 4,
+        last_used_at: 1734200000,
+        created_at: 1734100000,
+      },
+      {
+        id: "rule-imap-promo",
+        account_id: "acc-imap",
+        sender_key: "offers@partner-demo.example",
+        subject_pattern: null,
+        category_id: "promotions",
+        source: "correction",
+        hit_count: 1,
+        last_used_at: 1734200000,
+        created_at: 1734100000,
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <SettingsPanel
+          config={DEFAULT_APP_CONFIG}
+          initialTab="ai"
+          autoSave={false}
+          accounts={accounts}
+          accountTabSources={accountTabSources}
+          senderRules={rules}
+          onDeleteSenderRule={vi.fn(async () => {})}
+        />,
+      );
+    });
+
+    const tabSourcesCard = container.querySelector('[data-testid="account-tab-sources-card"]')!;
+    expect(tabSourcesCard).not.toBeNull();
+    const gmailRow = container.querySelector('[data-testid="account-tab-source-acc-gmail"]')!;
+    const imapRow = container.querySelector('[data-testid="account-tab-source-acc-imap"]')!;
+    expect(gmailRow.textContent).toContain("Tabs from Gmail");
+    expect(imapRow.textContent).toContain("Tabs by Hearth");
+
+    // Top-level Promotions rule on a Gmail account is clearly marked inactive
+    const inactiveBadge = container.querySelector(
+      '[data-testid="rule-inactive-badge-rule-gmail-promo"]',
+    );
+    expect(inactiveBadge).not.toBeNull();
+    expect(inactiveBadge?.textContent).toContain("Not used: Gmail decides this tab");
+
+    // Updates sub-label rule on Gmail account is STILL active (no inactive badge)
+    expect(
+      container.querySelector('[data-testid="rule-inactive-badge-rule-gmail-receipts"]'),
+    ).toBeNull();
+
+    // Top-level Promotions rule on Hearth-sorted IMAP account is STILL active
+    expect(
+      container.querySelector('[data-testid="rule-inactive-badge-rule-imap-promo"]'),
+    ).toBeNull();
+  });
+
+  it("NotificationsSettings lists simple-label tabs, Needs Reply, and Updates sub-labels with no Newsletters or Important (AC 12)", async () => {
+    expect(DEFAULT_APP_CONFIG.notifications.categories).toEqual(["primary", "needs-reply"]);
+
+    await act(async () => {
+      root.render(
+        <SettingsPanel
+          config={DEFAULT_APP_CONFIG}
+          initialTab="notifications"
+          autoSave={false}
+        />,
+      );
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("Primary");
+    expect(text).toContain("Social");
+    expect(text).toContain("Promotions");
+    expect(text).toContain("Updates");
+    expect(text).toContain("Forums");
+    expect(text).toContain("Needs Reply");
+    expect(text).toContain("Updates › Receipts");
+    expect(text).toContain("Updates › Shipping");
+    expect(text).toContain("Updates › Security");
+    expect(text).toContain("Updates › Notifications");
+    expect(text).not.toContain("Newsletters");
+    expect(text).not.toContain("Important");
   });
 });

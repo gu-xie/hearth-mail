@@ -832,9 +832,9 @@ async fn apply_op_maps_all_mutations_and_never_sends_email() {
         ),
         (
             OpKind::MoveCategory,
-            Some(json!({ "category_id": "important" })),
+            Some(json!({ "category_id": "spam" })),
             "/gmail/v1/users/me/threads/thr-1/modify",
-            Some(json!({ "addLabelIds": ["IMPORTANT"], "removeLabelIds": [] })),
+            Some(json!({ "addLabelIds": ["SPAM"], "removeLabelIds": ["INBOX"] })),
         ),
         (
             OpKind::Snooze,
@@ -1654,6 +1654,276 @@ async fn oauth_revoke_prefers_refresh_token_falls_back_to_access_token_and_logs_
     hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-bad", &bad).unwrap();
     let err = provider.revoke_tokens("acc-bad").await.unwrap_err();
     assert!(err.to_string().contains("invalid_token"));
+}
+
+#[tokio::test]
+async fn apply_op_move_category_sends_zero_category_writes_to_gmail() {
+    let server = MockHttpServer::start(|_| (200, json!({ "id": "thr-cat-op" }).to_string())).await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-op-token");
+    let provider = GmailProvider::from_database(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        db.clone(),
+    );
+    let account = sample_account(None);
+
+    let non_spam_categories = [
+        "primary",
+        "social",
+        "promotions",
+        "updates",
+        "forums",
+        "receipts",
+        "shipping",
+        "security",
+        "notifications",
+        "needs-reply",
+        "important",
+        "newsletters",
+        "cat-primary",
+        "cat-updates",
+        "cat-receipts",
+    ];
+    for cat in non_spam_categories {
+        let op = make_op(
+            &account.id,
+            "thr-cat-op",
+            OpKind::MoveCategory,
+            Some(json!({ "category_id": cat })),
+        );
+        provider.apply_op(&account, &op).await.unwrap();
+    }
+
+    // Even if a payload includes explicit CATEGORY_* label arrays, MoveCategory must send nothing.
+    let explicit_op = make_op(
+        &account.id,
+        "thr-cat-op",
+        OpKind::MoveCategory,
+        Some(json!({
+            "category_id": "promotions",
+            "add_label_ids": ["CATEGORY_PROMOTIONS"],
+            "remove_label_ids": ["CATEGORY_PERSONAL"],
+            "provider_label_id": "CATEGORY_PROMOTIONS"
+        })),
+    );
+    provider.apply_op(&account, &explicit_op).await.unwrap();
+
+    // Toggling needs_reply is also strictly local and must send zero Gmail requests.
+    let needs_reply_op = make_op(
+        &account.id,
+        "thr-cat-op",
+        OpKind::SetNeedsReply,
+        Some(json!({ "needs_reply": true })),
+    );
+    provider.apply_op(&account, &needs_reply_op).await.unwrap();
+
+    assert!(
+        server.requests().is_empty(),
+        "MoveCategory for non-spam tabs/sub-labels must send ZERO Gmail API requests, got: {:?}",
+        server.requests()
+    );
+    assert!(db.list_network_log(20).unwrap().is_empty());
+
+    // Moving to Spam still modifies Gmail labels (adds SPAM, removes INBOX).
+    let spam_op = make_op(
+        &account.id,
+        "thr-cat-op",
+        OpKind::MoveCategory,
+        Some(json!({ "category_id": "spam" })),
+    );
+    provider.apply_op(&account, &spam_op).await.unwrap();
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].target, "/gmail/v1/users/me/threads/thr-cat-op/modify");
+    let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(
+        body,
+        json!({ "addLabelIds": ["SPAM"], "removeLabelIds": ["INBOX"] })
+    );
+}
+
+#[tokio::test]
+async fn sync_captures_all_five_gmail_categories_and_multi_message_labels_without_per_message_calls()
+{
+    let server = MockHttpServer::start(|req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            if req.target.contains("labelIds=SPAM") {
+                return (200, json!({ "threads": [] }).to_string());
+            }
+            (
+                200,
+                json!({
+                    "threads": [
+                        { "id": "thr-personal", "historyId": "5001" },
+                        { "id": "thr-social", "historyId": "5002" },
+                        { "id": "thr-promotions", "historyId": "5003" },
+                        { "id": "thr-updates", "historyId": "5004" },
+                        { "id": "thr-forums", "historyId": "5005" },
+                        { "id": "thr-multi", "historyId": "5006" }
+                    ]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req
+                .target
+                .starts_with("/gmail/v1/users/me/threads/thr-multi")
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-multi",
+                    "historyId": "5006",
+                    "messages": [
+                        {
+                            "id": "msg-multi-1",
+                            "threadId": "thr-multi",
+                            "labelIds": ["INBOX", "CATEGORY_UPDATES"],
+                            "snippet": "Package shipped",
+                            "internalDate": "1734179400000",
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [
+                                    { "name": "From", "value": "Carrier <ship@example.com>" },
+                                    { "name": "Subject", "value": "Delivery update" }
+                                ],
+                                "body": { "data": base64url_encode_no_pad(b"Shipped") }
+                            }
+                        },
+                        {
+                            "id": "msg-multi-2",
+                            "threadId": "thr-multi",
+                            "labelIds": ["INBOX", "UNREAD", "CATEGORY_PERSONAL"],
+                            "snippet": "Replying directly",
+                            "internalDate": "1734183000000",
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [
+                                    { "name": "From", "value": "Jordan <jordan@example.com>" },
+                                    { "name": "Subject", "value": "Re: Delivery update" }
+                                ],
+                                "body": { "data": base64url_encode_no_pad(b"Thanks!") }
+                            }
+                        }
+                    ]
+                })
+                .to_string(),
+            )
+        } else if let Some(rest) = req.target.strip_prefix("/gmail/v1/users/me/threads/thr-") {
+            let slug = rest.split('?').next().unwrap_or(rest);
+            let cat_label = match slug {
+                "personal" => "CATEGORY_PERSONAL",
+                "social" => "CATEGORY_SOCIAL",
+                "promotions" => "CATEGORY_PROMOTIONS",
+                "updates" => "CATEGORY_UPDATES",
+                "forums" => "CATEGORY_FORUMS",
+                _ => return (404, json!({}).to_string()),
+            };
+            (
+                200,
+                json!({
+                    "id": format!("thr-{slug}"),
+                    "historyId": "5005",
+                    "messages": [{
+                        "id": format!("msg-{slug}"),
+                        "threadId": format!("thr-{slug}"),
+                        "labelIds": ["INBOX", cat_label],
+                        "snippet": format!("Synthetic {slug}"),
+                        "internalDate": "1734179400000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": format!("{slug}@example.com") },
+                                { "name": "Subject", "value": format!("Thread {slug}") }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Body") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else {
+            (404, json!({ "error": { "message": "unexpected path" } }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-cat-token");
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            initial_sync_request_delay: Duration::ZERO,
+            spam_sync_max_threads: 0,
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+
+    let details = provider.sync_detailed(&sample_account(None)).await.unwrap();
+    assert_eq!(details.fetched_threads.len(), 6);
+
+    for (tid, expected_label) in [
+        ("thr-personal", "CATEGORY_PERSONAL"),
+        ("thr-social", "CATEGORY_SOCIAL"),
+        ("thr-promotions", "CATEGORY_PROMOTIONS"),
+        ("thr-updates", "CATEGORY_UPDATES"),
+        ("thr-forums", "CATEGORY_FORUMS"),
+    ] {
+        let ft = details
+            .fetched_threads
+            .iter()
+            .find(|t| t.thread.provider_thread_id == tid)
+            .unwrap_or_else(|| panic!("missing thread {tid}"));
+        assert!(ft.messages[0].label_ids.iter().any(|l| l == expected_label));
+        assert!(ft.thread.label_ids.iter().any(|l| l == expected_label));
+        assert!(ft
+            .labels
+            .iter()
+            .any(|l| l.provider_label_id == expected_label && l.kind == LabelKind::Category));
+    }
+
+    let multi = details
+        .fetched_threads
+        .iter()
+        .find(|t| t.thread.provider_thread_id == "thr-multi")
+        .expect("missing multi-message thread");
+    assert_eq!(multi.messages.len(), 2);
+    assert!(multi.messages[0]
+        .label_ids
+        .contains(&"CATEGORY_UPDATES".to_string()));
+    assert!(multi.messages[1]
+        .label_ids
+        .contains(&"CATEGORY_PERSONAL".to_string()));
+    assert!(multi.messages[1].sent_at > multi.messages[0].sent_at);
+    assert!(multi
+        .thread
+        .label_ids
+        .contains(&"CATEGORY_UPDATES".to_string()));
+    assert!(multi
+        .thread
+        .label_ids
+        .contains(&"CATEGORY_PERSONAL".to_string()));
+
+    // Verify ZERO per-message `/messages/` calls were made: only 1 threads.list + 6 threads.get
+    // (plus the single /batch/gmail/v1 probe that falls back on 404 in this mock server).
+    let reqs = server.requests();
+    let non_batch_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| !r.target.starts_with("/batch/"))
+        .collect();
+    assert_eq!(non_batch_reqs.len(), 7);
+    assert!(
+        reqs.iter().all(|r| !r.target.contains("/messages/")),
+        "labels must come from thread sync responses, never per-message fetches: {reqs:?}"
+    );
 }
 
 #[tokio::test]

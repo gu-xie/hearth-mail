@@ -24,22 +24,29 @@ pub use providers::{
     DEFAULT_JEV_SYSTEMONE_PATH,
 };
 pub use router::{
-    AllowCloudFallbackApprover, ClassificationOutcome, ClassifierRouter, CloudFallbackApprover,
-    CloudFallbackPrompt, CompareReport, CompareTelemetry, CompareTelemetrySink,
-    ConnectionTestReport, DenyCloudFallbackApprover, FnCloudFallbackApprover,
+    AllowCloudFallbackApprover, ClassificationOutcome, ClassifierRouter, ClassifyThreadOptions,
+    CloudFallbackApprover, CloudFallbackPrompt, CompareReport, CompareTelemetry,
+    CompareTelemetrySink, ConnectionTestReport, DenyCloudFallbackApprover, FnCloudFallbackApprover,
     InMemoryCompareTelemetrySink, ThreadClassificationResult,
 };
 pub use rule_config::{
-    category_id_for_slug, default_relay_allowlist, normalize_category_slug, ALL_CATEGORIES,
-    CAT_NEEDS_REPLY, CAT_NEWSLETTERS, CAT_NOTIFICATIONS, CAT_PROMOTIONS, CAT_RECEIPTS,
-    CAT_SECURITY, CAT_SHIPPING, CAT_SOCIAL, CAT_SPAM,
+    category_id_for_slug, default_relay_allowlist, gmail_category_label_to_tab, is_top_level_tab,
+    is_updates_sub_label, normalize_category_slug, normalize_top_level_tab,
+    normalize_updates_sub_label, ALL_CATEGORIES, CAT_FORUMS, CAT_NEEDS_REPLY, CAT_NEWSLETTERS,
+    CAT_NOTIFICATIONS, CAT_PRIMARY, CAT_PROMOTIONS, CAT_RECEIPTS, CAT_SECURITY, CAT_SHIPPING,
+    CAT_SOCIAL, CAT_SPAM, CAT_UPDATES, FALLBACK_MODEL_LABELS, GMAIL_CATEGORY_FORUMS,
+    GMAIL_CATEGORY_LABELS, GMAIL_CATEGORY_PERSONAL, GMAIL_CATEGORY_PROMOTIONS,
+    GMAIL_CATEGORY_SOCIAL, GMAIL_CATEGORY_UPDATES, TOP_LEVEL_TABS, UPDATES_SUB_LABELS,
 };
 pub use rules::{
-    apply_bulk_guard, build_model_input, contains_phrase, domain_matches, evaluate_rules,
-    evaluate_rules_with_options, extract_email_address, extract_sender_domain,
+    apply_bulk_guard, build_model_input, contains_phrase, domain_matches,
+    evaluate_fallback_tab_rules, evaluate_needs_reply, evaluate_rules, evaluate_rules_with_options,
+    evaluate_updates_sub_label_rules, extract_email_address, extract_sender_domain,
     infer_bulk_fallback_category, is_bulk_or_noreply, is_noreply_address, match_relay_allowlist,
-    matches_sender_rule, matches_subject_pattern, ClassificationSource, RuleDecision,
-    RuleEvalOptions, RuleInput, SenderRuleSpec, MAX_MODEL_BODY_CHARS,
+    matches_sender_rule, matches_subject_pattern, resolve_gmail_category_for_input,
+    resolve_gmail_category_from_label_ids, resolve_gmail_category_from_messages,
+    ClassificationMode, ClassificationSource, FallbackTabDecision, NeedsReplyDecision,
+    RuleDecision, RuleEvalOptions, RuleInput, SenderRuleSpec, MAX_MODEL_BODY_CHARS,
 };
 
 #[cfg(test)]

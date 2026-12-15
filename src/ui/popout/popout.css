@@ -242,9 +242,14 @@
 
 .popout-body > .ai-draft-card .reply-draft-header {
   padding: var(--space-1-5) var(--space-4);
+  border-radius: 0;
   justify-content: flex-end;
   background: var(--bg-surface);
   border-bottom: var(--hairline) solid var(--border-hairline);
+}
+
+.popout-body > .ai-draft-card .ai-draft-footer {
+  border-radius: 0;
 }
 
 .popout-body > .ai-draft-card .reply-draft-header .reply-draft-header-left {

@@ -2,8 +2,11 @@ import type { Account, Category, Thread } from "../../contracts";
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
+  getCategoryShortcutDigit,
   isSpamThread,
+  isThreadNeedsReply,
   resolveCategories,
+  resolveUpdatesSubCategories,
 } from "./inboxState";
 
 export interface CommandPaletteItem {
@@ -87,6 +90,7 @@ export interface BuildPaletteItemsOptions {
   onTrash?: (thread: Thread) => void;
   onMarkSpam?: (thread: Thread) => void;
   onUnmarkSpam?: (thread: Thread) => void;
+  onToggleNeedsReply?: (thread: Thread) => void;
   onOpenSpamFolder?: () => void;
   onOpenMovePicker?: () => void;
   onReply: (thread: Thread) => void;
@@ -98,6 +102,8 @@ export interface BuildPaletteItemsOptions {
   onUndo: () => void;
   onOpenSearch?: () => void;
   onSwitchCategory: (categoryId: string) => void;
+  onSwitchUpdatesSubCategory?: (subCategoryId: string) => void;
+  updatesSubCategories?: Category[];
   onPrevCategory?: () => void;
   onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
@@ -112,6 +118,8 @@ export function buildCommandPaletteItems(
 ): CommandPaletteItem[] {
   const { selectedThread } = opts;
   const resolvedCategories = resolveCategories(opts.categories);
+  const updatesSubCategories =
+    opts.updatesSubCategories ?? resolveUpdatesSubCategories(opts.categories);
 
   const items: CommandPaletteItem[] = [
     {
@@ -203,10 +211,23 @@ export function buildCommandPaletteItems(
       label: "Move to Category…",
       group: "Triage",
       hint: "V",
-      keywords: "move categorize folder label split",
+      keywords: "move categorize folder label split tab sub-label",
       disabled: !selectedThread,
       run: () => opts.onOpenMovePicker?.(),
     },
+    ...(selectedThread && !isSpamThread(selectedThread) && opts.onToggleNeedsReply
+      ? [
+          {
+            id: "toggle-needs-reply",
+            label: isThreadNeedsReply(selectedThread)
+              ? "Remove Needs Reply Flag"
+              : "Flag as Needs Reply",
+            group: "Triage" as const,
+            keywords: "needs reply flag waiting follow up",
+            run: () => opts.onToggleNeedsReply?.(selectedThread),
+          },
+        ]
+      : []),
     {
       id: "star",
       label: selectedThread?.is_starred
@@ -266,14 +287,27 @@ export function buildCommandPaletteItems(
       keywords: "next right arrow category label split",
       run: () => opts.onNextCategory?.(),
     },
-    ...resolvedCategories.map((cat, idx) => ({
-      id: `cat-${cat.id}`,
-      label: `Switch Category: ${cat.name}`,
-      group: "Navigation" as const,
-      hint: idx < 9 ? String(idx + 1) : undefined,
-      keywords: `split inbox ${cat.slug}`,
-      run: () => opts.onSwitchCategory(cat.id),
-    })),
+    ...resolvedCategories.map((cat, idx) => {
+      const hint = getCategoryShortcutDigit(cat, idx) ?? undefined;
+      return {
+        id: `cat-${cat.id}`,
+        label: `Switch Category: ${cat.name}`,
+        group: "Navigation" as const,
+        hint,
+        keywords: `split inbox tab ${cat.slug}`,
+        run: () => opts.onSwitchCategory(cat.id),
+      };
+    }),
+    ...(opts.onSwitchUpdatesSubCategory
+      ? updatesSubCategories.map((sub, idx) => ({
+          id: `subcat-${sub.id}`,
+          label: `Updates › ${sub.name}`,
+          group: "Navigation" as const,
+          hint: `⌥${idx + 1}`,
+          keywords: `updates sub-label ${sub.slug} ${sub.name}`,
+          run: () => opts.onSwitchUpdatesSubCategory?.(sub.id),
+        }))
+      : []),
     {
       id: "cat-all",
       label: "Switch Category: All Split Categories",
@@ -288,6 +322,7 @@ export function buildCommandPaletteItems(
             id: "folder-spam",
             label: "Switch Folder: Spam",
             group: "Navigation" as const,
+            hint: "9",
             keywords: "spam junk quarantine folder",
             run: opts.onOpenSpamFolder,
           },

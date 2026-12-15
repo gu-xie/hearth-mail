@@ -24,10 +24,41 @@ pub const DEFAULT_GMAIL_SCOPES: &[&str] = &[
 ];
 /// Minimal scope requested by the official Hearth Google OAuth client.
 pub const HEARTH_GMAIL_SCOPES: &[&str] = &["https://www.googleapis.com/auth/gmail.modify"];
+/// Incremental read-only Google People scope for saved contacts (BYO Google accounts only).
+pub const GOOGLE_PEOPLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.readonly";
+/// Incremental read-only Google People scope for "Other contacts" (BYO Google accounts only).
+pub const GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE: &str =
+    "https://www.googleapis.com/auth/contacts.other.readonly";
+/// Incremental scopes requested ONLY when a user turns on Google People in Settings → Contacts.
+pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+];
 
 /// Returns the `SecretStore` key used to store OAuth tokens for a Gmail account.
 pub fn token_secret_key(account_id: &str) -> String {
     format!("hearth.gmail.{account_id}.tokens")
+}
+
+/// Returns the isolated `SecretStore` key used to store incremental-consent Google People tokens
+/// for `account_id` without ever overwriting or revoking the account's Gmail mail tokens.
+pub fn people_token_secret_key(account_id: &str) -> String {
+    format!("hearth.gmail.{account_id}.people_tokens")
+}
+
+/// Returns `true` when `tokens.scope` explicitly includes `required_scope`.
+pub fn token_has_scope(tokens: &OAuthTokens, required_scope: &str) -> bool {
+    tokens
+        .scope
+        .as_deref()
+        .is_some_and(|raw| raw.split_whitespace().any(|s| s == required_scope))
+}
+
+/// Returns `true` when `tokens` includes at least one Google People contacts scope.
+pub fn token_has_any_people_scope(tokens: &OAuthTokens) -> bool {
+    GOOGLE_PEOPLE_SCOPES
+        .iter()
+        .any(|scope| token_has_scope(tokens, scope))
 }
 
 /// OAuth 2.0 token bundle persisted exclusively in `SecretStore`.
@@ -291,6 +322,45 @@ pub async fn start_oauth_flow_with_hint(
     })
 }
 
+/// Binds a local `127.0.0.1:0` loopback listener and constructs an incremental-consent PKCE S256
+/// authorization URL (`include_granted_scopes=true`, optional `login_hint`).
+pub async fn start_incremental_oauth_flow(
+    oauth_auth_url: &str,
+    client_id: &str,
+    scopes: &[String],
+    login_hint: Option<&str>,
+) -> Result<OAuthFlowSession> {
+    if client_id.trim().is_empty() {
+        return Err(HearthError::Config(
+            "Gmail OAuth client_id cannot be empty".to_string(),
+        ));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let loopback_redirect_uri = format!("http://127.0.0.1:{}/oauth/callback", addr.port());
+
+    let pkce = generate_pkce_s256();
+    let state = generate_oauth_state();
+    let authorize_url = build_incremental_authorize_url(
+        oauth_auth_url,
+        client_id,
+        &loopback_redirect_uri,
+        scopes,
+        &state,
+        &pkce.code_challenge,
+        login_hint,
+    )?;
+
+    Ok(OAuthFlowSession {
+        authorize_url,
+        loopback_redirect_uri,
+        state,
+        code_verifier: pkce.code_verifier,
+        code_challenge: pkce.code_challenge,
+        listener,
+    })
+}
+
 /// Builds the Google OAuth 2.0 authorization URL with PKCE S256 parameters.
 pub fn build_authorize_url(
     oauth_auth_url: &str,
@@ -343,6 +413,40 @@ pub fn build_authorize_url_with_hint(
     Ok(url.into())
 }
 
+/// Builds a Google OAuth 2.0 incremental-consent authorization URL with PKCE S256,
+/// `include_granted_scopes=true`, and optional `login_hint` for the target mailbox.
+pub fn build_incremental_authorize_url(
+    oauth_auth_url: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    scopes: &[String],
+    state: &str,
+    code_challenge: &str,
+    login_hint: Option<&str>,
+) -> Result<String> {
+    let mut url = Url::parse(oauth_auth_url)
+        .map_err(|e| HearthError::InvalidUrl(format!("invalid oauth_auth_url: {e}")))?;
+    let scope_str = scopes.join(" ");
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("response_type", "code")
+            .append_pair("scope", &scope_str)
+            .append_pair("state", state)
+            .append_pair("code_challenge", code_challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("access_type", "offline")
+            .append_pair("include_granted_scopes", "true")
+            .append_pair("prompt", "consent");
+        if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            pairs.append_pair("login_hint", hint);
+        }
+    }
+    Ok(url.into())
+}
+
 /// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in `SecretStore`
 /// tagged as `GmailOAuthClientKind::BringYourOwn`.
 #[allow(clippy::too_many_arguments)]
@@ -388,6 +492,41 @@ pub async fn exchange_code_for_kind(
     client_id: &str,
     client_secret: Option<&str>,
     account_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    client_kind: GmailOAuthClientKind,
+) -> Result<OAuthTokens> {
+    let key = token_secret_key(account_id);
+    exchange_code_to_secret_key(
+        client,
+        sink,
+        secrets,
+        provider_id,
+        oauth_token_url,
+        client_id,
+        client_secret,
+        &key,
+        code,
+        code_verifier,
+        redirect_uri,
+        client_kind,
+    )
+    .await
+}
+
+/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in
+/// `SecretStore` under an explicit `secret_key`.
+#[allow(clippy::too_many_arguments)]
+pub async fn exchange_code_to_secret_key(
+    client: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+    oauth_token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    secret_key: &str,
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
@@ -446,7 +585,7 @@ pub async fn exchange_code_for_kind(
         client_kind,
     };
 
-    save_tokens(secrets, account_id, &tokens)?;
+    save_tokens_at_key(secrets, secret_key, &tokens)?;
     Ok(tokens)
 }
 
@@ -463,7 +602,33 @@ pub async fn refresh_access_token(
     client_secret: Option<&str>,
     account_id: &str,
 ) -> Result<OAuthTokens> {
-    let existing = load_tokens(secrets, account_id)?;
+    let key = token_secret_key(account_id);
+    refresh_access_token_at_key(
+        client,
+        sink,
+        secrets,
+        provider_id,
+        oauth_token_url,
+        client_id,
+        client_secret,
+        &key,
+    )
+    .await
+}
+
+/// Refreshes an OAuth token bundle stored under an explicit `secret_key`.
+#[allow(clippy::too_many_arguments)]
+pub async fn refresh_access_token_at_key(
+    client: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+    oauth_token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    secret_key: &str,
+) -> Result<OAuthTokens> {
+    let existing = load_tokens_at_key(secrets, secret_key)?;
     let refresh_token = existing.refresh_token.clone().ok_or_else(|| {
         HearthError::AuthDeadToken {
             provider: provider_id.to_string(),
@@ -522,7 +687,7 @@ pub async fn refresh_access_token(
         client_kind: existing.client_kind,
     };
 
-    save_tokens(secrets, account_id, &updated)?;
+    save_tokens_at_key(secrets, secret_key, &updated)?;
     Ok(updated)
 }
 
@@ -594,19 +759,33 @@ pub async fn revoke_token(
     Ok(true)
 }
 
-pub fn save_tokens(secrets: &dyn SecretStore, account_id: &str, tokens: &OAuthTokens) -> Result<()> {
+pub fn save_tokens(
+    secrets: &dyn SecretStore,
+    account_id: &str,
+    tokens: &OAuthTokens,
+) -> Result<()> {
     let key = token_secret_key(account_id);
-    let serialized =
-        serde_json::to_string(tokens).map_err(|e| HearthError::Serialization(e.to_string()))?;
-    secrets.set_secret(&key, &serialized)
+    save_tokens_at_key(secrets, &key, tokens)
 }
 
 pub fn load_tokens(secrets: &dyn SecretStore, account_id: &str) -> Result<OAuthTokens> {
     let key = token_secret_key(account_id);
-    let raw = secrets.get_secret(&key)?.ok_or_else(|| {
-        HearthError::SecretStore(format!(
-            "missing Gmail OAuth tokens in SecretStore for '{account_id}'"
-        ))
+    load_tokens_at_key(secrets, &key)
+}
+
+pub fn save_tokens_at_key(
+    secrets: &dyn SecretStore,
+    secret_key: &str,
+    tokens: &OAuthTokens,
+) -> Result<()> {
+    let serialized =
+        serde_json::to_string(tokens).map_err(|e| HearthError::Serialization(e.to_string()))?;
+    secrets.set_secret(secret_key, &serialized)
+}
+
+pub fn load_tokens_at_key(secrets: &dyn SecretStore, secret_key: &str) -> Result<OAuthTokens> {
+    let raw = secrets.get_secret(secret_key)?.ok_or_else(|| {
+        HearthError::SecretStore("missing stored Google OAuth tokens in SecretStore".to_string())
     })?;
     serde_json::from_str(&raw)
         .map_err(|e| HearthError::Serialization(format!("invalid stored OAuth tokens: {e}")))

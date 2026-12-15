@@ -1,34 +1,63 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Category, Thread } from "../../contracts";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AccountTabSource, Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { isHiddenCategory, isSpamCategory, SPAM_CATEGORY } from "./inboxState";
+import {
+  SPAM_CATEGORY,
+  isNeedsReplyCategory,
+  isSpamCategory,
+  isThreadNeedsReply,
+  isUpdatesCategory,
+  isUpdatesThread,
+  normalizeCategorySlug,
+  resolveCategories,
+  resolveThreadSubCategorySlug,
+  resolveUpdatesSubCategories,
+} from "./inboxState";
 import "./moveCategoryPicker.css";
 
 export interface MoveCategoryPickerProps {
   open: boolean;
   targetThreads: Thread[];
   categories: Category[];
+  accountTabSources?: Record<string, AccountTabSource>;
   onMove: (threads: Thread[], categoryId: string) => void;
+  onToggleNeedsReply?: (threads: Thread[], needsReply: boolean) => void;
   onMarkSpam?: (threads: Thread[]) => void;
   onClose: () => void;
 }
+
+type PickerItem =
+  | {
+      kind: "category";
+      id: string;
+      category: Category;
+      groupId: string;
+      groupLabel: string;
+      groupNote?: string;
+      isCurrent: boolean;
+    }
+  | {
+      kind: "needs_reply";
+      id: string;
+      label: string;
+      nextNeedsReply: boolean;
+      groupId: string;
+      groupLabel: string;
+      groupNote?: string;
+      isCurrent: boolean;
+    };
 
 export function MoveCategoryPicker({
   open,
   targetThreads,
   categories,
+  accountTabSources,
   onMove,
+  onToggleNeedsReply,
   onMarkSpam,
   onClose,
 }: MoveCategoryPickerProps) {
-  const assignable = useMemo(() => {
-    const visible = categories.filter(
-      (c) => !isHiddenCategory(c) && !isSpamCategory(c),
-    );
-    return onMarkSpam ? [...visible, SPAM_CATEGORY] : visible;
-  }, [categories, onMarkSpam]);
-  const [activeIndex, setActiveIndex] = useState(0);
   const [present, setPresent] = useState(open && targetThreads.length > 0);
   const [renderedThreads, setRenderedThreads] = useState<Thread[]>(targetThreads);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -46,6 +75,105 @@ export function MoveCategoryPicker({
   if (isOpen && targetThreads !== renderedThreads) {
     setRenderedThreads(targetThreads);
   }
+
+  const activeThreads = isOpen ? targetThreads : renderedThreads;
+  const singleThread = activeThreads.length === 1 ? activeThreads[0] : null;
+  const allInUpdates =
+    activeThreads.length > 0 && activeThreads.every((t) => isUpdatesThread(t));
+  const allNeedsReply =
+    activeThreads.length > 0 && activeThreads.every((t) => isThreadNeedsReply(t));
+  const allGmailTabSource =
+    activeThreads.length > 0 &&
+    Boolean(accountTabSources) &&
+    activeThreads.every((t) => accountTabSources?.[t.account_id] === "gmail");
+
+  const items = useMemo<PickerItem[]>(() => {
+    const topLevelTabs = resolveCategories(categories).filter(
+      (c) => !isNeedsReplyCategory(c),
+    );
+    const updatesSubs = resolveUpdatesSubCategories(categories);
+    const singleCatSlug = singleThread
+      ? normalizeCategorySlug(singleThread.category_id)
+      : null;
+    const singleSubSlug = singleThread
+      ? resolveThreadSubCategorySlug(singleThread)
+      : null;
+
+    const tabsNote = allGmailTabSource
+      ? "Local override only · Gmail decides this tab"
+      : undefined;
+
+    const subLabelItems: PickerItem[] = updatesSubs.map((cat) => ({
+      kind: "category",
+      id: `sub-${cat.id}`,
+      category: cat,
+      groupId: "updates-sub",
+      groupLabel: "Updates sub-labels",
+      groupNote: allInUpdates ? "Teaches sender rule" : "Moves to Updates & teaches sender rule",
+      isCurrent: Boolean(
+        singleThread &&
+          isUpdatesThread(singleThread) &&
+          singleSubSlug === normalizeCategorySlug(cat.slug || cat.id),
+      ),
+    }));
+
+    const needsReplyItems: PickerItem[] = onToggleNeedsReply
+      ? [
+          {
+            kind: "needs_reply",
+            id: "toggle-needs-reply",
+            label: allNeedsReply ? "Remove Needs Reply" : "Flag as Needs Reply",
+            nextNeedsReply: !allNeedsReply,
+            groupId: "flag",
+            groupLabel: "Flag",
+            groupNote: "Keeps thread in its current tab",
+            isCurrent: allNeedsReply,
+          },
+        ]
+      : [];
+
+    const tabItems: PickerItem[] = topLevelTabs
+      .filter((c) => !(allInUpdates && isUpdatesCategory(c)))
+      .map((cat) => ({
+        kind: "category",
+        id: `tab-${cat.id}`,
+        category: cat,
+        groupId: "tabs",
+        groupLabel: allInUpdates ? "Move to Tab" : "Tabs",
+        groupNote: tabsNote,
+        isCurrent: Boolean(
+          singleThread && singleCatSlug === normalizeCategorySlug(cat.slug || cat.id),
+        ),
+      }));
+
+    const spamItems: PickerItem[] = onMarkSpam
+      ? [
+          {
+            kind: "category",
+            id: `sys-${SPAM_CATEGORY.id}`,
+            category: SPAM_CATEGORY,
+            groupId: "spam",
+            groupLabel: "Quarantine",
+            isCurrent: false,
+          },
+        ]
+      : [];
+
+    if (allInUpdates) {
+      return [...subLabelItems, ...needsReplyItems, ...tabItems, ...spamItems];
+    }
+    return [...tabItems, ...needsReplyItems, ...subLabelItems, ...spamItems];
+  }, [
+    categories,
+    singleThread,
+    allInUpdates,
+    allNeedsReply,
+    allGmailTabSource,
+    onToggleNeedsReply,
+    onMarkSpam,
+  ]);
+
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const restoreFocus = () => {
     const focused = document.activeElement;
@@ -73,12 +201,7 @@ export function MoveCategoryPicker({
     if (isOpen && !wasOpen.current) {
       previousFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const single = targetThreads.length === 1 ? targetThreads[0] : null;
-      const currentIdx = single
-        ? assignable.findIndex(
-            (c) => c.id === single.category_id || c.slug === single.category_id,
-          )
-        : -1;
+      const currentIdx = items.findIndex((item) => item.kind === "category" && item.isCurrent);
       setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
       setPresent(true);
       dialogRef.current?.focus({ preventScroll: true });
@@ -89,7 +212,7 @@ export function MoveCategoryPicker({
       }
     }
     wasOpen.current = isOpen;
-  }, [isOpen, assignable, targetThreads]);
+  }, [isOpen, items]);
 
   useLayoutEffect(() => {
     if (isOpen && present) {
@@ -112,9 +235,9 @@ export function MoveCategoryPicker({
 
   useEffect(() => {
     setActiveIndex((idx) =>
-      assignable.length === 0 ? 0 : Math.max(0, Math.min(idx, assignable.length - 1)),
+      items.length === 0 ? 0 : Math.max(0, Math.min(idx, items.length - 1)),
     );
-  }, [assignable.length]);
+  }, [items.length]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -135,19 +258,21 @@ export function MoveCategoryPicker({
   }, [isOpen, onClose]);
 
   if (!isOpen && !present) return null;
-
-  const activeThreads = isOpen ? targetThreads : renderedThreads;
   if (activeThreads.length === 0) return null;
 
-  const commitCategory = (cat: Category | undefined) => {
-    if (!cat || !isOpen) return;
+  const commitItem = (item: PickerItem | undefined) => {
+    if (!item || !isOpen) return;
     restoreFocus();
     onClose();
-    if (isSpamCategory(cat) && onMarkSpam) {
+    if (item.kind === "needs_reply") {
+      onToggleNeedsReply?.(activeThreads, item.nextNeedsReply);
+      return;
+    }
+    if (isSpamCategory(item.category) && onMarkSpam) {
       onMarkSpam(activeThreads);
       return;
     }
-    onMove(activeThreads, cat.id);
+    onMove(activeThreads, item.category.id);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -155,31 +280,45 @@ export function MoveCategoryPicker({
     if (event.key === "ArrowDown" || event.key.toLowerCase() === "j") {
       event.preventDefault();
       event.stopPropagation();
-      if (assignable.length > 0) {
-        setActiveIndex((prev) => (prev + 1) % assignable.length);
+      if (items.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % items.length);
       }
       return;
     }
     if (event.key === "ArrowUp" || event.key.toLowerCase() === "k") {
       event.preventDefault();
       event.stopPropagation();
-      if (assignable.length > 0) {
-        setActiveIndex((prev) => (prev - 1 + assignable.length) % assignable.length);
+      if (items.length > 0) {
+        setActiveIndex((prev) => (prev - 1 + items.length) % items.length);
       }
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      commitCategory(assignable[activeIndex]);
+      commitItem(items[activeIndex]);
+      return;
+    }
+    if (
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === "n"
+    ) {
+      const nrItem = items.find((i) => i.kind === "needs_reply");
+      if (nrItem) {
+        event.preventDefault();
+        event.stopPropagation();
+        commitItem(nrItem);
+      }
       return;
     }
     if (!event.metaKey && !event.ctrlKey && !event.altKey && /^[1-9]$/.test(event.key)) {
       const idx = Number.parseInt(event.key, 10) - 1;
-      if (idx >= 0 && idx < assignable.length) {
+      if (idx >= 0 && idx < items.length) {
         event.preventDefault();
         event.stopPropagation();
-        commitCategory(assignable[idx]);
+        commitItem(items[idx]);
       }
       return;
     }
@@ -191,10 +330,11 @@ export function MoveCategoryPicker({
   };
 
   const isBulk = activeThreads.length > 1;
-  const singleThread = !isBulk ? activeThreads[0] : null;
   const heading = isBulk
     ? `Move ${activeThreads.length} conversations`
-    : "Move to Category";
+    : allInUpdates
+      ? "Move Updates Sub-label or Tab"
+      : "Move to Category";
 
   return (
     <div
@@ -236,46 +376,74 @@ export function MoveCategoryPicker({
         </div>
 
         <div className="move-picker-list" role="listbox" aria-label="Categories">
-          {assignable.length === 0 ? (
+          {items.length === 0 ? (
             <div className="move-picker-empty">No categories available</div>
           ) : (
-            assignable.map((cat, idx) => {
+            items.map((item, idx) => {
               const isActive = idx === activeIndex;
-              const isCurrent =
-                Boolean(singleThread) &&
-                (singleThread?.category_id === cat.id ||
-                  singleThread?.category_id === cat.slug);
+              const prevGroup = idx > 0 ? items[idx - 1].groupId : null;
+              const showGroupHeader = item.groupId !== prevGroup;
+              const shortcutLabel = idx < 9 ? String(idx + 1) : null;
+
               return (
-                <button
-                  key={cat.id}
-                  ref={(el) => { itemRefs.current[idx] = el; }}
-                  type="button"
-                  role="option"
-                  tabIndex={-1}
-                  aria-selected={isActive}
-                  className={`move-picker-item ${isActive ? "active" : ""}`}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => commitCategory(cat)}
-                >
-                  <span className="move-picker-item-left">
-                    {isSpamCategory(cat) ? (
-                      <Icon name="shield" size={14} />
-                    ) : (
-                      <span
-                        className="move-picker-dot"
-                        style={{ background: cat.color ?? "var(--text-muted)" }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="move-picker-name">{cat.name}</span>
-                    {isCurrent && (
-                      <span className="move-picker-current" aria-label="Current category">
-                        <Icon name="check" size={14} />
+                <Fragment key={item.id}>
+                  {showGroupHeader && (
+                    <div
+                      className="move-picker-section-header"
+                      role="presentation"
+                      data-testid={`move-picker-group-${item.groupId}`}
+                    >
+                      <span className="move-picker-section-label">{item.groupLabel}</span>
+                      {item.groupNote && (
+                        <span className="move-picker-section-note">{item.groupNote}</span>
+                      )}
+                    </div>
+                  )}
+                  <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={isActive}
+                    data-testid={
+                      item.kind === "needs_reply"
+                        ? "move-picker-needs-reply"
+                        : `move-picker-option-${item.category.slug}`
+                    }
+                    className={`move-picker-item ${isActive ? "active" : ""}`}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => commitItem(item)}
+                  >
+                    <span className="move-picker-item-left">
+                      {item.kind === "needs_reply" ? (
+                        <Icon name="reply" size={14} />
+                      ) : isSpamCategory(item.category) ? (
+                        <Icon name="shield" size={14} />
+                      ) : (
+                        <span
+                          className="move-picker-dot"
+                          style={{
+                            background: item.category.color ?? "var(--text-muted)",
+                          }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="move-picker-name">
+                        {item.kind === "needs_reply" ? item.label : item.category.name}
                       </span>
+                      {item.isCurrent && (
+                        <span className="move-picker-current" aria-label="Current category">
+                          <Icon name="check" size={14} />
+                        </span>
+                      )}
+                    </span>
+                    {shortcutLabel && (
+                      <KeyboardHint subtle={!isActive}>{shortcutLabel}</KeyboardHint>
                     )}
-                  </span>
-                  {idx < 9 && <KeyboardHint subtle={!isActive}>{String(idx + 1)}</KeyboardHint>}
-                </button>
+                  </button>
+                </Fragment>
               );
             })
           )}
@@ -286,7 +454,8 @@ export function MoveCategoryPicker({
             <KeyboardHint subtle>↑</KeyboardHint> <KeyboardHint subtle>↓</KeyboardHint> navigate
           </span>
           <span>
-            <KeyboardHint subtle>1</KeyboardHint>–<KeyboardHint subtle>{String(Math.min(9, assignable.length || 1))}</KeyboardHint> quick move
+            <KeyboardHint subtle>1</KeyboardHint>–
+            <KeyboardHint subtle>{String(Math.min(9, items.length || 1))}</KeyboardHint> quick move
           </span>
           <span>
             <KeyboardHint subtle>↵</KeyboardHint> confirm

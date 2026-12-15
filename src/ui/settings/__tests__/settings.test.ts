@@ -534,6 +534,7 @@ describe("SettingsPanel keyboard navigation", () => {
     expect(activeTabLabel()).toBe("Accounts & Connections");
 
     const expectedOrder = [
+      "Contacts",
       "AI",
       "Notifications",
       "Appearance & Shortcuts",

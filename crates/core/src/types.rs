@@ -4,39 +4,78 @@ use serde_json::Value;
 
 use crate::error::{HearthError, Result};
 
-/// Built-in category IDs and slugs (schema v4).
+/// Built-in category IDs and slugs (schema v6 simple labels).
+pub const PRIMARY_CATEGORY_ID: &str = "cat-primary";
+pub const PRIMARY_CATEGORY_SLUG: &str = "primary";
 pub const NEEDS_REPLY_CATEGORY_ID: &str = "cat-needs-reply";
 pub const NEEDS_REPLY_CATEGORY_SLUG: &str = "needs-reply";
+pub const SOCIAL_CATEGORY_ID: &str = "cat-social";
+pub const SOCIAL_CATEGORY_SLUG: &str = "social";
+pub const PROMOTIONS_CATEGORY_ID: &str = "cat-promotions";
+pub const PROMOTIONS_CATEGORY_SLUG: &str = "promotions";
+pub const UPDATES_CATEGORY_ID: &str = "cat-updates";
+pub const UPDATES_CATEGORY_SLUG: &str = "updates";
+pub const FORUMS_CATEGORY_ID: &str = "cat-forums";
+pub const FORUMS_CATEGORY_SLUG: &str = "forums";
+/// Updates sub-labels (only valid inside `updates`).
 pub const RECEIPTS_CATEGORY_ID: &str = "cat-receipts";
 pub const RECEIPTS_CATEGORY_SLUG: &str = "receipts";
 pub const SHIPPING_CATEGORY_ID: &str = "cat-shipping";
 pub const SHIPPING_CATEGORY_SLUG: &str = "shipping";
 pub const SECURITY_CATEGORY_ID: &str = "cat-security";
 pub const SECURITY_CATEGORY_SLUG: &str = "security";
-pub const NEWSLETTERS_CATEGORY_ID: &str = "cat-newsletters";
-pub const NEWSLETTERS_CATEGORY_SLUG: &str = "newsletters";
-pub const PROMOTIONS_CATEGORY_ID: &str = "cat-promotions";
-pub const PROMOTIONS_CATEGORY_SLUG: &str = "promotions";
-pub const SOCIAL_CATEGORY_ID: &str = "cat-social";
-pub const SOCIAL_CATEGORY_SLUG: &str = "social";
 pub const NOTIFICATIONS_CATEGORY_ID: &str = "cat-notifications";
 pub const NOTIFICATIONS_CATEGORY_SLUG: &str = "notifications";
 /// Built-in category ID for quarantined spam threads (Gmail `SPAM` or AI-classified spam).
 pub const SPAM_CATEGORY_ID: &str = "cat-spam";
 /// Built-in category slug for quarantined spam threads.
 pub const SPAM_CATEGORY_SLUG: &str = "spam";
-/// Legacy hidden category ID retained for historical FK safety.
+/// Legacy hidden category IDs retained for historical FK safety.
 pub const IMPORTANT_CATEGORY_ID: &str = "cat-important";
-/// Legacy hidden category slug retained for historical FK safety.
 pub const IMPORTANT_CATEGORY_SLUG: &str = "important";
-/// Gmail system label ID for spam threads.
-pub const GMAIL_SPAM_LABEL: &str = "SPAM";
+pub const NEWSLETTERS_CATEGORY_ID: &str = "cat-newsletters";
+pub const NEWSLETTERS_CATEGORY_SLUG: &str = "newsletters";
 
-/// Provenance values stored in `threads.classification_source`.
+/// Canonical slugs for the 5 top-level inbox tabs.
+pub const TOP_LEVEL_TAB_SLUGS: &[&str] = &[
+    PRIMARY_CATEGORY_SLUG,
+    SOCIAL_CATEGORY_SLUG,
+    PROMOTIONS_CATEGORY_SLUG,
+    UPDATES_CATEGORY_SLUG,
+    FORUMS_CATEGORY_SLUG,
+];
+
+/// Canonical slugs for the 4 Updates sub-labels (no sub-labels exist outside Updates).
+pub const UPDATES_SUB_CATEGORY_SLUGS: &[&str] = &[
+    RECEIPTS_CATEGORY_SLUG,
+    SHIPPING_CATEGORY_SLUG,
+    SECURITY_CATEGORY_SLUG,
+    NOTIFICATIONS_CATEGORY_SLUG,
+];
+
+/// Gmail system label IDs for spam and inbox categories.
+pub const GMAIL_SPAM_LABEL: &str = "SPAM";
+pub const GMAIL_CATEGORY_PERSONAL: &str = "CATEGORY_PERSONAL";
+pub const GMAIL_CATEGORY_SOCIAL: &str = "CATEGORY_SOCIAL";
+pub const GMAIL_CATEGORY_PROMOTIONS: &str = "CATEGORY_PROMOTIONS";
+pub const GMAIL_CATEGORY_UPDATES: &str = "CATEGORY_UPDATES";
+pub const GMAIL_CATEGORY_FORUMS: &str = "CATEGORY_FORUMS";
+pub const GMAIL_CATEGORY_LABELS: &[&str] = &[
+    GMAIL_CATEGORY_PERSONAL,
+    GMAIL_CATEGORY_SOCIAL,
+    GMAIL_CATEGORY_PROMOTIONS,
+    GMAIL_CATEGORY_UPDATES,
+    GMAIL_CATEGORY_FORUMS,
+];
+
+/// Provenance values stored in `threads.classification_source`,
+/// `threads.sub_classification_source`, and `threads.needs_reply_source`.
 pub const CLASSIFICATION_SOURCE_MANUAL: &str = "manual";
+pub const CLASSIFICATION_SOURCE_GMAIL_CATEGORY: &str = "gmail_category";
 pub const CLASSIFICATION_SOURCE_SENDER_RULE: &str = "sender_rule";
 pub const CLASSIFICATION_SOURCE_ALLOWLIST: &str = "allowlist";
 pub const CLASSIFICATION_SOURCE_RULE: &str = "rule";
+pub const CLASSIFICATION_SOURCE_BULK_GUARD: &str = "bulk_guard";
 pub const CLASSIFICATION_SOURCE_MODEL: &str = "model";
 pub const CLASSIFICATION_SOURCE_GMAIL_SPAM: &str = "gmail_spam";
 pub const CLASSIFICATION_SOURCE_FALLBACK: &str = "fallback";
@@ -45,6 +84,77 @@ pub const CLASSIFICATION_SOURCE_FALLBACK: &str = "fallback";
 pub fn is_spam_category_ref(value: &str) -> bool {
     let normalized = value.trim().to_ascii_lowercase();
     normalized == SPAM_CATEGORY_ID || normalized == SPAM_CATEGORY_SLUG
+}
+
+/// Returns `true` when `value` refers to the cross-category Needs Reply view (`cat-needs-reply` or `needs-reply`).
+pub fn is_needs_reply_category_ref(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    normalized == NEEDS_REPLY_CATEGORY_ID || normalized == NEEDS_REPLY_CATEGORY_SLUG
+}
+
+/// Returns `true` when `value` refers to one of the 5 top-level inbox tabs
+/// (`primary`, `social`, `promotions`, `updates`, `forums`, with or without `cat-` prefix).
+pub fn is_top_level_tab_ref(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    let slug = normalized.strip_prefix("cat-").unwrap_or(&normalized);
+    TOP_LEVEL_TAB_SLUGS.contains(&slug)
+}
+
+/// Returns `true` when `value` refers to one of the 4 Updates sub-labels
+/// (`receipts`, `shipping`, `security`, `notifications`, with or without `cat-` prefix).
+pub fn is_updates_sub_category_ref(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    let slug = normalized.strip_prefix("cat-").unwrap_or(&normalized);
+    UPDATES_SUB_CATEGORY_SLUGS.contains(&slug)
+}
+
+/// Maps a canonical Gmail `CATEGORY_*` provider label ID to its Hearth top-level category ID.
+pub fn gmail_category_label_to_category_id(provider_label_id: &str) -> Option<&'static str> {
+    match provider_label_id.trim().to_ascii_uppercase().as_str() {
+        GMAIL_CATEGORY_PERSONAL => Some(PRIMARY_CATEGORY_ID),
+        GMAIL_CATEGORY_SOCIAL => Some(SOCIAL_CATEGORY_ID),
+        GMAIL_CATEGORY_PROMOTIONS => Some(PROMOTIONS_CATEGORY_ID),
+        GMAIL_CATEGORY_UPDATES => Some(UPDATES_CATEGORY_ID),
+        GMAIL_CATEGORY_FORUMS => Some(FORUMS_CATEGORY_ID),
+        _ => None,
+    }
+}
+
+/// Maps a canonical Gmail `CATEGORY_*` provider label ID to its Hearth top-level category slug.
+pub fn gmail_category_label_to_slug(provider_label_id: &str) -> Option<&'static str> {
+    match provider_label_id.trim().to_ascii_uppercase().as_str() {
+        GMAIL_CATEGORY_PERSONAL => Some(PRIMARY_CATEGORY_SLUG),
+        GMAIL_CATEGORY_SOCIAL => Some(SOCIAL_CATEGORY_SLUG),
+        GMAIL_CATEGORY_PROMOTIONS => Some(PROMOTIONS_CATEGORY_SLUG),
+        GMAIL_CATEGORY_UPDATES => Some(UPDATES_CATEGORY_SLUG),
+        GMAIL_CATEGORY_FORUMS => Some(FORUMS_CATEGORY_SLUG),
+        _ => None,
+    }
+}
+
+/// Picks the canonical Hearth top-level category ID (`cat-primary`, etc.) from a thread's
+/// messages by selecting the chronologically latest message that carries a Gmail `CATEGORY_*`
+/// label (ties broken by later index in `messages`).
+pub fn resolve_latest_gmail_category_from_messages(messages: &[Message]) -> Option<&'static str> {
+    let mut best: Option<(DateTime<Utc>, usize, &'static str)> = None;
+    for (idx, msg) in messages.iter().enumerate() {
+        if let Some(cat_id) = msg
+            .label_ids
+            .iter()
+            .find_map(|lbl| gmail_category_label_to_category_id(lbl))
+        {
+            let replace = match best {
+                None => true,
+                Some((best_ts, best_idx, _)) => {
+                    msg.sent_at > best_ts || (msg.sent_at == best_ts && idx > best_idx)
+                }
+            };
+            if replace {
+                best = Some((msg.sent_at, idx, cat_id));
+            }
+        }
+    }
+    best.map(|(_, _, cat_id)| cat_id)
 }
 
 /// Normalizes a sender key (exact email address or domain) to trimmed lowercase.
@@ -496,6 +606,81 @@ pub struct Label {
     pub created_at: DateTime<Utc>,
 }
 
+/// Per-account source of top-level inbox tabs (`accounts.tab_source`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountTabSource {
+    /// Gmail categories-on mode ("Tabs from Gmail"): top-level tabs inherited from `CATEGORY_*`.
+    Gmail,
+    /// Fallback mode ("Tabs by Hearth"): top-level tabs assigned locally by Hearth.
+    #[default]
+    Hearth,
+}
+
+impl AccountTabSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gmail => "gmail",
+            Self::Hearth => "hearth",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "gmail" => Some(Self::Gmail),
+            "hearth" => Some(Self::Hearth),
+            _ => None,
+        }
+    }
+
+    pub fn display_label(&self) -> &'static str {
+        match self {
+            Self::Gmail => "Tabs from Gmail",
+            Self::Hearth => "Tabs by Hearth",
+        }
+    }
+}
+
+/// Role of a row in the `categories` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CategoryKind {
+    /// Top-level inbox tab (`primary`, `social`, `promotions`, `updates`, `forums`).
+    #[default]
+    Tab,
+    /// Cross-category view tab (`needs-reply`).
+    View,
+    /// Sub-label nested under a parent tab (`receipts`, `shipping`, `security`, `notifications` under `updates`).
+    SubLabel,
+    /// System quarantine category (`spam`).
+    System,
+    /// Hidden legacy row retained for FK safety (`important`, `newsletters`).
+    Legacy,
+}
+
+impl CategoryKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Tab => "tab",
+            Self::View => "view",
+            Self::SubLabel => "sub_label",
+            Self::System => "system",
+            Self::Legacy => "legacy",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tab" => Some(Self::Tab),
+            "view" => Some(Self::View),
+            "sub_label" => Some(Self::SubLabel),
+            "system" => Some(Self::System),
+            "legacy" => Some(Self::Legacy),
+            _ => None,
+        }
+    }
+}
+
 /// Split-inbox category shared across all classifier providers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Category {
@@ -509,6 +694,10 @@ pub struct Category {
     pub is_hidden: bool,
     pub color: Option<String>,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub parent_slug: Option<String>,
+    #[serde(default)]
+    pub kind: CategoryKind,
 }
 
 /// Origin of a `sender_rules` row.
@@ -583,9 +772,41 @@ pub struct SiblingThreadSnapshot {
     pub thread_id: String,
     pub previous_category_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_sub_category_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_classification_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_sub_classification_source: Option<String>,
+    #[serde(default)]
+    pub previous_needs_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_needs_reply_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_ai_provider_id: Option<String>,
+}
+
+/// Structured update payload for thread classification (top-level tab, Updates sub-label,
+/// and cross-category Needs Reply flag) with independent manual-override protection.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThreadClassificationUpdate {
+    /// When `Some`, sets `threads.category_id` (inner `Option` allows clearing to `None`).
+    pub category_id: Option<Option<String>>,
+    /// Provenance for `category_id` when `category_id` is `Some`.
+    pub classification_source: Option<Option<String>>,
+    /// When `Some`, sets `threads.sub_category_id`.
+    pub sub_category_id: Option<Option<String>>,
+    /// Provenance for `sub_category_id` when `sub_category_id` is `Some`.
+    pub sub_classification_source: Option<Option<String>>,
+    /// When `Some`, sets `threads.needs_reply`.
+    pub needs_reply: Option<bool>,
+    /// Provenance for `needs_reply` when `needs_reply` is `Some`.
+    pub needs_reply_source: Option<Option<String>>,
+    /// Optional confidence score update.
+    pub ai_confidence: Option<Option<f64>>,
+    /// Optional provider ID update.
+    pub ai_provider_id: Option<Option<String>>,
+    /// When `true`, skips updating any dimension whose current stored source is `'manual'`.
+    pub respect_manual: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -597,6 +818,12 @@ pub struct Thread {
     pub snippet: String,
     pub participants: Vec<EmailAddress>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub sub_category_id: Option<String>,
+    #[serde(default)]
+    pub needs_reply: bool,
+    #[serde(default)]
+    pub needs_reply_source: Option<String>,
     pub is_unread: bool,
     pub is_starred: bool,
     pub is_archived: bool,
@@ -609,6 +836,8 @@ pub struct Thread {
     pub ai_provider_id: Option<String>,
     #[serde(default)]
     pub classification_source: Option<String>,
+    #[serde(default)]
+    pub sub_classification_source: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -653,6 +882,7 @@ pub enum OpKind {
     ApplyLabel,
     RemoveLabel,
     MoveCategory,
+    SetNeedsReply,
     Snooze,
     Unsnooze,
     MarkSpam,

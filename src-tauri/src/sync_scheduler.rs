@@ -361,6 +361,31 @@ pub fn should_notify_for_message(
     category_id: Option<&str>,
     now_local: NaiveTime,
 ) -> bool {
+    let needs_reply = category_id.is_some_and(hearth_core::is_needs_reply_category_ref);
+    should_notify_for_thread(cfg, account_id, category_id, None, needs_reply, now_local)
+}
+
+fn normalize_notification_category_slug(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let slug = lower.strip_prefix("cat-").unwrap_or(&lower);
+    match slug {
+        "important" => "primary".to_string(),
+        "newsletters" => "promotions".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Pure notification filter/gate supporting schema v6 top-level tabs (`primary`, `social`,
+/// `promotions`, `updates`, `forums`), Updates sub-labels (`receipts`, `shipping`, `security`,
+/// `notifications`), and the cross-category `needs-reply` flag.
+pub fn should_notify_for_thread(
+    cfg: &NotificationsConfig,
+    account_id: &str,
+    category_id: Option<&str>,
+    sub_category_id: Option<&str>,
+    needs_reply: bool,
+    now_local: NaiveTime,
+) -> bool {
     if !cfg.enabled {
         return false;
     }
@@ -370,13 +395,20 @@ pub fn should_notify_for_message(
     }
 
     if !cfg.categories.is_empty() {
-        let Some(raw_cat) = category_id else {
-            return false;
-        };
-        let normalized = raw_cat.strip_prefix("cat-").unwrap_or(raw_cat);
+        let cat_slug = category_id.map(normalize_notification_category_slug);
+        let sub_slug = sub_category_id.map(normalize_notification_category_slug);
+        let is_needs_reply = needs_reply
+            || cat_slug
+                .as_deref()
+                .is_some_and(|s| s == hearth_core::NEEDS_REPLY_CATEGORY_SLUG);
+
         let matches_category = cfg.categories.iter().any(|allowed| {
-            let allowed_norm = allowed.strip_prefix("cat-").unwrap_or(allowed);
-            allowed == raw_cat || allowed_norm == normalized
+            let allowed_slug = normalize_notification_category_slug(allowed);
+            if allowed_slug == hearth_core::NEEDS_REPLY_CATEGORY_SLUG {
+                return is_needs_reply;
+            }
+            cat_slug.as_deref() == Some(allowed_slug.as_str())
+                || sub_slug.as_deref() == Some(allowed_slug.as_str())
         });
         if !matches_category {
             return false;
@@ -432,14 +464,14 @@ mod tests {
         let mut cfg = NotificationsConfig {
             enabled: false,
             accounts: vec!["acc-work".to_string()],
-            categories: vec!["important".to_string(), "needs-reply".to_string()],
+            categories: vec!["primary".to_string(), "needs-reply".to_string()],
             quiet_hours: QuietHoursConfig::default(),
         };
 
         assert!(!should_notify_for_message(
             &cfg,
             "acc-work",
-            Some("cat-important"),
+            Some("cat-primary"),
             time(14, 0)
         ));
 
@@ -447,7 +479,7 @@ mod tests {
         assert!(should_notify_for_message(
             &cfg,
             "acc-work",
-            Some("cat-important"),
+            Some("cat-primary"),
             time(14, 0)
         ));
         assert!(should_notify_for_message(
@@ -459,19 +491,102 @@ mod tests {
         assert!(!should_notify_for_message(
             &cfg,
             "acc-personal",
-            Some("cat-important"),
+            Some("cat-primary"),
             time(14, 0)
         ));
         assert!(!should_notify_for_message(
             &cfg,
             "acc-work",
-            Some("cat-newsletters"),
+            Some("cat-promotions"),
             time(14, 0)
         ));
         assert!(!should_notify_for_message(
             &cfg,
             "acc-work",
             None,
+            time(14, 0)
+        ));
+    }
+
+    #[test]
+    fn notification_gate_supports_cross_category_needs_reply_and_updates_sub_labels() {
+        let nr_only = NotificationsConfig {
+            enabled: true,
+            accounts: vec![],
+            categories: vec!["needs-reply".to_string()],
+            quiet_hours: QuietHoursConfig::default(),
+        };
+        // Cross-category Needs Reply flag notifies regardless of top-level tab.
+        assert!(should_notify_for_thread(
+            &nr_only,
+            "acc-work",
+            Some("cat-updates"),
+            Some("cat-notifications"),
+            true,
+            time(14, 0)
+        ));
+        assert!(should_notify_for_thread(
+            &nr_only,
+            "acc-work",
+            Some("cat-primary"),
+            None,
+            true,
+            time(14, 0)
+        ));
+        assert!(!should_notify_for_thread(
+            &nr_only,
+            "acc-work",
+            Some("cat-primary"),
+            None,
+            false,
+            time(14, 0)
+        ));
+
+        // Updates sub-label filter matches only that sub-label inside Updates.
+        let security_only = NotificationsConfig {
+            enabled: true,
+            accounts: vec![],
+            categories: vec!["security".to_string()],
+            quiet_hours: QuietHoursConfig::default(),
+        };
+        assert!(should_notify_for_thread(
+            &security_only,
+            "acc-work",
+            Some("cat-updates"),
+            Some("cat-security"),
+            false,
+            time(14, 0)
+        ));
+        assert!(!should_notify_for_thread(
+            &security_only,
+            "acc-work",
+            Some("cat-updates"),
+            Some("cat-receipts"),
+            false,
+            time(14, 0)
+        ));
+
+        // Selecting top-level `updates` notifies for any Updates sub-label.
+        let updates_all = NotificationsConfig {
+            enabled: true,
+            accounts: vec![],
+            categories: vec!["updates".to_string()],
+            quiet_hours: QuietHoursConfig::default(),
+        };
+        assert!(should_notify_for_thread(
+            &updates_all,
+            "acc-work",
+            Some("cat-updates"),
+            Some("cat-shipping"),
+            false,
+            time(14, 0)
+        ));
+        assert!(!should_notify_for_thread(
+            &updates_all,
+            "acc-work",
+            Some("cat-forums"),
+            None,
+            false,
             time(14, 0)
         ));
     }

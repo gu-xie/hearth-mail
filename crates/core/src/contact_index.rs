@@ -58,7 +58,17 @@ pub const METADATA_CONTACT_SELF_ALIASES: &str = "contact_self_aliases_json";
 
 /// Tiny positive score floor for optional-source contacts (Contacts / People / CardDAV)
 /// that have zero mail history, ensuring they rank strictly below anyone the user has emailed.
-const OPTIONAL_SOURCE_ZERO_HISTORY_SCORE: f64 = 1e-9;
+const OPTIONAL_SOURCE_ZERO_HISTORY_SCORE: f64 = 1e-30;
+
+/// One contact card imported from an optional source (macOS Contacts, Google People, CardDAV).
+///
+/// Cards with multiple addresses share the card's `display_name` as separate rows in
+/// `contact_addresses`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionalContactCard {
+    pub display_name: Option<String>,
+    pub emails: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,6 +149,15 @@ impl ContactNameSource {
             Self::Contacts | Self::People | Self::Carddav => 2,
             Self::Mail => 1,
             Self::None => 0,
+        }
+    }
+
+    pub fn from_contact_source(source: ContactSource) -> Self {
+        match source {
+            ContactSource::Mail => Self::Mail,
+            ContactSource::Contacts => Self::Contacts,
+            ContactSource::People => Self::People,
+            ContactSource::Carddav => Self::Carddav,
         }
     }
 }
@@ -1349,7 +1368,7 @@ fn merge_and_rank_rows(
         grouped.entry(row.email_norm.clone()).or_default().push(row);
     }
 
-    let mut suggestions = Vec::with_capacity(grouped.len());
+    let mut suggestions: Vec<(bool, ContactSuggestion)> = Vec::with_capacity(grouped.len());
     for (email_norm, acct_rows) in grouped {
         if excluded_self.contains(&email_norm) || is_no_reply_address(&email_norm) {
             continue;
@@ -1372,10 +1391,11 @@ fn merge_and_rank_rows(
 
         let mut total_score = 0.0_f64;
         let mut has_any_signal = false;
+        let mut has_mail_history = false;
 
-        // Track best primary account (prefers From account when it has events/signal,
-        // otherwise highest weighted contribution).
-        let mut best_primary: Option<(bool, f64, i64, String)> = None;
+        // Track best primary account (prefers accounts with actual mail history over zero-history
+        // optional rows, then prefers From account, then highest weighted contribution).
+        let mut best_primary: Option<(bool, bool, f64, i64, String)> = None;
 
         // Track best display name: optional contacts source > newest mail name > none.
         let mut best_name: Option<(u8, i64, bool, f64, String)> = None;
@@ -1389,8 +1409,10 @@ fn merge_and_rank_rows(
                 + r.sent_cc_bcc_count
                 + r.received_from_count
                 + r.co_recipient_count;
-            let row_base_score = if mail_events > 0 {
+            let row_has_mail = mail_events > 0;
+            let row_base_score = if row_has_mail {
                 has_any_signal = true;
+                has_mail_history = true;
                 decayed_score_at(r.score_weight_ref, now_ts)
             } else if r.source.is_optional_source() {
                 has_any_signal = true;
@@ -1399,7 +1421,7 @@ fn merge_and_rank_rows(
                 0.0
             };
 
-            if row_base_score <= 0.0 && mail_events == 0 && !r.source.is_optional_source() {
+            if row_base_score <= 0.0 && !row_has_mail && !r.source.is_optional_source() {
                 continue;
             }
 
@@ -1419,6 +1441,7 @@ fn merge_and_rank_rows(
 
             let is_from_acct = !from_account_id.is_empty() && r.account_id == from_account_id;
             let primary_candidate = (
+                row_has_mail,
                 is_from_acct,
                 weighted,
                 r.last_seen_at.unwrap_or(i64::MIN),
@@ -1426,15 +1449,16 @@ fn merge_and_rank_rows(
             );
             let replace_primary = match &best_primary {
                 None => true,
-                Some((cur_from, cur_w, cur_seen, cur_id)) => {
+                Some((cur_has_mail, cur_from, cur_w, cur_seen, cur_id)) => {
                     (
                         primary_candidate.0,
                         primary_candidate.1,
                         primary_candidate.2,
+                        primary_candidate.3,
                     )
-                        .partial_cmp(&(*cur_from, *cur_w, *cur_seen))
+                        .partial_cmp(&(*cur_has_mail, *cur_from, *cur_w, *cur_seen))
                         .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| cur_id.cmp(&primary_candidate.3))
+                        .then_with(|| cur_id.cmp(&primary_candidate.4))
                         == std::cmp::Ordering::Greater
                 }
             };
@@ -1464,33 +1488,41 @@ fn merge_and_rank_rows(
         }
 
         let primary_account_id = best_primary
-            .map(|(_, _, _, id)| id)
+            .map(|(_, _, _, _, id)| id)
             .unwrap_or_else(|| acct_rows[0].account_id.clone());
         let primary_account_email = account_emails.get(&primary_account_id).cloned();
 
-        suggestions.push(ContactSuggestion {
-            email: email_norm,
-            display_name: best_name.map(|(_, _, _, _, name)| name),
-            primary_account_id,
-            primary_account_email,
-            score: total_score,
-            match_tier,
-            source: best_source,
-            last_sent_to_at,
-            last_seen_at,
-        });
+        suggestions.push((
+            has_mail_history,
+            ContactSuggestion {
+                email: email_norm,
+                display_name: best_name.map(|(_, _, _, _, name)| name),
+                primary_account_id,
+                primary_account_email,
+                score: total_score,
+                match_tier,
+                source: best_source,
+                last_sent_to_at,
+                last_seen_at,
+            },
+        ));
     }
 
-    suggestions.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    // Contacts with any mail history always rank strictly above zero-history optional contacts.
+    suggestions.sort_by(|(a_mail, a), (b_mail, b)| {
+        b_mail
+            .cmp(a_mail)
+            .then_with(|| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| b.last_sent_to_at.cmp(&a.last_sent_to_at))
             .then_with(|| b.last_seen_at.cmp(&a.last_seen_at))
             .then_with(|| a.email.cmp(&b.email))
     });
 
-    suggestions
+    suggestions.into_iter().map(|(_, s)| s).collect()
 }
 
 fn encode_space_peer_list(space_peers: &HashSet<&str>) -> String {
@@ -1545,7 +1577,9 @@ fn query_tier1_single_token_fast_conn(
                  GROUP BY c.email_norm
                  HAVING MAX(c.forgotten) = 0
                     AND (MAX(c.is_bulk) = 0 OR SUM(c.sent_to_count) + SUM(c.sent_cc_bcc_count) > 0)
-                 ORDER BY approx_score DESC, c.email_norm ASC
+                 ORDER BY MAX(CASE WHEN c.score_weight_ref > 0.0 THEN 1 ELSE 0 END) DESC,
+                          approx_score DESC,
+                          c.email_norm ASC
                  LIMIT ?5
              )
              SELECT c.account_id, c.email_norm, c.display_name, c.name_source, c.name_seen_at,
@@ -1596,7 +1630,9 @@ fn query_tier1_single_token_fast_conn(
                  GROUP BY c.email_norm
                  HAVING MAX(c.forgotten) = 0
                     AND (MAX(c.is_bulk) = 0 OR SUM(c.sent_to_count) + SUM(c.sent_cc_bcc_count) > 0)
-                 ORDER BY approx_score DESC, c.email_norm ASC
+                 ORDER BY MAX(CASE WHEN c.score_weight_ref > 0.0 THEN 1 ELSE 0 END) DESC,
+                          approx_score DESC,
+                          c.email_norm ASC
                  LIMIT ?4
              )
              SELECT c.account_id, c.email_norm, c.display_name, c.name_source, c.name_seen_at,
@@ -1726,7 +1762,9 @@ fn query_tier1_multi_token_conn(
              GROUP BY c.email_norm
              HAVING MAX(c.forgotten) = 0
                 AND (MAX(c.is_bulk) = 0 OR SUM(c.sent_to_count) + SUM(c.sent_cc_bcc_count) > 0)
-             ORDER BY approx_score DESC, c.email_norm ASC
+             ORDER BY MAX(CASE WHEN c.score_weight_ref > 0.0 THEN 1 ELSE 0 END) DESC,
+                      approx_score DESC,
+                      c.email_norm ASC
              LIMIT ?9
          )
          SELECT c.account_id, c.email_norm, c.display_name, c.name_source, c.name_seen_at,
@@ -1806,7 +1844,9 @@ fn query_tier2_substring_conn(
              GROUP BY email_norm
              HAVING MAX(forgotten) = 0
                 AND (MAX(is_bulk) = 0 OR SUM(sent_to_count) + SUM(sent_cc_bcc_count) > 0)
-             ORDER BY approx_score DESC, email_norm ASC
+             ORDER BY MAX(CASE WHEN score_weight_ref > 0.0 THEN 1 ELSE 0 END) DESC,
+                      approx_score DESC,
+                      email_norm ASC
              LIMIT ?4
          )
          SELECT c.account_id, c.email_norm, c.display_name, c.name_source, c.name_seen_at,
@@ -2353,4 +2393,394 @@ impl Database {
             Ok(results)
         })
     }
+
+    /// Replaces all rows for optional `source` (`contacts`, `people`, or `carddav`) across
+    /// `account_ids` with the normalized entries from `cards`.
+    ///
+    /// - Multi-address cards share the card's display name as separate `(account_id, email_norm)` rows.
+    /// - Preserves existing mail event counts, decayed scores, `is_bulk`, and `forgotten` flags.
+    /// - Removes stale optional-source rows no longer present in `cards`, restoring any underlying
+    ///   mail-learned rows from `contact_events`.
+    /// - Returns the number of distinct valid email addresses present in `cards`.
+    pub fn replace_optional_contacts(
+        &self,
+        source: ContactSource,
+        account_ids: &[String],
+        cards: &[OptionalContactCard],
+        synced_at_ts: i64,
+    ) -> Result<usize> {
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let count =
+                replace_optional_contacts_conn(&tx, source, account_ids, cards, synced_at_ts)?;
+            tx.commit()?;
+            Ok(count)
+        })
+    }
+
+    /// Deletes all rows contributed by optional `source` (optionally scoped to one `account_id`).
+    ///
+    /// Rows with no mail history are deleted completely; rows that also have `contact_events` are
+    /// cleanly recomputed back to `source = 'mail'` (preserving `forgotten`).
+    /// Returns the number of distinct email addresses cleaned up.
+    pub fn delete_optional_contact_source(
+        &self,
+        source: ContactSource,
+        account_id: Option<&str>,
+    ) -> Result<usize> {
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let count = delete_optional_contact_source_conn(&tx, source, account_id)?;
+            tx.commit()?;
+            Ok(count)
+        })
+    }
+
+    /// Counts distinct normalized email addresses currently stored with `source` (optionally
+    /// scoped to one `account_id`).
+    pub fn count_optional_source_contacts(
+        &self,
+        source: ContactSource,
+        account_id: Option<&str>,
+    ) -> Result<usize> {
+        self.with_connection(|conn| count_optional_source_contacts_conn(conn, source, account_id))
+    }
+}
+
+fn require_optional_source(source: ContactSource) -> Result<()> {
+    if !source.is_optional_source() {
+        return Err(HearthError::Config(
+            "contact source must be an optional source (contacts, people, or carddav)".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn has_mail_events_conn(conn: &Connection, account_id: &str, email_norm: &str) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM contact_events WHERE account_id = ?1 AND email_norm = ?2 LIMIT 1",
+            params![account_id, email_norm],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+fn cleanup_optional_contact_entry_conn(
+    conn: &Connection,
+    account_id: &str,
+    email_norm: &str,
+    source: ContactSource,
+    was_forgotten: bool,
+) -> Result<()> {
+    let source_str = source.as_str();
+    let name_source_str = ContactNameSource::from_contact_source(source).as_str();
+
+    conn.execute(
+        "DELETE FROM contact_addresses
+         WHERE account_id = ?1 AND email_norm = ?2 AND source = ?3",
+        params![account_id, email_norm, source_str],
+    )?;
+    conn.execute(
+        "UPDATE contact_addresses
+         SET display_name = NULL,
+             first_name_norm = NULL,
+             last_name_norm = NULL,
+             name_source = 'none',
+             name_seen_at = NULL
+         WHERE account_id = ?1 AND email_norm = ?2 AND name_source = ?3",
+        params![account_id, email_norm, name_source_str],
+    )?;
+
+    if has_mail_events_conn(conn, account_id, email_norm)? {
+        recompute_contact_address_conn(conn, account_id, email_norm)?;
+        if was_forgotten {
+            conn.execute(
+                "UPDATE contact_addresses SET forgotten = 1
+                 WHERE account_id = ?1 AND email_norm = ?2",
+                params![account_id, email_norm],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Replaces optional-source rows for `account_ids` inside an active SQLite connection/transaction.
+pub fn replace_optional_contacts_conn(
+    conn: &Connection,
+    source: ContactSource,
+    account_ids: &[String],
+    cards: &[OptionalContactCard],
+    synced_at_ts: i64,
+) -> Result<usize> {
+    require_optional_source(source)?;
+
+    let mut deduped: HashMap<String, Option<String>> = HashMap::new();
+    for card in cards {
+        for raw_email in &card.emails {
+            let Some(email_norm) = normalize_email(raw_email) else {
+                continue;
+            };
+            let clean_name = sanitize_display_name(card.display_name.as_deref(), &email_norm);
+            deduped
+                .entry(email_norm)
+                .and_modify(|existing_name| {
+                    if existing_name.is_none() && clean_name.is_some() {
+                        *existing_name = clean_name.clone();
+                    }
+                })
+                .or_insert(clean_name);
+        }
+    }
+
+    if account_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let source_str = source.as_str();
+    let incoming_name_source = ContactNameSource::from_contact_source(source);
+    let incoming_name_source_str = incoming_name_source.as_str();
+
+    let mut unique_accounts: Vec<&str> = Vec::new();
+    let mut seen_accts: HashSet<&str> = HashSet::new();
+    for id in account_ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen_accts.insert(trimmed) {
+            unique_accounts.push(trimmed);
+        }
+    }
+
+    for account_id in unique_accounts {
+        let mut prev_rows: Vec<(String, bool)> = Vec::new();
+        {
+            let mut prev_stmt = conn.prepare_cached(
+                "SELECT email_norm, forgotten FROM contact_addresses
+                 WHERE account_id = ?1 AND (source = ?2 OR name_source = ?3)",
+            )?;
+            let rows = prev_stmt.query_map(
+                params![account_id, source_str, incoming_name_source_str],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)),
+            )?;
+            for row in rows {
+                prev_rows.push(row?);
+            }
+        }
+
+        for (email_norm, incoming_name) in &deduped {
+            let existing: Option<ExistingContactMeta> = conn
+                .query_row(
+                    "SELECT display_name, name_source, name_seen_at, forgotten, source
+                     FROM contact_addresses
+                     WHERE account_id = ?1 AND email_norm = ?2",
+                    params![account_id, email_norm],
+                    |row| {
+                        Ok(ExistingContactMeta {
+                            display_name: row.get(0)?,
+                            name_source: row.get(1)?,
+                            name_seen_at: row.get(2)?,
+                            forgotten: row.get::<_, i64>(3)? != 0,
+                            source: row.get(4)?,
+                        })
+                    },
+                )
+                .optional()?;
+
+            match existing {
+                None => {
+                    let (first_name_norm, last_name_norm) = incoming_name
+                        .as_deref()
+                        .map(extract_name_tokens)
+                        .unwrap_or((None, None));
+                    let (ns_str, ns_ts) = if incoming_name.is_some() {
+                        (incoming_name_source_str, Some(synced_at_ts))
+                    } else {
+                        (ContactNameSource::None.as_str(), None)
+                    };
+                    conn.execute(
+                        "INSERT INTO contact_addresses (
+                            account_id, email_norm, display_name, first_name_norm, last_name_norm,
+                            name_source, name_seen_at,
+                            sent_to_count, sent_cc_bcc_count, received_from_count, co_recipient_count,
+                            score_weight_ref, last_sent_to_at, last_seen_at,
+                            is_bulk, forgotten, source
+                         ) VALUES (
+                            ?1, ?2, ?3, ?4, ?5,
+                            ?6, ?7,
+                            0, 0, 0, 0,
+                            0.0, NULL, NULL,
+                            0, 0, ?8
+                         )",
+                        params![
+                            account_id,
+                            email_norm,
+                            incoming_name,
+                            first_name_norm,
+                            last_name_norm,
+                            ns_str,
+                            ns_ts,
+                            source_str,
+                        ],
+                    )?;
+                }
+                Some(meta) => {
+                    let existing_source = ContactSource::parse(&meta.source);
+                    let existing_name_source = ContactNameSource::parse(&meta.name_source);
+                    let next_source = if source.priority() >= existing_source.priority() {
+                        source
+                    } else {
+                        existing_source
+                    };
+                    let existing_has_name = meta
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+
+                    let mut need_recompute_name = false;
+                    let (final_name, final_ns, final_ns_ts) = if let Some(name) = incoming_name {
+                        if incoming_name_source.priority() >= existing_name_source.priority()
+                            || !existing_has_name
+                        {
+                            (Some(name.clone()), incoming_name_source, Some(synced_at_ts))
+                        } else {
+                            (meta.display_name, existing_name_source, meta.name_seen_at)
+                        }
+                    } else if existing_name_source == incoming_name_source {
+                        need_recompute_name = true;
+                        (None, ContactNameSource::None, None)
+                    } else {
+                        (meta.display_name, existing_name_source, meta.name_seen_at)
+                    };
+
+                    let (first_name_norm, last_name_norm) = final_name
+                        .as_deref()
+                        .map(extract_name_tokens)
+                        .unwrap_or((None, None));
+
+                    conn.execute(
+                        "UPDATE contact_addresses
+                         SET display_name = ?3,
+                             first_name_norm = ?4,
+                             last_name_norm = ?5,
+                             name_source = ?6,
+                             name_seen_at = ?7,
+                             source = ?8
+                         WHERE account_id = ?1 AND email_norm = ?2",
+                        params![
+                            account_id,
+                            email_norm,
+                            final_name,
+                            first_name_norm,
+                            last_name_norm,
+                            final_ns.as_str(),
+                            final_ns_ts,
+                            next_source.as_str(),
+                        ],
+                    )?;
+
+                    if need_recompute_name && has_mail_events_conn(conn, account_id, email_norm)? {
+                        recompute_contact_address_conn(conn, account_id, email_norm)?;
+                    }
+                }
+            }
+        }
+
+        // Remove stale entries that were previously imported from this source but are no longer
+        // present in `cards`.
+        for (prev_email, was_forgotten) in prev_rows {
+            if !deduped.contains_key(&prev_email) {
+                cleanup_optional_contact_entry_conn(
+                    conn,
+                    account_id,
+                    &prev_email,
+                    source,
+                    was_forgotten,
+                )?;
+            }
+        }
+    }
+
+    Ok(deduped.len())
+}
+
+/// Deletes all rows contributed by optional `source` (optionally scoped to one `account_id`)
+/// inside an active SQLite connection/transaction.
+pub fn delete_optional_contact_source_conn(
+    conn: &Connection,
+    source: ContactSource,
+    account_id: Option<&str>,
+) -> Result<usize> {
+    require_optional_source(source)?;
+    let source_str = source.as_str();
+    let name_source_str = ContactNameSource::from_contact_source(source).as_str();
+
+    let mut affected: Vec<(String, String, bool)> = Vec::new();
+    let mut distinct_emails: HashSet<String> = HashSet::new();
+
+    if let Some(acct_id) = account_id {
+        let mut stmt = conn.prepare_cached(
+            "SELECT account_id, email_norm, forgotten FROM contact_addresses
+             WHERE account_id = ?1 AND (source = ?2 OR name_source = ?3)",
+        )?;
+        let rows = stmt.query_map(params![acct_id, source_str, name_source_str], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })?;
+        for row in rows {
+            let entry = row?;
+            distinct_emails.insert(entry.1.clone());
+            affected.push(entry);
+        }
+    } else {
+        let mut stmt = conn.prepare_cached(
+            "SELECT account_id, email_norm, forgotten FROM contact_addresses
+             WHERE source = ?1 OR name_source = ?2",
+        )?;
+        let rows = stmt.query_map(params![source_str, name_source_str], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })?;
+        for row in rows {
+            let entry = row?;
+            distinct_emails.insert(entry.1.clone());
+            affected.push(entry);
+        }
+    }
+
+    for (acct_id, email_norm, was_forgotten) in affected {
+        cleanup_optional_contact_entry_conn(conn, &acct_id, &email_norm, source, was_forgotten)?;
+    }
+
+    Ok(distinct_emails.len())
+}
+
+/// Counts distinct normalized email addresses currently stored for optional `source`.
+pub fn count_optional_source_contacts_conn(
+    conn: &Connection,
+    source: ContactSource,
+    account_id: Option<&str>,
+) -> Result<usize> {
+    let source_str = source.as_str();
+    let count: i64 = if let Some(acct_id) = account_id {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT email_norm) FROM contact_addresses
+             WHERE source = ?1 AND account_id = ?2",
+            params![source_str, acct_id],
+            |row| row.get(0),
+        )?
+    } else {
+        conn.query_row(
+            "SELECT COUNT(DISTINCT email_norm) FROM contact_addresses
+             WHERE source = ?1",
+            params![source_str],
+            |row| row.get(0),
+        )?
+    };
+    Ok(count.max(0) as usize)
 }

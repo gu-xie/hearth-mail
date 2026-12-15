@@ -67,57 +67,170 @@ export function resolvePrivacyBadge(
   };
 }
 
+export interface RecipientChipItem {
+  raw: string;
+  valid: boolean;
+  name?: string | null;
+  email?: string;
+  displayLabel: string;
+}
+
+/**
+ * Splits a raw recipient string on commas, semicolons, newlines, and tabs
+ * while respecting double-quoted display names such as `"Doe, Jane" <jane@example.com>`.
+ */
+export function splitRecipientTokens(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"' && raw[i - 1] !== "\\") {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    const isLineBreakOrTab = ch === "\n" || ch === "\r" || ch === "\t";
+    const isListSeparator = !inQuotes && (ch === "," || ch === ";");
+    if (isLineBreakOrTab || isListSeparator) {
+      if (isLineBreakOrTab) {
+        inQuotes = false;
+      }
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        tokens.push(trimmed);
+      }
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+
+  const trailing = current.trim();
+  if (trailing.length > 0) {
+    tokens.push(trailing);
+  }
+  return tokens;
+}
+
+function formatSingleAddress(addr: EmailAddress): string {
+  if (!addr.name) return addr.email;
+  const trimmedName = addr.name.trim();
+  if (!trimmedName) return addr.email;
+  if (/[,;"]/.test(trimmedName)) {
+    return `"${trimmedName.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}" <${addr.email}>`;
+  }
+  return `${trimmedName} <${addr.email}>`;
+}
+
+function parseSingleRecipientToken(token: string): EmailAddress | null {
+  const angleMatch = token.match(/^(.*?)<([^<>]+)>$/);
+  let name: string | null = null;
+  let email = token;
+
+  if (angleMatch) {
+    const candidateName = angleMatch[1]
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/\\"/g, '"')
+      .trim();
+    name = candidateName.length > 0 ? candidateName : null;
+    email = angleMatch[2].trim();
+  } else if (!token.includes("<") && !token.includes(">")) {
+    const spaceMatch = token.match(/^(.+?)\s+([^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)$/);
+    if (spaceMatch) {
+      const candidateName = spaceMatch[1]
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .replace(/\\"/g, '"')
+        .trim();
+      const candidateEmail = spaceMatch[2].trim();
+      if (
+        candidateName.length > 0 &&
+        !candidateName.includes("@") &&
+        EMAIL_PATTERN.test(candidateEmail)
+      ) {
+        name = candidateName;
+        email = candidateEmail;
+      }
+    }
+  }
+
+  if (!EMAIL_PATTERN.test(email)) {
+    return null;
+  }
+
+  return name ? { name, email } : { email };
+}
+
 export function parseRecipientList(raw: string): {
   addresses: EmailAddress[];
   invalid: string[];
 } {
-  const tokens = raw
-    .split(/[,;]+/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
+  const tokens = splitRecipientTokens(raw);
 
   const addresses: EmailAddress[] = [];
   const invalid: string[] = [];
   const seen = new Set<string>();
 
   for (const token of tokens) {
-    const angleMatch = token.match(/^(.*?)<([^<>]+)>$/);
-    let name: string | null = null;
-    let email = token;
-
-    if (angleMatch) {
-      const candidateName = angleMatch[1].trim().replace(/^["']|["']$/g, "");
-      name = candidateName.length > 0 ? candidateName : null;
-      email = angleMatch[2].trim();
-    }
-
-    if (!EMAIL_PATTERN.test(email)) {
+    const parsed = parseSingleRecipientToken(token);
+    if (!parsed) {
       invalid.push(token);
       continue;
     }
 
-    const key = email.toLowerCase();
+    const key = parsed.email.toLowerCase();
     if (seen.has(key)) {
       continue;
     }
     seen.add(key);
-    addresses.push(name ? { name, email } : { email });
+    addresses.push(parsed);
   }
 
   return { addresses, invalid };
 }
 
+export function parseRecipientChips(raw: string): RecipientChipItem[] {
+  const tokens = splitRecipientTokens(raw);
+  const chips: RecipientChipItem[] = [];
+  const seenValid = new Set<string>();
+
+  for (const token of tokens) {
+    const parsed = parseSingleRecipientToken(token);
+    if (!parsed) {
+      chips.push({
+        raw: token,
+        valid: false,
+        displayLabel: token,
+      });
+      continue;
+    }
+    const key = parsed.email.toLowerCase();
+    if (seenValid.has(key)) {
+      continue;
+    }
+    seenValid.add(key);
+    chips.push({
+      raw: formatSingleAddress(parsed),
+      valid: true,
+      name: parsed.name ?? null,
+      email: parsed.email,
+      displayLabel: parsed.name?.trim() || parsed.email,
+    });
+  }
+
+  return chips;
+}
+
 export function formatEmailAddresses(addresses: EmailAddress[]): string {
-  return addresses
-    .map((addr) => (addr.name ? `${addr.name} <${addr.email}>` : addr.email))
-    .join(", ");
+  return addresses.map(formatSingleAddress).join(", ");
 }
 
 export function formatRecipientStrings(raw: string): string[] {
   const { addresses } = parseRecipientList(raw);
-  return addresses.map((addr) =>
-    addr.name ? `${addr.name} <${addr.email}>` : addr.email,
-  );
+  return addresses.map(formatSingleAddress);
 }
 
 export function mapReplyModeToDraftMode(mode: ReplyMode): DraftReplyMode {
