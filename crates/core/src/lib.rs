@@ -12,14 +12,14 @@ pub mod traits;
 pub mod types;
 
 pub use config::{
-    classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
-    load_config, load_or_default_config, normalize_notification_categories, parse_config,
-    save_config, serialize_config, validate_config, AppConfig, ClassifierCompareConfig,
-    ClassifierConfig, ClassifierProfile, ClassifierProfileKind, ColorPalette, DraftProfile,
-    DraftProfileKind, DraftingConfig, LayoutConfig, LayoutDensity, NotificationsConfig,
-    OnboardingConfig, PrivacyConfig, QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig,
-    ALLOWED_SEND_DELAY_SECONDS, APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS,
-    MAX_SEND_DELAY_SECONDS,
+    app_data_dir, classifier_profile_privacy_badge, default_config_path,
+    draft_profile_privacy_badge, load_config, load_or_default_config,
+    normalize_notification_categories, parse_config, save_config, serialize_config,
+    validate_config, AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
+    ClassifierProfileKind, ColorPalette, DraftProfile, DraftProfileKind, DraftingConfig,
+    LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig,
+    QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig, ALLOWED_SEND_DELAY_SECONDS,
+    APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS, MAX_SEND_DELAY_SECONDS,
 };
 pub use contact_index::{
     decayed_score_at, event_score_weight_ref, extract_name_tokens, has_bulk_headers,

@@ -506,13 +506,48 @@ fn default_theme() -> ThemeMode {
     ThemeMode::System
 }
 
-/// Returns `~/Library/Application Support/Hearth Mail/config.toml` on macOS
-/// (or the OS equivalent config dir).
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_app_data_dir_from_env<F>(
+    get_env: F,
+    known_config_dir: Option<PathBuf>,
+) -> Result<PathBuf>
+where
+    F: Fn(&str) -> Option<std::ffi::OsString>,
+{
+    let base = get_env("APPDATA")
+        .filter(|v| !v.is_empty() && v.to_str().is_none_or(|s| !s.trim().is_empty()))
+        .map(PathBuf::from)
+        .or(known_config_dir)
+        .ok_or_else(|| {
+            HearthError::Config(
+                "could not resolve Windows APPDATA / roaming config directory".to_string(),
+            )
+        })?;
+    Ok(base.join(APP_SUPPORT_DIR_NAME))
+}
+
+/// Returns the platform application data / config directory for Hearth Mail:
+/// - macOS: `~/Library/Application Support/Hearth Mail`
+/// - Windows: `%APPDATA%\Hearth Mail` (never `HOME/Library/Application Support`, never `.`)
+/// - Other platforms: OS config dir joined with `Hearth Mail`
+pub fn app_data_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        resolve_windows_app_data_dir_from_env(std::env::var_os, dirs::config_dir())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = dirs::config_dir().ok_or_else(|| {
+            HearthError::Config("could not resolve platform config directory".to_string())
+        })?;
+        Ok(base.join(APP_SUPPORT_DIR_NAME))
+    }
+}
+
+/// Returns `~/Library/Application Support/Hearth Mail/config.toml` on macOS,
+/// `%APPDATA%\Hearth Mail\config.toml` on Windows, or the OS equivalent config dir.
 pub fn default_config_path() -> Result<PathBuf> {
-    let base = dirs::config_dir().ok_or_else(|| {
-        HearthError::Config("could not resolve platform config directory".to_string())
-    })?;
-    Ok(base.join(APP_SUPPORT_DIR_NAME).join(CONFIG_FILE_NAME))
+    Ok(app_data_dir()?.join(CONFIG_FILE_NAME))
 }
 
 pub fn parse_config(toml_str: &str) -> Result<AppConfig> {
@@ -1120,5 +1155,101 @@ categories = ["important", "needs-reply", "newsletters", "promotions", "cat-secu
         let over_max = parse_config("[sending]\ndelay_seconds = 301\n")
             .expect_err("delay_seconds > 300 must be rejected");
         assert!(over_max.to_string().contains("sending.delay_seconds"));
+    }
+
+    #[test]
+    fn windows_app_data_dir_resolves_appdata_with_home_unset_and_never_uses_cwd() {
+        use std::ffi::OsString;
+
+        let appdata = r"C:\Users\alice\AppData\Roaming";
+
+        // HOME unset, APPDATA set -> %APPDATA%\Hearth Mail.
+        let resolved = resolve_windows_app_data_dir_from_env(
+            |key| match key {
+                "APPDATA" => Some(OsString::from(appdata)),
+                _ => None,
+            },
+            None,
+        )
+        .expect("Windows data dir should resolve from APPDATA when HOME is unset");
+        assert_eq!(
+            resolved,
+            PathBuf::from(appdata).join(APP_SUPPORT_DIR_NAME)
+        );
+        let rendered = resolved.to_string_lossy();
+        assert!(!rendered.contains("Library"));
+        assert!(!rendered.contains("Application Support"));
+        assert_eq!(
+            resolved.join(CONFIG_FILE_NAME),
+            PathBuf::from(appdata)
+                .join(APP_SUPPORT_DIR_NAME)
+                .join(CONFIG_FILE_NAME)
+        );
+
+        // HOME set to a Unix-style home must be ignored on Windows when APPDATA is present.
+        let ignores_home = resolve_windows_app_data_dir_from_env(
+            |key| match key {
+                "HOME" => Some(OsString::from("/Users/alice")),
+                "APPDATA" => Some(OsString::from(appdata)),
+                _ => None,
+            },
+            Some(PathBuf::from(r"C:\Users\fallback\AppData\Roaming")),
+        )
+        .expect("APPDATA takes precedence over known folder and ignores HOME");
+        assert_eq!(
+            ignores_home,
+            PathBuf::from(appdata).join(APP_SUPPORT_DIR_NAME)
+        );
+
+        // Blank/unset APPDATA falls back to Known Folder (dirs::config_dir()), never HOME.
+        for blank in [None, Some(""), Some("   ")] {
+            let from_known = resolve_windows_app_data_dir_from_env(
+                |key| match key {
+                    "HOME" => Some(OsString::from("/Users/alice")),
+                    "APPDATA" => blank.map(OsString::from),
+                    _ => None,
+                },
+                Some(PathBuf::from(appdata)),
+            )
+            .expect("should fall back to Known Folder when APPDATA is empty/unset");
+            assert_eq!(
+                from_known,
+                PathBuf::from(appdata).join(APP_SUPPORT_DIR_NAME)
+            );
+        }
+
+        // Neither APPDATA nor Known Folder available -> error (never '.' CWD, never HOME).
+        let err = resolve_windows_app_data_dir_from_env(
+            |key| match key {
+                "HOME" => Some(OsString::from("/Users/alice")),
+                _ => None,
+            },
+            None,
+        )
+        .expect_err("must fail cleanly instead of falling back to CWD or HOME");
+        assert!(matches!(err, HearthError::Config(_)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_app_data_dir_preserves_application_support_path() {
+        let dir = app_data_dir().expect("macOS app_data_dir resolves");
+        assert!(dir.ends_with(Path::new("Library/Application Support/Hearth Mail")));
+        assert_eq!(
+            default_config_path().expect("default_config_path resolves"),
+            dir.join(CONFIG_FILE_NAME)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_runtime_app_data_dir_resolves_to_hearth_mail() {
+        let dir = app_data_dir().expect("Windows app_data_dir resolves");
+        assert!(dir.ends_with(APP_SUPPORT_DIR_NAME));
+        assert!(!dir.to_string_lossy().contains("Application Support"));
+        assert_eq!(
+            default_config_path().expect("default_config_path resolves"),
+            dir.join(CONFIG_FILE_NAME)
+        );
     }
 }
