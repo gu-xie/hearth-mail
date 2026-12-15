@@ -87,3 +87,54 @@ jobs:
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
           cargo run -p hearth-mail -- --smoke-test
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
+
+  windows-rust-and-nsis:
+    name: Windows Rust & Unsigned NSIS Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Tauri CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.13.1
+
+      - name: Install dependencies and build frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build unsigned Windows NSIS bundle
+        shell: pwsh
+        run: |
+          $cfg = Join-Path $env:RUNNER_TEMP "ci-unsigned-nsis.json"
+          [System.IO.File]::WriteAllText($cfg, '{"bundle":{"createUpdaterArtifacts":false}}')
+          cargo tauri build --ci --bundles nsis --no-sign --config $cfg
+          $installers = @(Get-ChildItem -Path "target\release\bundle\nsis" -Filter "*-setup.exe")
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one unsigned NSIS setup installer in target\release\bundle\nsis, found $($installers.Count)"
+          }
+          Write-Host "Built unsigned NSIS installer: $($installers[0].FullName)"

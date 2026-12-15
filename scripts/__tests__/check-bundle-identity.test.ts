@@ -8,6 +8,7 @@ import {
   checkBundleIdentity,
   validateInfoPlistIdentity,
   validateTauriConfigIdentity,
+  validateWindowsTauriConfigOverlay,
 } from "../check-bundle-identity.mjs";
 
 describe("check-bundle-identity", () => {
@@ -59,5 +60,48 @@ describe("check-bundle-identity", () => {
     });
     expect(errors).toHaveLength(3);
     expect(EXPECTED_APPLE_TEAM_ID).toBe("9XEWRZS44Q");
+  });
+
+  it("validates Windows NSIS installMode and optional tauri.windows.conf.json overlay", () => {
+    expect(
+      validateTauriConfigIdentity({
+        identifier: EXPECTED_BUNDLE_IDENTIFIER,
+        productName: EXPECTED_PRODUCT_NAME,
+        bundle: {
+          active: true,
+          createUpdaterArtifacts: true,
+          windows: { nsis: { installMode: "currentUser" } },
+        },
+      })
+    ).toEqual([]);
+
+    const badInstallMode = validateTauriConfigIdentity({
+      identifier: EXPECTED_BUNDLE_IDENTIFIER,
+      productName: EXPECTED_PRODUCT_NAME,
+      bundle: {
+        active: true,
+        createUpdaterArtifacts: true,
+        windows: { nsis: { installMode: "perMachine" } },
+      },
+    });
+    expect(badInstallMode).toHaveLength(1);
+    expect(badInstallMode[0]).toContain("currentUser");
+
+    expect(
+      validateWindowsTauriConfigOverlay({
+        bundle: { targets: ["nsis"] },
+      })
+    ).toEqual([]);
+
+    const badOverlay = validateWindowsTauriConfigOverlay({
+      identifier: "com.example.wrong",
+      productName: "Other",
+      bundle: {
+        active: false,
+        createUpdaterArtifacts: false,
+        windows: { nsis: { installMode: "both" } },
+      },
+    });
+    expect(badOverlay).toHaveLength(5);
   });
 });

@@ -53,6 +53,57 @@ export function validateTauriConfigIdentity(config) {
     errors.push("bundle.createUpdaterArtifacts must remain true in src-tauri/tauri.conf.json");
   }
 
+  const nsisInstallMode = config.bundle?.windows?.nsis?.installMode;
+  if (nsisInstallMode !== undefined && nsisInstallMode !== "currentUser") {
+    errors.push(
+      `Windows NSIS installMode drifted: expected "currentUser", got ${JSON.stringify(nsisInstallMode)}`
+    );
+  }
+
+  return errors;
+}
+
+/**
+ * Validates an optional `src-tauri/tauri.windows.conf.json` overlay so it cannot
+ * accidentally override bundle identity, updater artifacts, or NSIS installMode.
+ * @param {Record<string, any>} winConfig
+ * @returns {string[]}
+ */
+export function validateWindowsTauriConfigOverlay(winConfig) {
+  const errors = [];
+  if (!winConfig || typeof winConfig !== "object") {
+    return ["tauri.windows.conf.json must be a JSON object"];
+  }
+
+  if (winConfig.identifier !== undefined && winConfig.identifier !== EXPECTED_BUNDLE_IDENTIFIER) {
+    errors.push(
+      `Windows overlay identifier drifted: expected "${EXPECTED_BUNDLE_IDENTIFIER}", got ${JSON.stringify(winConfig.identifier)}`
+    );
+  }
+
+  if (winConfig.productName !== undefined && winConfig.productName !== EXPECTED_PRODUCT_NAME) {
+    errors.push(
+      `Windows overlay productName drifted: expected "${EXPECTED_PRODUCT_NAME}", got ${JSON.stringify(winConfig.productName)}`
+    );
+  }
+
+  if (winConfig.bundle?.active === false) {
+    errors.push("bundle.active must not be disabled in src-tauri/tauri.windows.conf.json");
+  }
+
+  if (winConfig.bundle?.createUpdaterArtifacts === false) {
+    errors.push(
+      "bundle.createUpdaterArtifacts must not be disabled in src-tauri/tauri.windows.conf.json"
+    );
+  }
+
+  const nsisInstallMode = winConfig.bundle?.windows?.nsis?.installMode;
+  if (nsisInstallMode !== undefined && nsisInstallMode !== "currentUser") {
+    errors.push(
+      `Windows overlay NSIS installMode drifted: expected "currentUser", got ${JSON.stringify(nsisInstallMode)}`
+    );
+  }
+
   return errors;
 }
 
@@ -113,6 +164,12 @@ export function checkBundleIdentity({ dir = process.cwd(), appPath } = {}) {
   const tauriConfPath = path.join(dir, "src-tauri", "tauri.conf.json");
   const config = JSON.parse(fs.readFileSync(tauriConfPath, "utf8"));
   const errors = [...validateTauriConfigIdentity(config)];
+
+  const winConfPath = path.join(dir, "src-tauri", "tauri.windows.conf.json");
+  if (fs.existsSync(winConfPath)) {
+    const winConfig = JSON.parse(fs.readFileSync(winConfPath, "utf8"));
+    errors.push(...validateWindowsTauriConfigOverlay(winConfig));
+  }
 
   if (appPath) {
     const resolvedApp = path.resolve(appPath);

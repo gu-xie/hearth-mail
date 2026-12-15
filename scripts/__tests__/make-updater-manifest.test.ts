@@ -7,6 +7,8 @@ import { buildUpdaterManifest } from "../make-updater-manifest.mjs";
 
 const URL_AARCH64 =
   "https://github.com/gu-xie/hearth-mail/releases/download/v0.3.0/Hearth-Mail-v0.3.0-macos-aarch64.app.tar.gz";
+const URL_WIN_X64 =
+  "https://github.com/gu-xie/hearth-mail/releases/download/v0.3.0/Hearth-Mail-v0.3.0-windows-x86_64-setup.exe";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -82,6 +84,81 @@ describe("make-updater-manifest", () => {
     });
   });
 
+  it("builds and writes a multi-platform latest.json with both darwin-aarch64 and windows-x86_64", () => {
+    const manifest = buildUpdaterManifest({
+      version: "0.3.0",
+      notes: "Windows & macOS release",
+      pubDate: "2026-12-15T18:00:00Z",
+      platforms: {
+        "darwin-aarch64": { url: URL_AARCH64, signature: "mac-sig\n" },
+        "windows-x86_64": { url: URL_WIN_X64, signature: "win-sig\n" },
+      },
+    });
+    expect(manifest.platforms).toEqual({
+      "darwin-aarch64": { signature: "mac-sig", url: URL_AARCH64 },
+      "windows-x86_64": { signature: "win-sig", url: URL_WIN_X64 },
+    });
+
+    const dir = mkdtempSync(path.join(tmpdir(), "hearth-manifest-multi-"));
+    tempDirs.push(dir);
+    const macSig = path.join(dir, "mac.app.tar.gz.sig");
+    const winSig = path.join(dir, "win-setup.exe.sig");
+    const notes = path.join(dir, "notes.md");
+    const out = path.join(dir, "latest.json");
+    writeFileSync(macSig, "bWFjLXNpZw==\n");
+    writeFileSync(winSig, "d2luLXNpZw==\n");
+    writeFileSync(notes, "## What's Changed\n* Windows x64 support");
+
+    execFileSync(process.execPath, [
+      path.resolve(__dirname, "../make-updater-manifest.mjs"),
+      "--version", "0.3.0",
+      "--notes-file", notes,
+      "--pub-date", "2026-12-15T18:00:00Z",
+      "--platform", "darwin-aarch64",
+      "--url", URL_AARCH64,
+      "--sig-file", macSig,
+      "--platform", "windows-x86_64",
+      "--url", URL_WIN_X64,
+      "--sig-file", winSig,
+      "--out", out,
+    ]);
+
+    const written = JSON.parse(readFileSync(out, "utf8"));
+    expect(Object.keys(written.platforms)).toEqual(["darwin-aarch64", "windows-x86_64"]);
+    expect(written.platforms["darwin-aarch64"]).toEqual({
+      signature: "bWFjLXNpZw==",
+      url: URL_AARCH64,
+    });
+    expect(written.platforms["windows-x86_64"]).toEqual({
+      signature: "d2luLXNpZw==",
+      url: URL_WIN_X64,
+    });
+  });
+
+  it("rejects duplicate --platform arguments on the CLI", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hearth-manifest-dup-"));
+    tempDirs.push(dir);
+    const sig = path.join(dir, "app.sig");
+    writeFileSync(sig, "c2ln");
+
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        [
+          path.resolve(__dirname, "../make-updater-manifest.mjs"),
+          "--version", "0.3.0",
+          "--platform", "windows-x86_64",
+          "--url", URL_WIN_X64,
+          "--sig-file", sig,
+          "--platform", "windows-x86_64",
+          "--url", URL_WIN_X64,
+          "--sig-file", sig,
+        ],
+        { stdio: "pipe" },
+      ),
+    ).toThrow(/Duplicate --platform/);
+  });
+
   it("release.yml populates latest.json notes from the GitHub release body and rejects empty bodies", () => {
     const workflow = readFileSync(
       path.resolve(__dirname, "../../.github/workflows/release.yml"),
@@ -103,5 +180,85 @@ describe("make-updater-manifest", () => {
     expect(emptyCheckIdx).toBeGreaterThan(bodyFetchIdx);
     expect(manifestIdx).toBeGreaterThan(emptyCheckIdx);
     expect(publishIdx).toBeGreaterThan(manifestIdx);
+  });
+
+  it("release.yml builds Windows from the bumped commit, signs app + NSIS via Azure Artifact Signing before updater .sig, and publishes once after both platforms succeed", () => {
+    const workflow = readFileSync(
+      path.resolve(__dirname, "../../.github/workflows/release.yml"),
+      "utf8",
+    );
+
+    // No version-bump race: bump-version.mjs runs once (in macOS job), Windows checks out commit_sha.
+    expect(workflow.match(/scripts\/bump-version\.mjs/g)).toHaveLength(2); // shouldSkipRelease + bump
+    expect(workflow).toContain("ref: ${{ needs.release-macos.outputs.commit_sha }}");
+    expect(workflow).toContain("environment: windows-signing");
+    expect(workflow).toContain("id-token: write");
+
+    // Azure OIDC login & Artifact Signing exact IDs
+    expect(workflow).toContain("uses: azure/login@v2");
+    expect(workflow).toContain("client-id: 58dc3e9d-8631-4e82-abbd-80390eb1b269");
+    expect(workflow).toContain("tenant-id: ed8aaa96-56a2-47a8-85ef-f8c626df7cac");
+    expect(workflow).toContain("subscription-id: 1967a4fc-1a92-47da-b21b-a8ee7b1d7d8c");
+    expect(workflow).toContain("uses: azure/artifact-signing-action@v2");
+    expect(workflow).toContain("endpoint: https://eus.codesigning.azure.net/");
+    expect(workflow).toContain("signing-account-name: hearthmail-signing");
+    expect(workflow).toContain("certificate-profile-name: hearth-mail-public");
+
+    // Strict Windows signing order:
+    // build app -> sign app .exe -> bundle NSIS (--no-binary-patching) -> sign NSIS -> verify BOTH -> updater .sig
+    const winSection = workflow.slice(workflow.indexOf("  release-windows:"));
+    const buildIdx = winSection.indexOf("cargo tauri build --ci --no-bundle --no-sign");
+    const signAppIdx = winSection.indexOf(
+      "files: ${{ github.workspace }}\\target\\release\\hearth-mail.exe",
+    );
+    const bundleIdx = winSection.indexOf(
+      "cargo tauri bundle --ci --bundles nsis --no-binary-patching --no-sign",
+    );
+    const signSetupIdx = winSection.indexOf(
+      "files: ${{ steps.bundle_nsis.outputs.setup_path }}",
+    );
+    const verifyBothIdx = winSection.indexOf(
+      "Verify Authenticode signatures on app binary and NSIS installer",
+    );
+    const updaterSigIdx = winSection.indexOf(
+      'cargo tauri signer sign --app-version "$env:NEXT_VERSION" "$setupPath"',
+    );
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(signAppIdx).toBeGreaterThan(buildIdx);
+    expect(bundleIdx).toBeGreaterThan(signAppIdx);
+    expect(signSetupIdx).toBeGreaterThan(bundleIdx);
+    expect(verifyBothIdx).toBeGreaterThan(signSetupIdx);
+    expect(updaterSigIdx).toBeGreaterThan(verifyBothIdx);
+    expect(winSection).toContain("Get-AuthenticodeSignature");
+    expect(winSection).toContain("Gu Yan Xie");
+
+    // Publish job waits for BOTH macOS and Windows and writes latest.json & SHA256SUMS.txt once.
+    const publishSection = workflow.slice(workflow.indexOf("  publish-release:"));
+    expect(publishSection).toContain("needs: [release-macos, release-windows]");
+    expect(publishSection).toContain("--platform darwin-aarch64");
+    expect(publishSection).toContain("--platform windows-x86_64");
+    expect(publishSection).toContain("SHA256SUMS.txt");
+    expect(workflow.match(/make-updater-manifest\.mjs/g)).toHaveLength(1);
+    expect(
+      workflow.match(/gh release edit "\$\{NEXT_TAG\}" --draft=false --latest/g),
+    ).toHaveLength(1);
+  });
+
+  it("ci.yml includes a windows-latest job running clippy, tests, and unsigned NSIS build without signing secrets", () => {
+    const ci = readFileSync(
+      path.resolve(__dirname, "../../.github/workflows/ci.yml"),
+      "utf8",
+    );
+    const winJobIdx = ci.indexOf("  windows-rust-and-nsis:");
+    expect(winJobIdx).toBeGreaterThan(-1);
+    const winJob = ci.slice(winJobIdx);
+    expect(winJob).toContain("runs-on: windows-latest");
+    expect(winJob).toContain("pnpm build");
+    expect(winJob).toContain("cargo clippy --workspace --all-targets -- -D warnings");
+    expect(winJob).toContain("cargo test --workspace");
+    expect(winJob).toContain("--bundles nsis --no-sign");
+    expect(winJob).not.toContain("azure/login");
+    expect(winJob).not.toContain("artifact-signing-action");
+    expect(winJob).not.toContain("id-token: write");
   });
 });
