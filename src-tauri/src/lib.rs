@@ -41,6 +41,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "get_thread",
     "open_attachment_in_provider",
     "list_message_attachments",
+    "resolve_message_inline_images",
     "save_message_attachment",
     "preview_message_attachment",
     "cancel_attachment_download",
@@ -104,10 +105,73 @@ fn is_smoke_test_requested() -> bool {
     flag || env
 }
 
+const MENU_ID_SETTINGS: &str = "app_settings";
+const MENU_ID_CHECK_UPDATES: &str = "app_check_updates";
+const MENU_LABEL_SETTINGS: &str = "Settings\u{2026}";
+const MENU_LABEL_CHECK_UPDATES: &str = "Check for Updates\u{2026}";
+const EVENT_MENU: &str = "hearth://menu";
+const MENU_ACTION_SETTINGS: &str = "settings";
+const MENU_ACTION_CHECK_UPDATES: &str = "check_updates";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuEventDispatch {
+    FocusedWindow {
+        event: &'static str,
+        action: &'static str,
+    },
+    MainWindow {
+        event: &'static str,
+        action: &'static str,
+    },
+}
+
+fn resolve_menu_event(menu_id: &str) -> Option<MenuEventDispatch> {
+    match menu_id {
+        MENU_ID_SETTINGS => Some(MenuEventDispatch::MainWindow {
+            event: EVENT_MENU,
+            action: MENU_ACTION_SETTINGS,
+        }),
+        MENU_ID_CHECK_UPDATES => Some(MenuEventDispatch::MainWindow {
+            event: EVENT_MENU,
+            action: MENU_ACTION_CHECK_UPDATES,
+        }),
+        "view_zoom_in" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://zoom",
+            action: "in",
+        }),
+        "view_zoom_out" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://zoom",
+            action: "out",
+        }),
+        "view_zoom_reset" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://zoom",
+            action: "reset",
+        }),
+        "view_sidebar" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://pane",
+            action: "sidebar",
+        }),
+        "view_list" => Some(MenuEventDispatch::FocusedWindow {
+            event: "hearth://pane",
+            action: "list",
+        }),
+        _ => None,
+    }
+}
+
 fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let settings = MenuItemBuilder::with_id(MENU_ID_SETTINGS, MENU_LABEL_SETTINGS)
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+    let check_updates =
+        MenuItemBuilder::with_id(MENU_ID_CHECK_UPDATES, MENU_LABEL_CHECK_UPDATES).build(app)?;
+
     #[cfg(target_os = "macos")]
     let app_menu = SubmenuBuilder::new(app, "Hearth Mail")
         .item(&PredefinedMenuItem::about(app, None, None)?)
+        .separator()
+        .item(&settings)
+        .item(&check_updates)
         .separator()
         .item(&PredefinedMenuItem::hide(app, None)?)
         .item(&PredefinedMenuItem::hide_others(app, None)?)
@@ -161,16 +225,23 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     #[cfg(target_os = "macos")]
     window_menu.set_as_windows_menu_for_nsapp()?;
 
+    #[cfg(not(target_os = "macos"))]
+    let help_menu = SubmenuBuilder::new(app, "Help")
+        .item(&settings)
+        .item(&check_updates)
+        .build()?;
+
     let mut builder = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
     {
         builder = builder.item(&app_menu);
     }
-    builder
-        .item(&edit_menu)
-        .item(&view_menu)
-        .item(&window_menu)
-        .build()
+    builder = builder.item(&edit_menu).item(&view_menu).item(&window_menu);
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.item(&help_menu);
+    }
+    builder.build()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -289,20 +360,33 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            let (name, action) = match event.id().as_ref() {
-                "view_zoom_in" => ("hearth://zoom", "in"),
-                "view_zoom_out" => ("hearth://zoom", "out"),
-                "view_zoom_reset" => ("hearth://zoom", "reset"),
-                "view_sidebar" => ("hearth://pane", "sidebar"),
-                "view_list" => ("hearth://pane", "list"),
-                _ => return,
+            let Some(dispatch) = resolve_menu_event(event.id().as_ref()) else {
+                return;
             };
-            if let Some(window) = app
-                .webview_windows()
-                .into_values()
-                .find(|window| window.is_focused().unwrap_or(false))
-            {
-                let _ = app.emit_to(window.label(), name, action);
+            match dispatch {
+                MenuEventDispatch::MainWindow {
+                    event: name,
+                    action,
+                } => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        let _ = main.unminimize();
+                        let _ = main.show();
+                        let _ = main.set_focus();
+                        let _ = app.emit_to(main.label(), name, action);
+                    }
+                }
+                MenuEventDispatch::FocusedWindow {
+                    event: name,
+                    action,
+                } => {
+                    if let Some(window) = app
+                        .webview_windows()
+                        .into_values()
+                        .find(|window| window.is_focused().unwrap_or(false))
+                    {
+                        let _ = app.emit_to(window.label(), name, action);
+                    }
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -341,6 +425,7 @@ pub fn run() {
             commands::get_thread,
             attachments::open_attachment_in_provider,
             attachments::list_message_attachments,
+            attachments::resolve_message_inline_images,
             attachments::save_message_attachment,
             attachments::preview_message_attachment,
             attachments::cancel_attachment_download,
@@ -526,10 +611,70 @@ mod tests {
             events::EVENT_OAUTH_COMPLETE,
             events::EVENT_ACCOUNT_AUTH_CHANGED,
             events::EVENT_NOTIFICATION_OPEN_THREAD,
+            EVENT_MENU,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));
         }
+    }
+
+    #[test]
+    fn menu_event_dispatch_routes_app_menu_to_main_and_view_menu_to_focused() {
+        assert_eq!(MENU_LABEL_SETTINGS, "Settings\u{2026}");
+        assert_eq!(MENU_LABEL_CHECK_UPDATES, "Check for Updates\u{2026}");
+        assert!(!MENU_LABEL_SETTINGS.contains("..."));
+        assert!(!MENU_LABEL_CHECK_UPDATES.contains("..."));
+
+        assert_eq!(
+            resolve_menu_event(MENU_ID_SETTINGS),
+            Some(MenuEventDispatch::MainWindow {
+                event: "hearth://menu",
+                action: "settings",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event(MENU_ID_CHECK_UPDATES),
+            Some(MenuEventDispatch::MainWindow {
+                event: "hearth://menu",
+                action: "check_updates",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_zoom_in"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://zoom",
+                action: "in",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_zoom_out"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://zoom",
+                action: "out",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_zoom_reset"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://zoom",
+                action: "reset",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_sidebar"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://pane",
+                action: "sidebar",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event("view_list"),
+            Some(MenuEventDispatch::FocusedWindow {
+                event: "hearth://pane",
+                action: "list",
+            })
+        );
+        assert_eq!(resolve_menu_event("unknown_item"), None);
     }
 
     #[tokio::test]

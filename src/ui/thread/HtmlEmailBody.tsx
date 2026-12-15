@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hearthApi } from "../../contracts";
 import { Icon } from "../shared/Icon";
-import { prepareEmailHtml } from "./htmlEmail";
+import { extractCidReferences, normalizeCid, prepareEmailHtml } from "./htmlEmail";
 
 export interface HtmlEmailBodyProps {
   html: string;
+  /** Thread ID owning this message (used to resolve `cid:` inline parts). */
+  threadId?: string;
+  /** Message ID owning this HTML body (used to resolve `cid:` inline parts from this message only). */
+  messageId?: string;
+  /** Pre-resolved `cid:` -> `data:image/...;base64,...` map (primarily for fixtures/tests). */
+  inlineImages?: Record<string, string>;
+  /** Optional custom resolver for `cid:` parts; defaults to `hearthApi.resolveMessageInlineImages`. */
+  resolveInlineImages?: (contentIds: string[]) => Promise<Record<string, string>>;
   /** Whether remote images load automatically (default `true`). Set `false` to block until clicked. */
   loadRemoteImagesByDefault?: boolean;
   /** Opens a clicked link outside the app; defaults to the system browser via the backend. */
@@ -155,16 +163,67 @@ function defaultOpenLink(url: string) {
  */
 export function HtmlEmailBody({
   html,
+  threadId,
+  messageId,
+  inlineImages,
+  resolveInlineImages,
   loadRemoteImagesByDefault = true,
   openLink = defaultOpenLink,
 }: HtmlEmailBodyProps) {
   const [allowRemoteImages, setAllowRemoteImages] = useState(loadRemoteImagesByDefault);
+  const [resolvedInlineImages, setResolvedInlineImages] = useState<Record<string, string>>({});
   useEffect(() => {
     setAllowRemoteImages(loadRemoteImagesByDefault);
   }, [loadRemoteImagesByDefault, html]);
+
+  const cidRefs = useMemo(() => extractCidReferences(html), [html]);
+  const missingCidsKey = useMemo(() => {
+    if (cidRefs.length === 0) return "";
+    if (!inlineImages) return cidRefs.join("\0");
+    const provided = new Set(
+      Object.keys(inlineImages).map((key) => normalizeCid(key).toLowerCase()),
+    );
+    return cidRefs.filter((cid) => !provided.has(cid.toLowerCase())).join("\0");
+  }, [cidRefs, inlineImages]);
+
+  useEffect(() => {
+    setResolvedInlineImages((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    if (!missingCidsKey) return;
+    const missingCids = missingCidsKey.split("\0");
+    const fetchCids =
+      resolveInlineImages ??
+      (threadId && messageId
+        ? (ids: string[]) => hearthApi.resolveMessageInlineImages(threadId, messageId, ids)
+        : null);
+    if (!fetchCids) return;
+
+    let active = true;
+    void fetchCids(missingCids)
+      .then((resolved) => {
+        if (!active || !resolved || typeof resolved !== "object") return;
+        if (Object.keys(resolved).length > 0) {
+          setResolvedInlineImages(resolved);
+        }
+      })
+      .catch(() => {
+        // Unresolved cid: parts stay cleanly hidden without blocking the email body.
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [threadId, messageId, missingCidsKey, resolveInlineImages]);
+
+  const mergedInlineImages = useMemo(() => {
+    if (!inlineImages && Object.keys(resolvedInlineImages).length === 0) {
+      return undefined;
+    }
+    return { ...resolvedInlineImages, ...inlineImages };
+  }, [inlineImages, resolvedInlineImages]);
+
   const prepared = useMemo(
-    () => prepareEmailHtml(html, { allowRemoteImages }),
-    [html, allowRemoteImages],
+    () => prepareEmailHtml(html, { allowRemoteImages, inlineImages: mergedInlineImages }),
+    [html, allowRemoteImages, mergedInlineImages],
   );
   const canvasRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);

@@ -92,8 +92,13 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(html).not.toContain("category-navigation");
     expect(html).not.toContain("split-tabs");
     expect(html).not.toContain("More ▾");
-    expect(html).toContain('aria-label="Toggle inbox categories"');
-    expect(html).toContain('aria-expanded="true"');
+    expect(html).not.toContain('aria-label="Toggle inbox categories"');
+    expect(html).not.toContain("nav-disclosure-btn");
+    expect(html).not.toContain("nav-account-folders");
+    expect(html).not.toContain("All Mail");
+    expect(html).toContain('data-testid="sidebar-archived-nav"');
+    expect(html).toContain('data-testid="sidebar-starred-nav"');
+    expect(html).toContain('data-testid="sidebar-spam-nav"');
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('class="thread-selection-marker" aria-hidden="true"');
     expect(html).toContain('data-theme="dark"');
@@ -363,7 +368,7 @@ describe("Inbox interactive folder switching, search toggle, and window dragging
     vi.unstubAllGlobals();
   });
 
-  it("expands account folders, switches to Archived, and runs Move to Inbox (unarchive)", async () => {
+  it("switches account scope and opens top-level Archived to run Move to Inbox (unarchive)", async () => {
     const enqueueOp = vi.fn().mockResolvedValue({ id: "op-1" });
     const undoOp = vi.fn().mockResolvedValue({ id: "op-1-undo" });
     const archivedThread: Thread = {
@@ -391,29 +396,22 @@ describe("Inbox interactive folder switching, search toggle, and window dragging
       );
     });
 
-    const togglePersonalBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle Personal Gmail folders"]',
+    // No disclosure chevrons or per-account folder lists
+    expect(container.querySelector(".nav-disclosure-btn")).toBeNull();
+    expect(container.querySelector(".nav-account-folder-item")).toBeNull();
+
+    const personalBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-account-acc-personal"]',
     )!;
-    expect(togglePersonalBtn).not.toBeNull();
-    expect(togglePersonalBtn.getAttribute("aria-expanded")).toBe("false");
-
+    expect(personalBtn).not.toBeNull();
     await act(async () => {
-      togglePersonalBtn.click();
+      personalBtn.click();
     });
-    expect(togglePersonalBtn.getAttribute("aria-expanded")).toBe("true");
 
-    const folderBtns = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(".nav-account-folder-item"),
-    );
-    expect(folderBtns.map((b) => b.textContent)).toEqual([
-      expect.stringContaining("Inbox"),
-      expect.stringContaining("Archived"),
-      expect.stringContaining("Starred"),
-      expect.stringContaining("All Mail"),
-      expect.stringContaining("Spam"),
-    ]);
-
-    const archivedBtn = folderBtns.find((b) => b.textContent?.includes("Archived"))!;
+    const archivedBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-archived-nav"]',
+    )!;
+    expect(archivedBtn).not.toBeNull();
     await act(async () => {
       archivedBtn.click();
     });

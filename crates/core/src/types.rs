@@ -564,6 +564,8 @@ pub struct AttachmentInfo {
     pub filename: String,
     pub size: Option<u64>,
     pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
