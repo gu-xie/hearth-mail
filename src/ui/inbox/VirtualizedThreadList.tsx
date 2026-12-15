@@ -46,6 +46,8 @@ export interface VirtualizedThreadListProps {
   onToggleStarThread: (thread: Thread) => void;
   onArchiveThreads?: (threads: Thread[]) => void;
   onTrashThreads?: (threads: Thread[]) => void;
+  onMarkSpamThreads?: (threads: Thread[]) => void;
+  onUnmarkSpamThreads?: (threads: Thread[]) => void;
   onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkThreadsUnread?: (threads: Thread[], unread: boolean) => void;
   onStarThreads?: (threads: Thread[], starred: boolean) => void;
@@ -150,6 +152,8 @@ export function VirtualizedThreadList({
   onToggleStarThread,
   onArchiveThreads,
   onTrashThreads,
+  onMarkSpamThreads,
+  onUnmarkSpamThreads,
   onOpenMovePicker,
   onMarkThreadsUnread,
   onStarThreads,
@@ -438,6 +442,8 @@ export function VirtualizedThreadList({
             <p className="empty-subtitle">All caught up. Press <KeyboardHint>?</KeyboardHint> for shortcuts.</p>
           ) : hasOlderThreads && activeCategoryName === "Inbox" ? (
             <p>Load older mail to see earlier conversations.</p>
+          ) : activeCategoryName === "Spam" ? (
+            <p>Spam messages stay quarantined out of your Inbox.</p>
           ) : (
             <p>Press <KeyboardHint>0</KeyboardHint> to see all conversations.</p>
           )}
@@ -502,6 +508,8 @@ export function VirtualizedThreadList({
               }
             : undefined
         }
+        onMarkSpam={onMarkSpamThreads}
+        onUnmarkSpam={onUnmarkSpamThreads}
         onOpenMovePicker={onOpenMovePicker}
         onMarkUnread={(targets, unread) => {
           onMarkThreadsUnread?.(targets, unread);

@@ -168,6 +168,31 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     created_at: "2026-12-14T05:30:00Z",
     updated_at: "2026-12-14T05:30:00Z",
   },
+  {
+    id: "thr-demo-spam-1",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-spam-1",
+    subject: "URGENT: Claim your $5,000 bonus voucher before midnight!",
+    snippet:
+      "You have been randomly selected for a limited-time cash reward — click immediately to verify your account.",
+    participants: [
+      { name: "Promo Rewards Center", email: "winner@free-prizes-demo.example" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "cat-spam",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T04:15:00Z",
+    message_count: 1,
+    label_ids: ["SPAM", "UNREAD"],
+    ai_confidence: 0.99,
+    ai_provider_id: "local",
+    created_at: "2026-12-14T04:15:00Z",
+    updated_at: "2026-12-14T04:15:00Z",
+  },
 ];
 
 const DEMO_BODY_BY_THREAD_ID: Record<string, { text?: string; html?: string | null }> = {
@@ -180,6 +205,12 @@ const DEMO_BODY_BY_THREAD_ID: Record<string, { text?: string; html?: string | nu
       "This week: keeping user data on your Mac, deterministic ops queues, and clean keyboard triage.",
     html:
       "<h2>Local-First Weekly #112</h2><p>This week: keeping user data on your Mac, deterministic ops queues, and clean keyboard triage.</p><ul><li><strong>Zero-Cloud AI:</strong> Run local classification on loopback or LAN with clear destination badges.</li><li><strong>Deterministic Undo:</strong> Optimistic UI backed by an atomic local operation queue.</li></ul><p>Read the full archive in your local workspace.</p>",
+  },
+  "thr-demo-spam-1": {
+    text:
+      "You have been randomly selected for a limited-time $5,000 bonus voucher. Reply with your details to claim.",
+    html:
+      "<p><strong>Congratulations!</strong> You have been selected for a limited-time bonus voucher.</p><img src=\"https://tracker.free-prizes-demo.example/pixel.png\" alt=\"Promo banner\" /><p>Click below to verify immediately.</p>",
   },
 };
 
@@ -315,12 +346,17 @@ export function createBrowserFallbackInboxApi(): InboxApiAdapter {
 export async function browserFallbackGenerateDraft(
   req: DraftRequest,
 ): Promise<DraftResponse> {
+  const topic = (req.prompt.trim() || req.subject?.trim() || "your note").slice(0, 48);
+  const body =
+    req.reply_mode === "forward"
+      ? `Sharing "${topic}" below for visibility — let me know what you think.`
+      : `Thanks for the note regarding "${topic}". Happy to confirm the details on our side — let me know if anything else is needed.`;
   return {
     request_id: req.request_id,
     provider_id: "browser-demo",
     model: "demo-review-only",
     subject_suggestion: null,
-    body_text: `Thanks for the note regarding "${req.prompt.slice(0, 48)}". Happy to confirm the details on our side — let me know if anything else is needed.`,
+    body_text: body,
     latency_ms: 12,
     leaves_device: false,
   };

@@ -55,8 +55,10 @@ import {
 } from "./ui/inbox";
 import {
   OTHER_CATEGORY_ID,
-  matchesCategory,
+  isSpamThread,
+  isUnclassifiedInboxThread,
   resolveCategories,
+  type AccountFolder,
 } from "./ui/inbox/inboxState";
 import {
   getClassifierProfilePrivacyBadge,
@@ -151,6 +153,14 @@ function ResumeStoredReply({ draftId, onResume, fallback }: { draftId: string; o
 
 export function App() {
   const tauri = isTauriRuntime();
+  useLayoutEffect(() => {
+    if (typeof document === "undefined") return;
+    if (tauri) {
+      document.documentElement.dataset.tauri = "true";
+    } else {
+      delete document.documentElement.dataset.tauri;
+    }
+  }, [tauri]);
   const route = typeof window !== "undefined" ? parsePopoutRoute(window.location.search) : null;
   return route ? <PopoutHost route={route} browserDemo={!tauri} /> : <MainApp />;
 }
@@ -173,12 +183,32 @@ function MainApp() {
   const [threads, setThreads] = useState<Thread[]>(() =>
     tauri ? [] : BROWSER_DEMO_THREADS,
   );
+  const [spamThreads, setSpamThreads] = useState<Thread[]>([]);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [hasOlderThreads, setHasOlderThreads] = useState(false);
   const [loadingOlderThreads, setLoadingOlderThreads] = useState(false);
   const [olderThreadsError, setOlderThreadsError] = useState(false);
   const loadedThreadCount = useRef(100);
   const loadGeneration = useRef(0);
+  const spamLoadGeneration = useRef(0);
+  const loadSpamThreads = useCallback(async (accountId?: string | null) => {
+    const generation = ++spamLoadGeneration.current;
+    const rows = await hearthApi.listThreads({
+      folder: "spam",
+      account_id: accountId && accountId !== ALL_ACCOUNT_ID ? accountId : null,
+      limit: 100,
+    });
+    const spamOnly = rows.filter((t) => isSpamThread(t));
+    if (generation === spamLoadGeneration.current) {
+      setSpamThreads((prev) => {
+        if (!accountId || accountId === ALL_ACCOUNT_ID) {
+          return spamOnly;
+        }
+        return [...prev.filter((t) => t.account_id !== accountId), ...spamOnly];
+      });
+    }
+    return spamOnly;
+  }, []);
   const loadInboxPages = useCallback(async () => {
     const generation = ++loadGeneration.current;
     const rows: Thread[] = [];
@@ -332,11 +362,12 @@ function MainApp() {
     const [accts, cats, list] = await Promise.allSettled([
       hearthApi.listAccounts(), hearthApi.listCategories(), loadInboxPages(),
     ]);
+    void loadSpamThreads().catch(() => {});
     if (accts.status === "fulfilled") setAccounts(accts.value);
     if (cats.status === "fulfilled") setCategories(cats.value);
     setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
     setIsLoadingList(false);
-  }, [tauri, loadInboxPages]);
+  }, [tauri, loadInboxPages, loadSpamThreads]);
 
   useEffect(() => {
     if (!tauri) return;
@@ -344,6 +375,7 @@ function MainApp() {
 
     const accountsRequest = hearthApi.listAccounts();
     const configRequest = hearthApi.getConfig();
+    void loadSpamThreads().catch(() => {});
     void Promise.allSettled([accountsRequest, hearthApi.listCategories(), loadInboxPages()]).then(([accts, cats, list]) => {
       if (!active) return;
       if (accts.status === "fulfilled") {
@@ -690,6 +722,11 @@ function MainApp() {
   const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
   const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
   const shownThreads = demoInbox ? demoThreads : threads;
+  const combinedShownThreads = useMemo(() => {
+    if (showDemoData || spamThreads.length === 0) return shownThreads;
+    const seen = new Set(shownThreads.map((t) => t.id));
+    return [...shownThreads, ...spamThreads.filter((t) => !seen.has(t.id))];
+  }, [showDemoData, shownThreads, spamThreads]);
 
   const activeClassifierId = config.classifier.active;
   const activeClassifierKind =
@@ -702,14 +739,17 @@ function MainApp() {
     [shownCategories],
   );
   const unclassifiedInboxCount = useMemo(
-    () =>
-      shownThreads.filter(
-        (t) =>
-          !t.is_archived &&
-          !t.is_trashed &&
-          matchesCategory(t, OTHER_CATEGORY_ID, resolvedShownCategories),
-      ).length,
-    [shownThreads, resolvedShownCategories],
+    () => shownThreads.filter(isUnclassifiedInboxThread).length,
+    [shownThreads],
+  );
+
+  const handleFolderChange = useCallback(
+    (folder: AccountFolder, accountId: string) => {
+      if (folder === "spam" && !showDemoData) {
+        void loadSpamThreads(accountId).catch(() => {});
+      }
+    },
+    [showDemoData, loadSpamThreads],
   );
 
   const handleClassifyBacklog = useCallback(
@@ -718,6 +758,7 @@ function MainApp() {
       reclassifyAll?: boolean;
       limit?: number | null;
       profileId?: string | null;
+      threadIds?: string[];
     }): Promise<ClassifyBacklogResult | null> => {
       if (isClassifying) return null;
       setIsClassifying(true);
@@ -728,6 +769,10 @@ function MainApp() {
           const targetAccountId =
             opts?.accountId && opts.accountId !== ALL_ACCOUNT_ID
               ? opts.accountId
+              : null;
+          const targetThreadIds =
+            opts?.threadIds && opts.threadIds.length > 0
+              ? new Set(opts.threadIds)
               : null;
           const knownIds = new Set(
             resolvedShownCategories
@@ -740,13 +785,10 @@ function MainApp() {
           let leftInOther = 0;
           const source = demoInbox ? demoThreads : threads;
           const next = source.map((thread) => {
-            if (thread.is_archived || thread.is_trashed) return thread;
+            if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) return thread;
             if (targetAccountId && thread.account_id !== targetAccountId) return thread;
-            const isUnclassified = matchesCategory(
-              thread,
-              OTHER_CATEGORY_ID,
-              resolvedShownCategories,
-            );
+            if (targetThreadIds && !targetThreadIds.has(thread.id)) return thread;
+            const isUnclassified = isUnclassifiedInboxThread(thread);
             if (!opts?.reclassifyAll && !isUnclassified) return thread;
 
             totalCandidates += 1;
@@ -797,6 +839,7 @@ function MainApp() {
           limit: opts?.limit ?? null,
           reclassify_all: opts?.reclassifyAll ?? false,
           profile_id: opts?.profileId ?? null,
+          thread_ids: opts?.threadIds ?? null,
         });
         setLastClassifyResult(result);
         await refreshInboxData();
@@ -891,12 +934,14 @@ function MainApp() {
       <InboxWorkspace
         key={demoInbox ? "demo" : "live"}
         categories={shownCategories}
-        threads={shownThreads}
+        threads={combinedShownThreads}
         accounts={shownAccounts}
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
         dense={config.layout.density === "compact"}
         resolveAiPrivacyBadge={resolveAiPrivacyBadge}
+        loadRemoteImagesByDefault={config.privacy.load_remote_images_by_default}
+        onFolderChange={handleFolderChange}
         isLoadingList={isLoadingList && !demoInbox}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
@@ -914,6 +959,7 @@ function MainApp() {
         api={browserInboxApi}
         activeClassifierId={activeClassifierId}
         activeClassifierKind={activeClassifierKind}
+        autoClassifyEnabled={activeClassifierKind !== "off"}
         isClassifying={isClassifying}
         classifyNotice={classifyNotice}
         classifyError={classifyError}
@@ -960,6 +1006,16 @@ function MainApp() {
           }
           const acct =
             shownAccounts.find((a) => a.id === ctx.thread.account_id) ?? null;
+          const replySelfAddress = acct
+            ? acct.display_name
+              ? `${acct.display_name} <${acct.email}>`
+              : acct.email
+            : null;
+          const resolvedThreadCategory = ctx.thread.category_id
+            ? (shownCategories.find(
+                (c) => c.id === ctx.thread.category_id || c.slug === ctx.thread.category_id,
+              )?.name ?? ctx.thread.category_id)
+            : null;
           const targetMsg =
             (replyTarget.message
               ? ctx.messages.find((m) => m.id === replyTarget.message!.id) ?? replyTarget.message
@@ -992,6 +1048,8 @@ function MainApp() {
               accounts={shownAccounts}
               accountId={ctx.thread.account_id}
               accountEmail={acct?.email}
+              selfAddress={replySelfAddress}
+              threadCategory={resolvedThreadCategory}
               threadId={ctx.thread.id}
               subject={targetMsg?.subject || ctx.thread.subject}
               to={envelope.to}
@@ -1004,6 +1062,7 @@ function MainApp() {
               threadContext={targetMsg ? renderSafeEmailBody(targetMsg) : ctx.thread.snippet}
               privacyBadge={draftPrivacyBadge}
               autoDraftOnOpen={showDemoData || configReady}
+              autoDraftOnReply={config.drafting.auto_draft_on_reply}
               onGenerateDraft={handleGenerateDraft}
               onSend={handleSendMessage}
               onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}

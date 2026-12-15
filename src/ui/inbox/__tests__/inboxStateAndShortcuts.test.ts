@@ -537,12 +537,14 @@ describe("Account folders and unarchive switching", () => {
       archived: 2,
       starred: 2,
       all_mail: 3,
+      spam: 0,
     });
     expect(computeAccountFolderCounts(threads, "acc-work")).toEqual({
       inbox: 1,
       archived: 1,
       starred: 1,
       all_mail: 2,
+      spam: 0,
     });
   });
 

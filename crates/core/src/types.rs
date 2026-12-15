@@ -369,6 +369,8 @@ pub struct DraftRequest {
     pub subject: Option<String>,
     #[serde(default)]
     pub self_address: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// Draft suggestion returned by a `DraftProvider`.

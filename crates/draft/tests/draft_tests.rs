@@ -789,6 +789,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         cc: vec![],
         subject: Some("Re: Q3 deck".to_string()),
         self_address: Some("Gu Xie <gu@hearth.test>".to_string()),
+        category: None,
     };
     let reply_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_req);
     assert_eq!(reply_msgs.len(), 2);
@@ -819,6 +820,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         cc: vec!["Ops Team <ops@example.com>".to_string()],
         subject: Some("Re: Launch date".to_string()),
         self_address: Some("gu@hearth.test".to_string()),
+        category: None,
     };
     let ra_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_all_req);
     assert!(ra_msgs[0].content.contains("Action: Reply All."));
@@ -843,6 +845,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         cc: vec!["Manager <mgr@company.test>".to_string()],
         subject: Some("Fwd: Invoice #42".to_string()),
         self_address: Some("gu@hearth.test".to_string()),
+        category: None,
     };
     let fwd_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&forward_req);
     assert!(fwd_msgs[0].content.contains("Action: Forward."));
@@ -894,4 +897,91 @@ async fn draft_cleans_accidental_markdown_fences_and_subject_header() {
         .await
         .expect("draft succeeds");
     assert_eq!(resp.body_text, "Hi Alice,\n\nTuesday at 10am works for me.");
+}
+
+#[tokio::test]
+async fn draft_applies_category_guidance_trims_long_context_and_sets_fast_max_tokens() {
+    let (base_url, captured) = spawn_mock_server(vec![
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{ "message": { "content": "Approved — let's ship today." } }]
+        })),
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{ "message": { "content": "Worth a quick read — sharing the digest below." } }]
+        })),
+    ])
+    .await;
+
+    let db = Database::open_in_memory().expect("db");
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "local",
+        &base_url,
+        "qwen2.5:7b",
+        None,
+        Duration::from_secs(5),
+        Arc::new(InMemorySecretStore::new()),
+        sqlite_network_log_sink(db),
+    )
+    .expect("provider");
+
+    // 1) Empty prompt (auto-ghost) with Important category + huge quoted chain
+    let long_quoted_tail = format!(
+        "Can you approve the Q4 release checklist before 3pm?\n\nOn Mon, Dec 14, 2026 Alice wrote:\n{}",
+        "> Old quoted history line.\n".repeat(300)
+    );
+    provider
+        .draft(DraftRequest {
+            request_id: "req-cat-imp".to_string(),
+            account_id: "acc-1".to_string(),
+            thread_id: Some("thr-imp".to_string()),
+            prompt: String::new(),
+            thread_context: Some(long_quoted_tail),
+            tone: Some(DraftTone::Concise),
+            reply_mode: DraftReplyMode::Reply,
+            to: vec!["Alice <alice@example.com>".to_string()],
+            cc: vec![],
+            subject: Some("Re: Q4 release".to_string()),
+            self_address: Some("Gu <gu@hearth.test>".to_string()),
+            category: Some("Important".to_string()),
+        })
+        .await
+        .expect("important auto-ghost draft succeeds");
+
+    // 2) Explicit prompt in Forward mode with Newsletters category
+    provider
+        .draft(DraftRequest {
+            request_id: "req-cat-news".to_string(),
+            account_id: "acc-1".to_string(),
+            thread_id: Some("thr-news".to_string()),
+            prompt: "Share with the infra team".to_string(),
+            thread_context: Some("SQLite WAL benchmark notes.".to_string()),
+            tone: Some(DraftTone::Concise),
+            reply_mode: DraftReplyMode::Forward,
+            to: vec!["Infra <infra@example.com>".to_string()],
+            cc: vec![],
+            subject: Some("Fwd: Weekly Digest".to_string()),
+            self_address: Some("Gu <gu@hearth.test>".to_string()),
+            category: Some("Newsletters".to_string()),
+        })
+        .await
+        .expect("newsletter forward draft succeeds");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+
+    let first_body: serde_json::Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(first_body["max_tokens"], 240);
+    let sys1 = first_body["messages"][0]["content"].as_str().unwrap();
+    let usr1 = first_body["messages"][1]["content"].as_str().unwrap();
+    assert!(sys1.contains("decisive, action-oriented"));
+    assert!(usr1.contains("Category: Important"));
+    assert!(usr1.contains("Can you approve the Q4 release checklist before 3pm?"));
+    assert!(!usr1.contains("Old quoted history line."));
+    assert!(usr1.chars().count() < 3_400);
+
+    let second_body: serde_json::Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert_eq!(second_body["max_tokens"], 512);
+    let sys2 = second_body["messages"][0]["content"].as_str().unwrap();
+    let usr2 = second_body["messages"][1]["content"].as_str().unwrap();
+    assert!(sys2.contains("1-sentence sharing note"));
+    assert!(usr2.contains("Category: Newsletters"));
 }

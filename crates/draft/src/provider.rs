@@ -14,6 +14,9 @@ use url::Url;
 use crate::network_log::{build_draft_network_log_entry, NetworkLogSink};
 
 const DEFAULT_TEMPERATURE: f32 = 0.4;
+const MAX_THREAD_CONTEXT_CHARS: usize = 2_800;
+const AUTO_GHOST_MAX_TOKENS: u32 = 240;
+const PROMPTED_DRAFT_MAX_TOKENS: u32 = 512;
 
 /// Computes `PrivacyBadge` strictly from a provider URL.
 pub fn privacy_badge_for_url(base_url: &str) -> Result<PrivacyBadge> {
@@ -68,6 +71,7 @@ struct ChatCompletionsRequest<'a> {
     model: &'a str,
     messages: Vec<ChatMessage>,
     temperature: f32,
+    max_tokens: u32,
     stream: bool,
 }
 
@@ -280,15 +284,25 @@ impl OpenAiCompatibleDraftProvider {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let category = req
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         let voice_instruction = match self_address {
             Some(sender) => format!("Write in the first-person voice of the sender ({sender})."),
             None => "Write in the user's first-person voice.".to_string(),
         };
 
+        let category_instruction = category
+            .and_then(|cat| build_category_guidance(cat, req.reply_mode))
+            .map(|g| format!(" {g}"))
+            .unwrap_or_default();
+
         let system_prompt = format!(
             "You draft email replies and forwarding notes for human review only (never sent automatically). \
-             {mode_instruction} \
+             {mode_instruction}{category_instruction} \
              {voice_instruction} \
              {tone_instruction} \
              Output ONLY the plain email body text ready to insert directly into the compose editor. \
@@ -296,6 +310,9 @@ impl OpenAiCompatibleDraftProvider {
         );
 
         let mut meta_lines = vec![format!("Action: {action_label}")];
+        if let Some(cat) = category {
+            meta_lines.push(format!("Category: {cat}"));
+        }
         if let Some(sender) = self_address {
             meta_lines.push(format!("From: {sender}"));
         }
@@ -319,11 +336,12 @@ impl OpenAiCompatibleDraftProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            let trimmed_ctx = trim_thread_context(ctx, MAX_THREAD_CONTEXT_CHARS);
             let ctx_heading = match req.reply_mode {
                 DraftReplyMode::Forward => "Forwarded email context:",
                 DraftReplyMode::Reply | DraftReplyMode::ReplyAll => "Thread context:",
             };
-            sections.push(format!("{ctx_heading}\n{ctx}"));
+            sections.push(format!("{ctx_heading}\n{trimmed_ctx}"));
         }
 
         let instr = req.prompt.trim();
@@ -392,10 +410,16 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
         let token = self.resolve_bearer_token()?;
         let (url, path) = self.endpoint_url_and_path("chat/completions")?;
 
+        let max_tokens = if has_prompt {
+            PROMPTED_DRAFT_MAX_TOKENS
+        } else {
+            AUTO_GHOST_MAX_TOKENS
+        };
         let payload = ChatCompletionsRequest {
             model: &self.model,
             messages: Self::build_chat_messages(&req),
             temperature: self.temperature,
+            max_tokens,
             stream: false,
         };
         let body_bytes = serde_json::to_vec(&payload)
@@ -667,6 +691,96 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
     fn leaves_device(&self) -> bool {
         self.privacy_badge.leaves_device
     }
+}
+
+fn build_category_guidance(category: &str, reply_mode: DraftReplyMode) -> Option<String> {
+    let normalized = category
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix("cat-")
+        .unwrap_or(&category.trim().to_ascii_lowercase())
+        .replace(['-', '_', ' '], "");
+    match normalized.as_str() {
+        "important" | "needsreply" => Some(format!(
+            "Category guidance ({category}): Give a concise, decisive, action-oriented response."
+        )),
+        "newsletters" | "newsletter" | "receipts" | "receipt"
+            if reply_mode == DraftReplyMode::Forward =>
+        {
+            Some(format!(
+                "Category guidance ({category}): Write a brief 1-sentence sharing note highlighting why you are forwarding this."
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn is_quote_boundary_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("-----original message-----")
+        || lower.starts_with("---------- forwarded message")
+        || lower.starts_with("begin forwarded message:")
+    {
+        return true;
+    }
+    if lower.starts_with("on ") && lower.ends_with("wrote:") {
+        return true;
+    }
+    false
+}
+
+fn trim_thread_context(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+
+    // Prefer keeping the non-quoted leading content before long quoted reply chains.
+    let mut primary_lines = Vec::new();
+    let mut consecutive_quotes = 0usize;
+    for line in trimmed.lines() {
+        if !primary_lines.is_empty() && is_quote_boundary_line(line) {
+            break;
+        }
+        if line.trim_start().starts_with('>') {
+            consecutive_quotes += 1;
+            if consecutive_quotes >= 3 && !primary_lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        consecutive_quotes = 0;
+        primary_lines.push(line);
+    }
+
+    let candidate = primary_lines.join("\n").trim().to_string();
+    let source = if candidate.chars().count() >= 40 {
+        candidate
+    } else {
+        trimmed.to_string()
+    };
+
+    if source.chars().count() <= max_chars {
+        return source;
+    }
+
+    let cutoff_byte = source
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(source.len());
+    let slice = &source[..cutoff_byte];
+    let clean_slice = slice
+        .rfind(|c: char| c.is_whitespace())
+        .filter(|&pos| pos >= cutoff_byte.saturating_sub(120))
+        .map(|pos| &slice[..pos])
+        .unwrap_or(slice)
+        .trim_end();
+    format!("{clean_slice}…")
 }
 
 fn normalize_base_url(raw: &str) -> Result<String> {

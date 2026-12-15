@@ -24,6 +24,7 @@ import { ComposeModal, ReplyDraftCard } from "../compose";
 import { localDraftId } from "../compose/localDraftStore";
 import { messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
+import { GMAIL_SPAM_LABEL, SPAM_CATEGORY_ID, isSpamThread } from "../inbox/inboxState";
 import { openTriageChannel, triageId, type TriageMessage } from "../inbox/triageChannel";
 import { isEditableEventTarget } from "../inbox/useInboxShortcuts";
 import {
@@ -129,7 +130,12 @@ export function PopoutHost({
     if (typeof document === "undefined") return;
     document.documentElement.dataset.theme = resolvedTheme;
     delete document.documentElement.dataset.palette;
-  }, [resolvedTheme]);
+    if (!browserDemo) {
+      document.documentElement.dataset.tauri = "true";
+    } else {
+      delete document.documentElement.dataset.tauri;
+    }
+  }, [resolvedTheme, browserDemo]);
 
   useWindowMetrics(!browserDemo, zoom);
   useEffect(() => {
@@ -309,10 +315,27 @@ export function PopoutHost({
       demoUndoSnapshot.current = thread;
       const nextThread = {
         ...thread.thread,
-        is_archived: kind === "archive" ? true : kind === "unarchive" ? false : thread.thread.is_archived,
+        is_archived:
+          kind === "archive"
+            ? true
+            : kind === "unarchive" || kind === "mark_spam" || kind === "unmark_spam"
+              ? false
+              : thread.thread.is_archived,
         is_trashed: kind === "trash" ? true : kind === "untrash" ? false : thread.thread.is_trashed,
         is_starred: kind === "star" ? true : kind === "unstar" ? false : thread.thread.is_starred,
         is_unread: kind === "mark_unread" ? true : kind === "mark_read" ? false : thread.thread.is_unread,
+        category_id:
+          kind === "mark_spam"
+            ? SPAM_CATEGORY_ID
+            : kind === "unmark_spam"
+              ? null
+              : thread.thread.category_id,
+        label_ids:
+          kind === "mark_spam"
+            ? [...thread.thread.label_ids.filter((id) => id !== "INBOX" && id !== GMAIL_SPAM_LABEL), GMAIL_SPAM_LABEL]
+            : kind === "unmark_spam"
+              ? [...thread.thread.label_ids.filter((id) => id !== GMAIL_SPAM_LABEL && id !== "INBOX"), "INBOX"]
+              : thread.thread.label_ids,
       };
       setThread({ ...thread, thread: nextThread });
       const id = triageId();
@@ -456,6 +479,15 @@ export function PopoutHost({
   };
   const message = thread?.messages[thread.messages.length - 1];
   const isReplyRoute = route.kind === "reply";
+  const replySelfAddress = account
+    ? account.display_name
+      ? `${account.display_name} <${account.email}>`
+      : account.email
+    : null;
+  const threadIsSpam = Boolean(thread && isSpamThread(thread.thread));
+  const loadRemoteImagesByDefault = threadIsSpam
+    ? false
+    : (effectiveConfig?.privacy.load_remote_images_by_default ?? true);
   return <div className="popout-host" data-popout-kind={route.kind}>
     {titlebar}
     <div className="popout-body">
@@ -466,10 +498,13 @@ export function PopoutHost({
             closeRef={closeRef}
             privacyBadge={effectivePrivacyBadge}
             autoDraftOnOpen={isDemoFallback || configLoaded}
+            autoDraftOnReply={effectiveConfig?.drafting.auto_draft_on_reply ?? true}
             draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)}
             accounts={accounts}
             accountId={thread.thread.account_id}
             accountEmail={account?.email}
+            selfAddress={replySelfAddress}
+            threadCategory={threadCategory?.name ?? thread.thread.category_id ?? null}
             threadId={thread.thread.id}
             subject={thread.thread.subject}
             to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to}
@@ -517,8 +552,12 @@ export function PopoutHost({
           category={threadCategory}
           isLoading={!thread && !error}
           aiPrivacyBadge={threadAiPrivacyBadge}
+          isSpam={threadIsSpam}
+          loadRemoteImagesByDefault={loadRemoteImagesByDefault}
           onArchive={() => void triage("archive")}
           onTrash={() => void triage("trash")}
+          onMarkSpam={() => void triage("mark_spam")}
+          onUnmarkSpam={() => void triage("unmark_spam")}
           onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")}
           onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")}
           onReply={openReplyWindow}

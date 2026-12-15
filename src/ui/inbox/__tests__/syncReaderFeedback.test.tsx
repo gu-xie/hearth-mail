@@ -36,7 +36,8 @@ it("does not claim Inbox Zero when sync or startup data is incomplete", () => {
 
 it("does not claim Inbox Zero during active sync, partial sync, or when older threads exist", () => {
   act(() => root.render(<SplitInboxView threads={[]} categories={BROWSER_DEMO_CATEGORIES} accounts={BROWSER_DEMO_ACCOUNTS} isSyncing />));
-  expect(document.body.textContent).toContain("Syncing conversations");
+  expect(document.querySelector('[data-testid="list-sync-footer"]')?.textContent).toBe("Syncing 1 account…");
+  expect(document.querySelector(".sync-feedback")).toBeNull();
   expect(document.body.textContent).not.toContain("Inbox Zero");
 
   act(() => root.render(<SplitInboxView threads={[]} categories={BROWSER_DEMO_CATEGORIES} accounts={BROWSER_DEMO_ACCOUNTS} syncIncomplete />));

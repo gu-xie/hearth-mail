@@ -1141,6 +1141,33 @@ fn resolve_self_address_for_account(state: &AppState, account_id: &str) -> Optio
     }
 }
 
+fn resolve_thread_category_name(state: &AppState, thread_id: &str) -> Option<String> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return None;
+    }
+    state
+        .db
+        .with_connection(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT COALESCE(c.name, t.category_id)
+                 FROM threads t
+                 LEFT JOIN categories c ON c.id = t.category_id OR c.slug = t.category_id
+                 WHERE t.id = ?1",
+                rusqlite::params![tid],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(hearth_core::HearthError::from)
+        })
+        .ok()
+        .flatten()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 pub async fn generate_draft_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
@@ -1154,6 +1181,17 @@ pub async fn generate_draft_with_sink(
         .is_none()
     {
         req.self_address = resolve_self_address_for_account(state, &req.account_id);
+    }
+    if req
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        if let Some(tid) = req.thread_id.as_deref() {
+            req.category = resolve_thread_category_name(state, tid);
+        }
     }
     let router = state.draft_router().map_err(err_str)?;
     let started_at = Utc::now();
@@ -2330,7 +2368,7 @@ mod tests {
             DraftRequest {
                 request_id: "req-cmd-ra".to_string(),
                 account_id: "acc-1".to_string(),
-                thread_id: Some("thr-uncat-1".to_string()),
+                thread_id: Some("thr-cat-1".to_string()),
                 prompt: String::new(),
                 thread_context: Some("From: alice@example.com\nCan we ship Friday?".to_string()),
                 tone: Some(hearth_core::DraftTone::Concise),
@@ -2339,6 +2377,7 @@ mod tests {
                 cc: vec!["Team <team@example.com>".to_string()],
                 subject: Some("Re: Release".to_string()),
                 self_address: None,
+                category: None,
             },
         )
         .await
@@ -2352,12 +2391,15 @@ mod tests {
         let system_msg = payload["messages"][0]["content"].as_str().unwrap();
         let user_msg = payload["messages"][1]["content"].as_str().unwrap();
         assert!(system_msg.contains("Action: Reply All."));
+        assert!(system_msg.contains("decisive, action-oriented"));
         assert!(user_msg.contains("Action: Reply All"));
+        assert!(user_msg.contains("Category: Important"));
         assert!(user_msg.contains("To: Alice <alice@example.com>"));
         assert!(user_msg.contains("Cc: Team <team@example.com>"));
         assert!(user_msg.contains("Subject: Re: Release"));
         // Account "acc-1" from seed_test_account_and_threads resolves self_address automatically.
         assert!(user_msg.contains("From: "));
+        assert_eq!(payload["max_tokens"], 240);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { OTHER_CATEGORY_ID } from "./inboxState";
+import { isSpamThread, OTHER_CATEGORY_ID } from "./inboxState";
 import "./threadContextMenu.css";
 
 export interface ThreadContextMenuProps {
@@ -20,6 +20,8 @@ export interface ThreadContextMenuProps {
   onOpenThreadWindow?: (thread: Thread) => void;
   onArchive: (threads: Thread[]) => void;
   onTrash?: (threads: Thread[]) => void;
+  onMarkSpam?: (threads: Thread[]) => void;
+  onUnmarkSpam?: (threads: Thread[]) => void;
   onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkUnread: (threads: Thread[], unread: boolean) => void;
   onStar: (threads: Thread[], starred: boolean) => void;
@@ -46,6 +48,8 @@ export function ThreadContextMenu({
   onOpenThreadWindow,
   onArchive,
   onTrash,
+  onMarkSpam,
+  onUnmarkSpam,
   onOpenMovePicker,
   onMarkUnread,
   onStar,
@@ -62,6 +66,7 @@ export function ThreadContextMenu({
   const isBulkTarget = targetCount > 1;
   const anyUnread = targets.some((t) => t.is_unread);
   const allStarred = targets.every((t) => t.is_starred);
+  const allSpam = targets.every((t) => isSpamThread(t));
   const assignableCategories = categories.filter((c) => c.id !== OTHER_CATEGORY_ID);
 
   useLayoutEffect(() => {
@@ -287,6 +292,42 @@ export function ThreadContextMenu({
           <KeyboardHint subtle>#</KeyboardHint>
         </button>
       )}
+
+      {allSpam && onUnmarkSpam ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="thread-context-item"
+          onClick={() => {
+            onUnmarkSpam(targets);
+            onClose();
+          }}
+        >
+          <span className="thread-context-item-left">
+            <Icon name="shield" />
+            <span className="thread-context-item-label">
+              {isBulkTarget ? `Not Spam (${targetCount} selected)` : "Not Spam"}
+            </span>
+          </span>
+        </button>
+      ) : !allSpam && onMarkSpam ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="thread-context-item thread-context-item-danger"
+          onClick={() => {
+            onMarkSpam(targets);
+            onClose();
+          }}
+        >
+          <span className="thread-context-item-left">
+            <Icon name="shield" />
+            <span className="thread-context-item-label">
+              {isBulkTarget ? `Report Spam (${targetCount} selected)` : "Report Spam"}
+            </span>
+          </span>
+        </button>
+      ) : null}
 
       <button
         type="button"

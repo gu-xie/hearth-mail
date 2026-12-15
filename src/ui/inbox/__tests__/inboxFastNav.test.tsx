@@ -532,28 +532,10 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     expect(container.querySelector(".thread-list-spinner")).not.toBeNull();
   });
 
-  it("shows topbar progress hairline while syncing and morphs Refresh icon to green check for ~1.8s on clean completion", async () => {
-    vi.useFakeTimers();
+  it("shows quiet bottom active-sync count with zero animations while syncing and hides completely when idle", async () => {
     const threads = [makeThread(0)];
 
-    await act(async () => {
-      root.render(
-        <SplitInboxView
-          categories={DEFAULT_SPLIT_CATEGORIES}
-          threads={threads}
-          accounts={ACCOUNTS}
-          initialCategoryId="all"
-          isSyncing={true}
-        />,
-      );
-    });
-
-    const syncBtn = () =>
-      container.querySelector<HTMLButtonElement>('button[aria-label="Sync now"]')!;
-    expect(syncBtn().classList.contains("is-syncing")).toBe(true);
-    expect(container.querySelector(".list-topbar-sync-bar")).not.toBeNull();
-
-    // Sync completes cleanly -> morphs to .is-synced check with "Synced just now" tooltip
+    // Idle -> footer is completely hidden, no topbar animation, no sync-feedback banner
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -565,18 +547,15 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
         />,
       );
     });
+    const syncBtn = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Sync now"]')!;
+    expect(container.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
     expect(container.querySelector(".list-topbar-sync-bar")).toBeNull();
-    expect(syncBtn().classList.contains("is-synced")).toBe(true);
-    expect(syncBtn().getAttribute("title")).toBe("Synced just now");
-
-    // Reverts back to idle after 1.8s
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1850);
-    });
+    expect(container.querySelector(".sync-feedback")).toBeNull();
+    expect(syncBtn().classList.contains("is-syncing")).toBe(false);
     expect(syncBtn().classList.contains("is-synced")).toBe(false);
-    expect(syncBtn().getAttribute("title")).not.toBe("Synced just now");
 
-    // Sync failure should NOT show the green synced check
+    // 1 account syncing -> quiet bottom footer text, zero animation classes
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -585,9 +564,56 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
           accounts={ACCOUNTS}
           initialCategoryId="all"
           isSyncing={true}
+          syncProgress={{
+            "acc-personal": { phase: "syncing", processed: 3, total: 10 },
+          }}
         />,
       );
     });
+    expect(container.querySelector('[data-testid="list-sync-footer"]')?.textContent).toBe(
+      "Syncing 1 account…",
+    );
+    expect(container.querySelector(".list-topbar-sync-bar")).toBeNull();
+    expect(container.querySelector(".sync-feedback")).toBeNull();
+    expect(syncBtn().classList.contains("is-syncing")).toBe(false);
+
+    // 2 accounts syncing -> plural count
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+          isSyncing={true}
+          syncProgress={{
+            "acc-personal": { phase: "syncing", processed: 3, total: 10 },
+            "acc-work": { phase: "syncing", processed: 1, total: 5 },
+          }}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="list-sync-footer"]')?.textContent).toBe(
+      "Syncing 2 accounts…",
+    );
+
+    // Back to idle -> footer disappears completely, no green flash
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+          isSyncing={false}
+          syncProgress={{}}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
+    expect(syncBtn().classList.contains("is-synced")).toBe(false);
+
+    // Sync failure -> top sync-feedback shows error only, bottom footer stays hidden
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -600,16 +626,23 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
         />,
       );
     });
-    expect(syncBtn().classList.contains("is-synced")).toBe(false);
+    expect(container.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
+    expect(container.querySelector(".sync-feedback")?.textContent).toContain(
+      "Sync failed · showing cached mail",
+    );
   });
 });
 
 describe("Automatic async batch classification of visible unclassified threads", () => {
-  it("auto-batches visible unclassified threads after debounce, deduplicates across re-renders/scrolls, and pauses on classifyError", async () => {
+  it("auto-batches visible unclassified threads after debounce, skips evaluated Other & spam threads, deduplicates, and pauses on classifyError", async () => {
     vi.useFakeTimers();
-    const threads = Array.from({ length: 30 }, (_, i) =>
-      makeThread(i, { category_id: null }),
-    );
+    const threads = [
+      ...Array.from({ length: 30 }, (_, i) =>
+        makeThread(i, { category_id: null, ai_provider_id: null, ai_confidence: null }),
+      ),
+      makeThread(50, { category_id: null, ai_provider_id: "strix", ai_confidence: 0.42 }),
+      makeThread(51, { category_id: "cat-spam", label_ids: ["SPAM"], ai_provider_id: null }),
+    ];
     const onClassifyBacklog = vi.fn();
 
     await act(async () => {
@@ -641,6 +674,8 @@ describe("Automatic async batch classification of visible unclassified threads",
     expect(firstCall.threadIds.length).toBeGreaterThan(0);
     expect(firstCall.threadIds.length).toBeLessThanOrEqual(16);
     expect(firstCall.limit).toBe(firstCall.threadIds.length);
+    expect(firstCall.threadIds).not.toContain("t-50");
+    expect(firstCall.threadIds).not.toContain("t-51");
     const firstBatchSet = new Set<string>(firstCall.threadIds);
 
     // Re-rendering with same threads must NOT re-trigger for already-attempted IDs
@@ -662,7 +697,7 @@ describe("Automatic async batch classification of visible unclassified threads",
     });
     expect(onClassifyBacklog).toHaveBeenCalledTimes(1);
 
-    // Scrolling down exposes unseen unclassified threads -> batches ONLY the new unseen IDs
+    // Scrolling down exposes unseen unclassified threads -> batches ONLY the new unseen IDs (never t-50 evaluated Other)
     const listEl = container.querySelector<HTMLElement>(
       '[data-testid="virtualized-thread-list"]',
     )!;
@@ -676,12 +711,14 @@ describe("Automatic async batch classification of visible unclassified threads",
     expect(onClassifyBacklog).toHaveBeenCalledTimes(2);
     const secondCall = onClassifyBacklog.mock.calls[1][0];
     expect(secondCall.threadIds.length).toBeGreaterThan(0);
+    expect(secondCall.threadIds).not.toContain("t-50");
+    expect(secondCall.threadIds).not.toContain("t-51");
     for (const id of secondCall.threadIds) {
       expect(firstBatchSet.has(id)).toBe(false);
     }
 
     // When classifyError is set, auto-triggering pauses (even for fresh unseen threads)
-    const freshUnseen = [makeThread(99, { category_id: null })];
+    const freshUnseen = [makeThread(99, { category_id: null, ai_provider_id: null, ai_confidence: null })];
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -721,5 +758,142 @@ describe("Automatic async batch classification of visible unclassified threads",
       await vi.advanceTimersByTimeAsync(500);
     });
     expect(onClassifyBacklog).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote image safety", () => {
+  it("excludes cat-spam from Inbox splits & unread counts, isolates Spam in its dedicated sidebar row, blocks remote images in Spam, and supports Report Spam / Not Spam + Undo", async () => {
+    const inboxThread = makeThread(0, {
+      id: "t-inbox",
+      category_id: "important",
+      is_unread: true,
+      subject: "Quarterly Board Update",
+    });
+    const spamThread = makeThread(1, {
+      id: "t-spam",
+      category_id: "cat-spam",
+      label_ids: ["SPAM", "UNREAD"],
+      is_unread: true,
+      subject: "WIN A FREE PRIZE NOW",
+    });
+    const categoriesWithSpam = [
+      ...DEFAULT_SPLIT_CATEGORIES,
+      {
+        id: "cat-spam",
+        slug: "spam",
+        name: "Spam",
+        description: "Unsolicited bulk junk",
+        sort_order: 99,
+        is_system: true,
+        color: null,
+        icon: null,
+      },
+    ];
+    let seq = 0;
+    const enqueueOp = vi.fn(async (req) => makeOp(req.thread_id, req.kind, ++seq));
+    const undoOp = vi.fn(async (opId) => makeOp("t-inbox", "unmark_spam", Number(opId.slice(3)) || 1));
+    const onFolderChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={categoriesWithSpam}
+          threads={[inboxThread, spamThread]}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+          loadRemoteImagesByDefault={true}
+          onFolderChange={onFolderChange}
+          fetchedThreadsById={{
+            "t-spam": {
+              thread: spamThread,
+              labels: [],
+              messages: [
+                {
+                  id: "m-spam",
+                  thread_id: "t-spam",
+                  account_id: spamThread.account_id,
+                  provider_message_id: "pm-spam",
+                  from_addr: { name: "Spammer", email: "spam@evil.example" },
+                  to_addrs: [{ email: "maya@hearthdemo.dev" }],
+                  cc_addrs: [],
+                  bcc_addrs: [],
+                  subject: spamThread.subject,
+                  snippet: spamThread.snippet,
+                  body_text: "Claim prize",
+                  body_html: '<p>Hello</p><img src="https://tracker.evil.example/px.png" alt="tracker" />',
+                  sent_at: spamThread.last_message_at,
+                  is_unread: true,
+                  is_draft: false,
+                  has_attachments: false,
+                  headers_json: null,
+                  label_ids: ["SPAM"],
+                  created_at: spamThread.created_at,
+                },
+              ],
+            },
+          }}
+          api={{ enqueueOp, undoOp }}
+        />,
+      );
+    });
+
+    // cat-spam is excluded from core Inbox split category list
+    const splitCategoryLabels = Array.from(
+      container.querySelectorAll(".nav-category-item"),
+    ).map((el) => el.textContent?.trim());
+    expect(splitCategoryLabels.some((label) => label?.includes("Spam"))).toBe(false);
+
+    // Inbox unread count is 1 (only t-inbox, NOT t-spam)
+    expect(container.querySelector(".nav-inbox-row .count-pill")?.textContent).toBe("1");
+    expect(container.querySelector('[data-thread-id="t-inbox"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="t-spam"]')).toBeNull();
+
+    // Dedicated Spam sidebar row shows muted count 1 and switches to Spam folder
+    const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
+    expect(spamNav).not.toBeNull();
+    expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("1");
+
+    await act(async () => {
+      spamNav.click();
+    });
+    expect(onFolderChange).toHaveBeenCalledWith("spam", "all");
+    expect(container.querySelector(".list-title")?.textContent).toBe("Spam");
+    expect(container.querySelector('[data-thread-id="t-spam"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="t-inbox"]')).toBeNull();
+
+    // Safety: remote images stay strictly blocked in Spam even when loadRemoteImagesByDefault=true
+    expect(container.querySelector('[data-testid="spam-quarantine-banner"]')).not.toBeNull();
+    expect(container.textContent).toContain("Remote images");
+
+    // Click "Not Spam" in toolbar -> optimistic unmark_spam removes from Spam view + Undo restores
+    const notSpamBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Not Spam"]')!;
+    expect(notSpamBtn).not.toBeNull();
+    await act(async () => {
+      notSpamBtn.click();
+    });
+    expect(enqueueOp).toHaveBeenCalledWith(
+      expect.objectContaining({ thread_id: "t-spam", kind: "unmark_spam" }),
+    );
+    expect(container.querySelector('[data-thread-id="t-spam"]')).toBeNull();
+
+    // Undo (Z) restores t-spam back to Spam
+    await press("z");
+    expect(undoOp).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-thread-id="t-spam"]')).not.toBeNull();
+
+    // Switch back to Inbox and Report Spam on t-inbox -> hides from Inbox and increments Spam count
+    const inboxBtn = container.querySelector<HTMLButtonElement>(".nav-inbox-btn")!;
+    await act(async () => {
+      inboxBtn.click();
+    });
+    const reportSpamBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Report Spam"]')!;
+    await act(async () => {
+      reportSpamBtn.click();
+    });
+    expect(enqueueOp).toHaveBeenCalledWith(
+      expect.objectContaining({ thread_id: "t-inbox", kind: "mark_spam" }),
+    );
+    expect(container.querySelector('[data-thread-id="t-inbox"]')).toBeNull();
+    expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("2");
   });
 });

@@ -34,6 +34,7 @@ import "./thread.css";
 import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
 import type { ReplyMode } from "../compose/helpers";
+import { isDefaultJevHost } from "../privacy/privacyBadge";
 
 export const ThreadMessageActionContext = createContext<
   ((thread: Thread, message: Message, mode: ReplyMode) => void) | undefined
@@ -55,6 +56,8 @@ export interface ThreadViewProps {
   onRetry?: () => void;
   onArchive?: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
+  onMarkSpam?: (thread: Thread) => void;
+  onUnmarkSpam?: (thread: Thread) => void;
   onReply?: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
   onForward?: (thread: Thread) => void;
@@ -67,6 +70,8 @@ export interface ThreadViewProps {
   leadingToolbar?: ReactNode;
   /** Optional moment-of-action privacy indicator shown inside the AI category chip. */
   aiPrivacyBadge?: PrivacyBadge | null;
+  /** Whether this thread is quarantined in Spam (shows Not Spam action & blocks remote images). */
+  isSpam?: boolean;
   /** Whether remote images in HTML emails load automatically (default `true`). */
   loadRemoteImagesByDefault?: boolean;
   /**
@@ -81,7 +86,13 @@ const MESSAGE_ACTIONS: ReadonlyArray<readonly [ReplyMode, string, IconName]> = [
   ["forward", "Forward", "forwardMail"],
 ];
 
-function privacyScopeClass(scope: PrivacyScope): string {
+function privacyScopeClass(
+  scope: PrivacyScope,
+  host?: string | null,
+): string {
+  if (scope === "external_host" && isDefaultJevHost(host)) {
+    return "scope-mac";
+  }
   switch (scope) {
     case "on_this_mac":
       return "scope-mac";
@@ -142,6 +153,8 @@ export function ThreadView({
   onRetry,
   onArchive,
   onTrash,
+  onMarkSpam,
+  onUnmarkSpam,
   onReply,
   onReplyAll,
   onForward,
@@ -151,6 +164,7 @@ export function ThreadView({
   onToggleUnread,
   leadingToolbar,
   aiPrivacyBadge,
+  isSpam = false,
   loadRemoteImagesByDefault = true,
   renderReplySlot,
 }: ThreadViewProps) {
@@ -503,6 +517,30 @@ export function ThreadView({
             </span>
             <KeyboardHint>E</KeyboardHint>
           </button>
+          {isSpam && onUnmarkSpam && (
+            <button
+              type="button"
+              className="btn-triage primary toolbar-btn"
+              onClick={() => onUnmarkSpam(activeThread)}
+              title="Move out of Spam to Inbox"
+              aria-label="Not Spam"
+            >
+              <Icon name="shield" />
+              <span className="toolbar-btn-label">Not Spam</span>
+            </button>
+          )}
+          {!isSpam && onMarkSpam && (
+            <button
+              type="button"
+              className="btn-triage toolbar-btn danger"
+              onClick={() => onMarkSpam(activeThread)}
+              title="Report Spam"
+              aria-label="Report Spam"
+            >
+              <Icon name="shield" />
+              <span className="toolbar-btn-label">Spam</span>
+            </button>
+          )}
           {onTrash && (
             <button
               type="button"
@@ -579,6 +617,23 @@ export function ThreadView({
 
       <div className="reader-scroll" key={threadId}>
         <div className="reader-measure">
+          {isSpam && (
+            <div className="reader-preview-notice" role="status" data-testid="spam-quarantine-banner">
+              <span className="reader-preview-copy">
+                <Icon name="shield" />
+                <span>Quarantined in Spam · Remote images are blocked for your safety.</span>
+              </span>
+              {onUnmarkSpam && (
+                <button
+                  type="button"
+                  className="btn-triage"
+                  onClick={() => onUnmarkSpam(activeThread)}
+                >
+                  Not Spam
+                </button>
+              )}
+            </div>
+          )}
           {isPreview && (
             <div className="reader-preview-notice" role="status">
               <span className="reader-preview-copy">
@@ -607,8 +662,9 @@ export function ThreadView({
                   <span>{categoryName}</span>
                   {aiPrivacyBadge && (
                     <span
-                      className={`thread-privacy-indicator ${privacyScopeClass(aiPrivacyBadge.scope)}`}
+                      className={`thread-privacy-indicator ${privacyScopeClass(aiPrivacyBadge.scope, aiPrivacyBadge.host)}`}
                       data-privacy-scope={aiPrivacyBadge.scope}
+                      data-jev-default={isDefaultJevHost(aiPrivacyBadge.host) ? "true" : undefined}
                       title={aiPrivacyBadge.label}
                       aria-label={aiPrivacyBadge.label}
                     >

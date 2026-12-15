@@ -97,6 +97,8 @@ export const ALLOWED_OP_KINDS = [
   "unstar",
   "trash",
   "untrash",
+  "mark_spam",
+  "unmark_spam",
   "apply_label",
   "remove_label",
   "move_category",
@@ -234,6 +236,8 @@ export interface DraftRequest {
   subject?: string | null;
   /** User's own account identity (`Name <email>` or `email`) for first-person voice. */
   self_address?: string | null;
+  /** Thread category name or slug (e.g., `Important`, `Needs Reply`, `Newsletters`) for category-aware drafting. */
+  category?: string | null;
 }
 
 export interface DraftResponse {
@@ -502,6 +506,7 @@ export interface OAuthLoginStart {
 export interface ListThreadsRequest {
   account_id?: string | null;
   category_id?: string | null;
+  folder?: "inbox" | "archived" | "starred" | "all" | "all_mail" | "spam" | null;
   limit?: number | null;
   before?: [string, string] | null;
   text?: string | null;

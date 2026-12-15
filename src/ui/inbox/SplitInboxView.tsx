@@ -44,6 +44,8 @@ import {
   defaultInboxApi,
   filterInboxThreads,
   formatOpToastLabel,
+  isSpamThread,
+  isUnclassifiedInboxThread,
   type AccountFolder,
   type UndoEntry,
   inboxReducer,
@@ -109,6 +111,10 @@ export interface SplitInboxViewProps {
   /** Optional moment-of-action AI classification privacy badge (static or resolved per active thread). */
   aiPrivacyBadge?: PrivacyBadge | null;
   resolveAiPrivacyBadge?: (thread: Thread) => PrivacyBadge | null;
+  /** Whether remote images load automatically in non-spam threads (always false for spam). */
+  loadRemoteImagesByDefault?: boolean;
+  /** Called when the active folder or scoped account changes (e.g., entering Spam). */
+  onFolderChange?: (folder: AccountFolder, accountId: string) => void;
   hasOlderThreads?: boolean;
   loadingOlderThreads?: boolean;
   olderThreadsError?: boolean;
@@ -275,6 +281,8 @@ export function SplitInboxView({
   renderReplySlot,
   aiPrivacyBadge,
   resolveAiPrivacyBadge,
+  loadRemoteImagesByDefault = true,
+  onFolderChange,
   hasOlderThreads = false,
   loadingOlderThreads = false,
   olderThreadsError = false,
@@ -461,10 +469,14 @@ export function SplitInboxView({
     return (
       state.threads.find((t) => {
         if (t.id !== state.selectedThreadId || t.is_trashed) return false;
-        if (state.folder === "inbox" && t.is_archived) return false;
         if (state.accountId !== ALL_ACCOUNT_ID && t.account_id !== state.accountId) {
           return false;
         }
+        if (state.folder === "spam") {
+          return isSpamThread(t);
+        }
+        if (isSpamThread(t)) return false;
+        if (state.folder === "inbox" && t.is_archived) return false;
         if (state.folder === "archived" && !t.is_archived) return false;
         if (state.folder === "starred" && !t.is_starred) return false;
         return true;
@@ -496,6 +508,7 @@ export function SplitInboxView({
         (t) =>
           !t.is_archived &&
           !t.is_trashed &&
+          !isSpamThread(t) &&
           (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId) &&
           matchesCategory(t, OTHER_CATEGORY_ID, resolvedCategories),
       ),
@@ -573,7 +586,9 @@ export function SplitInboxView({
       const localId = requestedId ?? triageId();
       triageChannelRef.current?.postMessage({ type: "started", id: localId } satisfies TriageMessage);
 
-      if (kind === "archive" || kind === "trash") animateArchive(thread.id);
+      if (kind === "archive" || kind === "trash" || kind === "mark_spam" || kind === "unmark_spam") {
+        animateArchive(thread.id);
+      }
       const entry: UndoEntry = { localId, opId: null, threadId: thread.id, accountId: thread.account_id, kind, previousThread: thread, label: formatOpToastLabel(kind, thread), payload };
       undoEntriesRef.current = [entry, ...undoEntriesRef.current].slice(0, 25);
       dispatch({
@@ -613,6 +628,20 @@ export function SplitInboxView({
   const handleTrash = useCallback(
     (thread: Thread) => {
       runOptimisticOp(thread, "trash");
+    },
+    [runOptimisticOp],
+  );
+
+  const handleMarkSpam = useCallback(
+    (thread: Thread) => {
+      runOptimisticOp(thread, "mark_spam");
+    },
+    [runOptimisticOp],
+  );
+
+  const handleUnmarkSpam = useCallback(
+    (thread: Thread) => {
+      runOptimisticOp(thread, "unmark_spam");
     },
     [runOptimisticOp],
   );
@@ -703,7 +732,9 @@ export function SplitInboxView({
     }
     triageChannelRef.current?.postMessage({ type: "removed", id: top.localId } satisfies TriageMessage);
     dispatch({ type: "APPLY_UNDO", localId: top.localId });
-    if (top.kind === "archive" || top.kind === "trash") animateUndo(top.threadId);
+    if (top.kind === "archive" || top.kind === "trash" || top.kind === "mark_spam" || top.kind === "unmark_spam") {
+      animateUndo(top.threadId);
+    }
     void operations.undo(top.localId).then((result) => {
       if (result !== "failed") {
         dispatch({ type: "TRIAGE_SETTLED", localId: top.localId, phase: "undo" });
@@ -832,6 +863,12 @@ export function SplitInboxView({
       selectedThreadsForBulk.every((t) => t.is_archived),
     [selectedThreadsForBulk],
   );
+  const bulkAllSpam = useMemo(
+    () =>
+      selectedThreadsForBulk.length > 0 &&
+      selectedThreadsForBulk.every((t) => isSpamThread(t)),
+    [selectedThreadsForBulk],
+  );
 
   const handleBulkArchive = useCallback(
     (targets: Thread[]) => {
@@ -859,6 +896,42 @@ export function SplitInboxView({
       if (targets.length === 0) return;
       for (const thread of targets) {
         runOptimisticOp(thread, "trash");
+      }
+      setSelectedThreadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const thread of targets) next.delete(thread.id);
+        return next;
+      });
+    },
+    [runOptimisticOp],
+  );
+
+  const handleBulkMarkSpam = useCallback(
+    (targets: Thread[]) => {
+      if (targets.length === 0) return;
+      for (const thread of targets) {
+        if (!isSpamThread(thread)) {
+          runOptimisticOp(thread, "mark_spam");
+        }
+      }
+      setSelectedThreadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const thread of targets) next.delete(thread.id);
+        return next;
+      });
+    },
+    [runOptimisticOp],
+  );
+
+  const handleBulkUnmarkSpam = useCallback(
+    (targets: Thread[]) => {
+      if (targets.length === 0) return;
+      for (const thread of targets) {
+        if (isSpamThread(thread)) {
+          runOptimisticOp(thread, "unmark_spam");
+        }
       }
       setSelectedThreadIds((prev) => {
         if (prev.size === 0) return prev;
@@ -1044,8 +1117,11 @@ export function SplitInboxView({
         categoryId,
         categories: resolvedCategories,
       });
+      if (state.folder !== "inbox") {
+        onFolderChange?.("inbox", state.accountId);
+      }
     },
-    [resolvedCategories],
+    [resolvedCategories, state.folder, state.accountId, onFolderChange],
   );
 
   const handleCycleCategory = useCallback(
@@ -1070,8 +1146,11 @@ export function SplitInboxView({
         categoryId: nextCategoryId,
         categories: resolvedCategories,
       });
+      if (state.folder !== "inbox") {
+        onFolderChange?.("inbox", state.accountId);
+      }
     },
-    [cycleCategoryIds, state.folder, state.categoryId, resolvedCategories],
+    [cycleCategoryIds, state.folder, state.categoryId, state.accountId, resolvedCategories, onFolderChange],
   );
 
   const handlePrevCategory = useCallback(() => handleCycleCategory(-1), [handleCycleCategory]);
@@ -1085,8 +1164,9 @@ export function SplitInboxView({
         accountId,
         categories: resolvedCategories,
       });
+      onFolderChange?.(state.folder, accountId);
     },
-    [resolvedCategories],
+    [resolvedCategories, state.folder, onFolderChange],
   );
 
   const handleSelectAccountFolder = useCallback(
@@ -1098,8 +1178,9 @@ export function SplitInboxView({
         folder,
         categories: resolvedCategories,
       });
+      onFolderChange?.(folder, accountId);
     },
-    [resolvedCategories],
+    [resolvedCategories, onFolderChange],
   );
 
   const toggleAccountExpanded = useCallback((accountId: string) => {
@@ -1287,6 +1368,15 @@ export function SplitInboxView({
         if (selectedThreadsForBulk.length > 0) handleBulkTrash(selectedThreadsForBulk);
         else handleTrash(thread);
       },
+      onMarkSpam: (thread) => {
+        if (selectedThreadsForBulk.length > 0) handleBulkMarkSpam(selectedThreadsForBulk);
+        else handleMarkSpam(thread);
+      },
+      onUnmarkSpam: (thread) => {
+        if (selectedThreadsForBulk.length > 0) handleBulkUnmarkSpam(selectedThreadsForBulk);
+        else handleUnmarkSpam(thread);
+      },
+      onOpenSpamFolder: () => handleSelectAccountFolder(state.accountId, "spam"),
       onOpenMovePicker: () => handleOpenMovePicker(),
       onReply: handleReply,
       onReplyAll: handleReplyAll,
@@ -1359,6 +1449,11 @@ export function SplitInboxView({
     handleBulkArchive,
     handleTrash,
     handleBulkTrash,
+    handleMarkSpam,
+    handleUnmarkSpam,
+    handleBulkMarkSpam,
+    handleBulkUnmarkSpam,
+    handleSelectAccountFolder,
     handleOpenMovePicker,
     handleReply,
     handleReplyAll,
@@ -1396,7 +1491,9 @@ export function SplitInboxView({
         ? "Starred"
         : state.folder === "all_mail"
           ? "All Mail"
-          : null;
+          : state.folder === "spam"
+            ? "Spam"
+            : null;
   const activeCategoryName = folderLabel
     ? folderLabel
     : state.categoryId === ALL_CATEGORY_ID
@@ -1473,47 +1570,12 @@ export function SplitInboxView({
     [scopedAccounts, syncFailures],
   );
   const hasScopedSyncFailure = failedAccounts.length > 0;
-  const hasAnySyncFailure =
-    hasScopedSyncFailure || Object.values(syncFailures).some(Boolean);
-  const [recentlySynced, setRecentlySynced] = useState(false);
-  const wasSyncingRef = useRef(isSyncing);
-  const syncedTimerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (syncedTimerRef.current !== null) {
-        window.clearTimeout(syncedTimerRef.current);
-        syncedTimerRef.current = null;
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const wasSyncing = wasSyncingRef.current;
-    wasSyncingRef.current = isSyncing;
-    if (isSyncing) {
-      if (syncedTimerRef.current !== null) {
-        window.clearTimeout(syncedTimerRef.current);
-        syncedTimerRef.current = null;
-      }
-      setRecentlySynced(false);
-      return;
-    }
-    if (wasSyncing && !hasAnySyncFailure) {
-      if (syncedTimerRef.current !== null) {
-        window.clearTimeout(syncedTimerRef.current);
-      }
-      setRecentlySynced(true);
-      syncedTimerRef.current = window.setTimeout(() => {
-        syncedTimerRef.current = null;
-        setRecentlySynced(false);
-      }, 1800);
-    }
-  }, [isSyncing, hasAnySyncFailure]);
-
-  const showSyncFeedback =
-    isSyncing || isLoadingList || dataIncomplete || hasScopedSyncFailure;
+  const activeSyncProgressCount = Object.values(syncProgress).filter(
+    (progress) => progress.phase !== "classifying",
+  ).length;
+  const activeSyncCount =
+    activeSyncProgressCount > 0 ? activeSyncProgressCount : isSyncing ? 1 : 0;
+  const showSyncFeedback = dataIncomplete || hasScopedSyncFailure;
   const syncClassifying = Object.values(syncProgress).some(
     (progress) => progress.phase === "classifying",
   );
@@ -1540,8 +1602,7 @@ export function SplitInboxView({
     for (const thread of renderedVisibleThreads) {
       if (unseenIds.length >= AUTO_CLASSIFY_BATCH_SIZE) break;
       if (
-        !thread.is_trashed &&
-        matchesCategory(thread, OTHER_CATEGORY_ID, resolvedCategories) &&
+        isUnclassifiedInboxThread(thread) &&
         !attemptedAutoClassifyRef.current.has(thread.id)
       ) {
         unseenIds.push(thread.id);
@@ -1575,7 +1636,6 @@ export function SplitInboxView({
     activelyClassifying,
     classifyError,
     renderedVisibleThreads,
-    resolvedCategories,
     state.accountId,
   ]);
 
@@ -1893,6 +1953,33 @@ export function SplitInboxView({
             );
           })}
 
+          {(() => {
+            const spamCount = accountFolderCounts[state.accountId]?.spam ?? 0;
+            const spamActive = state.folder === "spam";
+            return (
+              <div className="sidebar-spam-section">
+                <button
+                  type="button"
+                  className={`nav-item nav-spam-item ${spamActive ? "active" : ""}`}
+                  aria-current={spamActive ? "page" : undefined}
+                  data-testid="sidebar-spam-nav"
+                  title={spamCount > 0 ? `Spam · ${spamCount} quarantined` : "Spam"}
+                  onClick={() => handleSelectAccountFolder(state.accountId, "spam")}
+                >
+                  <span className="nav-item-left">
+                    <Icon name="shield" size={14} />
+                    <span className="truncate">Spam</span>
+                  </span>
+                  <span className="nav-item-right">
+                    <span className="count-pill count-pill-muted tabular">
+                      {spamCount > 0 ? spamCount : ""}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            );
+          })()}
+
         </div>
 
         <div className="sidebar-footer">
@@ -1988,13 +2075,13 @@ export function SplitInboxView({
               {!narrow && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
               <button
                 type="button"
-                className={`pane-control pane-control-icon sync-btn ${isSyncing ? "is-syncing" : recentlySynced ? "is-synced" : ""}`}
+                className="pane-control pane-control-icon sync-btn"
                 onClick={handleSyncNow}
                 aria-label="Sync now"
-                title={recentlySynced && !isSyncing ? "Synced just now" : syncButtonTooltip}
-                data-sync-state={isSyncing ? "syncing" : recentlySynced ? "synced" : "idle"}
+                title={syncButtonTooltip}
+                data-sync-state={activeSyncCount > 0 ? "syncing" : "idle"}
               >
-                <Icon name={recentlySynced && !isSyncing ? "check" : "sync"} />
+                <Icon name="sync" />
               </button>
               <button
                 type="button"
@@ -2006,19 +2093,10 @@ export function SplitInboxView({
                 <KeyboardHint>⌘K</KeyboardHint>
               </button>
             </div>
-            {isSyncing && <div className="list-topbar-sync-bar" aria-hidden="true" />}
           </div>
 
           {showSyncFeedback && (
             <div className="sync-feedback" role="status">
-              {isSyncing && <div className="sync-progress-line" aria-hidden="true" />}
-              {isSyncing && Object.entries(syncProgress).map(([id, progress]) => (
-                <span key={id} className="tabular">
-                  {accounts.find((account) => account.id === id)?.display_name ?? accounts.find((account) => account.id === id)?.email ?? id}: {progress.phase} · {progress.processed}{progress.total != null ? ` / ${progress.total}` : ""}
-                </span>
-              ))}
-              {isSyncing && Object.keys(syncProgress).length === 0 && <span>Syncing…</span>}
-              {isLoadingList && <span>Loading conversations…</span>}
               {dataIncomplete && (
                 <span>
                   Some inbox data could not be loaded.{" "}
@@ -2035,9 +2113,6 @@ export function SplitInboxView({
 
           {showClassifyFeedback && (
             <div className="classify-feedback" role="status">
-              {activelyClassifying && (
-                <div className="sync-progress-line" aria-hidden="true" />
-              )}
               {activelyClassifying ? (
                 <span className="classify-feedback-status">
                   Classifying mail with {activeClassifierId}…
@@ -2116,6 +2191,27 @@ export function SplitInboxView({
                   <span>{bulkAllArchived ? "Move to Inbox" : "Archive"}</span>
                   <KeyboardHint subtle>E</KeyboardHint>
                 </button>
+                {state.folder === "spam" || bulkAllSpam ? (
+                  <button
+                    type="button"
+                    className="bulk-triage-btn"
+                    title="Move selected out of Spam"
+                    onClick={() => handleBulkUnmarkSpam(selectedThreadsForBulk)}
+                  >
+                    <Icon name="shield" size={14} />
+                    <span>Not Spam</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="bulk-triage-btn bulk-triage-btn-danger"
+                    title="Report selected as Spam"
+                    onClick={() => handleBulkMarkSpam(selectedThreadsForBulk)}
+                  >
+                    <Icon name="shield" size={14} />
+                    <span>Report Spam</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="bulk-triage-btn bulk-triage-btn-danger"
@@ -2176,8 +2272,6 @@ export function SplitInboxView({
           )}
           {(dataIncomplete || syncIncomplete || Object.values(syncFailures).some(Boolean)) && visibleThreads.length === 0 && !isLoadingList ? (
             <div className="empty-state" role="status">Inbox data is incomplete. Retry sync to check for mail.</div>
-          ) : isSyncing && visibleThreads.length === 0 && !isLoadingList ? (
-            <div className="empty-state" role="status">Syncing conversations…</div>
           ) : <VirtualizedThreadList
             threads={visibleThreads}
             arrivals={arrivals}
@@ -2187,7 +2281,7 @@ export function SplitInboxView({
             olderThreadsError={olderThreadsError}
             onLoadOlderThreads={onLoadOlderThreads}
             inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !Object.values(syncFailures).some(Boolean) &&
-              !state.threads.some((t) => !t.is_archived && !t.is_trashed &&
+              !state.threads.some((t) => !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
                 (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId))}
             categories={resolvedCategories}
             accounts={accounts}
@@ -2198,7 +2292,8 @@ export function SplitInboxView({
               state.accountId === ALL_ACCOUNT_ID && accounts.length > 1
             }
             showCategoryPills={
-              state.folder !== "inbox" || state.categoryId === ALL_CATEGORY_ID
+              (state.folder !== "inbox" && state.folder !== "spam") ||
+              state.categoryId === ALL_CATEGORY_ID
             }
             dense={dense}
             isLoading={isLoadingList}
@@ -2213,6 +2308,8 @@ export function SplitInboxView({
             onToggleStarThread={handleToggleStar}
             onArchiveThreads={handleBulkArchive}
             onTrashThreads={handleBulkTrash}
+            onMarkSpamThreads={handleBulkMarkSpam}
+            onUnmarkSpamThreads={handleBulkUnmarkSpam}
             onOpenMovePicker={handleOpenMovePicker}
             onMarkThreadsUnread={handleBulkMarkUnread}
             onStarThreads={handleBulkStar}
@@ -2223,6 +2320,18 @@ export function SplitInboxView({
             onContextMenuOpenChange={setContextMenuOpen}
             onVisibleThreadsChange={setRenderedVisibleThreads}
           />}
+          {activeSyncCount > 0 ? (
+            <div
+              className="list-sync-footer tabular"
+              role="status"
+              aria-live="polite"
+              data-testid="list-sync-footer"
+            >
+              {activeSyncCount === 1
+                ? "Syncing 1 account…"
+                : `Syncing ${activeSyncCount} accounts…`}
+            </div>
+          ) : null}
         </section>
 
         {!narrow && !layout.listHidden && <PaneDivider label="Resize thread list" controls="inbox-list" value={Math.min(layout.listWidth, listMax)} min={260} max={listMax} reset={Math.min(410, listMax)} onChange={(listWidth) => setLayout((prev) => ({ ...prev, listWidth }))} />}
@@ -2264,8 +2373,16 @@ export function SplitInboxView({
             ) : undefined
           }
           aiPrivacyBadge={activeAiPrivacyBadge}
+          isSpam={Boolean(selectedThread && isSpamThread(selectedThread))}
+          loadRemoteImagesByDefault={
+            selectedThread && isSpamThread(selectedThread)
+              ? false
+              : loadRemoteImagesByDefault
+          }
           onArchive={handleArchive}
           onTrash={handleTrash}
+          onMarkSpam={handleMarkSpam}
+          onUnmarkSpam={handleUnmarkSpam}
           onReply={handleReply}
           onReplyAll={handleReplyAll}
           onForward={handleForward}

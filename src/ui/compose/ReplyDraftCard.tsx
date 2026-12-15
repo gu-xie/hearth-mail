@@ -411,6 +411,7 @@ export function ReplyDraftCard({
         cc: parsedCcList,
         subject: sendSubject,
         selfAddress: resolvedSelfAddress,
+        category: threadCategory ?? null,
       }),
     [
       selectedAccountId,
@@ -423,6 +424,7 @@ export function ReplyDraftCard({
       parsedCcList,
       sendSubject,
       resolvedSelfAddress,
+      threadCategory,
     ],
   );
   const draftRequestRef = useRef(draftRequest);
@@ -500,7 +502,12 @@ export function ReplyDraftCard({
       const seq = ++ghostSeqRef.current;
       setGhostDraft(null);
       setIsAutoDrafting(true);
-      void onGenerateDraftRef.current(draftRequestRef.current)
+      const baseReq = draftRequestRef.current;
+      const ghostReq: DraftRequest =
+        !instruction.trim() && baseReq.thread_context?.trim()
+          ? { ...baseReq, prompt: "" }
+          : baseReq;
+      void onGenerateDraftRef.current(ghostReq)
         .then((resp) => {
           if (
             ghostSeqRef.current !== seq ||

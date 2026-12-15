@@ -326,6 +326,30 @@
   flex-shrink: 0;
 }
 
+.sidebar-spam-section {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.nav-spam-item {
+  color: var(--text-muted);
+}
+
+.nav-spam-item:hover,
+.nav-spam-item.active {
+  color: var(--text-primary);
+}
+
+.count-pill-muted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.nav-item.active .count-pill-muted {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
 .sidebar-footer {
   padding: var(--space-2);
   border-top: var(--hairline) solid var(--border-hairline);
@@ -456,30 +480,6 @@
   border-color: var(--border-strong);
   background: var(--bg-surface-hover);
   color: var(--text-primary);
-}
-.sync-btn.is-syncing,
-.pane-control.sync-btn.is-syncing:hover,
-.pane-control.sync-btn.is-syncing:focus-visible {
-  color: var(--accent-text);
-  border-color: var(--accent-outline);
-  background: var(--accent-soft);
-}
-.sync-btn.is-syncing svg {
-  animation: hearth-spin 700ms linear infinite;
-  transform-origin: center;
-}
-.sync-btn.is-synced,
-.pane-control.sync-btn.is-synced:hover,
-.pane-control.sync-btn.is-synced:focus-visible {
-  color: var(--green);
-  border-color: var(--green-outline);
-  background: var(--green-soft);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sync-btn.is-syncing svg {
-    animation: none;
-  }
 }
 
 @keyframes hearth-spin {

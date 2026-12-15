@@ -14,6 +14,7 @@ import {
   type DecisionResponse,
   type DraftReplyMode,
   type DraftRequest,
+  type ListThreadsRequest,
 } from "../index";
 
 describe("Hearth Mail Phase 0 contracts", () => {
@@ -21,6 +22,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(ALLOWED_OP_KINDS).not.toContain("send");
     expect(ALLOWED_OP_KINDS).toContain("archive");
     expect(ALLOWED_OP_KINDS).toContain("move_category");
+    expect(ALLOWED_OP_KINDS).toContain("mark_spam");
+    expect(ALLOWED_OP_KINDS).toContain("unmark_spam");
   });
 
   it("rejects sendMessage unless user_confirmed_send is explicitly true", async () => {
@@ -242,11 +245,20 @@ describe("Hearth Mail Phase 0 contracts", () => {
       cc: ["Finance <finance@example.com>"],
       subject: "Re: Q3 numbers",
       self_address: "Me <me@example.com>",
+      category: "Important",
     };
     expect(contextAwareReq.reply_mode).toBe("reply_all");
     expect(contextAwareReq.to).toHaveLength(2);
     expect(contextAwareReq.cc).toEqual(["Finance <finance@example.com>"]);
     expect(contextAwareReq.subject).toBe("Re: Q3 numbers");
     expect(contextAwareReq.self_address).toBe("Me <me@example.com>");
+    expect(contextAwareReq.category).toBe("Important");
+
+    const spamQuery: ListThreadsRequest = {
+      account_id: "acc-1",
+      folder: "spam",
+      limit: 50,
+    };
+    expect(spamQuery.folder).toBe("spam");
   });
 });

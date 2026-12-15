@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReplyDraftCard } from "../ReplyDraftCard";
+import { PrivacyBadgePill } from "../PrivacyBadgePill";
 import {
   areAllNoReplyRecipients,
   isNonConversationalCategory,
@@ -720,6 +721,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(generate.mock.calls[0][0]).toMatchObject({
       reply_mode: "forward",
       subject: "Fwd: Weekly AI Digest",
+      category: "Newsletters",
     });
 
     // STILL runs on Important / Needs Reply / Other in reply mode
@@ -748,6 +750,40 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
         await Promise.resolve();
       });
       expect(generate).toHaveBeenCalledTimes(1);
+      expect(generate.mock.calls[0][0].category).toBe(category);
     }
+  });
+
+  it("renders default Jev Cloud PrivacyBadgePill in calm green (badge-mac) while keeping third-party cloud amber", async () => {
+    await act(async () => {
+      root.render(
+        <>
+          <PrivacyBadgePill
+            badge={{
+              scope: "external_host",
+              host: "api.typesafe.ai",
+              label: "Jev Cloud",
+              leaves_device: true,
+              is_cloud: true,
+            }}
+          />
+          <PrivacyBadgePill
+            badge={{
+              scope: "external_host",
+              host: "api.openai.com",
+              label: "Sends email text to api.openai.com",
+              leaves_device: true,
+              is_cloud: true,
+            }}
+          />
+        </>,
+      );
+    });
+    const pills = container.querySelectorAll(".privacy-pill");
+    expect(pills).toHaveLength(2);
+    expect(pills[0].classList.contains("badge-mac")).toBe(true);
+    expect(pills[0].getAttribute("data-jev-default")).toBe("true");
+    expect(pills[1].classList.contains("badge-cloud")).toBe(true);
+    expect(pills[1].getAttribute("data-jev-default")).toBeNull();
   });
 });
