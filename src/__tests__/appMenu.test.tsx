@@ -67,6 +67,17 @@ function findSettingsTabButton(label: string): HTMLButtonElement {
   return btn!;
 }
 
+async function waitFor(predicate: () => boolean, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    });
+  }
+  expect(predicate()).toBe(true);
+}
+
 async function dispatchKey(key: string, init: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", {
     key,
@@ -192,6 +203,7 @@ describe("App menu events and Cmd+, shortcut gate", () => {
       hearth_oauth_available: true,
     });
     vi.spyOn(hearthApi, "listImapAccountConfigs").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "openMainSettings").mockResolvedValue(undefined);
   }
 
   it("opens Settings on Accounts via hearth://menu, resets tab when open on another tab, and closes on Escape", async () => {
@@ -220,7 +232,9 @@ describe("App menu events and Cmd+, shortcut gate", () => {
     expect(document.querySelector(".hearth-settings-root")).toBeNull();
   });
 
-  it("gates Cmd+, inside Tauri so one keypress opens Settings once and resets to Accounts once", async () => {
+  async function expectShortcutOpensSettingsFromAllContexts(
+    shortcutInit: KeyboardEventInit,
+  ) {
     stubTauriApis();
     const mounts = countSettingsRootMounts(container);
     try {
@@ -228,34 +242,108 @@ describe("App menu events and Cmd+, shortcut gate", () => {
         root.render(<App />);
       });
 
-      // A raw webview Cmd+, or Ctrl+, keydown inside Tauri must not open Settings on its own
-      const cmdEvent = await dispatchKey(",", { metaKey: true });
-      expect(cmdEvent.defaultPrevented).toBe(true);
+      // 1. From the inbox with no hearth://menu event
+      const inboxEvent = await dispatchKey(",", shortcutInit);
+      expect(inboxEvent.defaultPrevented).toBe(true);
+      expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+      expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
+      expect(mounts.count).toBe(1);
+
+      await dispatchKey("Escape");
+      expect(document.querySelector(".hearth-settings-root")).toBeNull();
+
+      // 2. With focus inside the search input
+      await dispatchKey("/");
+      const searchInput = document.querySelector<HTMLInputElement>(".mail-search-main-input");
+      expect(searchInput, "Search input should be rendered").not.toBeNull();
+      searchInput!.focus();
+      expect(document.activeElement).toBe(searchInput);
+
+      mounts.reset();
+      const searchEvent = await dispatchKey(",", shortcutInit);
+      expect(searchEvent.defaultPrevented).toBe(true);
+      expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+      expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
+      expect(mounts.count).toBe(1);
+
+      await dispatchKey("Escape");
+      expect(document.querySelector(".hearth-settings-root")).toBeNull();
+      // Close Mail Search before opening Compose
+      await dispatchKey("Escape");
+      const exitingSearch = document.querySelector<HTMLElement>(".mail-search-backdrop");
+      if (exitingSearch) {
+        await act(async () => {
+          exitingSearch.dispatchEvent(new Event("animationend", { bubbles: true }));
+        });
+      }
+      expect(document.querySelector(".mail-search")).toBeNull();
+
+      // 3. With focus inside the compose rich-text editor
+      await dispatchKey("c");
+      expect(document.querySelector(".compose-modal")).not.toBeNull();
+      await waitFor(
+        () =>
+          document.querySelector<HTMLElement>("#compose-body")?.getAttribute("contenteditable") ===
+          "true",
+      );
+      const editor = document.querySelector<HTMLElement>("#compose-body");
+      expect(editor, "Compose rich-text editor should be rendered").not.toBeNull();
+      editor!.focus();
+      expect(document.activeElement).toBe(editor);
+
+      mounts.reset();
+      const composeEvent = await dispatchKey(",", shortcutInit);
+      expect(composeEvent.defaultPrevented).toBe(true);
+      expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+      expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
+      expect(mounts.count).toBe(1);
+
+      // Escape closes Settings; Alt modifier must not open Settings
+      await dispatchKey("Escape");
+      expect(document.querySelector(".hearth-settings-root")).toBeNull();
+      mounts.reset();
+      const altEvent = await dispatchKey(",", { ...shortcutInit, altKey: true });
+      expect(altEvent.defaultPrevented).toBe(false);
       expect(document.querySelector(".hearth-settings-root")).toBeNull();
       expect(mounts.count).toBe(0);
+    } finally {
+      mounts.disconnect();
+    }
+  }
 
-      const ctrlEvent = await dispatchKey(",", { ctrlKey: true });
-      expect(ctrlEvent.defaultPrevented).toBe(true);
-      expect(document.querySelector(".hearth-settings-root")).toBeNull();
-      expect(mounts.count).toBe(0);
+  it("opens Settings on Accounts via Cmd+, in Tauri without a hearth://menu event from inbox, search input, and compose editor", async () => {
+    await expectShortcutOpensSettingsFromAllContexts({ metaKey: true });
+  });
 
-      // Simulate one Cmd+, press where both the webview keydown and native menu event arrive
+  it("opens Settings on Accounts via Ctrl+, in Tauri without a hearth://menu event from inbox, search input, and compose editor", async () => {
+    await expectShortcutOpensSettingsFromAllContexts({ ctrlKey: true });
+  });
+
+  it("deduplicates Cmd+, keydown and hearth://menu settings event in both orders to one Settings mount", async () => {
+    stubTauriApis();
+    const mounts = countSettingsRootMounts(container);
+    try {
       await act(async () => {
-        (document.activeElement ?? document.body).dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: ",",
-            metaKey: true,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+        root.render(<App />);
+      });
+
+      // Order 1: webview keydown arrives first, then native hearth://menu "settings" arrives
+      await act(async () => {
+        const event = new KeyboardEvent("keydown", {
+          key: ",",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        (document.activeElement ?? document.body).dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
         windowHandlers.get(HEARTH_EVENTS.MENU)!({ payload: "settings" });
       });
       expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
       expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
       expect(mounts.count).toBe(1);
 
-      // Switch to Appearance & Shortcuts, then simulate one Cmd+, press again
+      // Switch tabs and repeat keydown -> menu order
       await act(async () => {
         findSettingsTabButton("Appearance & Shortcuts").click();
       });
@@ -272,6 +360,47 @@ describe("App menu events and Cmd+, shortcut gate", () => {
           }),
         );
         windowHandlers.get(HEARTH_EVENTS.MENU)!({ payload: "settings" });
+      });
+      expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
+      expect(mounts.count).toBe(1);
+
+      await dispatchKey("Escape");
+      expect(document.querySelector(".hearth-settings-root")).toBeNull();
+
+      // Order 2: native hearth://menu "settings" arrives first, then webview keydown arrives
+      mounts.reset();
+      await act(async () => {
+        windowHandlers.get(HEARTH_EVENTS.MENU)!({ payload: "settings" });
+        const event = new KeyboardEvent("keydown", {
+          key: ",",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        (document.activeElement ?? document.body).dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
+      });
+      expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+      expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
+      expect(mounts.count).toBe(1);
+
+      // Switch tabs and repeat menu -> keydown order
+      await act(async () => {
+        findSettingsTabButton("Updates").click();
+      });
+      expect(activeSettingsTabLabel()).toBe("Updates");
+
+      mounts.reset();
+      await act(async () => {
+        windowHandlers.get(HEARTH_EVENTS.MENU)!({ payload: "settings" });
+        const event = new KeyboardEvent("keydown", {
+          key: ",",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        (document.activeElement ?? document.body).dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
       });
       expect(activeSettingsTabLabel()).toBe("Accounts & Connections");
       expect(mounts.count).toBe(1);
@@ -419,7 +548,7 @@ describe("App menu events and Cmd+, shortcut gate", () => {
     expect(installSpy).not.toHaveBeenCalled();
   });
 
-  it("does not register a hearth://menu listener or open Settings in a pop-out window", async () => {
+  it("routes Cmd+, and Ctrl+, in a pop-out window to openMainSettings without registering hearth://menu or mounting Settings locally", async () => {
     stubTauriApis();
     window.history.replaceState({}, "", `/?popout=thread&id=${BROWSER_DEMO_THREADS[0].id}`);
 
@@ -428,7 +557,18 @@ describe("App menu events and Cmd+, shortcut gate", () => {
     });
 
     expect(windowHandlers.has(HEARTH_EVENTS.MENU)).toBe(false);
-    await dispatchKey(",", { metaKey: true });
+    const cmdEvent = await dispatchKey(",", { metaKey: true });
+    expect(cmdEvent.defaultPrevented).toBe(true);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(1);
     expect(document.querySelector(".hearth-settings-root")).toBeNull();
+
+    const ctrlEvent = await dispatchKey(",", { ctrlKey: true });
+    expect(ctrlEvent.defaultPrevented).toBe(true);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(2);
+    expect(document.querySelector(".hearth-settings-root")).toBeNull();
+
+    const altEvent = await dispatchKey(",", { metaKey: true, altKey: true });
+    expect(altEvent.defaultPrevented).toBe(false);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(2);
   });
 });

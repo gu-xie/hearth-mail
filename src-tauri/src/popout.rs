@@ -109,6 +109,17 @@ pub async fn open_popout(app: AppHandle, kind: String, id: String, account_id: O
     Ok(())
 }
 
+/// Brings the main window forward and emits `hearth://menu` `"settings"`, deduped against
+/// any native menu accelerator event for the same keypress.
+#[tauri::command]
+pub fn open_main_settings(
+    app: AppHandle,
+    dedupe: tauri::State<'_, crate::SettingsMenuDedupe>,
+) -> Result<(), String> {
+    crate::focus_main_and_open_settings_from_popout(&app, dedupe.inner());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

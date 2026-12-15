@@ -622,6 +622,35 @@ export interface UpdateCheckResult {
   error?: string | null;
 }
 
+export interface ReleaseNoteEntry {
+  version: string;
+  tag_name: string;
+  name?: string | null;
+  published_at?: string | null;
+  body: string;
+  html_url: string;
+}
+
+export type ReleaseNotesSource =
+  | "github_api"
+  | "latest_manifest"
+  | "fallback_link"
+  | "local_only";
+
+export interface ReleaseNotesResult {
+  entries: ReleaseNoteEntry[];
+  source: ReleaseNotesSource;
+  release_url: string;
+  skipped_earlier_versions: boolean;
+  rate_limited: boolean;
+  error?: string | null;
+}
+
+export interface WhatsNewState {
+  current_version: string;
+  last_seen_version?: string | null;
+}
+
 export type InstallLocationKind =
   | "applications"
   | "user_applications"
