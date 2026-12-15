@@ -523,8 +523,8 @@ export function ComposeModal({
     ghost.cancelGhost();
     setIsGenerating(false);
     setShowPreview(false);
-    if (onPopout && draftId && localDraft.owned && !sent) {
-      void localDraft.handoff(async () => { onClose?.(); }, "Could not save the draft. Continue editing here.");
+    if (onPopout && draftId && !sent) {
+      void localDraft.releaseForClose(() => { onClose?.(); }, "Could not save the draft. Continue editing here.");
       return;
     }
     onClose?.();

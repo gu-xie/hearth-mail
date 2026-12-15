@@ -136,6 +136,17 @@ export function migrateOwnedDraft<T>(source: string, destination: string, owner:
   });
 }
 
+type DraftSession = {
+  key: string | undefined;
+  alive: boolean;
+  closing: boolean;
+  acquired: boolean;
+  released: boolean;
+  preserveStoredValue: boolean;
+  acquire: Promise<"acquired" | "not-acquired" | "error"> | null;
+  migrate: Promise<boolean> | null;
+};
+
 export function useLocalDraft<T>(id: string | undefined, value: T, restore: (value: T) => void, initialContent = false) {
   const [ready, setReady] = useState(!id);
   const [owned, setOwned] = useState(!id);
@@ -143,10 +154,13 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
   const [busy, setBusy] = useState(false);
   const [pendingSend, setPendingSend] = useState(false);
   const pendingRef = useRef(false);
+  const busyRef = useRef(false);
+  const latestValue = useRef(value);
+  latestValue.current = value;
   const owner = useRef(`editor:${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}:${Math.random()}`}`).current;
   const currentId = useRef(id);
   const active = useRef(false);
-  const session = useRef<{ key: string | undefined; alive: boolean } | null>(null);
+  const session = useRef<DraftSession | null>(null);
   const usable = useRef(!id);
   const cleared = useRef(false);
   const baseline = useRef(JSON.stringify(value));
@@ -155,18 +169,44 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
   const skipValue = useRef<string | null>(null);
   const restoreRef = useRef(restore); restoreRef.current = restore;
   useEffect(() => {
-    const currentSession = { key: id, alive: true };
+    const currentSession: DraftSession = {
+      key: id,
+      alive: true,
+      closing: false,
+      acquired: !id,
+      released: false,
+      preserveStoredValue: false,
+      acquire: null,
+      migrate: null,
+    };
     session.current = currentSession;
     currentId.current = id; active.current = true; usable.current = !id; cleared.current = false;
+    busyRef.current = false; setBusy(false);
     pendingRef.current = false; setPendingSend(false);
     baseline.current = JSON.stringify(value); persisted.current = false;
     initialContentRef.current = initialContent; skipValue.current = null;
     if (!id) { setReady(true); setOwned(true); return () => { currentSession.alive = false; active.current = false; }; }
     setReady(false); setOwned(false); setError(null);
-    void acquireDraft<T>(id, owner).then(async result => {
-      if (!currentSession.alive) return;
-      if (!result.acquired) { setError("This draft is open in another window."); setReady(true); return; }
-      pendingRef.current = !!result.pendingSend; setPendingSend(pendingRef.current);
+    const acquirePromise = acquireDraft<T>(id, owner).then((result): "acquired" | "not-acquired" => {
+      if (!currentSession.alive) return result.acquired ? "acquired" : "not-acquired";
+      if (!result.acquired) {
+        if (!currentSession.closing) {
+          setError("This draft is open in another window.");
+          setReady(true);
+        }
+        return "not-acquired";
+      }
+      currentSession.acquired = true;
+      pendingRef.current = !!result.pendingSend;
+      if (currentSession.closing) {
+        // Closing was requested before acquire finished; keep any stored draft intact
+        // and let releaseForClose flush initial content (if any) and delete the lease.
+        if (result.value !== undefined) {
+          currentSession.preserveStoredValue = true;
+        }
+        return "acquired";
+      }
+      setPendingSend(pendingRef.current);
       if (result.value !== undefined) {
         persisted.current = true;
         skipValue.current = baseline.current;
@@ -174,13 +214,35 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
         restoreRef.current(result.value);
       }
       usable.current = true; setOwned(true); setReady(true);
-    }).catch(() => { if (currentSession.alive) { setError("Could not access local drafts. Changes cannot be saved."); setReady(true); } });
+      return "acquired";
+    }).catch((): "error" => {
+      if (currentSession.alive && !currentSession.closing) {
+        setError("Could not access local drafts. Changes cannot be saved.");
+        setReady(true);
+      }
+      return "error";
+    }).finally(() => {
+      if (currentSession.acquire === acquirePromise) currentSession.acquire = null;
+    });
+    currentSession.acquire = acquirePromise;
     const timer = setInterval(() => {
       const key = currentId.current;
       if (!key || !usable.current) return;
       void mutateOwnedDraft(key, owner, undefined, "renew").then(ok => {
-        if (!ok && active.current) { usable.current = false; setOwned(false); setError("This draft is open in another window."); }
-      }).catch(() => { if (active.current) { usable.current = false; setOwned(false); setError("Could not access local drafts."); } });
+        if (!ok && active.current) {
+          usable.current = false;
+          currentSession.acquired = false;
+          setOwned(false);
+          setError("This draft is open in another window.");
+        }
+      }).catch(() => {
+        if (active.current) {
+          usable.current = false;
+          currentSession.acquired = false;
+          setOwned(false);
+          setError("Could not access local drafts.");
+        }
+      });
     }, LEASE_MS / 3);
     return () => {
       currentSession.alive = false; active.current = false; usable.current = false; clearInterval(timer);
@@ -202,7 +264,12 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     if (!persisted.current && !initialContentRef.current && encoded === baseline.current) return;
     persisted.current = true;
     void mutateOwnedDraft(key, owner, value, "write").then(ok => {
-      if (!ok && active.current) { usable.current = false; setOwned(false); setError("This draft is open in another window."); }
+      if (!ok && active.current) {
+        usable.current = false;
+        if (session.current) session.current.acquired = false;
+        setOwned(false);
+        setError("This draft is open in another window.");
+      }
     }).catch(() => { if (active.current) setError("Could not save this draft locally. Changes may be lost."); });
   }, [id, ready, owned, busy, pendingSend, value, owner]);
   async function ensureOwned() {
@@ -213,6 +280,7 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
       if (await mutateOwnedDraft(key, owner, undefined, "renew")) return true;
     } catch { /* Fail closed if ownership cannot be verified. */ }
     usable.current = false;
+    if (session.current) session.current.acquired = false;
     if (active.current) { setOwned(false); setError("Could not verify ownership of this draft."); }
     return false;
   }
@@ -249,8 +317,9 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     const source = currentId.current;
     const migrationSession = session.current;
     if (!source) return true;
-    if (!usable.current || busy || pendingRef.current) return false;
+    if (!usable.current || busyRef.current || pendingRef.current || migrationSession?.closing) return false;
     if (source === destination) return true;
+    busyRef.current = true;
     setBusy(true);
     try {
       const shouldPersist = persisted.current || initialContentRef.current || JSON.stringify(value) !== baseline.current;
@@ -261,6 +330,7 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
         }
         return ok;
       });
+      if (migrationSession) migrationSession.migrate = move;
       const ok = await move;
       if (!ok) { if (active.current) setError("A draft already exists or is open for that account."); return false; }
       if (!migrationSession?.alive) return true;
@@ -269,45 +339,111 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
       if (active.current) setError(null);
       return true;
     } catch { if (active.current) setError("Could not move this draft to that account."); return false; }
-    finally { if (active.current) setBusy(false); }
+    finally {
+      if (migrationSession) migrationSession.migrate = null;
+      busyRef.current = false;
+      if (active.current) setBusy(false);
+    }
   }
-  // Commit the current render and release ownership together. The destination
-  // can claim the draft as soon as it mounts, even if the source is still open.
-  async function handoff(open: (key: string) => Promise<void>, failure = "Could not open a window. Continue editing here."): Promise<boolean> {
-    const key = currentId.current;
-    if (!key || busy || !usable.current || cleared.current) return false;
+  async function commitRelease(
+    currentSession: DraftSession,
+    open: (key: string) => Promise<void> | void,
+    failure: string,
+    skipWrite: boolean,
+  ): Promise<boolean> {
+    const key = currentSession.key;
+    if (!key) return false;
     usable.current = false;
+    busyRef.current = true;
     setBusy(true);
     try {
+      const currentVal = latestValue.current;
+      const encoded = JSON.stringify(currentVal);
+      const shouldWrite =
+        !skipWrite &&
+        !pendingRef.current &&
+        skipValue.current !== encoded &&
+        (persisted.current || initialContentRef.current || encoded !== baseline.current);
       const released = await transaction<boolean>("readwrite", (store, done) => {
         const lock = store.get(leaseKey(key));
         lock.onsuccess = () => {
           if (!valid(lock.result, owner)) { done(false); return; }
-          if (!pendingRef.current && (persisted.current || initialContentRef.current || JSON.stringify(value) !== baseline.current)) {
-            store.put(value, key);
+          if (shouldWrite) {
+            store.put(currentVal, key);
           }
           store.delete(leaseKey(key));
           done(true);
         };
       });
       if (!released) throw new Error("Ownership changed");
+      currentSession.released = true;
+      if (currentSession.alive) setOwned(false);
       await open(key);
       return true;
     } catch {
-      if (!active.current) return false;
+      currentSession.closing = false;
+      if (!currentSession.alive) return false;
       const claim = await acquireDraft<T>(key, owner).catch(() => null);
-      if (!active.current) {
+      if (!currentSession.alive) {
         if (claim?.acquired) await mutateOwnedDraft(key, owner, undefined, "release").catch(() => {});
         return false;
       }
+      if (claim?.acquired) {
+        currentSession.acquired = true;
+        currentSession.released = false;
+        if (skipWrite && claim.value !== undefined) {
+          persisted.current = true;
+          skipValue.current = baseline.current;
+          baseline.current = JSON.stringify(claim.value);
+          restoreRef.current(claim.value);
+        }
+      } else {
+        currentSession.acquired = false;
+      }
       usable.current = !!claim?.acquired;
       setOwned(usable.current);
+      setReady(true);
       setError(usable.current ? failure : "Could not reclaim this draft. Reopen it to continue.");
+      busyRef.current = false;
       setBusy(false);
       return false;
     }
   }
-  return { ready: ready && !busy, owned, error, clear, migrate, ensureOwned, handoff, pendingSend, beginSend, recoverSend };
+  // Commit the current render and release ownership together. The destination
+  // can claim the draft as soon as it mounts, even if the source is still open.
+  async function handoff(open: (key: string) => Promise<void>, failure = "Could not open a window. Continue editing here."): Promise<boolean> {
+    const currentSession = session.current;
+    if (!currentSession?.key || busyRef.current || !usable.current || cleared.current || currentSession.closing) return false;
+    return commitRelease(currentSession, open, failure, false);
+  }
+  // Release any acquired or in-flight lease before running onReady (e.g. closing a sheet or window).
+  async function releaseForClose(
+    onReady: () => Promise<void> | void,
+    failure = "Could not save the draft. Continue editing here.",
+  ): Promise<boolean> {
+    const currentSession = session.current;
+    if (!currentSession?.key) {
+      await onReady();
+      return true;
+    }
+    if (currentSession.closing) return false;
+    if (busyRef.current && !currentSession.migrate) return false;
+    currentSession.closing = true;
+    if (currentSession.acquire) {
+      await currentSession.acquire;
+    }
+    if (currentSession.migrate) {
+      await currentSession.migrate;
+    }
+    if (!currentSession.alive) return false;
+    if (!currentSession.acquired || currentSession.released || cleared.current) {
+      currentSession.closing = false;
+      await onReady();
+      return true;
+    }
+    return commitRelease(currentSession, () => onReady(), failure, currentSession.preserveStoredValue);
+  }
+  return { ready: ready && !busy, owned, error, clear, migrate, ensureOwned, handoff, releaseForClose, pendingSend, beginSend, recoverSend };
 }
 
 export type DraftCloseRef = React.MutableRefObject<null | (() => Promise<boolean>)>;
@@ -316,11 +452,16 @@ export function useDraftClose(ref: DraftCloseRef | undefined, sending: boolean, 
   ready: boolean;
   owned: boolean;
   handoff: (open: (key: string) => Promise<void>) => Promise<boolean>;
+  releaseForClose?: (onReady: () => Promise<void> | void, failure?: string) => Promise<boolean>;
 }) {
   useEffect(() => {
     if (!ref) return;
     ref.current = async () => {
-      if (sending || !draft.ready) return false;
+      if (sending) return false;
+      if (draft.releaseForClose) {
+        return draft.releaseForClose(async () => {});
+      }
+      if (!draft.ready) return false;
       if (!draft.owned) return true;
       return draft.handoff(async () => {});
     };
