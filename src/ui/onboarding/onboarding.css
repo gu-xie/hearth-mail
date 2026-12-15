@@ -1412,6 +1412,93 @@ button.hearth-step-pill:hover:not(:disabled) {
   color: var(--text-muted);
 }
 
+/* Official Hearth "Sign in with Google" vs App password side-by-side choice */
+
+.hearth-google-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-google-choice-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-4);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--specular-top);
+}
+
+.hearth-google-choice-card.primary {
+  border-color: var(--accent-outline);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-surface));
+}
+
+.hearth-google-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.hearth-google-choice-title {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: var(--tracking-heading);
+  color: var(--text-primary);
+}
+
+.hearth-google-choice-desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+  flex: 1;
+}
+
+.hearth-google-choice-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.hearth-google-signin-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--hairline) solid var(--amber-outline);
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+}
+
+.hearth-google-signin-fallback-title {
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hearth-google-signin-fallback-msg {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+}
+
+.hearth-google-signin-fallback-detail {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .hearth-app-password-open-row {
   display: flex;
   align-items: center;
@@ -1630,6 +1717,9 @@ button.hearth-step-pill:hover:not(:disabled) {
 @media (max-width: 680px) {
   .hearth-provider-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hearth-google-choice-grid {
+    grid-template-columns: 1fr;
   }
   .hearth-imap-server-grid {
     grid-template-columns: 1fr;

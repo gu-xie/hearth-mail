@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./connectionMotion.css";
 import {
   HEARTH_EVENTS,
@@ -6,6 +6,7 @@ import {
   type Account,
   type AppConfig,
   type ConnectionsHealth,
+  type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
   type ImapConnectionTestResult,
   type ImapPreset,
@@ -21,6 +22,7 @@ import {
   IMAP_PROVIDER_PRESETS,
   ImapAccountForm,
   accountHealthById,
+  classifyGoogleSignInError,
   defaultConnectionsApi,
   defaultGmailSetupApi,
   defaultImapSetupApi,
@@ -82,8 +84,13 @@ function accountProviderBadge(
   account: Account,
   preset: ImapPreset | null | undefined,
   imapHost: string | null | undefined,
+  oauthClientKind?: GmailOAuthClientKind | null,
 ): string {
-  if (account.provider === "gmail") return "Gmail (OAuth)";
+  if (account.provider === "gmail") {
+    if (oauthClientKind === "hearth") return "Gmail (Google sign-in)";
+    if (oauthClientKind === "bring_your_own") return "Gmail (Custom OAuth)";
+    return "Gmail (OAuth)";
+  }
   if (account.provider === "outlook") return "Outlook";
   if (preset && preset !== "other") {
     return `${formatImapPresetLabel(preset)} (IMAP)`;
@@ -106,14 +113,15 @@ export function AccountsConnectionsSettings({
   aliasesSection,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
-    initialClientStatus ?? null,
+    initialClientStatus ?? initialHealth?.gmail_client ?? null,
   );
-  const [oauthOpen, setOauthOpen] = useState<boolean>(
-    !(initialClientStatus?.configured ?? false),
-  );
-  const [oauthTouched, setOauthTouched] = useState(false);
+  const [oauthOpenOverride, setOauthOpenOverride] = useState<boolean | null>(null);
   const gmail = useGmailConnect(gmailSetupApi);
   const clientReady = clientStatus?.configured ?? false;
+  const oauthOpen =
+    oauthOpenOverride ??
+    (clientStatus !== null && !clientStatus.hearth_oauth_available && !clientStatus.configured);
+  const handledGmailConnectIdRef = useRef<string | null>(null);
 
   // Inline IMAP add-account flow inside Settings
   const [addImapOpen, setAddImapOpen] = useState(false);
@@ -140,15 +148,32 @@ export function AccountsConnectionsSettings({
 
   const [imapNotice, setImapNotice] = useState<string | null>(null);
 
-  const handleClientStatusChange = useCallback(
-    (next: GmailOAuthClientStatus) => {
-      setClientStatus(next);
-      if (!oauthTouched) {
-        setOauthOpen(!next.configured);
+  const handleClientStatusChange = useCallback((next: GmailOAuthClientStatus) => {
+    setClientStatus(next);
+  }, []);
+
+  useEffect(() => {
+    if (initialClientStatus || clientStatus !== null) return;
+    let active = true;
+    gmailSetupApi
+      .getStatus()
+      .then((s) => {
+        if (active) handleClientStatusChange(s);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [gmailSetupApi, initialClientStatus, clientStatus, handleClientStatusChange]);
+
+  useEffect(() => {
+    if (gmail.phase === "connected" && gmail.account) {
+      if (handledGmailConnectIdRef.current !== gmail.account.id) {
+        handledGmailConnectIdRef.current = gmail.account.id;
+        onAccountsChanged?.();
       }
-    },
-    [oauthTouched],
-  );
+    }
+  }, [gmail.phase, gmail.account, onAccountsChanged]);
 
   const api = useMemo(
     () => connectionsApi ?? defaultConnectionsApi(accounts, config),
@@ -189,12 +214,16 @@ export function AccountsConnectionsSettings({
 
   const reload = useCallback(async () => {
     try {
-      setHealth(await api.getHealth());
+      const nextHealth = await api.getHealth();
+      setHealth(nextHealth);
+      if (!initialClientStatus && nextHealth.gmail_client) {
+        handleClientStatusChange(nextHealth.gmail_client);
+      }
       setHealthError(null);
     } catch (err) {
       setHealthError(err instanceof Error ? err.message : String(err));
     }
-  }, [api]);
+  }, [api, initialClientStatus, handleClientStatusChange]);
 
   // Reload on mount, when accounts or config change, and after a sign-in finishes.
   const accountKey = accounts
@@ -396,6 +425,10 @@ export function AccountsConnectionsSettings({
     }
   };
 
+  const hearthOAuthAvailable = Boolean(
+    clientStatus?.hearth_oauth_available ?? health?.gmail_client?.hearth_oauth_available,
+  );
+  const gmailSigningIn = gmail.phase === "starting" || gmail.phase === "waiting";
   const selectedAddMeta = addImapPreset ? getImapPresetMeta(addImapPreset) : null;
 
   return (
@@ -411,9 +444,24 @@ export function AccountsConnectionsSettings({
         <div className="hearth-section-head">
           <span className="hearth-section-title">Mail accounts</span>
           <div className="hearth-accounts-head-actions">
+            {hearthOAuthAvailable && (
+              <button
+                type="button"
+                className="hearth-btn small primary"
+                data-testid="settings-hearth-google-signin-btn"
+                disabled={gmailSigningIn}
+                onClick={() => void gmail.connect("hearth")}
+              >
+                {gmail.phase === "starting" && gmail.clientKind === "hearth"
+                  ? "Opening Google…"
+                  : gmail.phase === "waiting" && gmail.clientKind === "hearth"
+                    ? "Waiting for Google…"
+                    : "Sign in with Google"}
+              </button>
+            )}
             <button
               type="button"
-              className="hearth-btn small primary"
+              className={`hearth-btn small${hearthOAuthAvailable ? "" : " primary"}`}
               onClick={() => {
                 setAddImapOpen((prev) => !prev);
                 setAddImapStage("picker");
@@ -423,14 +471,16 @@ export function AccountsConnectionsSettings({
             >
               {addImapOpen ? "Close" : "Add mail account"}
             </button>
-            <button
-              type="button"
-              className="hearth-btn small"
-              disabled={!clientReady || gmail.phase === "starting" || gmail.phase === "waiting"}
-              onClick={() => void gmail.connect()}
-            >
-              {gmail.phase === "waiting" ? "Waiting for Google…" : "Connect Gmail"}
-            </button>
+            {!hearthOAuthAvailable && (
+              <button
+                type="button"
+                className="hearth-btn small"
+                disabled={!clientReady || gmailSigningIn}
+                onClick={() => void gmail.connect()}
+              >
+                {gmail.phase === "waiting" ? "Waiting for Google…" : "Connect Gmail"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -549,8 +599,7 @@ export function AccountsConnectionsSettings({
                     selectedAddMeta.isGoogle
                       ? () => {
                           setAddImapOpen(false);
-                          setOauthTouched(true);
-                          setOauthOpen(true);
+                          setOauthOpenOverride(true);
                         }
                       : undefined
                   }
@@ -570,8 +619,9 @@ export function AccountsConnectionsSettings({
 
         {accounts.length === 0 ? (
           <p className="hearth-toggle-desc hearth-accounts-empty">
-            No mail account yet. Click Add mail account to connect Gmail, Google Workspace, iCloud,
-            Fastmail, Yahoo, or any IMAP server with an app password.
+            {hearthOAuthAvailable
+              ? "No mail account yet. Sign in with Google or click Add mail account to connect Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or any IMAP server with an app password."
+              : "No mail account yet. Click Add mail account to connect Gmail, Google Workspace, iCloud, Fastmail, Yahoo, or any IMAP server with an app password."}
           </p>
         ) : (
           <ul className="hearth-account-list">
@@ -594,7 +644,12 @@ export function AccountsConnectionsSettings({
                 : h
                   ? tokenTone(h.token)
                   : "neutral";
-              const badgeText = accountProviderBadge(a, h?.imap_preset, h?.imap_host);
+              const badgeText = accountProviderBadge(
+                a,
+                h?.imap_preset,
+                h?.imap_host,
+                h?.oauth_client_kind,
+              );
               const detailText =
                 imapNeedsReconnect && h?.reconnect_reason
                   ? h.reconnect_reason
@@ -654,16 +709,29 @@ export function AccountsConnectionsSettings({
                           Reconnect
                         </button>
                       )}
-                      {oauthSignedOut && !h?.address_unknown && (
-                        <button
-                          type="button"
-                          className="hearth-btn small primary"
-                          disabled={!clientReady || gmail.phase === "waiting"}
-                          onClick={() => void gmail.connect()}
-                        >
-                          Reconnect
-                        </button>
-                      )}
+                      {oauthSignedOut && !h?.address_unknown && (() => {
+                        const reconnectKind: GmailOAuthClientKind =
+                          h?.oauth_client_kind ??
+                          (hearthOAuthAvailable && !clientReady ? "hearth" : "bring_your_own");
+                        return (
+                          <button
+                            type="button"
+                            className="hearth-btn small primary"
+                            disabled={
+                              (reconnectKind === "hearth"
+                                ? !hearthOAuthAvailable
+                                : !clientReady) || gmailSigningIn
+                            }
+                            onClick={() =>
+                              void gmail.connect(
+                                reconnectKind === "hearth" ? "hearth" : undefined,
+                              )
+                            }
+                          >
+                            Reconnect
+                          </button>
+                        );
+                      })()}
                       {isGmailOAuth && !h?.address_unknown && (
                         <button
                           type="button"
@@ -785,8 +853,7 @@ export function AccountsConnectionsSettings({
                           }}
                           onUseGoogleSignInAdvanced={() => {
                             setReconnectAccountId(null);
-                            setOauthTouched(true);
-                            setOauthOpen(true);
+                            setOauthOpenOverride(true);
                           }}
                         />
                       )}
@@ -944,7 +1011,42 @@ export function AccountsConnectionsSettings({
             Connected {gmail.account.email}. The first sync is starting.
           </div>
         )}
-        {gmail.phase === "failed" && gmail.error && (
+        {gmail.phase === "failed" && gmail.error && gmail.clientKind === "hearth" && (() => {
+          const classified = classifyGoogleSignInError(gmail.error);
+          return (
+            <div
+              role="alert"
+              className="hearth-google-signin-fallback hearth-utility-banner"
+              data-testid="settings-google-signin-error"
+            >
+              <div className="hearth-google-signin-fallback-title">{classified.title}</div>
+              <p className="hearth-google-signin-fallback-msg">{classified.message}</p>
+              <p className="hearth-google-signin-fallback-detail hearth-mono">{gmail.error}</p>
+              <div className="hearth-workspace-fallback-actions">
+                <button
+                  type="button"
+                  className="hearth-btn small primary"
+                  onClick={() => {
+                    gmail.reset();
+                    setAddImapOpen(true);
+                    setAddImapPreset("gmail");
+                    setAddImapStage("app_password");
+                  }}
+                >
+                  Use an app password instead
+                </button>
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  onClick={() => void gmail.connect("hearth")}
+                >
+                  Try again
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+        {gmail.phase === "failed" && gmail.error && gmail.clientKind !== "hearth" && (
           <div role="alert" className="hearth-alert-banner red hearth-utility-banner">
             {gmail.error}
           </div>
@@ -954,8 +1056,9 @@ export function AccountsConnectionsSettings({
           className="hearth-embedded-disclosure"
           open={oauthOpen}
           onToggle={(e) => {
-            setOauthTouched(true);
-            setOauthOpen(e.currentTarget.open);
+            if (e.currentTarget.open !== oauthOpen) {
+              setOauthOpenOverride(e.currentTarget.open);
+            }
           }}
         >
           <summary className="hearth-disclosure-summary">
@@ -965,7 +1068,9 @@ export function AccountsConnectionsSettings({
                 aria-hidden="true"
               />
               <span className="hearth-disclosure-title">
-                Google OAuth client (Desktop app)
+                {hearthOAuthAvailable
+                  ? "Custom Google OAuth client (Advanced)"
+                  : "Google OAuth client (Desktop app)"}
               </span>
               <span className="hearth-disclosure-meta">{oauthLabel}</span>
             </span>
@@ -984,6 +1089,20 @@ export function AccountsConnectionsSettings({
               showWorkspaceGuidance={true}
               onStatusChange={handleClientStatusChange}
             />
+            {hearthOAuthAvailable && clientReady && (
+              <div className="hearth-utility-banner">
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  disabled={gmailSigningIn}
+                  onClick={() => void gmail.connect("bring_your_own")}
+                >
+                  {gmail.phase === "waiting" && gmail.clientKind === "bring_your_own"
+                    ? "Waiting for Google…"
+                    : "Connect Gmail (Custom OAuth)"}
+                </button>
+              </div>
+            )}
           </div>
         </details>
       </div>

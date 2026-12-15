@@ -23,6 +23,7 @@ import type {
   EnqueueOpRequest,
   FetchedThread,
   ForgottenContact,
+  GmailOAuthClientKind,
   GmailOAuthClientStatus,
   ImapAccountConfig,
   ImapConnectionParams,
@@ -123,8 +124,14 @@ export const hearthApi = {
   listAccounts: (): Promise<Account[]> =>
     invoke(HEARTH_COMMANDS.LIST_ACCOUNTS),
 
-  startOAuthLogin: (provider: MailProviderKind): Promise<OAuthLoginStart> =>
-    invoke(HEARTH_COMMANDS.START_OAUTH_LOGIN, { provider }),
+  startOAuthLogin: (
+    provider: MailProviderKind,
+    clientKind?: GmailOAuthClientKind,
+  ): Promise<OAuthLoginStart> =>
+    invoke(
+      HEARTH_COMMANDS.START_OAUTH_LOGIN,
+      clientKind ? { provider, clientKind } : { provider },
+    ),
 
   removeAccount: (accountId: string): Promise<DisconnectAccountResult> =>
     invoke(HEARTH_COMMANDS.REMOVE_ACCOUNT, { accountId }),

@@ -496,8 +496,9 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.textContent).toContain("Resume reply");
   });
 
-  it("auto-drafts on Cloud profiles by default while showing PrivacyBadgePill and respecting autoDraftOnReply={false}", async () => {
+  it("auto-drafts on Cloud profiles by default without rendering redundant compose banners and respects autoDraftOnReply={false}", async () => {
     const generate = vi.fn(async (_req: DraftRequest) => ({ ...response, body_text: "Cloud ghost draft", leaves_device: true }));
+    const send = vi.fn(async () => undefined);
     const cloudBadge: PrivacyBadge = {
       scope: "external_host",
       host: "api.example.com",
@@ -514,18 +515,20 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         to={[{ email: "sam@example.com" }]}
         privacyBadge={cloudBadge}
         onGenerateDraft={generate}
+        onSend={send}
       />,
     ));
     await settle();
 
-    // Cloud profiles auto-draft by default and keep the privacy badge visible
+    // Cloud profiles auto-draft by default without the redundant banner row and never auto-send
     expect(generate).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
     expect(generate.mock.calls[0][0]).toMatchObject({
       suggestion_kind: "initial_ghost",
       prompt: "",
       typed_prefix: null,
     });
-    expect(container.querySelector('[data-privacy-scope="external_host"]')).not.toBeNull();
+    expect(container.querySelector(".ai-draft-banner")).toBeNull();
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Cloud ghost draft");
 
     // Tab accepts the Cloud ghost suggestion without sending
@@ -535,8 +538,9 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
       editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
     });
     expect(editor.value).toBe("Cloud ghost draft");
+    expect(send).not.toHaveBeenCalled();
 
-    // Respects autoDraftOnReply={false} as the off switch while keeping manual Generate AI Draft intact
+    // Respects autoDraftOnReply={false} as the off switch while keeping manual Draft with AI intact
     generate.mockClear();
     generate.mockResolvedValueOnce({ ...response, body_text: "Cloud manual draft", leaves_device: true });
     await act(async () => { root.unmount(); root = createRoot(container); });
@@ -549,6 +553,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
         privacyBadge={cloudBadge}
         autoDraftOnReply={false}
         onGenerateDraft={generate}
+        onSend={send}
       />,
     ));
     await settle();
@@ -556,15 +561,17 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(generate).not.toHaveBeenCalled();
     expect(container.querySelector(".ghost-editor-loading")).toBeNull();
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
-    expect(container.querySelector('[data-privacy-scope="external_host"]')).not.toBeNull();
+    expect(container.querySelector(".ai-draft-banner")).toBeNull();
 
-    await click("Generate AI Draft");
+    await click("Draft with AI");
     expect(generate).not.toHaveBeenCalled();
     await click("Generate draft");
     expect(generate).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Cloud manual draft");
     await click("Replace");
     expect(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!.value).toBe("Cloud manual draft");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("auto-triggers ghost draft in Forward mode on untouched quote, but skips when a custom draft body already exists", async () => {
@@ -702,11 +709,16 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
       />,
     ));
 
-    // Preview card displays destination, privacy badge, and payload transparency
+    // Compose never displays the local inference server host/IP anywhere (#115)
+    expect(container.textContent).not.toContain("10.110.30.99");
+    expect(container.querySelector(".ai-draft-banner")).toBeNull();
+
+    // Preview card displays scope transparency without exposing local server host/IP
     await click("Draft with AI");
     const preview = container.querySelector(".ai-draft-preview-card");
     expect(preview).not.toBeNull();
-    expect(preview?.textContent).toContain("Stays on your network (10.110.30.99)");
+    expect(preview?.textContent).toContain("Stays on your network");
+    expect(preview?.textContent).not.toContain("10.110.30.99");
     expect(preview?.querySelector('[data-privacy-scope="on_your_network"]')).not.toBeNull();
     expect(preview?.textContent).toContain("chars");
     await click("Cancel");

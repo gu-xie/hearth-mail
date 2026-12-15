@@ -564,7 +564,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
 
     // Open DraftRequestPreview via manual button and verify Action / From / To / Cc / Subject
     await act(async () => {
-      findButton("Generate AI Draft").click();
+      findButton("Draft with AI").click();
     });
     expect(generate).not.toHaveBeenCalled();
 
@@ -663,7 +663,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
 
     // Manual button STILL works on a Newsletter thread
     await act(async () => {
-      findButton("Generate AI Draft").click();
+      findButton("Draft with AI").click();
     });
     await act(async () => {
       findButton("Generate draft").click();

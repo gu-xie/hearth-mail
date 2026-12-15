@@ -4,6 +4,7 @@ import {
   HEARTH_COMMANDS,
   HEARTH_EVENTS,
   hearthApi,
+  type AccountHealth,
   type AppConfig,
   type AttachmentInfo,
   type AttachmentPreviewResult,
@@ -15,6 +16,8 @@ import {
   type DraftReplyMode,
   type DraftRequest,
   type DraftSuggestionKind,
+  type GmailOAuthClientKind,
+  type GmailOAuthClientStatus,
   type ListThreadsRequest,
   type SenderBundlePref,
   type SenderRule,
@@ -336,5 +339,33 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(typeof hearthApi.reconnectImapAccount).toBe("function");
     expect(typeof hearthApi.switchAccountToAppPassword).toBe("function");
     expect(typeof hearthApi.listImapAccountConfigs).toBe("function");
+  });
+
+  it("exposes official Hearth Google OAuth client kind and availability contracts", () => {
+    const kinds: GmailOAuthClientKind[] = ["hearth", "bring_your_own"];
+    expect(kinds).toEqual(["hearth", "bring_your_own"]);
+
+    const status: GmailOAuthClientStatus = {
+      configured: false,
+      source: "none",
+      client_id_hint: null,
+      has_client_secret: false,
+      project_id: null,
+      hearth_oauth_available: true,
+    };
+    const health: AccountHealth = {
+      account_id: "acc-hearth-1",
+      email: "alex@synthetic.example",
+      provider: "gmail",
+      token: "valid",
+      sync: "recent",
+      address_unknown: false,
+      needs_attention: false,
+      detail: "Connected and syncing.",
+      reconnect_required: false,
+      oauth_client_kind: "hearth",
+    };
+    expect(status.hearth_oauth_available).toBe(true);
+    expect(health.oauth_client_kind).toBe("hearth");
   });
 });

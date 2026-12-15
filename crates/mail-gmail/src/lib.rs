@@ -9,6 +9,7 @@ pub mod network;
 pub mod oauth;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,15 +32,17 @@ use crate::network::{
     NoopNetworkLogSink,
 };
 use crate::oauth::{
-    load_tokens, DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_AUTH_URL,
-    DEFAULT_GOOGLE_OAUTH_REVOKE_URL, DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
+    load_tokens, DEFAULT_GOOGLE_OAUTH_AUTH_URL, DEFAULT_GOOGLE_OAUTH_REVOKE_URL,
+    DEFAULT_GOOGLE_OAUTH_TOKEN_URL,
 };
 
 pub use crate::client_config::{
-    client_from_parts, delete_oauth_client, env_oauth_client, load_oauth_client,
-    mask_client_id, oauth_client_status, parse_client_secret_json, resolve_oauth_client,
-    save_oauth_client, validate_client_id, GmailOAuthClient, GmailOAuthClientSource,
-    GmailOAuthClientStatus, GMAIL_OAUTH_CLIENT_SECRET_KEY,
+    client_from_parts, delete_oauth_client, embedded_hearth_oauth_client, env_oauth_client,
+    load_oauth_client, mask_client_id, oauth_client_status, oauth_client_status_with_hearth,
+    parse_client_secret_json, parse_embedded_oauth_client, resolve_oauth_client, save_oauth_client,
+    validate_client_id, GmailOAuthClient, GmailOAuthClientKind, GmailOAuthClientSource,
+    GmailOAuthClientStatus, GMAIL_OAUTH_CLIENT_SECRET_KEY, HEARTH_GOOGLE_CLIENT_ID_ENV,
+    HEARTH_GOOGLE_CLIENT_SECRET_ENV,
 };
 pub use crate::crypto::{
     base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
@@ -48,13 +51,14 @@ pub use crate::crypto::{
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
     build_authorize_url, token_secret_key, OAuthCallback, OAuthFlowSession, OAuthTokens,
-    DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
+    DEFAULT_GMAIL_SCOPES, DEFAULT_GOOGLE_OAUTH_REVOKE_URL as GOOGLE_OAUTH_REVOKE_URL,
+    HEARTH_GMAIL_SCOPES,
 };
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
 
 /// Configuration for `GmailProvider` endpoints and OAuth client settings.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GmailConfig {
     pub api_base_url: String,
     pub oauth_auth_url: String,
@@ -62,6 +66,8 @@ pub struct GmailConfig {
     pub oauth_revoke_url: String,
     pub client_id: String,
     pub client_secret: Option<String>,
+    /// Embedded official Hearth OAuth client (defaults to compile-time `HEARTH_GOOGLE_CLIENT_ID`).
+    pub hearth_oauth_client: Option<GmailOAuthClient>,
     pub scopes: Vec<String>,
     pub initial_sync_max_threads: usize,
     pub request_timeout: Duration,
@@ -83,6 +89,40 @@ pub struct GmailConfig {
     pub spam_sync_max_threads: usize,
 }
 
+impl fmt::Debug for GmailConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked_id = if self.client_id.trim().is_empty() {
+            String::new()
+        } else {
+            mask_client_id(&self.client_id)
+        };
+        f.debug_struct("GmailConfig")
+            .field("api_base_url", &self.api_base_url)
+            .field("oauth_auth_url", &self.oauth_auth_url)
+            .field("oauth_token_url", &self.oauth_token_url)
+            .field("oauth_revoke_url", &self.oauth_revoke_url)
+            .field("client_id", &masked_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("hearth_oauth_client", &self.hearth_oauth_client)
+            .field("scopes", &self.scopes)
+            .field("initial_sync_max_threads", &self.initial_sync_max_threads)
+            .field("request_timeout", &self.request_timeout)
+            .field("rate_limit_max_retries", &self.rate_limit_max_retries)
+            .field("rate_limit_base_backoff", &self.rate_limit_base_backoff)
+            .field(
+                "initial_sync_request_delay",
+                &self.initial_sync_request_delay,
+            )
+            .field("initial_sync_concurrency", &self.initial_sync_concurrency)
+            .field("initial_sync_batch_size", &self.initial_sync_batch_size)
+            .field("spam_sync_max_threads", &self.spam_sync_max_threads)
+            .finish()
+    }
+}
+
 impl Default for GmailConfig {
     fn default() -> Self {
         Self {
@@ -92,6 +132,7 @@ impl Default for GmailConfig {
             oauth_revoke_url: DEFAULT_GOOGLE_OAUTH_REVOKE_URL.to_string(),
             client_id: String::new(),
             client_secret: None,
+            hearth_oauth_client: embedded_hearth_oauth_client(),
             scopes: DEFAULT_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect(),
             initial_sync_max_threads: 100,
             request_timeout: Duration::from_secs(30),
@@ -179,28 +220,58 @@ impl GmailProvider {
         &self.config
     }
 
-    /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session.
+    /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session
+    /// for the bring-your-own Gmail OAuth client.
     pub async fn start_oauth_flow(&self) -> Result<OAuthFlowSession> {
-        let client = self.require_oauth_client()?;
-        oauth::start_oauth_flow(
-            &self.config.oauth_auth_url,
-            &client.client_id,
-            &self.config.scopes,
-        )
-        .await
+        self.start_oauth_flow_for_kind(GmailOAuthClientKind::BringYourOwn)
+            .await
     }
 
-    /// The effective OAuth client: the Keychain-imported client first, then the client from
-    /// `GmailConfig` (the legacy `HEARTH_GMAIL_CLIENT_ID` env var fallback).
+    /// Starts a loopback `127.0.0.1:0` listener and returns the PKCE S256 authorization session
+    /// for the specified OAuth client kind.
+    ///
+    /// - `GmailOAuthClientKind::Hearth` uses the embedded Hearth OAuth client and requests
+    ///   `HEARTH_GMAIL_SCOPES` (`gmail.modify` only).
+    /// - `GmailOAuthClientKind::BringYourOwn` uses the Keychain/env client and `self.config.scopes`.
+    pub async fn start_oauth_flow_for_kind(
+        &self,
+        kind: GmailOAuthClientKind,
+    ) -> Result<OAuthFlowSession> {
+        let client = self.require_oauth_client_for_kind(kind)?;
+        let hearth_scopes: Vec<String>;
+        let scopes: &[String] = match kind {
+            GmailOAuthClientKind::Hearth => {
+                hearth_scopes = HEARTH_GMAIL_SCOPES.iter().map(|s| (*s).to_string()).collect();
+                &hearth_scopes
+            }
+            GmailOAuthClientKind::BringYourOwn => &self.config.scopes,
+        };
+        oauth::start_oauth_flow(&self.config.oauth_auth_url, &client.client_id, scopes).await
+    }
+
+    /// The effective bring-your-own OAuth client: Keychain-imported client first, then the client
+    /// from `GmailConfig` (the legacy `HEARTH_GMAIL_CLIENT_ID` env var fallback).
     pub fn effective_oauth_client(&self) -> (Option<GmailOAuthClient>, GmailOAuthClientSource) {
         let fallback = self.config_fallback_client();
         resolve_oauth_client(self.secrets.as_ref(), fallback.as_ref())
     }
 
-    /// Non-secret status of the effective OAuth client for the UI.
+    /// The configured embedded official Hearth OAuth client, if available.
+    pub fn hearth_oauth_client(&self) -> Option<&GmailOAuthClient> {
+        self.config
+            .hearth_oauth_client
+            .as_ref()
+            .filter(|c| !c.client_id.trim().is_empty())
+    }
+
+    /// Non-secret status of the effective OAuth client and embedded Hearth availability for the UI.
     pub fn oauth_client_status(&self) -> GmailOAuthClientStatus {
         let fallback = self.config_fallback_client();
-        oauth_client_status(self.secrets.as_ref(), fallback.as_ref())
+        oauth_client_status_with_hearth(
+            self.secrets.as_ref(),
+            fallback.as_ref(),
+            self.hearth_oauth_client(),
+        )
     }
 
     fn config_fallback_client(&self) -> Option<GmailOAuthClient> {
@@ -219,6 +290,21 @@ impl GmailProvider {
                     .to_string(),
             )
         })
+    }
+
+    fn require_oauth_client_for_kind(
+        &self,
+        kind: GmailOAuthClientKind,
+    ) -> Result<GmailOAuthClient> {
+        match kind {
+            GmailOAuthClientKind::Hearth => self.hearth_oauth_client().cloned().ok_or_else(|| {
+                HearthError::Config(
+                    "Official Hearth Sign in with Google is not available in this build. Use an official Hearth Mail release or connect with your own Google OAuth client in Settings → Accounts & Connections."
+                        .to_string(),
+                )
+            }),
+            GmailOAuthClientKind::BringYourOwn => self.require_oauth_client(),
+        }
     }
 
     /// Fetches the connected mailbox address (`users/me/profile` → `emailAddress`).
@@ -243,7 +329,8 @@ impl GmailProvider {
         Ok(profile.email_address.filter(|e| !e.trim().is_empty()))
     }
 
-    /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`.
+    /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`
+    /// using the bring-your-own Gmail OAuth client.
     pub async fn exchange_code(
         &self,
         account_id: &str,
@@ -251,8 +338,28 @@ impl GmailProvider {
         code_verifier: &str,
         redirect_uri: &str,
     ) -> Result<OAuthTokens> {
-        let client = self.require_oauth_client()?;
-        oauth::exchange_code(
+        self.exchange_code_for_kind(
+            account_id,
+            code,
+            code_verifier,
+            redirect_uri,
+            GmailOAuthClientKind::BringYourOwn,
+        )
+        .await
+    }
+
+    /// Exchanges an authorization code + PKCE `code_verifier` for tokens stored in `SecretStore`
+    /// using the specified OAuth client kind and tagging the persisted tokens with `kind`.
+    pub async fn exchange_code_for_kind(
+        &self,
+        account_id: &str,
+        code: &str,
+        code_verifier: &str,
+        redirect_uri: &str,
+        kind: GmailOAuthClientKind,
+    ) -> Result<OAuthTokens> {
+        let client = self.require_oauth_client_for_kind(kind)?;
+        oauth::exchange_code_for_kind(
             self.http_client()?,
             self.network_log.as_ref(),
             self.secrets.as_ref(),
@@ -264,13 +371,16 @@ impl GmailProvider {
             code,
             code_verifier,
             redirect_uri,
+            kind,
         )
         .await
     }
 
-    /// Refreshes the stored access token for `account_id` and updates `SecretStore`.
+    /// Refreshes the stored access token for `account_id` using the same OAuth client kind that
+    /// originally issued the account's tokens, and updates `SecretStore`.
     pub async fn refresh_access_token(&self, account_id: &str) -> Result<OAuthTokens> {
-        let client = self.require_oauth_client()?;
+        let existing = load_tokens(self.secrets.as_ref(), account_id)?;
+        let client = self.require_oauth_client_for_kind(existing.client_kind)?;
         oauth::refresh_access_token(
             self.http_client()?,
             self.network_log.as_ref(),
@@ -1648,6 +1758,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
+            client_kind: GmailOAuthClientKind::default(),
         };
         crate::oauth::save_tokens(secrets.as_ref(), "acc-1", &tokens).unwrap();
 
@@ -1724,6 +1835,7 @@ mod tests {
             token_type: "Bearer".to_string(),
             scope: None,
             expires_at: None,
+            client_kind: GmailOAuthClientKind::default(),
         };
         crate::oauth::save_tokens(secrets.as_ref(), "acc-1", &tokens).unwrap();
 
@@ -1742,5 +1854,27 @@ mod tests {
         let email = provider.fetch_account_email(&account).await.unwrap();
         assert_eq!(email.as_deref(), Some("alex@example.com"));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn gmail_config_debug_redacts_secrets_and_masks_client_ids() {
+        let cfg = GmailConfig {
+            client_id: "111111111111-byosecretclient.apps.googleusercontent.com".to_string(),
+            client_secret: Some("SYNTHETIC-byo-secret-value".to_string()),
+            hearth_oauth_client: Some(GmailOAuthClient {
+                client_id: "222222222222-hearthsecretclient.apps.googleusercontent.com".to_string(),
+                client_secret: Some("SYNTHETIC-hearth-secret-value".to_string()),
+                project_id: None,
+            }),
+            ..GmailConfig::default()
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("byosecretclient"));
+        assert!(!dbg.contains("SYNTHETIC-byo-secret-value"));
+        assert!(!dbg.contains("hearthsecretclient"));
+        assert!(!dbg.contains("SYNTHETIC-hearth-secret-value"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(dbg.contains("1111…apps.googleusercontent.com"));
+        assert!(dbg.contains("2222…apps.googleusercontent.com"));
     }
 }

@@ -22,7 +22,6 @@ import type {
   SendResult,
 } from "../../contracts/types";
 import {
-  AI_DRAFT_REVIEW_BANNER,
   DEFAULT_DRAFT_TONE,
   DRAFT_TONES,
   buildDraftRequest,
@@ -41,7 +40,6 @@ import {
 } from "./helpers";
 import { useSelfAliases } from "./selfAliases";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
-import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
 import { splitForwardBody } from "./ghostAutocomplete";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
@@ -836,19 +834,6 @@ export function ReplyDraftCard({
           )}
         </div>
       )}
-      <div className="ai-draft-banner">
-        <span className="hearth-icon-label"><Icon name="warning" /> {AI_DRAFT_REVIEW_BANNER}</span>
-        <div className="ai-draft-banner-right">
-          {draftResponse && (
-            <span className="ai-draft-meta tabular">
-              {draftResponse.provider_id} · {draftResponse.model} ·{" "}
-              {draftResponse.latency_ms}ms
-            </span>
-          )}
-          {privacyBadge && <PrivacyBadgePill badge={privacyBadge} />}
-        </div>
-      </div>
-
       <div className="ai-draft-controls">
         <div className="tone-pills" role="group" aria-label="Draft tone">
           <span className="tone-label">Tone:</span>
@@ -876,10 +861,10 @@ export function ReplyDraftCard({
         >
           {!isGenerating && <Icon name={draftResponse ? "sync" : "sparkle"} />}
           {isGenerating
-            ? "Generating Draft..."
+            ? "Generating..."
             : draftResponse
               ? "Regenerate AI Draft"
-              : "Generate AI Draft"}
+              : "Draft with AI"}
         </button>
       </div>
 
@@ -944,7 +929,7 @@ export function ReplyDraftCard({
           disabled={isSending}
           className="ai-draft-editor"
           aria-label="Reply draft body"
-          placeholder={showGhostText || showGhostLoading ? "" : "Review or edit your reply before clicking Send..."}
+          placeholder={showGhostText || showGhostLoading ? "" : "Write your message, or draft with AI…"}
           value={bodyText}
           onKeyDown={ghost.handleTextareaKeyDown}
           onSelect={ghost.handleSelectionChange}
