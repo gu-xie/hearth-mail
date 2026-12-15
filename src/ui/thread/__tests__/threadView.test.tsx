@@ -226,8 +226,9 @@ describe("ThreadView sanitization & SSR smoke tests", () => {
     // Older read message m-1 starts collapsed, latest unread m-2 starts expanded
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('aria-expanded="true"');
-    // HTML body rendered in a script-free sandboxed frame, sanitized (srcdoc is attribute-escaped)
-    expect(html).toContain('sandbox="allow-same-origin"');
+    // HTML body rendered in a sandboxed frame whose CSP forbids script (srcdoc is attribute-escaped)
+    expect(html).toContain('sandbox="allow-same-origin allow-scripts"');
+    expect(html).toContain("script-src &#x27;none&#x27;");
     expect(html).toContain("Please review &amp;amp; approve.");
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("alert(");

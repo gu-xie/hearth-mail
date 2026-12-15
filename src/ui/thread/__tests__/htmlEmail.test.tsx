@@ -48,10 +48,11 @@ describe("prepareEmailHtml", () => {
     expect(doc).not.toMatch(/\ssrc="https:/);
     expect(doc).toContain('data-hearth-src="https://cdn.example.com/hero.png"');
     expect(doc).toContain('src="data:image/png;base64,iVBORw0KGgo="');
-    expect(doc).toContain('href="https://example.com/post"');
+    expect(doc).toContain('data-hearth-href="https://example.com/post"');
+    expect(doc).not.toMatch(/\shref=/);
     expect(doc).toContain(".hero { color: #333 }");
     expect(doc).toContain(
-      "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:\"",
+      "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:\"",
     );
   });
 
@@ -107,8 +108,8 @@ describe("prepareEmailHtml", () => {
       '<map name="m"><area href="https://example.com/x" target="_blank" ping="https://t.example.com"></map>',
       { allowRemoteImages: false },
     );
-    expect(doc).toContain('href="https://example.com/x"');
-    expect(doc).toContain('rel="noopener noreferrer"');
+    expect(doc).toContain('data-hearth-href="https://example.com/x"');
+    expect(doc).not.toMatch(/\shref=/);
     expect(doc).not.toContain("ping=");
     expect(doc).not.toContain('target="_blank"');
   });
@@ -128,7 +129,7 @@ describe("HtmlEmailBody", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders a script-free sandboxed frame and loads images on request", async () => {
+  it("renders a sandboxed frame and loads images on request", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="app"></div>';
     root = createRoot(document.getElementById("app")!);
@@ -138,7 +139,9 @@ describe("HtmlEmailBody", () => {
 
     const frame = document.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
     expect(frame).toBeTruthy();
-    expect(frame.getAttribute("sandbox")).toBe("allow-same-origin");
+    // allow-scripts is only for the app's own listeners; the frame CSP forbids every script.
+    expect(frame.getAttribute("sandbox")).toBe("allow-same-origin allow-scripts");
+    expect(frame.getAttribute("srcdoc")).toContain("script-src 'none'");
     expect(frame.getAttribute("srcdoc")).toContain("data-hearth-src");
     expect(document.body.textContent).toContain("Remote images are hidden");
 
@@ -151,48 +154,61 @@ describe("HtmlEmailBody", () => {
   });
 });
 
-describe("linkTargetForClick", () => {
-  it("resolves HTML anchors, image-map areas and SVG links", () => {
-    document.body.innerHTML = `
+/** Sanitizes `html` like the reader does and mounts its body into the test document. */
+function mount(html: string) {
+  const { document: doc } = prepareEmailHtml(html, { allowRemoteImages: false });
+  document.body.innerHTML = doc.slice(doc.indexOf("<body>") + 6, doc.lastIndexOf("</body>"));
+  return (id: string) => document.getElementById(id);
+}
+
+describe("links never navigate the frame", () => {
+  it("moves every link target off href, including SVG and image maps", () => {
+    const el = mount(`
       <a id="a" href=" https://example.com/a "><span id="inner">x</span></a>
       <map name="m"><area id="area" href="https://example.com/area"></map>
       <svg><a id="svg" href="https://example.com/svg"><text id="svgtext">t</text></a></svg>
-      <svg><a id="xl" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.com/xl"><text id="xltext">t</text></a></svg>
+      <svg><a id="xl" xlink:href="https://example.com/xl"><text id="xltext">t</text></a></svg>
       <a id="frag" href="#section">jump</a>
       <a id="nohref">plain</a>
-      <p id="p">text</p>`;
-    const el = (id: string) => document.getElementById(id);
+      <p id="p">text</p>`);
+    for (const node of document.querySelectorAll("a, area")) {
+      expect(node.hasAttribute("href"), node.id).toBe(false);
+      expect(node.hasAttribute("xlink:href"), node.id).toBe(false);
+    }
+    expect(el("a")!.getAttribute("tabindex")).toBe("0");
     expect(linkTargetForClick(el("inner"))).toEqual({ kind: "external", url: "https://example.com/a" });
     expect(linkTargetForClick(el("area"))).toEqual({ kind: "external", url: "https://example.com/area" });
     expect(linkTargetForClick(el("svgtext"))).toEqual({ kind: "external", url: "https://example.com/svg" });
     expect(linkTargetForClick(el("xltext"))).toEqual({ kind: "external", url: "https://example.com/xl" });
-    expect(linkTargetForClick(el("frag"))).toEqual({ kind: "in-page" });
+    expect(linkTargetForClick(el("frag"))).toEqual({ kind: "in-page", fragment: "section" });
     expect(linkTargetForClick(el("nohref"))).toBeNull();
     expect(linkTargetForClick(el("p"))).toBeNull();
     expect(linkTargetForClick(null)).toBeNull();
   });
 
-  it("never lets an inner link without href hand the click to an outer link", () => {
-    // Survives DOMPurify unchanged; the inner SVG <a> has no href.
-    const { document: doc } = prepareEmailHtml(
-      '<a href="https://evil.example/x"><svg><a><text id="t">Click</text></a></svg></a>',
-      { allowRemoteImages: false },
-    );
-    document.body.innerHTML = doc.slice(doc.indexOf("<body>") + 6, doc.indexOf("</body>"));
-    const text = document.getElementById("t");
-    expect(text).toBeTruthy();
-    // Resolved to the outer link (so the frame navigation is cancelled and the URL goes
-    // through open_email_link's allowlist) instead of null.
-    expect(linkTargetForClick(text)).toEqual({ kind: "external", url: "https://evil.example/x" });
+  it("strips href from MathML and other non-link elements", () => {
+    const el = mount(`
+      <math><mi id="mi" href="https://evil.example/m">Click</mi></math>
+      <svg><use id="use-remote" href="https://evil.example/s.svg#x"></use><use id="use-local" href="#shape"></use></svg>`);
+    expect(el("mi")!.hasAttribute("href")).toBe(false);
+    expect(linkTargetForClick(el("mi"))).toBeNull();
+    // DOMPurify drops SVG <use> altogether.
+    expect(document.querySelector("use")).toBeNull();
+    expect(document.querySelector("[href]")).toBeNull();
   });
 
-  it("cancels empty and bare-# links instead of navigating the frame", () => {
-    document.body.innerHTML = `
-      <a id="empty" href="">e</a>
-      <a id="spaces" href="   ">s</a>
-      <a id="hash" href="#">h</a>`;
+  it("an inner link without href can't hand the click to an outer link", () => {
+    const el = mount('<a href="https://evil.example/x"><svg><a><text id="t">Click</text></a></svg></a>');
+    expect(el("t")).toBeTruthy();
+    expect(document.querySelector("[href]")).toBeNull();
+    // Resolves to the outer link, which can only open through open_email_link's allowlist.
+    expect(linkTargetForClick(el("t"))).toEqual({ kind: "external", url: "https://evil.example/x" });
+  });
+
+  it("treats empty and bare-# links as no-ops", () => {
+    const el = mount('<a id="empty" href="">e</a><a id="spaces" href="   ">s</a><a id="hash" href="#">h</a>');
     for (const id of ["empty", "spaces", "hash"]) {
-      expect(linkTargetForClick(document.getElementById(id)), id).toEqual({ kind: "external", url: null });
+      expect(linkTargetForClick(el(id)), id).toEqual({ kind: "external", url: null });
     }
   });
 });

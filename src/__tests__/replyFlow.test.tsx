@@ -440,7 +440,9 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
       thread_id: "t-multi",
     });
 
-    // Keyboard R after closing targets the latest message m-3
+    // Keyboard R after closing targets the latest message m-3. Wait for the first composer to
+    // close, or the next check can read its stale #reply-To under a loaded test run.
+    await settleUntil(() => !host.querySelector("#reply-To"));
     await act(async () => {
       document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
     });

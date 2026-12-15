@@ -3,15 +3,20 @@ import DOMPurify from "dompurify";
 /**
  * Safe rendering of HTML email bodies.
  *
- * Layers, any one of which would stop script execution or silent remote loads on its own:
+ * Layers:
  * 1. DOMPurify strips scripts, event handlers, `javascript:` URLs, forms, frames, `<meta>`,
  *    `<base>` and `<link>`.
  * 2. Remote images are rewritten to `data-hearth-src` until the user clicks "Load images"
  *    (tracking-pixel protection).
- * 3. The document gets its own Content-Security-Policy: `default-src 'none'`, inline styles
- *    only, and remote images only once allowed. CSS `url()` backgrounds and fonts never load.
- * 4. It is shown in an `<iframe sandbox="allow-same-origin">`: no scripts, forms, popups or
- *    top-level navigation. Links are intercepted and opened in the system browser.
+ * 3. Links can't navigate: every `href` moves to `data-hearth-href` (or is dropped), so a
+ *    click can only open a link through HtmlEmailBody → `open_email_link`'s allowlist.
+ * 4. The document gets its own Content-Security-Policy: `default-src 'none'` (no script of
+ *    any kind, including inline handlers), inline styles only, and remote images only once
+ *    allowed. CSS `url()` backgrounds and fonts never load.
+ * 5. It is shown in an `<iframe sandbox="allow-same-origin allow-scripts">`: no forms, popups
+ *    or top-level navigation. `allow-scripts` is needed because WebKit doesn't deliver events
+ *    from a script-less sandboxed frame to listeners the app attaches; layers 1 and 4 still
+ *    keep sender script from running.
  */
 
 export interface PreparedEmailHtml {
@@ -69,13 +74,17 @@ const BASE_STYLE = `
   img[data-hearth-src] { display: none; }
   table { max-width: 100%; }
   pre, code { white-space: pre-wrap; }
-  a { color: #4f46e5; cursor: pointer; }
+  a { color: #4f46e5; }
+  [data-hearth-href] { cursor: pointer; }
+  :where(a[data-hearth-href]) { text-decoration: underline; }
   blockquote { margin: 0 0 0 0.8em; padding-left: 0.8em; border-left: 2px solid #d0d7de; color: #57606a; }
 `;
 
 function contentSecurityPolicy(allowRemoteImages: boolean): string {
   const img = allowRemoteImages ? "img-src data: https: http:" : "img-src data:";
-  return `default-src 'none'; style-src 'unsafe-inline'; font-src data:; ${img}`;
+  // `script-src 'none'` is implied by `default-src 'none'`; spelled out because the frame allows
+  // scripts (so the app's own click listener can run) and sender script must never execute.
+  return `default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; font-src data:; ${img}`;
 }
 
 function escapeAttr(value: string): string {
@@ -117,10 +126,27 @@ export function prepareEmailHtml(
     if (background && !allowRemoteImages && !isInlineUrl(background)) {
       node.removeAttribute("background");
     }
+    // Nothing inside the email may navigate the frame, whether or not the click handler runs:
+    // a link's target moves to `data-hearth-href` (opened by HtmlEmailBody through the
+    // backend's http/https/mailto allowlist), and `href` is removed from every other element
+    // that browsers would follow (MathML `href`, SVG `xlink:href`). SVG `<image>` was handled
+    // above; DOMPurify drops `<use>`, but keep local `#fragment` refs if it ever allows it.
+    const href = node.getAttribute("href") ?? node.getAttribute("xlink:href");
     if (tag === "a" || tag === "area") {
-      node.setAttribute("rel", "noopener noreferrer");
+      if (href !== null) {
+        node.setAttribute("data-hearth-href", href);
+        if (tag === "a") {
+          node.setAttribute("role", "link");
+          node.setAttribute("tabindex", "0");
+        }
+      }
+      node.removeAttribute("href");
+      node.removeAttribute("xlink:href");
       node.removeAttribute("target");
       node.removeAttribute("ping");
+    } else if (href !== null && tag !== "image" && !(tag === "use" && href.trim().startsWith("#"))) {
+      node.removeAttribute("href");
+      node.removeAttribute("xlink:href");
     }
   };
 
