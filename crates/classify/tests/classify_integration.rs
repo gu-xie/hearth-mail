@@ -1536,12 +1536,20 @@ fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
         )?;
         conn.execute(
             "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, last_message_at, message_count, created_at, updated_at)
-             VALUES ('t-1', 'acc-1', 'pt-1', 'Secret Synthetic Subject 99', 'Secret body snippet', '2026-12-15T00:00:00Z', 1, '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+             VALUES
+                ('t-1', 'acc-1', 'pt-1', 'Secret Synthetic Subject 99', 'Secret body snippet', '2026-12-15T00:00:00Z', 1, '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z'),
+                ('t-2', 'acc-1', 'pt-2', 'New comment on your Swappa listing #42', 'Buyer asked a question', '2026-12-15T00:01:00Z', 1, '2026-12-15T00:01:00Z', '2026-12-15T00:01:00Z'),
+                ('t-3', 'acc-1', 'pt-3', 'Please sign: Consulting Agreement', 'Signature requested', '2026-12-15T00:02:00Z', 1, '2026-12-15T00:02:00Z', '2026-12-15T00:02:00Z'),
+                ('t-4', 'acc-1', 'pt-4', 'Completed: Please sign: Consulting Agreement', 'All parties signed', '2026-12-15T00:03:00Z', 1, '2026-12-15T00:03:00Z', '2026-12-15T00:03:00Z')",
             [],
         )?;
         conn.execute(
             "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, snippet, body_text, sent_at, headers_json, created_at)
-             VALUES ('m-1', 't-1', 'acc-1', 'pm-1', '{\"email\":\"billing@shop.example\"}', 'Your receipt #99', 'Thanks for buying', 'Receipt total $20', '2026-12-15T00:00:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:00:00Z')",
+             VALUES
+                ('m-1', 't-1', 'acc-1', 'pm-1', '{\"email\":\"billing@shop.example\"}', 'Your receipt #99', 'Thanks for buying', 'Receipt total $20', '2026-12-15T00:00:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:00:00Z'),
+                ('m-2', 't-2', 'acc-1', 'pm-2', '{\"email\":\"no-reply@swappa.com\"}', 'New comment on your Swappa listing #42', 'Buyer asked a question', 'Is the charger included?', '2026-12-15T00:01:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:01:00Z'),
+                ('m-3', 't-3', 'acc-1', 'pm-3', '{\"email\":\"dse@docusign.net\"}', 'Please sign: Consulting Agreement', 'Signature requested', 'Review and sign attached.', '2026-12-15T00:02:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:02:00Z'),
+                ('m-4', 't-4', 'acc-1', 'pm-4', '{\"email\":\"dse@docusign.net\"}', 'Completed: Please sign: Consulting Agreement', 'All parties signed', 'Download your signed copy.', '2026-12-15T00:03:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:03:00Z')",
             [],
         )?;
         Ok(())
@@ -1550,22 +1558,44 @@ fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
 
     std::fs::write(
         &labels_path,
-        "{\"thread_id\":\"t-1\",\"category\":\"receipts\"}\n",
+        concat!(
+            "{\"thread_id\":\"t-1\",\"category\":\"receipts\"}\n",
+            "{\"thread_id\":\"t-2\",\"category\":\"needs-reply\"}\n",
+            "{\"thread_id\":\"t-3\",\"category\":\"needs-reply\"}\n",
+            "{\"thread_id\":\"t-4\",\"category\":\"notifications\"}\n",
+        ),
     )
     .unwrap();
 
     let (cases, rules) = hearth_classify::eval::load_eval_cases_from_db(&db_path, &labels_path).unwrap();
-    assert_eq!(cases.len(), 1);
-    assert!(rules.is_empty());
+    assert_eq!(cases.len(), 4);
+    assert!(
+        rules.iter().any(|r| r.source == "allowlist" && r.sender_key == "swappa.com"),
+        "expected migration 4 seeded Swappa allowlist row in sender_rules"
+    );
+    assert!(
+        rules.iter().any(|r| r.source == "allowlist" && r.sender_key == "docusign.net"),
+        "expected migration 4 seeded DocuSign allowlist row in sender_rules"
+    );
 
-    let report =
-        hearth_classify::eval::evaluate_current_pipeline(&cases, &rules, RuleEvalOptions::default());
-    assert_eq!(report.total, 1);
-    assert_eq!(report.correct, 1);
+    // Evaluate strictly against DB-seeded allowlist rows (include_default_allowlist: false).
+    let report = hearth_classify::eval::evaluate_current_pipeline(
+        &cases,
+        &rules,
+        RuleEvalOptions {
+            include_default_allowlist: false,
+        },
+    );
+    assert_eq!(report.total, 4);
+    assert_eq!(report.correct, 4);
+    assert_eq!(report.needs_reply_allowlisted, 2);
+    assert_eq!(report.needs_reply_non_allowlisted_bulk, 0);
 
     let output = hearth_classify::eval::format_eval_output(&report, None, None);
     assert!(!output.contains("Secret Synthetic Subject"));
     assert!(!output.contains("billing@shop.example"));
+    assert!(!output.contains("no-reply@swappa.com"));
+    assert!(!output.contains("dse@docusign.net"));
     assert!(!output.contains("Receipt total"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
