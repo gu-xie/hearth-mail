@@ -1,7 +1,7 @@
 {
   "name": "hearth-mail",
   "private": true,
-  "version": "0.11.21",
+  "version": "0.11.22",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
