@@ -50,6 +50,7 @@ export interface VirtualizedThreadListProps {
   selectedThreadIds?: ReadonlySet<string>;
   activeCategoryName: string;
   listViewKey?: string;
+  /** @deprecated Account email chips were replaced by the left vertical account color bar (#114). */
   showAccountChips?: boolean;
   showCategoryPills?: boolean;
   showSubCategoryPills?: boolean;
@@ -80,14 +81,29 @@ export interface VirtualizedThreadListProps {
   onVisibleThreadsChange?: (visibleThreads: Thread[]) => void;
 }
 
-const ACCOUNT_PALETTE = [
-  "#38bdf8",
-  "#10b981",
-  "#f59e0b",
-  "#a78bfa",
-  "#fb7185",
-  "#2dd4bf",
-];
+/**
+ * Distinct chromatic account colors used for both sidebar account avatars and
+ * message-list left bars. Intentionally disjoint from category dot colors and
+ * theme selection tokens (dark/light `--accent`).
+ */
+export const ACCOUNT_PALETTE = [
+  "#0891b2",
+  "#7c3aed",
+  "#db2777",
+  "#65a30d",
+  "#c2410c",
+  "#4f46e5",
+  "#0f766e",
+  "#b45309",
+] as const;
+
+const HIDDEN_CATEGORY_IDS = new Set([
+  "__other__",
+  "important",
+  "cat-important",
+  "spam",
+  "cat-spam",
+]);
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: "&",
@@ -134,14 +150,57 @@ export function decodeHtmlEntities(text: string): string {
 
 const LOAD_OLDER_THRESHOLD_PX = 300;
 
-export function getAccountColor(account: Account | undefined, index: number): string {
-  if (!account) return "#818cf8";
-  if (index >= 0) return ACCOUNT_PALETTE[index % ACCOUNT_PALETTE.length];
-  let hash = 0;
-  for (let i = 0; i < account.id.length; i++) {
-    hash = (hash * 31 + account.id.charCodeAt(i)) >>> 0;
+function hashAccountKey(key: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
   }
+  return hash >>> 0;
+}
+
+function stableAccountKey(account: Pick<Account, "id" | "email">): string {
+  const id = account.id.trim();
+  if (id) return id;
+  return account.email.trim().toLowerCase();
+}
+
+/**
+ * Computes a stable, order-independent, collision-resolved color map for all
+ * accounts so sidebar avatars and message list bars always agree across restarts.
+ */
+export function buildAccountColorMap(accounts: readonly Account[]): Map<string, string> {
+  const map = new Map<string, string>();
+  const used = new Set<string>();
+  const sorted = [...accounts].sort((a, b) =>
+    stableAccountKey(a).localeCompare(stableAccountKey(b)),
+  );
+  for (const account of sorted) {
+    const start = hashAccountKey(stableAccountKey(account)) % ACCOUNT_PALETTE.length;
+    let chosen: string = ACCOUNT_PALETTE[start];
+    for (let offset = 0; offset < ACCOUNT_PALETTE.length; offset++) {
+      const candidate = ACCOUNT_PALETTE[(start + offset) % ACCOUNT_PALETTE.length];
+      if (!used.has(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    used.add(chosen);
+    map.set(account.id, chosen);
+  }
+  return map;
+}
+
+export function getAccountColor(account: Account | undefined, _index?: number): string {
+  if (!account) return ACCOUNT_PALETTE[0];
+  const hash = hashAccountKey(stableAccountKey(account));
   return ACCOUNT_PALETTE[hash % ACCOUNT_PALETTE.length];
+}
+
+function getAccountColorById(accountId: string): string {
+  const key = accountId.trim();
+  if (!key) return ACCOUNT_PALETTE[0];
+  return ACCOUNT_PALETTE[hashAccountKey(key) % ACCOUNT_PALETTE.length];
 }
 
 export function VirtualizedThreadList({
@@ -165,7 +224,7 @@ export function VirtualizedThreadList({
   selectedThreadIds,
   activeCategoryName,
   listViewKey,
-  showAccountChips = true,
+  showAccountChips: _ignoredShowAccountChips = false,
   showCategoryPills = true,
   showSubCategoryPills = false,
   dense = false,
@@ -358,15 +417,20 @@ export function VirtualizedThreadList({
     for (const c of categories) {
       map.set(c.id, c);
       map.set(c.slug, c);
+      map.set(`cat-${c.slug}`, c);
     }
     return map;
   }, [categories]);
 
   const accountLookup = useMemo(() => {
+    const colorMap = buildAccountColorMap(accounts);
     const map = new Map<string, { account: Account; color: string }>();
-    accounts.forEach((account, index) => {
-      map.set(account.id, { account, color: getAccountColor(account, index) });
-    });
+    for (const account of accounts) {
+      map.set(account.id, {
+        account,
+        color: colorMap.get(account.id) ?? getAccountColor(account),
+      });
+    }
     return map;
   }, [accounts]);
 
@@ -483,7 +547,6 @@ export function VirtualizedThreadList({
     onVisibleThreadsChange(isLoading ? [] : visibleSlice);
   }, [onVisibleThreadsChange, isLoading, visibleSlice]);
 
-  const effectiveShowAccountChips = showAccountChips && accounts.length > 1;
   const tailKey = `${threads.length}:${threads[threads.length - 1]?.id ?? ""}`;
 
   useEffect(() => {
@@ -684,6 +747,13 @@ export function VirtualizedThreadList({
               const isSelected = activeFocusedId === bundle.id;
               const isExpanded = Boolean(expandedBundleIds?.has(bundle.id));
               const hasUnread = bundle.unreadCount > 0;
+              const bundleAccountId = bundle.threads[0]?.account_id ?? "";
+              const bundleAcctMeta = bundleAccountId
+                ? accountLookup.get(bundleAccountId)
+                : undefined;
+              const bundleAccountColor =
+                bundleAcctMeta?.color ?? getAccountColorById(bundleAccountId);
+              const bundleAcctEmail = bundleAcctMeta?.account.email;
               return (
                 <div
                   key={bundle.id}
@@ -692,6 +762,7 @@ export function VirtualizedThreadList({
                   aria-expanded={isExpanded}
                   data-bundle-id={bundle.id}
                   data-sender-key={bundle.senderKey}
+                  title={bundleAcctEmail}
                   style={{ height: `${rowHeight}px` }}
                   className={`thread-row bundle-row ${hasUnread ? "unread" : ""} ${
                     isSelected ? "selected" : ""
@@ -701,6 +772,18 @@ export function VirtualizedThreadList({
                     onToggleBundleExpanded?.(bundle);
                   }}
                 >
+                  <span
+                    className="row-account-bar"
+                    role="img"
+                    aria-label={bundleAcctEmail ? `Account: ${bundleAcctEmail}` : undefined}
+                    title={bundleAcctEmail}
+                    data-account-id={bundleAccountId || undefined}
+                    data-account-color={bundleAccountColor}
+                    data-bar-state={isSelected ? "selected" : "account"}
+                    style={{
+                      background: isSelected ? "var(--accent)" : bundleAccountColor,
+                    }}
+                  />
                   <div className="row-line-1">
                     <div className="row-sender-wrap">
                       <span
@@ -779,7 +862,17 @@ export function VirtualizedThreadList({
               : null;
             const showNeedsReplyBadge =
               !isSpamThread(thread) && isThreadNeedsReply(thread);
+            const rawCategoryId = thread.category_id?.trim() ?? "";
+            const categoryLabel =
+              cat?.name ??
+              (rawCategoryId && !HIDDEN_CATEGORY_IDS.has(rawCategoryId.toLowerCase())
+                ? rawCategoryId
+                : null);
+            const categoryDotColor = cat?.color ?? "var(--text-muted)";
             const acctMeta = accountLookup.get(thread.account_id);
+            const rowAccountColor =
+              acctMeta?.color ?? getAccountColorById(thread.account_id);
+            const acctEmail = acctMeta?.account.email;
             const canToggleRowBundle =
               showBundleToggle &&
               !item.inBundleId &&
@@ -794,6 +887,7 @@ export function VirtualizedThreadList({
                 data-thread-id={thread.id}
                 data-bundle-child={item.inBundleId || undefined}
                 data-multi-selected={isMultiSelected || undefined}
+                title={acctEmail}
                 onAnimationEnd={(event) => {
                   if (event.animationName === "mail-arrival-glow") {
                     event.currentTarget.classList.remove("mail-arrival");
@@ -826,6 +920,18 @@ export function VirtualizedThreadList({
                   setContext({ thread, x: event.clientX, y: event.clientY });
                 }}
               >
+                <span
+                  className="row-account-bar"
+                  role="img"
+                  aria-label={acctEmail ? `Account: ${acctEmail}` : undefined}
+                  title={acctEmail}
+                  data-account-id={thread.account_id}
+                  data-account-color={rowAccountColor}
+                  data-bar-state={isSelected ? "selected" : "account"}
+                  style={{
+                    background: isSelected ? "var(--accent)" : rowAccountColor,
+                  }}
+                />
                 <div className="row-line-1">
                   <div className="row-sender-wrap">
                     {hasMultiSelection && (
@@ -902,7 +1008,7 @@ export function VirtualizedThreadList({
                         <button
                           type="button"
                           className="mini-act mini-act-danger"
-                          title="Trash (#)"
+                          title="Trash (Delete / D)"
                           aria-label={`Trash ${thread.subject}`}
                           onClick={() => onTrashThread(thread)}
                         >
@@ -937,48 +1043,43 @@ export function VirtualizedThreadList({
 
                 <div className="row-line-3">
                   <span className="row-snippet">{decodeHtmlEntities(thread.snippet)}</span>
-                  <div className="row-pills">
-                    {showNeedsReplyBadge && (
-                      <span
-                        className="needs-reply-badge"
-                        data-testid="needs-reply-badge"
-                        title="Needs Reply"
-                      >
-                        Needs Reply
-                      </span>
-                    )}
-                    {showSubCategoryPills && subCat && (
-                      <span
-                        className="cat-pill sub-cat-pill"
-                        data-testid={`sub-cat-pill-${subCat.slug}`}
-                        title={`Updates › ${subCat.name}`}
-                      >
+                  {(showNeedsReplyBadge ||
+                    (showSubCategoryPills && subCat) ||
+                    (showCategoryPills && categoryLabel)) && (
+                    <div className="row-pills">
+                      {showNeedsReplyBadge && (
                         <span
-                          className="cat-pill-dot"
-                          style={{ background: subCat.color ?? "var(--accent)" }}
-                        />
-                        <span>{subCat.name}</span>
-                      </span>
-                    )}
-                    {showCategoryPills && cat && (
-                      <span className="cat-pill" title={`Category: ${cat.name}`}>
+                          className="needs-reply-badge"
+                          data-testid="needs-reply-badge"
+                          title="Needs Reply"
+                        >
+                          Needs Reply
+                        </span>
+                      )}
+                      {showSubCategoryPills && subCat && (
                         <span
-                          className="cat-pill-dot"
-                          style={{ background: cat.color ?? "var(--accent)" }}
-                        />
-                        <span>{cat.name}</span>
-                      </span>
-                    )}
-                    {effectiveShowAccountChips && acctMeta && (
-                      <span
-                        className="acct-tag"
-                        title={acctMeta.account.email}
-                        style={{ borderLeft: `2px solid ${acctMeta.color}` }}
-                      >
-                        {(acctMeta.account.display_name ?? acctMeta.account.email).split(" ")[0]}
-                      </span>
-                    )}
-                  </div>
+                          className="cat-pill sub-cat-pill"
+                          data-testid={`sub-cat-pill-${subCat.slug}`}
+                          title={`Updates › ${subCat.name}`}
+                        >
+                          <span
+                            className="cat-pill-dot"
+                            style={{ background: subCat.color ?? "var(--accent)" }}
+                          />
+                          <span>{subCat.name}</span>
+                        </span>
+                      )}
+                      {showCategoryPills && categoryLabel && (
+                        <span className="cat-pill" title={`Category: ${categoryLabel}`}>
+                          <span
+                            className="cat-pill-dot"
+                            style={{ background: categoryDotColor }}
+                          />
+                          <span>{categoryLabel}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );

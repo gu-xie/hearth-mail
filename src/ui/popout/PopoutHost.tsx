@@ -383,17 +383,7 @@ export function PopoutHost({
     undoPending.current.add(id);
     triageChannel.current.postMessage({ type: "undo", id } satisfies TriageMessage);
   }, [browserDemo]);
-  useEffect(() => {
-    if (route.kind !== "thread") return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== "z" || isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) return;
-      event.preventDefault();
-      undo();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [route.kind, undo]);
-  const triage = (kind: OpKind) => {
+  const triage = useCallback((kind: OpKind) => {
     if (browserDemo) {
       if (!thread) return;
       demoUndoSnapshot.current = thread;
@@ -433,7 +423,36 @@ export function PopoutHost({
     lastOpRef.current = id;
     setLastOp(id);
     triageChannel.current.postMessage({ type: "triage", id, threadId: thread.thread.id, kind } satisfies TriageMessage);
-  };
+  }, [browserDemo, thread]);
+  useEffect(() => {
+    if (route.kind !== "thread") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        isEditableEventTarget(event.target) ||
+        isEditableEventTarget(document.activeElement)
+      ) {
+        return;
+      }
+      const lower = event.key.toLowerCase();
+      if (!event.shiftKey && lower === "z") {
+        event.preventDefault();
+        undo();
+      } else if (
+        event.key === "#" ||
+        (!event.shiftKey &&
+          (event.key === "Delete" || event.key === "Backspace" || lower === "d"))
+      ) {
+        event.preventDefault();
+        triage("trash");
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [route.kind, undo, triage]);
   const titlebarLabel =
     route.kind === "compose"
       ? "New Message"
@@ -471,12 +490,6 @@ export function PopoutHost({
         {titlebarLabel}
       </span>
       <div className="popout-titlebar-meta" data-tauri-drag-region>
-        {route.kind === "compose" && (
-          <span className="popout-titlebar-badge" data-tauri-drag-region>
-            <Icon name="shield" size={14} />
-            <span>Manual Send Only</span>
-          </span>
-        )}
         {route.kind === "thread" && account && (
           <span className="popout-titlebar-account" data-tauri-drag-region>
             {account.email}

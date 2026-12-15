@@ -84,7 +84,11 @@ import { TriageOperations } from "./triageOperations";
 import { openTriageChannel, triageId, type TriageMessage } from "./triageChannel";
 import { animateArchive, animateUndo } from "./triageMotion";
 import { useInboxShortcuts } from "./useInboxShortcuts";
-import { getAccountColor, VirtualizedThreadList } from "./VirtualizedThreadList";
+import {
+  buildAccountColorMap,
+  getAccountColor,
+  VirtualizedThreadList,
+} from "./VirtualizedThreadList";
 import { ThreadView, type ReplySlotContext } from "../thread";
 import { newComposeId, savedComposeDrafts } from "../compose/localDraftStore";
 import { openPopout } from "../popout/popout";
@@ -695,6 +699,11 @@ export function SplitInboxView({
       setFocusedBundleId(null);
     }
   }, [isNotificationsCategory]);
+
+  const accountColorMap = useMemo(
+    () => buildAccountColorMap(accounts),
+    [accounts],
+  );
 
   const accountUnread = useMemo(
     () => computeAccountUnreadCounts(state.threads, accounts),
@@ -2563,7 +2572,7 @@ export function SplitInboxView({
           })()}
 
           {accounts.map((account, idx) => {
-            const color = getAccountColor(account, idx);
+            const color = accountColorMap.get(account.id) ?? getAccountColor(account, idx);
             const isExpanded = Boolean(expandedAccounts[account.id]);
             const active =
               state.accountId === account.id &&
@@ -2968,12 +2977,12 @@ export function SplitInboxView({
                 <button
                   type="button"
                   className="bulk-triage-btn bulk-triage-btn-danger"
-                  title="Trash selected (#)"
+                  title="Trash selected (Delete / D)"
                   onClick={() => handleBulkTrash(selectedThreadsForBulk)}
                 >
                   <Icon name="trash" size={14} />
                   <span>Trash</span>
-                  <KeyboardHint subtle>#</KeyboardHint>
+                  <KeyboardHint subtle>D</KeyboardHint>
                 </button>
                 <button
                   type="button"
@@ -3048,10 +3057,6 @@ export function SplitInboxView({
             selectedThreadIds={selectedThreadIds}
             activeCategoryName={activeCategoryName}
             listViewKey={`${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}`}
-            showAccountChips={
-              (state.accountId === ALL_ACCOUNT_ID || state.folder === "spam") &&
-              accounts.length > 1
-            }
             showCategoryPills={
               (state.folder !== "inbox" && state.folder !== "spam") ||
               state.categoryId === ALL_CATEGORY_ID ||

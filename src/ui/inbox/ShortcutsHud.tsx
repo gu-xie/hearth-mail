@@ -38,7 +38,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: "Triage",
     rows: [
       { label: "Archive", keys: ["E"] },
-      { label: "Trash", keys: ["#"] },
+      { label: "Trash", keys: ["Delete", "D"] },
       { label: "Move to category", keys: ["V"] },
       { label: "Star / unstar", keys: ["S"] },
       { label: "Mark read / unread", keys: ["U"] },

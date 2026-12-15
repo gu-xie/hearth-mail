@@ -1,10 +1,12 @@
 pub mod ai_http;
 pub mod config;
+pub mod contact_index;
 pub mod db;
 pub mod error;
 pub mod outbox;
 pub mod privacy;
 pub mod secrets;
+pub mod snippet;
 pub mod traits;
 pub mod types;
 
@@ -17,12 +19,27 @@ pub use config::{
     OnboardingConfig, PrivacyConfig, QuietHoursConfig, ThemeMode, UpdatesConfig,
     APP_SUPPORT_DIR_NAME,
 };
+pub use contact_index::{
+    decayed_score_at, event_score_weight_ref, extract_name_tokens, has_bulk_headers,
+    index_sent_message_conn, index_threads_conn, is_no_reply_address,
+    load_contact_self_aliases_conn, normalize_email, prefix_upper_bound,
+    recompute_contact_address_conn, sanitize_display_name, save_contact_self_aliases_conn,
+    subtract_deleted_threads_conn, BackfillBatchResult, ContactEventRole, ContactIndexState,
+    ContactMatchTier, ContactNameSource, ContactSearchRequest, ContactSource, ContactSuggestion,
+    ForgottenContact, CONTACT_HALF_LIFE_DAYS, CONTACT_HALF_LIFE_SECS,
+    CONTACT_MULTIPLIER_FROM_ACCOUNT, CONTACT_MULTIPLIER_OUTSIDE_SPACE,
+    CONTACT_MULTIPLIER_SPACE_PEER, CONTACT_SCORE_REF_EPOCH, CONTACT_WEIGHT_CO_RECIPIENT,
+    CONTACT_WEIGHT_RECEIVED_FROM, CONTACT_WEIGHT_SENT_CC_BCC, CONTACT_WEIGHT_SENT_TO,
+    DEFAULT_CONTACT_BACKFILL_BATCH_SIZE, DEFAULT_CONTACT_SEARCH_LIMIT, MAX_CONTACT_SEARCH_LIMIT,
+    METADATA_CONTACT_SELF_ALIASES,
+};
 pub use db::{
     delete_sender_rule_conn, detect_and_persist_account_tab_source_conn,
     extract_primary_sender_for_thread_conn, get_account_tab_source_conn,
     refile_inbox_threads_for_sender_rule_conn, resolve_gmail_category_for_thread_conn,
     resolve_visible_category_id_conn, restore_sender_rule_conn, set_account_tab_source_conn,
     upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
+    METADATA_SNIPPET_CLEANUP_V1,
 };
 pub use error::{HearthError, Result};
 pub use outbox::{
@@ -35,6 +52,10 @@ pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
 pub use secrets::{
     imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
     KeychainSecretStore,
+};
+pub use snippet::{
+    build_snippet, decode_html_entities, extract_visible_text_from_html, sanitize_snippet_text,
+    strip_css_blocks, MAX_SNIPPET_CHARS,
 };
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{

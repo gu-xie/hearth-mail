@@ -1552,6 +1552,17 @@ fn apply_optimistic_mutation(
         }
     }
 
+    if matches!(
+        kind,
+        OpKind::Trash
+            | OpKind::Untrash
+            | OpKind::MarkSpam
+            | OpKind::UnmarkSpam
+            | OpKind::MoveCategory
+    ) {
+        hearth_core::index_threads_conn(conn, &[thread_id.to_string()])?;
+    }
+
     let resulting_category_id: Option<String> = conn.query_row(
         "SELECT category_id FROM threads WHERE id = ?1",
         params![thread_id],
@@ -1687,6 +1698,17 @@ fn revert_thread_from_snapshot(
                 )?;
             }
         }
+    }
+
+    if matches!(
+        op.kind,
+        OpKind::Trash
+            | OpKind::Untrash
+            | OpKind::MarkSpam
+            | OpKind::UnmarkSpam
+            | OpKind::MoveCategory
+    ) {
+        hearth_core::index_threads_conn(conn, std::slice::from_ref(&op.thread_id))?;
     }
 
     let resulting_category_id: Option<String> = conn.query_row(

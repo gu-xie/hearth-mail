@@ -81,7 +81,11 @@ pub(crate) fn gmail_thread_to_fetched(
     let mut labels: Vec<Label> = Vec::new();
 
     let mut thread_subject: Option<String> = None;
-    let mut thread_snippet: Option<String> = raw.snippet.filter(|s| !s.is_empty());
+    let mut thread_snippet: Option<String> = raw
+        .snippet
+        .as_deref()
+        .map(hearth_core::snippet::sanitize_snippet_text)
+        .filter(|s| !s.is_empty());
     let mut last_message_at: Option<DateTime<Utc>> = None;
 
     for raw_msg in raw_messages {
@@ -156,7 +160,11 @@ pub(crate) fn gmail_thread_to_fetched(
             collect_mime_bodies(payload, &mut extracted)?;
         }
 
-        let snippet = raw_msg.snippet.unwrap_or_default();
+        let snippet = hearth_core::snippet::build_snippet(
+            extracted.body_text.as_deref(),
+            extracted.body_html.as_deref(),
+            raw_msg.snippet.as_deref(),
+        );
         if !snippet.is_empty() {
             thread_snippet = Some(snippet.clone());
         }
@@ -798,5 +806,94 @@ mod tests {
         assert!(fetched.labels.iter().any(|l| {
             l.provider_label_id == "CATEGORY_PERSONAL" && l.kind == LabelKind::Category
         }));
+    }
+
+    fn test_gmail_account() -> Account {
+        let now = Utc::now();
+        Account {
+            id: "acc-gmail-test".to_string(),
+            provider: hearth_core::MailProviderKind::Gmail,
+            email: "reader@example.test".to_string(),
+            display_name: Some("Reader".to_string()),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn gmail_html_only_message_ignores_css_polluted_provider_snippet() {
+        let html = concat!(
+            "<html><head><style>body {width: 600px;margin: 0 auto;} table {border-collapse: collapse;}</style></head>",
+            "<body><!--[if mso]><style>sup { font-size: 100% !important; }</style><![endif]-->",
+            "<style>.promo { color: #111; }</style>",
+            "<script>alert(1)</script>",
+            "<p>Welcome to Issue #7 &amp; our Q4 recap.</p></body></html>"
+        );
+        let raw = GmailThreadResource {
+            id: "thr-html-1".to_string(),
+            history_id: Some("100".to_string()),
+            snippet: Some("body {width: 600px;margin: 0 auto;} table {border-...".to_string()),
+            messages: Some(vec![GmailMessageResource {
+                id: "msg-html-1".to_string(),
+                thread_id: Some("thr-html-1".to_string()),
+                label_ids: Some(vec!["INBOX".to_string()]),
+                snippet: Some("body {width: 600px;margin: 0 auto;} table {border-...".to_string()),
+                history_id: Some("100".to_string()),
+                internal_date: Some("1734179400000".to_string()),
+                payload: Some(GmailMessagePart {
+                    part_id: Some("0".to_string()),
+                    mime_type: Some("text/html".to_string()),
+                    filename: None,
+                    headers: Some(vec![
+                        GmailHeader {
+                            name: "From".to_string(),
+                            value: "Digest <digest@example.test>".to_string(),
+                        },
+                        GmailHeader {
+                            name: "Subject".to_string(),
+                            value: "Issue #7".to_string(),
+                        },
+                    ]),
+                    body: Some(GmailMessagePartBody {
+                        attachment_id: None,
+                        size: Some(html.len() as u64),
+                        data: Some(base64url_encode_no_pad(html.as_bytes())),
+                    }),
+                    parts: None,
+                }),
+            }]),
+        };
+
+        let fetched = gmail_thread_to_fetched(&test_gmail_account(), raw).unwrap();
+        assert_eq!(fetched.thread.snippet, "Welcome to Issue #7 & our Q4 recap.");
+        assert_eq!(
+            fetched.messages[0].snippet,
+            "Welcome to Issue #7 & our Q4 recap."
+        );
+    }
+
+    #[test]
+    fn gmail_provider_only_fallback_snippet_strips_css_and_decodes_entities() {
+        let raw = GmailThreadResource {
+            id: "thr-fallback-1".to_string(),
+            history_id: Some("101".to_string()),
+            snippet: Some("sup { font-size: 100% !important; } Don&#39;t miss it &amp; join us.".to_string()),
+            messages: Some(vec![GmailMessageResource {
+                id: "msg-fallback-1".to_string(),
+                thread_id: Some("thr-fallback-1".to_string()),
+                label_ids: Some(vec!["INBOX".to_string()]),
+                snippet: Some("sup { font-size: 100% !important; } Don&#39;t miss it &amp; join us.".to_string()),
+                history_id: Some("101".to_string()),
+                internal_date: Some("1734179400000".to_string()),
+                payload: None,
+            }]),
+        };
+
+        let fetched = gmail_thread_to_fetched(&test_gmail_account(), raw).unwrap();
+        assert_eq!(fetched.thread.snippet, "Don't miss it & join us.");
+        assert_eq!(fetched.messages[0].snippet, "Don't miss it & join us.");
     }
 }

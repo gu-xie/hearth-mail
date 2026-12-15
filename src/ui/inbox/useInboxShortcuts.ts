@@ -88,7 +88,7 @@ export function isEditableEventTarget(
   }
   if (typeof el.closest === "function") {
     try {
-      if (el.closest('[contenteditable="true"], [contenteditable=""], input, textarea, select')) {
+      if (el.closest('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], input, textarea, select')) {
         return true;
       }
     } catch {
@@ -316,6 +316,9 @@ export function resolveInboxShortcut(
   }
   if (lower === "e") {
     return { type: "archive" };
+  }
+  if (key === "Delete" || key === "Backspace" || lower === "d") {
+    return { type: "trash" };
   }
   if (lower === "v") {
     return { type: "open_move_picker" };

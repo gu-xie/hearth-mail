@@ -127,7 +127,8 @@ it("falls back to demo accounts and demo handlers when popping out compose with 
     const titlebar = element.querySelector<HTMLElement>(".popout-titlebar[data-tauri-drag-region]");
     expect(titlebar).not.toBeNull();
     expect(titlebar?.textContent).toContain("New Message");
-    expect(titlebar?.textContent).toContain("Manual Send Only");
+    expect(titlebar?.textContent).not.toContain("Manual Send Only");
+    expect(titlebar?.querySelector(".popout-titlebar-badge")).toBeNull();
     // Compose has an interactive From: selector right below, so titlebar must not duplicate the account label
     expect(titlebar?.querySelector(".popout-titlebar-account")).toBeNull();
     await act(async () => {
@@ -287,5 +288,58 @@ it("hydrates hearthApi.listCategories() and passes resolved category names to Re
     expect(updatedProps.threadCategory).toBe("Daily Digest");
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("handles Delete, Backspace, D, and # to trash with undo toast in a popped-out thread reader and ignores editable targets (#113)", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const demoThread = BROWSER_DEMO_THREADS[0];
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "thread", id: demoThread.id }} browserDemo />);
+    });
+
+    // Editable input blocks Delete/Backspace/D/#
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    try {
+      input.focus();
+      for (const init of [
+        { key: "Delete" },
+        { key: "Backspace" },
+        { key: "d" },
+        { key: "#", shiftKey: true },
+      ]) {
+        await act(async () => {
+          input.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
+        });
+      }
+      expect(element.querySelector(".popout-undo-toast")).toBeNull();
+    } finally {
+      input.remove();
+    }
+
+    // Outside editable fields, each key trashes and Z undoes
+    for (const init of [
+      { key: "Delete" },
+      { key: "Backspace" },
+      { key: "d" },
+      { key: "#", shiftKey: true },
+    ]) {
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
+      });
+      expect(element.querySelector(".popout-undo-toast")).not.toBeNull();
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true, cancelable: true }));
+      });
+      expect(element.querySelector(".popout-undo-toast")).toBeNull();
+    }
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
   }
 });

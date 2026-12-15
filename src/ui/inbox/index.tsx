@@ -8,7 +8,9 @@ export {
 } from "./SplitInboxView";
 
 export {
+  ACCOUNT_PALETTE,
   VirtualizedThreadList,
+  buildAccountColorMap,
   getAccountColor,
   type VirtualizedThreadListProps,
 } from "./VirtualizedThreadList";

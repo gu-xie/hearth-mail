@@ -333,7 +333,7 @@ export function ThreadContextMenu({
               {isBulkTarget ? `Trash ${targetCount} selected` : "Trash"}
             </span>
           </span>
-          <KeyboardHint subtle>#</KeyboardHint>
+          <KeyboardHint subtle>Delete</KeyboardHint>
         </button>
       )}
 

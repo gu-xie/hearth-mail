@@ -75,7 +75,7 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         { action: "Multi-select thread", keys: ["X"] },
         { action: "Range select threads", keys: ["Shift+J", "Shift+K"] },
         { action: archiveLabel, keys: ["E", "Z"] },
-        { action: "Move to Trash", keys: ["#"] },
+        { action: "Move to Trash", keys: ["Delete", "D"] },
         { action: "Move Category", keys: ["V"] },
         { action: "Star / Mark Unread", keys: starUnreadKeys },
       ],

@@ -97,10 +97,10 @@ pub fn parse_raw_mime_message(raw: &[u8]) -> ParsedMimeMessage {
     let mut extracted = ExtractedMime::default();
     extract_mime_entity(&headers, body_bytes, "1", &mut extracted);
 
-    let snippet = build_snippet(
+    let snippet = hearth_core::snippet::build_snippet(
         extracted.body_text.as_deref(),
         extracted.body_html.as_deref(),
-        &subject,
+        None,
     );
 
     let headers_json = if json_obj.is_empty() {
@@ -637,35 +637,6 @@ pub fn parse_date_header(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-fn build_snippet(body_text: Option<&str>, body_html: Option<&str>, subject: &str) -> String {
-    let source = if let Some(text) = body_text.map(str::trim).filter(|s| !s.is_empty()) {
-        text.to_string()
-    } else if let Some(html) = body_html.map(str::trim).filter(|s| !s.is_empty()) {
-        strip_html_tags(html)
-    } else {
-        subject.to_string()
-    };
-    let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(180).collect()
-}
-
-fn strip_html_tags(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out
-}
-
 /// Builds a deterministic RFC 2822 `Message-ID` from the sender's email domain and `idempotency_key`.
 pub fn deterministic_message_id(account_email: &str, idempotency_key: &str) -> String {
     let domain = extract_clean_domain(account_email);
@@ -954,5 +925,83 @@ mod tests {
             Some("application/pdf")
         );
         assert_eq!(parsed.attachments[0].bytes, b"%PDF-1.4\n");
+        assert_eq!(parsed.snippet, "Hello Alex, Line two.");
+    }
+
+    #[test]
+    fn html_only_mime_message_strips_head_inline_style_script_comments_and_mso() {
+        let raw = concat!(
+            "From: \"Dispatch\" <digest@example.test>\r\n",
+            "To: reader@example.test\r\n",
+            "Subject: Synthetic Weekly Issue\r\n",
+            "Date: Tue, 15 Dec 2026 11:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/html; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "<!DOCTYPE html><html><head>",
+            "<title>Newsletter Head Title</title>",
+            "<style type=\"text/css\">body {width: 600px;margin: 0 auto;} table {border-collapse: collapse;}</style>",
+            "</head><body>",
+            "<!-- internal template comment -->",
+            "<!--[if mso]><style>sup { font-size: 100% !important; } body { padding: 0; }</style><table><tr><td>MSO Only</td></tr></table><![endif]-->",
+            "<style>.banner { background-color: #112233; }</style>",
+            "<script>window.__track = true;</script>",
+            "<p>View this post on the web</p>",
+            "<div>Today&rsquo;s highlights &amp; release recap&nbsp;&mdash; all synthetic.</div>",
+            "</body></html>\r\n"
+        );
+
+        let parsed = parse_raw_mime_message(raw.as_bytes());
+        assert!(parsed.body_text.is_none());
+        assert_eq!(
+            parsed.snippet,
+            "View this post on the web Today’s highlights & release recap — all synthetic."
+        );
+        assert!(!parsed.snippet.contains("width:"));
+        assert!(!parsed.snippet.contains("font-size"));
+        assert!(!parsed.snippet.contains("MSO Only"));
+        assert!(!parsed.snippet.contains("window.__track"));
+    }
+
+    #[test]
+    fn multipart_mime_prefers_text_plain_over_styled_html() {
+        let raw = concat!(
+            "From: \"Updates\" <updates@example.test>\r\n",
+            "To: reader@example.test\r\n",
+            "Subject: Build Status\r\n",
+            "Date: Tue, 15 Dec 2026 11:30:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/alternative; boundary=\"alt-bound\"\r\n",
+            "\r\n",
+            "--alt-bound\r\n",
+            "Content-Type: text/plain; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "Build succeeded for {release_tag}.\r\n",
+            "--alt-bound\r\n",
+            "Content-Type: text/html; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "<style>body { margin: 0; }</style><p>HTML body text</p>\r\n",
+            "--alt-bound--\r\n"
+        );
+
+        let parsed = parse_raw_mime_message(raw.as_bytes());
+        assert_eq!(parsed.snippet, "Build succeeded for {release_tag}.");
+    }
+
+    #[test]
+    fn css_only_html_mime_message_produces_empty_snippet() {
+        let raw = concat!(
+            "From: \"Styles\" <styles@example.test>\r\n",
+            "To: reader@example.test\r\n",
+            "Subject: CSS Only\r\n",
+            "Date: Tue, 15 Dec 2026 12:00:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/html; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "<head><style>@media (max-width: 600px) { .wrap { width: 100%; } } body { margin: 0; }</style></head>\r\n"
+        );
+
+        let parsed = parse_raw_mime_message(raw.as_bytes());
+        assert_eq!(parsed.snippet, "");
     }
 }

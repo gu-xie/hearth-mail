@@ -694,13 +694,10 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
       vi.advanceTimersByTime(1000);
     });
 
-    // NO initial suggestion on open in ComposeModal
+    // NO initial suggestion on open in ComposeModal, and no redundant banner/privacy pill
     expect(calls).toHaveLength(0);
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
-    // PrivacyBadgePill is visible in ComposeModal
-    expect(
-      container.querySelector('[data-privacy-scope="external_host"]'),
-    ).not.toBeNull();
+    expect(container.querySelector(".ai-draft-banner")).toBeNull();
 
     // Edit subject, then focus empty body -> triggers continuation with reply_mode: "compose"
     const subjectInput = container.querySelector<HTMLInputElement>("#compose-subject")!;
@@ -1289,7 +1286,7 @@ describe("Smart Compose inline ghost autocomplete (HEA-65)", () => {
 
     // Opening and closing DraftRequestPreview re-evaluates effect and retries cleanly
     const genBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Generate AI Draft"),
+      b.textContent?.includes("Draft with AI"),
     )!;
     await act(async () => {
       genBtn.click();

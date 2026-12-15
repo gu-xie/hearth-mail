@@ -632,7 +632,7 @@ describe("Multi-select & bulk triage", () => {
       getRow("t-3").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
       getRow("t-4").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
     });
-    const trashBtn = document.querySelector<HTMLButtonElement>('button[title="Trash selected (#)"]')!;
+    const trashBtn = document.querySelector<HTMLButtonElement>('button[title="Trash selected (Delete / D)"]')!;
     await act(async () => {
       trashBtn.click();
     });

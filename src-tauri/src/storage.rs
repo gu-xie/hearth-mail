@@ -194,6 +194,8 @@ pub fn upsert_fetched_threads_with_new_messages(
         let tx = conn.unchecked_transaction()?;
         let mut newly_inserted: Vec<NotificationCandidate> = Vec::new();
 
+        hearth_core::subtract_deleted_threads_conn(&tx, deleted_thread_ids)?;
+
         for deleted_id in deleted_thread_ids {
             tx.execute(
                 "DELETE FROM threads WHERE id = ?1 OR provider_thread_id = ?1",
@@ -612,6 +614,12 @@ pub fn upsert_fetched_threads_with_new_messages(
                 }
             }
         }
+
+        let upserted_thread_ids: Vec<String> = fetched_threads
+            .iter()
+            .map(|ft| ft.thread.id.clone())
+            .collect();
+        hearth_core::index_threads_conn(&tx, &upserted_thread_ids)?;
 
         tx.commit()?;
         Ok(newly_inserted)
@@ -1403,7 +1411,7 @@ fn build_classification_candidate_conn(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(strip_html_tags)
+                    .map(hearth_core::snippet::extract_visible_text_from_html)
                     .filter(|s| !s.is_empty())
             })
         })
@@ -1467,38 +1475,6 @@ fn extract_sender_from_participants(
         }
     }
     fallback
-}
-
-fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    let mut last_was_space = true;
-    for ch in input.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                if !last_was_space {
-                    out.push(' ');
-                    last_was_space = true;
-                }
-            }
-            '>' => {
-                in_tag = false;
-            }
-            _ if in_tag => {}
-            c if c.is_whitespace() => {
-                if !last_was_space {
-                    out.push(' ');
-                    last_was_space = true;
-                }
-            }
-            c => {
-                out.push(c);
-                last_was_space = false;
-            }
-        }
-    }
-    out.trim().to_string()
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {

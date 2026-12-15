@@ -22,8 +22,13 @@ export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const destinationLabel = badge
-    ? `${badge.label}${badge.host ? ` (${badge.host})` : ""}`
+  const isLocalInference = Boolean(
+    badge && !badge.is_cloud && badge.scope !== "external_host",
+  );
+  const displayBadge =
+    badge && isLocalInference ? { ...badge, host: "" } : badge;
+  const destinationLabel = displayBadge
+    ? `${displayBadge.label}${displayBadge.host && !displayBadge.label.includes(displayBadge.host) ? ` (${displayBadge.host})` : ""}`
     : "Unknown";
   const payloadChars =
     request.prompt.length + (request.thread_context?.length ?? 0);
@@ -47,7 +52,7 @@ export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
             Review what will be sent to the AI
           </strong>
         </div>
-        {badge && <PrivacyBadgePill badge={badge} />}
+        {displayBadge && <PrivacyBadgePill badge={displayBadge} />}
       </div>
 
       <div className="ai-draft-review-meta">

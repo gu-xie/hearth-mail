@@ -605,18 +605,20 @@
 .thread-row.selected {
   background: var(--bg-surface-active);
 }
-.thread-row.selected::before {
-  content: "";
+.row-account-bar {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
   width: 3px;
+  z-index: 1;
+  transition: background var(--dur-fast) var(--ease-snappy);
+}
+.thread-row.selected .row-account-bar {
   background: var(--accent);
 }
 .thread-row.multi-selected {
   background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent-text);
 }
 .thread-row.multi-selected:hover {
   background: var(--bg-surface-active);
@@ -829,6 +831,8 @@
 }
 
 .row-snippet {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
   overflow: hidden;
@@ -845,9 +849,7 @@
 }
 
 .thread-row:hover .row-pills,
-.thread-row:focus-within .row-pills,
-.thread-row:hover .acct-tag,
-.thread-row:focus-within .acct-tag {
+.thread-row:focus-within .row-pills {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -863,21 +865,14 @@
   background: var(--bg-surface);
   border: var(--hairline) solid var(--border-hairline);
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cat-pill-dot {
   width: 5px;
   height: 5px;
   border-radius: var(--radius-round);
-}
-
-.acct-tag {
-  font-size: var(--text-xs);
-  padding: var(--space-0-5) var(--space-1);
-  border-radius: var(--radius-xs);
-  background: var(--bg-surface);
-  border: var(--hairline) solid var(--border-hairline);
-  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
@@ -1416,5 +1411,8 @@
   .bulk-triage-bar,
   .thread-row-skeleton {
     animation: none;
+  }
+  .row-account-bar {
+    transition: none;
   }
 }
