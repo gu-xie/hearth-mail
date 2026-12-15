@@ -30,6 +30,8 @@ pub const MACOS_TRAFFIC_LIGHT_Y: f64 = 22.0;
 pub const DARK_CANVAS_BG: Color = Color(12, 13, 15, 255);
 /// Frosted Glass & Mist Grey (Light) neutral mist canvas fallback (`#eceef1`).
 pub const LIGHT_CANVAS_BG: Color = Color(236, 238, 241, 255);
+/// Transparent WebView2 canvas used when Windows 11 Mica backdrop succeeds.
+pub const TRANSPARENT_CANVAS_BG: Color = Color(0, 0, 0, 0);
 
 /// Maps Hearth Mail's `ThemeMode` to Tauri's native window/app theme.
 /// `ThemeMode::System` maps to `None` so macOS appearance changes propagate natively.
@@ -41,7 +43,8 @@ pub fn tauri_theme_for_mode(mode: ThemeMode) -> Option<Theme> {
     }
 }
 
-/// Fallback opaque canvas color for platforms without macOS behind-window vibrancy.
+/// Fallback opaque canvas color for platforms without behind-window vibrancy (e.g. Windows 10
+/// or whenever Mica cannot be applied).
 pub fn fallback_canvas_color(mode: ThemeMode, resolved_system: Option<Theme>) -> Color {
     match mode {
         ThemeMode::Dark => DARK_CANVAS_BG,
@@ -54,6 +57,35 @@ pub fn fallback_canvas_color(mode: ThemeMode, resolved_system: Option<Theme>) ->
     }
 }
 
+/// Maps Hearth Mail's `ThemeMode` (plus optional resolved system theme) to the `dark` flag
+/// expected by `window_vibrancy::apply_mica` on Windows 11.
+pub fn mica_dark_for_mode(mode: ThemeMode, resolved_system: Option<Theme>) -> Option<bool> {
+    match mode {
+        ThemeMode::Dark => Some(true),
+        ThemeMode::Light => Some(false),
+        ThemeMode::System => match resolved_system {
+            Some(Theme::Dark) => Some(true),
+            Some(Theme::Light) => Some(false),
+            _ => None,
+        },
+    }
+}
+
+/// Picks the WebView2 background color on Windows: transparent when Windows 11 Mica is active
+/// so desktop tinting shines through, or the opaque theme canvas (`#0c0d0f` / `#eceef1`) on
+/// Windows 10 or whenever Mica fails.
+pub fn windows_canvas_color(
+    mode: ThemeMode,
+    resolved_system: Option<Theme>,
+    mica_applied: bool,
+) -> Color {
+    if mica_applied {
+        TRANSPARENT_CANVAS_BG
+    } else {
+        fallback_canvas_color(mode, resolved_system)
+    }
+}
+
 /// Canonical macOS behind-window vibrancy configuration shared by main and pop-out windows.
 #[cfg(target_os = "macos")]
 pub fn macos_window_effects() -> WindowEffectsConfig {
@@ -63,11 +95,23 @@ pub fn macos_window_effects() -> WindowEffectsConfig {
         .build()
 }
 
-/// Applies the configured theme to an existing window.
+/// Applies the configured theme (and Windows 11 Mica with solid canvas fallback) to an existing window.
 pub fn apply_window_theme<R: Runtime>(window: &WebviewWindow<R>, mode: ThemeMode) {
     let _ = window.set_theme(tauri_theme_for_mode(mode));
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let resolved = window.theme().ok();
+        let mica_applied =
+            window_vibrancy::apply_mica(window, mica_dark_for_mode(mode, resolved)).is_ok();
+        let _ = window.set_background_color(Some(windows_canvas_color(
+            mode,
+            resolved,
+            mica_applied,
+        )));
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let resolved = window.theme().ok();
         let _ = window.set_background_color(Some(fallback_canvas_color(mode, resolved)));
@@ -77,6 +121,9 @@ pub fn apply_window_theme<R: Runtime>(window: &WebviewWindow<R>, mode: ThemeMode
 /// Configures the main window during app `setup()` before revealing it, preventing
 /// any appearance mismatch or white flash on startup.
 pub fn apply_main_window_startup_craft<R: Runtime>(window: &WebviewWindow<R>, mode: ThemeMode) {
+    #[cfg(target_os = "windows")]
+    let _ = window.set_decorations(true);
+
     apply_window_theme(window, mode);
 
     #[cfg(target_os = "macos")]
@@ -93,8 +140,10 @@ pub fn sync_app_theme<R: Runtime>(app: &AppHandle<R>, mode: ThemeMode) {
     }
 }
 
-/// Applies Hearth Mail's native macOS overlay titlebar, traffic lights, vibrancy,
-/// and theme to a pop-out `WebviewWindowBuilder` so pop-outs match the main window.
+/// Applies platform-native window craft to a pop-out `WebviewWindowBuilder` so pop-outs match
+/// the main window:
+/// - macOS: overlay titlebar, traffic light inset, transparent WKWebView, `underWindowBackground`.
+/// - Windows: native title bar (`decorations: true`), hidden until post-build Mica/fallback craft.
 pub fn configure_popout_builder<'a, R: Runtime>(
     builder: WebviewWindowBuilder<'a, R, AppHandle<R>>,
     mode: ThemeMode,
@@ -116,9 +165,36 @@ pub fn configure_popout_builder<'a, R: Runtime>(
             .effects(macos_window_effects())
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        builder
+            .decorations(true)
+            .transparent(true)
+            .visible(false)
+            .background_color(fallback_canvas_color(mode, None))
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         builder.background_color(fallback_canvas_color(mode, None))
+    }
+}
+
+/// Completes platform-specific pop-out window setup immediately after `WebviewWindowBuilder::build`.
+/// On Windows this applies Mica (with solid `#0c0d0f` / `#eceef1` fallback) before showing the window.
+pub fn apply_popout_window_post_build_craft<R: Runtime>(
+    window: &WebviewWindow<R>,
+    mode: ThemeMode,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        apply_window_theme(window, mode);
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, mode);
     }
 }
 
@@ -162,6 +238,7 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
         let main = &conf["app"]["windows"][0];
 
+        assert_eq!(main["decorations"], true);
         assert_eq!(main["titleBarStyle"], "Overlay");
         assert_eq!(main["hiddenTitle"], true);
         assert_eq!(main["transparent"], true);
@@ -180,6 +257,59 @@ mod tests {
             serde_json::json!(["underWindowBackground"])
         );
         assert_eq!(main["windowEffects"]["state"], "followsWindowActiveState");
+    }
+
+    #[test]
+    fn windows_mica_theme_and_solid_fallback_selection() {
+        assert_eq!(mica_dark_for_mode(ThemeMode::Dark, None), Some(true));
+        assert_eq!(mica_dark_for_mode(ThemeMode::Light, None), Some(false));
+        assert_eq!(
+            mica_dark_for_mode(ThemeMode::System, Some(Theme::Dark)),
+            Some(true)
+        );
+        assert_eq!(
+            mica_dark_for_mode(ThemeMode::System, Some(Theme::Light)),
+            Some(false)
+        );
+        assert_eq!(mica_dark_for_mode(ThemeMode::System, None), None);
+
+        assert_eq!(
+            windows_canvas_color(ThemeMode::Dark, None, true),
+            TRANSPARENT_CANVAS_BG
+        );
+        assert_eq!(
+            windows_canvas_color(ThemeMode::Light, None, true),
+            TRANSPARENT_CANVAS_BG
+        );
+        assert_eq!(
+            windows_canvas_color(ThemeMode::Dark, None, false),
+            DARK_CANVAS_BG
+        );
+        assert_eq!(
+            windows_canvas_color(ThemeMode::Light, None, false),
+            LIGHT_CANVAS_BG
+        );
+        assert_eq!(
+            windows_canvas_color(ThemeMode::System, Some(Theme::Light), false),
+            LIGHT_CANVAS_BG
+        );
+    }
+
+    #[test]
+    fn tauri_windows_bundle_config_uses_nsis_current_user_and_bootstrapper() {
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
+        assert_eq!(base["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
+        assert_eq!(
+            base["bundle"]["windows"]["webviewInstallMode"]["type"],
+            "downloadBootstrapper"
+        );
+        assert!(base["bundle"]["windows"].get("signCommand").is_none());
+
+        let win: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json"))
+                .expect("valid tauri.windows.conf.json");
+        assert_eq!(win["bundle"]["targets"], serde_json::json!(["nsis"]));
     }
 
     #[cfg(target_os = "macos")]

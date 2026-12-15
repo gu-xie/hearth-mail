@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Utc};
 use hearth_classify::{ClassifyResult, ClassifierRouter};
+use hearth_core::config::CONFIG_FILE_NAME;
 use hearth_core::{
     classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
     load_or_default_config, save_config, validate_config, AppConfig, ClassifierProfile,
@@ -579,9 +580,21 @@ pub fn resolve_db_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    dirs_fallback_data_dir()
-        .join(APP_SUPPORT_DIR_NAME)
-        .join("hearth.db")
+    if let Some(dir) = resolve_app_data_dir() {
+        return dir.join("hearth.db");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::temp_dir()
+            .join(APP_SUPPORT_DIR_NAME)
+            .join("hearth.db")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from(".")
+            .join(APP_SUPPORT_DIR_NAME)
+            .join("hearth.db")
+    }
 }
 
 pub fn resolve_config_path() -> PathBuf {
@@ -590,13 +603,74 @@ pub fn resolve_config_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    default_config_path().unwrap_or_else(|_| PathBuf::from("config.toml"))
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(dir) = resolve_app_data_dir() {
+            return dir.join(CONFIG_FILE_NAME);
+        }
+    }
+    default_config_path().unwrap_or_else(|_| PathBuf::from(CONFIG_FILE_NAME))
 }
 
-fn dirs_fallback_data_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Application Support"))
-        .unwrap_or_else(|| PathBuf::from("."))
+/// Resolves Hearth Mail's per-user application data directory:
+/// - Windows: `%APPDATA%\Hearth Mail` (preferring non-empty `APPDATA`, falling back to
+///   `dirs::config_dir()` and `%USERPROFILE%\AppData\Roaming`, NEVER `HOME/Library/Application Support`
+///   and NEVER falling back to `.` when `HOME` is unset).
+/// - macOS: `~/Library/Application Support/Hearth Mail` (unchanged).
+/// - Other OSes: OS config dir + `Hearth Mail`.
+pub fn resolve_app_data_dir() -> Option<PathBuf> {
+    resolve_app_data_dir_for_platform(
+        cfg!(target_os = "windows"),
+        cfg!(target_os = "macos"),
+        std::env::var_os("APPDATA"),
+        dirs::config_dir(),
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("HOME"),
+    )
+}
+
+fn non_empty_path(val: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    val.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+fn resolve_app_data_dir_for_platform(
+    is_windows: bool,
+    is_macos: bool,
+    appdata: Option<std::ffi::OsString>,
+    dirs_config: Option<PathBuf>,
+    userprofile: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if is_windows {
+        if let Some(base) = non_empty_path(appdata) {
+            return Some(base.join(APP_SUPPORT_DIR_NAME));
+        }
+        if let Some(base) = dirs_config {
+            return Some(base.join(APP_SUPPORT_DIR_NAME));
+        }
+        if let Some(profile) = non_empty_path(userprofile) {
+            return Some(
+                profile
+                    .join("AppData")
+                    .join("Roaming")
+                    .join(APP_SUPPORT_DIR_NAME),
+            );
+        }
+        return None;
+    }
+
+    if is_macos {
+        if let Some(h) = non_empty_path(home) {
+            return Some(
+                h.join("Library")
+                    .join("Application Support")
+                    .join(APP_SUPPORT_DIR_NAME),
+            );
+        }
+        return dirs_config.map(|base| base.join(APP_SUPPORT_DIR_NAME));
+    }
+
+    dirs_config.map(|base| base.join(APP_SUPPORT_DIR_NAME))
 }
 
 pub fn has_non_empty_secret(secrets: &dyn SecretStore, key: Option<&str>) -> bool {
@@ -706,4 +780,93 @@ fn sanitize_keyless_cloud_draft_config(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn windows_data_dir_resolves_to_appdata_hearth_mail_even_without_home() {
+        let dir = resolve_app_data_dir_for_platform(
+            true,
+            false,
+            Some(OsString::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            None,
+            None,
+        )
+        .expect("APPDATA resolves Windows data dir");
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\alex\AppData\Roaming").join(APP_SUPPORT_DIR_NAME)
+        );
+        assert!(!dir.to_string_lossy().contains("Library"));
+    }
+
+    #[test]
+    fn windows_data_dir_falls_back_to_dirs_config_then_userprofile_never_cwd_or_library() {
+        let from_dirs = resolve_app_data_dir_for_platform(
+            true,
+            false,
+            Some(OsString::new()),
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            Some(OsString::from("/Users/should-ignore")),
+        )
+        .expect("dirs::config_dir fallback works");
+        assert_eq!(
+            from_dirs,
+            PathBuf::from(r"C:\Users\alex\AppData\Roaming").join(APP_SUPPORT_DIR_NAME)
+        );
+
+        let from_profile = resolve_app_data_dir_for_platform(
+            true,
+            false,
+            None,
+            None,
+            Some(OsString::from(r"C:\Users\alex")),
+            Some(OsString::from("/Users/should-ignore")),
+        )
+        .expect("USERPROFILE fallback works");
+        assert_eq!(
+            from_profile,
+            PathBuf::from(r"C:\Users\alex")
+                .join("AppData")
+                .join("Roaming")
+                .join(APP_SUPPORT_DIR_NAME)
+        );
+
+        // When no Windows base dir exists, returns None rather than falling back to `.` or `HOME/Library/...`.
+        let missing = resolve_app_data_dir_for_platform(
+            true,
+            false,
+            None,
+            None,
+            None,
+            Some(OsString::from("/Users/should-ignore")),
+        );
+        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn macos_data_dir_preserves_library_application_support_hearth_mail() {
+        let dir = resolve_app_data_dir_for_platform(
+            false,
+            true,
+            Some(OsString::from(r"C:\ignored")),
+            None,
+            None,
+            Some(OsString::from("/Users/alex")),
+        )
+        .expect("macOS resolves HOME/Library/Application Support/Hearth Mail");
+        assert_eq!(
+            dir,
+            PathBuf::from("/Users/alex")
+                .join("Library")
+                .join("Application Support")
+                .join(APP_SUPPORT_DIR_NAME)
+        );
+    }
 }

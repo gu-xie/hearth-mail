@@ -13,16 +13,31 @@
 /// Action to take when a window receives `WindowEvent::CloseRequested`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
-    /// Hide the main window and keep the app running in the background for sync.
+    /// Hide the main window and keep the app running in the background for sync (macOS).
     HideMainWindow,
+    /// Quit the application cleanly when closing the main window (Windows / non-macOS).
+    QuitApp,
     /// Allow the window (e.g. a pop-out) to close normally.
     CloseWindow,
 }
 
 /// Decides how to handle `CloseRequested` for `label` on macOS.
 pub fn close_action(label: &str) -> CloseAction {
+    close_action_for_platform(label, true)
+}
+
+/// Decides how to handle `CloseRequested` for `label` on the given platform.
+///
+/// - macOS: closing `main` hides it for background sync; pop-outs close normally.
+/// - Windows / non-macOS: closing `main` quits the app (phase 1, no tray icon);
+///   pop-outs close normally.
+pub fn close_action_for_platform(label: &str, is_macos: bool) -> CloseAction {
     if label == "main" {
-        CloseAction::HideMainWindow
+        if is_macos {
+            CloseAction::HideMainWindow
+        } else {
+            CloseAction::QuitApp
+        }
     } else {
         CloseAction::CloseWindow
     }
@@ -105,8 +120,30 @@ mod tests {
     #[test]
     fn closing_main_hides_it_for_background_sync_while_popouts_close() {
         assert_eq!(close_action("main"), CloseAction::HideMainWindow);
+        assert_eq!(
+            close_action_for_platform("main", true),
+            CloseAction::HideMainWindow
+        );
         for label in ["thread-1", "compose-2", "reply-3"] {
             assert_eq!(close_action(label), CloseAction::CloseWindow);
+            assert_eq!(
+                close_action_for_platform(label, true),
+                CloseAction::CloseWindow
+            );
+        }
+    }
+
+    #[test]
+    fn closing_main_quits_on_windows_while_popouts_close() {
+        assert_eq!(
+            close_action_for_platform("main", false),
+            CloseAction::QuitApp
+        );
+        for label in ["thread-1", "compose-2", "reply-3"] {
+            assert_eq!(
+                close_action_for_platform(label, false),
+                CloseAction::CloseWindow
+            );
         }
     }
 

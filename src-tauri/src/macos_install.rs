@@ -660,6 +660,7 @@ mod tests {
     use flate2::Compression;
     use std::io::Write;
 
+    #[cfg(target_os = "macos")]
     fn make_fake_app_bundle(root: &Path, bundle_id: &str, version: &str) {
         let contents = root.join("Contents");
         let macos = contents.join("MacOS");

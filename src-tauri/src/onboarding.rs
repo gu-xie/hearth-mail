@@ -361,8 +361,11 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]);
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = std::process::Command::new("rundll32.exe");
+        c.arg("url.dll,FileProtocolHandler")
+            .creation_flags(CREATE_NO_WINDOW);
         c
     };
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]

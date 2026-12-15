@@ -15,8 +15,11 @@ use hearth_core::{
     is_spam_category_ref, Database, NotificationsConfig, NEEDS_REPLY_CATEGORY_ID,
     NEEDS_REPLY_CATEGORY_SLUG,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
+#[cfg(target_os = "macos")]
+use tauri::{Emitter, Manager};
 
+#[cfg(target_os = "macos")]
 use crate::events::{NotificationOpenThreadEvent, EVENT_NOTIFICATION_OPEN_THREAD};
 use crate::sync_scheduler::should_notify_for_thread;
 
@@ -481,6 +484,7 @@ extern "C" fn on_macos_notification_clicked(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn bring_main_window_to_front_and_open_thread(
     app: &AppHandle,
     thread_id: &str,
@@ -571,7 +575,29 @@ fn to_c_string_sanitized(value: &str) -> std::ffi::CString {
     std::ffi::CString::new(cleaned).unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
 }
 
-/// Delivers one local alert via macOS `UNUserNotificationCenter`. Safe no-op outside `.app` bundles.
+/// Formats a `LocalNotification`'s body text for platforms without a separate subtitle field
+/// (such as Windows toast notifications), combining subtitle and body cleanly.
+pub fn format_windows_toast_body(notification: &LocalNotification) -> String {
+    match notification
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(subtitle) => {
+            let body = notification.body.trim();
+            if body.is_empty() || body == subtitle {
+                subtitle.to_string()
+            } else {
+                format!("{subtitle}\n{body}")
+            }
+        }
+        None => notification.body.clone(),
+    }
+}
+
+/// Delivers one local alert via macOS `UNUserNotificationCenter` or Windows toast notifications
+/// (`tauri-plugin-notification`). Safe no-op in unbundled test processes.
 /// Never logs subjects, senders, snippets, or addresses.
 pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
     #[cfg(target_os = "macos")]
@@ -596,7 +622,22 @@ pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
             )
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use tauri_plugin_notification::NotificationExt;
+
+        let Some(app) = APP_HANDLE.get() else {
+            return false;
+        };
+        let body = format_windows_toast_body(notification);
+        app.notification()
+            .builder()
+            .title(notification.title.as_str())
+            .body(body)
+            .show()
+            .is_ok()
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let _ = notification;
         false
@@ -1044,6 +1085,32 @@ mod tests {
             message_ids: vec!["m-1".to_string()],
         };
         assert!(!deliver_local_notification(&alert));
+    }
+
+    #[test]
+    fn windows_toast_body_combines_subtitle_and_body_cleanly() {
+        let mut alert = LocalNotification {
+            identifier: "hearth-msg-1".to_string(),
+            title: "Alex Rivera".to_string(),
+            subtitle: Some("Needs Reply · Schedule".to_string()),
+            body: "Checking in on the schedule".to_string(),
+            thread_id: Some("t-1".to_string()),
+            account_id: Some("acc-work".to_string()),
+            is_needs_reply: true,
+            is_summary: false,
+            message_ids: vec!["m-1".to_string()],
+        };
+        assert_eq!(
+            format_windows_toast_body(&alert),
+            "Needs Reply · Schedule\nChecking in on the schedule"
+        );
+
+        alert.body = "Needs Reply · Schedule".to_string();
+        assert_eq!(format_windows_toast_body(&alert), "Needs Reply · Schedule");
+
+        alert.subtitle = None;
+        alert.body = "Plain snippet".to_string();
+        assert_eq!(format_windows_toast_body(&alert), "Plain snippet");
     }
 
     #[test]
