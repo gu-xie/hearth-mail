@@ -18,18 +18,27 @@ use crate::network::{execute_logged_request, LoggedRequest, NetworkLogSink};
 pub const DEFAULT_GOOGLE_OAUTH_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_GOOGLE_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_GOOGLE_OAUTH_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
+pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+/// Default scopes requested by bring-your-own Google OAuth clients at sign-in.
 pub const DEFAULT_GMAIL_SCOPES: &[&str] = &[
-    "https://www.googleapis.com/auth/gmail.modify",
+    GMAIL_MODIFY_SCOPE,
     "https://www.googleapis.com/auth/gmail.send",
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
 ];
-/// Minimal scope requested by the official Hearth Google OAuth client.
-pub const HEARTH_GMAIL_SCOPES: &[&str] = &["https://www.googleapis.com/auth/gmail.modify"];
-/// Incremental read-only Google People scope for saved contacts (BYO Google accounts only).
+/// Scopes requested by the built-in official Hearth Google OAuth client at sign-in:
+/// Gmail access plus read-only saved contacts and Other contacts.
+pub const HEARTH_GMAIL_SCOPES: &[&str] = &[
+    GMAIL_MODIFY_SCOPE,
+    GOOGLE_PEOPLE_CONTACTS_SCOPE,
+    GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+];
+/// Read-only Google People scope for saved contacts.
 pub const GOOGLE_PEOPLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.readonly";
-/// Incremental read-only Google People scope for "Other contacts" (BYO Google accounts only).
+/// Read-only Google People scope for "Other contacts".
 pub const GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE: &str =
     "https://www.googleapis.com/auth/contacts.other.readonly";
-/// Incremental scopes requested ONLY when a user turns on Google People in Settings → Contacts.
+/// Read-only Google People contacts scopes requested at sign-in and via incremental consent.
 pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
     GOOGLE_PEOPLE_CONTACTS_SCOPE,
     GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
@@ -46,7 +55,45 @@ pub fn people_token_secret_key(account_id: &str) -> String {
     format!("hearth.gmail.{account_id}.people_tokens")
 }
 
+/// Summary of which Google contacts OAuth scopes are explicitly granted on a token or account.
+///
+/// Missing or empty `scope` values on legacy tokens are treated as unknown (not granted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GooglePeopleScopeStatus {
+    /// `https://www.googleapis.com/auth/contacts.readonly` (saved contacts).
+    pub saved_contacts: bool,
+    /// `https://www.googleapis.com/auth/contacts.other.readonly` (Other contacts).
+    pub other_contacts: bool,
+}
+
+impl GooglePeopleScopeStatus {
+    /// Inspects `tokens.scope` for granted Google contacts scopes.
+    pub fn from_tokens(tokens: &OAuthTokens) -> Self {
+        Self {
+            saved_contacts: token_has_scope(tokens, GOOGLE_PEOPLE_CONTACTS_SCOPE),
+            other_contacts: token_has_scope(tokens, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE),
+        }
+    }
+
+    /// Returns `true` when at least one contacts scope is granted.
+    pub fn any_granted(&self) -> bool {
+        self.saved_contacts || self.other_contacts
+    }
+
+    /// Returns `true` when both saved contacts and Other contacts scopes are granted.
+    pub fn all_granted(&self) -> bool {
+        self.saved_contacts && self.other_contacts
+    }
+
+    /// Returns `true` when exactly one of the two contacts scopes is granted.
+    pub fn is_partial(&self) -> bool {
+        self.saved_contacts != self.other_contacts
+    }
+}
+
 /// Returns `true` when `tokens.scope` explicitly includes `required_scope`.
+///
+/// Missing or empty `scope` values are treated as unknown (returns `false`).
 pub fn token_has_scope(tokens: &OAuthTokens, required_scope: &str) -> bool {
     tokens
         .scope
@@ -54,11 +101,23 @@ pub fn token_has_scope(tokens: &OAuthTokens, required_scope: &str) -> bool {
         .is_some_and(|raw| raw.split_whitespace().any(|s| s == required_scope))
 }
 
-/// Returns `true` when `tokens` includes at least one Google People contacts scope.
+/// Returns `true` when `tokens.scope` explicitly includes `GMAIL_MODIFY_SCOPE`.
+pub fn token_has_gmail_modify_scope(tokens: &OAuthTokens) -> bool {
+    token_has_scope(tokens, GMAIL_MODIFY_SCOPE)
+}
+
+/// Returns `true` when `tokens` explicitly includes at least one Google People contacts scope.
+///
+/// Missing or empty `scope` values are treated as unknown (returns `false`).
 pub fn token_has_any_people_scope(tokens: &OAuthTokens) -> bool {
     GOOGLE_PEOPLE_SCOPES
         .iter()
         .any(|scope| token_has_scope(tokens, scope))
+}
+
+/// Returns the granted Google contacts scopes for `tokens`.
+pub fn token_people_scope_status(tokens: &OAuthTokens) -> GooglePeopleScopeStatus {
+    GooglePeopleScopeStatus::from_tokens(tokens)
 }
 
 /// OAuth 2.0 token bundle persisted exclusively in `SecretStore`.
@@ -476,18 +535,16 @@ pub async fn exchange_code_for_kind(
     .await
 }
 
-/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in
-/// `SecretStore` under an explicit `secret_key`.
+/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens without persisting
+/// them to `SecretStore`.
 #[allow(clippy::too_many_arguments)]
-pub async fn exchange_code_to_secret_key(
+pub async fn exchange_code_without_saving(
     client: &reqwest::Client,
     sink: &dyn NetworkLogSink,
-    secrets: &dyn SecretStore,
     provider_id: &str,
     oauth_token_url: &str,
     client_id: &str,
     client_secret: Option<&str>,
-    secret_key: &str,
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
@@ -529,7 +586,7 @@ pub async fn exchange_code_to_secret_key(
     let parsed: GoogleTokenResponse = serde_json::from_slice(&resp.body)
         .map_err(|e| HearthError::Serialization(format!("invalid OAuth token response: {e}")))?;
 
-    let tokens = OAuthTokens {
+    Ok(OAuthTokens {
         access_token: parsed.access_token,
         refresh_token: parsed.refresh_token,
         token_type: parsed.token_type.unwrap_or_else(|| "Bearer".to_string()),
@@ -538,7 +595,39 @@ pub async fn exchange_code_to_secret_key(
             .expires_in
             .map(|secs| Utc::now() + ChronoDuration::seconds(secs)),
         client_kind,
-    };
+    })
+}
+
+/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in
+/// `SecretStore` under an explicit `secret_key`.
+#[allow(clippy::too_many_arguments)]
+pub async fn exchange_code_to_secret_key(
+    client: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+    oauth_token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    secret_key: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    client_kind: GmailOAuthClientKind,
+) -> Result<OAuthTokens> {
+    let tokens = exchange_code_without_saving(
+        client,
+        sink,
+        provider_id,
+        oauth_token_url,
+        client_id,
+        client_secret,
+        code,
+        code_verifier,
+        redirect_uri,
+        client_kind,
+    )
+    .await?;
 
     save_tokens_at_key(secrets, secret_key, &tokens)?;
     Ok(tokens)

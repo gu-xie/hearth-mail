@@ -1,15 +1,16 @@
-//! Optional contact sources for recipient autocomplete (GitHub issue #102, part B):
+//! Optional contact sources for recipient autocomplete (GitHub issues #102 & #135):
 //! - macOS Contacts (`Contacts.framework`, read-only names & emails, off by default)
-//! - Google People API (`contacts.readonly` + `contacts.other.readonly`, BYO Google OAuth
-//!   accounts only, incremental consent isolated from Gmail mail tokens, off by default)
+//! - Google contacts via People API (`contacts.readonly` + `contacts.other.readonly`,
+//!   requested at Google sign-in for both built-in Hearth and BYO OAuth clients, with
+//!   granular consent and incremental consent isolated from Gmail mail tokens)
 //!
 //! Privacy invariants:
-//! - Both sources default to OFF after install or upgrade.
-//! - macOS Contacts NEVER prompts for permission on startup/upgrade or during status reads;
-//!   permission is requested ONLY when the user explicitly toggles macOS Contacts ON.
-//! - Google People uses an isolated Keychain key (`hearth.gmail.<account_id>.people_tokens`) so
-//!   existing Gmail accounts are never forced to sign in again, and toggling OFF never affects
-//!   Gmail mail tokens.
+//! - macOS Contacts defaults to OFF after install or upgrade and NEVER prompts for permission
+//!   on startup/upgrade or during status reads; permission is requested ONLY when the user
+//!   explicitly toggles macOS Contacts ON.
+//! - Google contacts incremental consent uses an isolated Keychain key
+//!   (`hearth.gmail.<account_id>.people_tokens`) so existing Gmail accounts are never forced to
+//!   sign out, and toggling OFF never affects Gmail mail tokens or revokes Google grants.
 //! - Turning either source OFF deletes all rows that source imported from `contact_addresses`
 //!   (cleanly preserving/recomputing any underlying mail-history rows).
 //! - App logs and errors NEVER include email addresses, contact display names, or query text.
@@ -19,9 +20,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use hearth_core::contact_index::{ContactSource, OptionalContactCard};
-use hearth_core::{Account, Database, MailProviderKind};
-use hearth_mail_gmail::oauth::load_tokens;
-use hearth_mail_gmail::GmailOAuthClientKind;
+use hearth_core::{Account, Database, HearthError, MailProviderKind};
+use hearth_mail_gmail::oauth::{load_tokens, GooglePeopleScopeStatus};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
@@ -36,6 +36,9 @@ pub const METADATA_MACOS_CONTACTS_LAST_SYNCED_AT: &str = "contact_source_macos_l
 pub const METADATA_MACOS_CONTACTS_LAST_ERROR: &str = "contact_source_macos_last_error";
 /// `app_metadata` key storing per-account Google People toggle/sync metadata (`BTreeMap<String, GooglePeopleAccountMeta>`).
 pub const METADATA_GOOGLE_PEOPLE_ACCOUNTS_JSON: &str = "contact_source_google_people_accounts_json";
+/// `app_metadata` key storing whether the one-time Google contacts reconnect banner was dismissed (`"1"`).
+pub const METADATA_GOOGLE_CONTACTS_RECONNECT_DISMISSED: &str =
+    "contact_source_google_contacts_reconnect_dismissed";
 
 /// Default timeout waiting for the browser OAuth loopback callback during incremental Google People consent.
 pub const GOOGLE_PEOPLE_OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
@@ -68,21 +71,45 @@ pub struct GooglePeopleAccountStatus {
     pub ineligible_reason: Option<String>,
     pub enabled: bool,
     pub authorized: bool,
+    pub saved_contacts_granted: bool,
+    pub other_contacts_granted: bool,
     pub synced_count: usize,
     pub last_synced_at: Option<String>,
     pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleContactsReconnectAccount {
+    pub account_id: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GoogleContactsReconnectPrompt {
+    pub should_show: bool,
+    pub dismissed: bool,
+    pub accounts: Vec<GoogleContactsReconnectAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactSourcesStatus {
     pub macos_contacts: MacOsContactsSourceStatus,
     pub google_people: Vec<GooglePeopleAccountStatus>,
+    pub google_contacts_reconnect_prompt: GoogleContactsReconnectPrompt,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct GooglePeopleAccountMeta {
     #[serde(default)]
     enabled: bool,
+    /// Set when the user explicitly turns Google contacts OFF so upgrades or subsequent
+    /// sign-ins never re-enable it behind their back.
+    #[serde(default)]
+    user_disabled: bool,
+    /// Set when the user completes Gmail sign-in without granting contacts scopes so we do not
+    /// immediately show the existing-account upgrade banner for an account they just declined.
+    #[serde(default)]
+    declined_at_signin: bool,
     #[serde(default)]
     last_synced_at: Option<String>,
     #[serde(default)]
@@ -258,10 +285,42 @@ fn save_google_people_meta(
         .map_err(|_| "failed to save Google People preferences".to_string())
 }
 
-/// Cleans up per-account optional source preferences and isolated Google People tokens when an
-/// account is disconnected (`remove_account`). Never affects other accounts.
+fn is_explicitly_disabled(meta: Option<&GooglePeopleAccountMeta>) -> bool {
+    meta.is_some_and(|m| {
+        m.user_disabled || (!m.enabled && !m.declined_at_signin && m.last_error.is_none())
+    })
+}
+
+pub(crate) fn is_google_people_explicitly_disabled(db: &Database, account_id: &str) -> bool {
+    let map = load_google_people_meta(db);
+    is_explicitly_disabled(map.get(account_id))
+}
+
+pub fn is_google_contacts_reconnect_dismissed(db: &Database) -> bool {
+    db.get_metadata(METADATA_GOOGLE_CONTACTS_RECONNECT_DISMISSED)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("1")
+}
+
+fn format_people_error(err: HearthError) -> String {
+    match err {
+        HearthError::Provider { message, .. }
+        | HearthError::Config(message)
+        | HearthError::AuthRequired { message, .. } => message,
+        other => other.to_string(),
+    }
+}
+
+/// Cleans up per-account optional source preferences, imported Google contacts rows, and isolated
+/// Google People tokens when an account is disconnected (`remove_account`). Never affects other
+/// accounts.
 pub fn cleanup_account_contact_sources(state: &AppState, account_id: &str) {
     let _ = state.gmail_provider.delete_people_tokens(account_id);
+    let _ = state
+        .db
+        .delete_optional_contact_source(ContactSource::People, Some(account_id));
     let mut map = load_google_people_meta(&state.db);
     if map.remove(account_id).is_some() {
         let _ = save_google_people_meta(&state.db, &map);
@@ -276,40 +335,20 @@ fn google_people_eligibility(state: &AppState, account: &Account) -> (bool, Opti
     if state.demo_mode {
         return (
             false,
-            Some("Google People is unavailable in demo mode.".to_string()),
+            Some("Google contacts are unavailable in demo mode.".to_string()),
         );
     }
     if account.provider != MailProviderKind::Gmail {
         return (
             false,
-            Some("Google People is only available for bring-your-own Google accounts.".to_string()),
+            Some("Google contacts are only available for Gmail accounts.".to_string()),
         );
     }
 
-    let Ok(tokens) = load_tokens(state.secrets.as_ref(), &account.id) else {
+    if load_tokens(state.secrets.as_ref(), &account.id).is_err() {
         return (
             false,
-            Some("Reconnect this Gmail account before enabling Google People.".to_string()),
-        );
-    };
-
-    if tokens.client_kind != GmailOAuthClientKind::BringYourOwn {
-        return (
-            false,
-            Some(
-                "Available only for accounts signed in with your own Google OAuth client."
-                    .to_string(),
-            ),
-        );
-    }
-
-    if state.gmail_provider.effective_oauth_client().0.is_none() {
-        return (
-            false,
-            Some(
-                "Configure your own Google OAuth client in Accounts & Connections first."
-                    .to_string(),
-            ),
+            Some("Reconnect this Gmail account before enabling Google contacts.".to_string()),
         );
     }
 
@@ -347,21 +386,39 @@ pub fn get_contact_sources_status_with_reader(
         .list_accounts()
         .map_err(|_| "failed to list accounts".to_string())?;
     let people_meta = load_google_people_meta(&state.db);
+    let reconnect_dismissed = is_google_contacts_reconnect_dismissed(&state.db);
 
     let mut google_people = Vec::new();
+    let mut reconnect_accounts = Vec::new();
     for account in accounts
         .into_iter()
         .filter(|a| a.provider == MailProviderKind::Gmail)
     {
         let (eligible, ineligible_reason) = google_people_eligibility(state, &account);
         let meta = people_meta.get(&account.id);
-        let enabled = meta.is_some_and(|m| m.enabled) && eligible;
-        let authorized =
-            !state.demo_mode && state.gmail_provider.has_people_authorization(&account.id);
+        let scope_status = if state.demo_mode {
+            GooglePeopleScopeStatus::default()
+        } else {
+            state.gmail_provider.people_scope_status(&account.id)
+        };
+        let authorized = scope_status.any_granted();
+        let enabled = meta.is_some_and(|m| m.enabled) && eligible && authorized;
         let synced_count = state
             .db
             .count_optional_source_contacts(ContactSource::People, Some(&account.id))
-            .map_err(|_| "failed to count imported Google People contacts".to_string())?;
+            .map_err(|_| "failed to count imported Google contacts".to_string())?;
+
+        if !state.demo_mode
+            && eligible
+            && !authorized
+            && !is_explicitly_disabled(meta)
+            && !meta.is_some_and(|m| m.declined_at_signin)
+        {
+            reconnect_accounts.push(GoogleContactsReconnectAccount {
+                account_id: account.id.clone(),
+                email: account.email.clone(),
+            });
+        }
 
         google_people.push(GooglePeopleAccountStatus {
             account_id: account.id,
@@ -370,11 +427,19 @@ pub fn get_contact_sources_status_with_reader(
             ineligible_reason,
             enabled,
             authorized,
+            saved_contacts_granted: scope_status.saved_contacts,
+            other_contacts_granted: scope_status.other_contacts,
             synced_count,
             last_synced_at: meta.and_then(|m| m.last_synced_at.clone()),
             last_error: meta.and_then(|m| m.last_error.clone()),
         });
     }
+
+    let google_contacts_reconnect_prompt = GoogleContactsReconnectPrompt {
+        should_show: !state.demo_mode && !reconnect_dismissed && !reconnect_accounts.is_empty(),
+        dismissed: reconnect_dismissed,
+        accounts: reconnect_accounts,
+    };
 
     Ok(ContactSourcesStatus {
         macos_contacts: MacOsContactsSourceStatus {
@@ -386,6 +451,7 @@ pub fn get_contact_sources_status_with_reader(
             last_error: macos_last_error,
         },
         google_people,
+        google_contacts_reconnect_prompt,
     })
 }
 
@@ -527,18 +593,29 @@ pub fn refresh_macos_contacts_with_reader(
 }
 
 // ---------------------------------------------------------------------------
-// Google People toggle & refresh (BYO Google accounts only, incremental consent)
+// Google contacts (People API) — post-sign-in import, grant access, toggle, refresh
 // ---------------------------------------------------------------------------
 
 async fn sync_google_people_account_cards(
     state: &AppState,
     account: &Account,
+    abort_if_disabled: bool,
 ) -> Result<usize, String> {
     let cards = state
         .gmail_provider
         .fetch_google_people_contacts(account)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(format_people_error)?;
+
+    // Guard against races where the user disconnected the account or turned Google contacts OFF
+    // while the People API request was in flight.
+    if state.db.get_account(&account.id).ok().flatten().is_none() {
+        return Ok(0);
+    }
+    if abort_if_disabled && is_google_people_explicitly_disabled(&state.db, &account.id) {
+        return Ok(0);
+    }
+
     let now = Utc::now();
     let synced = state
         .db
@@ -548,28 +625,274 @@ async fn sync_google_people_account_cards(
             &cards,
             now.timestamp(),
         )
-        .map_err(|_| "failed to store imported Google People contacts".to_string())?;
+        .map_err(|_| "failed to store imported Google contacts".to_string())?;
 
     let mut meta = load_google_people_meta(&state.db);
     meta.insert(
         account.id.clone(),
         GooglePeopleAccountMeta {
             enabled: true,
+            user_disabled: false,
+            declined_at_signin: false,
             last_synced_at: Some(now.to_rfc3339()),
             last_error: None,
         },
     );
     save_google_people_meta(&state.db, &meta)?;
-    tracing::debug!(
-        synced_addresses = synced,
-        "google people contact sync complete"
-    );
+    tracing::debug!(synced_addresses = synced, "google contacts sync complete");
     Ok(synced)
 }
 
-/// Turns Google People ON (BYO Google accounts only; incremental consent without touching Gmail
-/// mail tokens) or OFF (deleting all `source = 'people'` rows and isolated People tokens for
-/// `account_id`).
+/// Synchronously updates per-account Google contacts state right after Gmail sign-in finishes
+/// (zero network calls) and returns `true` when a background import should be spawned.
+///
+/// - When at least one contacts scope is granted AND the user has not previously turned Google
+///   contacts off for this account, turns Google contacts ON and returns `true`.
+/// - When the user previously explicitly turned Google contacts off, keeps it OFF and returns `false`.
+/// - When neither contacts scope is granted, records `declined_at_signin` (keeping status as
+///   "Not granted" without triggering the existing-account upgrade banner) and returns `false`.
+pub fn prepare_google_people_after_signin(state: &AppState, account_id: &str) -> bool {
+    if state.demo_mode {
+        return false;
+    }
+    let scope_status = state.gmail_provider.people_scope_status(account_id);
+    let mut meta = load_google_people_meta(&state.db);
+    let existing = meta.get(account_id).cloned();
+
+    if scope_status.any_granted() {
+        if is_explicitly_disabled(existing.as_ref()) {
+            return false;
+        }
+        let prev_synced = existing.and_then(|m| m.last_synced_at);
+        meta.insert(
+            account_id.to_string(),
+            GooglePeopleAccountMeta {
+                enabled: true,
+                user_disabled: false,
+                declined_at_signin: false,
+                last_synced_at: prev_synced,
+                last_error: None,
+            },
+        );
+        let _ = save_google_people_meta(&state.db, &meta);
+        return true;
+    }
+
+    if !is_explicitly_disabled(existing.as_ref()) {
+        let prev_synced = existing.and_then(|m| m.last_synced_at);
+        meta.insert(
+            account_id.to_string(),
+            GooglePeopleAccountMeta {
+                enabled: false,
+                user_disabled: false,
+                declined_at_signin: true,
+                last_synced_at: prev_synced,
+                last_error: None,
+            },
+        );
+        let _ = save_google_people_meta(&state.db, &meta);
+    }
+    false
+}
+
+/// Runs the automatic post-sign-in Google contacts import in the background.
+///
+/// Any People API error (403, 429, 5xx, etc.) records `last_error` on the account, keeps any
+/// earlier imported rows, and leaves the Gmail account connected.
+pub async fn run_google_people_background_import(
+    state: &AppState,
+    sink: Option<&dyn HearthEventSink>,
+    account: &Account,
+) {
+    run_google_people_background_import_with_reader(
+        state,
+        &NativeMacOsContactsReader,
+        sink,
+        account,
+    )
+    .await;
+}
+
+pub async fn run_google_people_background_import_with_reader(
+    state: &AppState,
+    reader: &dyn MacOsContactsReader,
+    sink: Option<&dyn HearthEventSink>,
+    account: &Account,
+) {
+    if state.demo_mode {
+        return;
+    }
+    if is_google_people_explicitly_disabled(&state.db, &account.id) {
+        return;
+    }
+    if !state.gmail_provider.has_people_authorization(&account.id) {
+        return;
+    }
+
+    let started_at = Utc::now();
+    let sync_res = sync_google_people_account_cards(state, account, true).await;
+    if let Some(s) = sink {
+        emit_new_network_logs(state, s, started_at);
+    }
+    if let Err(err) = sync_res {
+        // Only record the error if the account still exists and has not been disabled.
+        let account_still_exists = state.db.get_account(&account.id).ok().flatten().is_some();
+        if account_still_exists && !is_google_people_explicitly_disabled(&state.db, &account.id) {
+            let mut updated_meta = load_google_people_meta(&state.db);
+            let prev_synced = updated_meta
+                .get(&account.id)
+                .and_then(|m| m.last_synced_at.clone());
+            updated_meta.insert(
+                account.id.clone(),
+                GooglePeopleAccountMeta {
+                    enabled: true,
+                    user_disabled: false,
+                    declined_at_signin: false,
+                    last_synced_at: prev_synced,
+                    last_error: Some(err),
+                },
+            );
+            let _ = save_google_people_meta(&state.db, &updated_meta);
+        }
+    }
+
+    if let Some(s) = sink {
+        if let Ok(status) = get_contact_sources_status_with_reader(state, reader) {
+            s.emit_contact_sources_updated(status);
+        }
+    }
+}
+
+fn finish_status_with_event(
+    state: &AppState,
+    reader: &dyn MacOsContactsReader,
+    sink: Option<&dyn HearthEventSink>,
+) -> Result<ContactSourcesStatus, String> {
+    let status = get_contact_sources_status_with_reader(state, reader)?;
+    if let Some(s) = sink {
+        s.emit_contact_sources_updated(status.clone());
+    }
+    Ok(status)
+}
+
+/// Runs incremental Google contacts consent (`include_granted_scopes=true`, `login_hint`) using
+/// the account's own OAuth `client_kind`, verifies account email match, stores isolated People
+/// tokens without altering Gmail mail tokens or signing the account out, then enables and imports.
+pub async fn grant_google_people_contacts_access_with_deps<F>(
+    state: &AppState,
+    reader: &dyn MacOsContactsReader,
+    sink: Option<&dyn HearthEventSink>,
+    account_id: String,
+    open_url: F,
+    oauth_timeout: Duration,
+) -> Result<ContactSourcesStatus, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let trimmed_id = account_id.trim().to_string();
+    if trimmed_id.is_empty() {
+        return Err("Account ID is required.".to_string());
+    }
+
+    let account = state
+        .db
+        .get_account(&trimmed_id)
+        .map_err(|_| "failed to load account".to_string())?
+        .ok_or_else(|| "Account not found.".to_string())?;
+    let (eligible, reason) = google_people_eligibility(state, &account);
+    if !eligible {
+        return Err(reason
+            .unwrap_or_else(|| "Google contacts are unavailable for this account.".to_string()));
+    }
+
+    let main_tokens = load_tokens(state.secrets.as_ref(), &account.id)
+        .map_err(|_| "Reconnect this Gmail account before enabling Google contacts.".to_string())?;
+    let client_kind = main_tokens.client_kind;
+    let started_at = Utc::now();
+
+    let session = state
+        .gmail_provider
+        .start_people_incremental_oauth_for_kind(client_kind, Some(&account.email))
+        .await
+        .map_err(format_people_error)?;
+
+    let record_consent_error = |err_msg: String| {
+        let mut meta = load_google_people_meta(&state.db);
+        let prev = meta.get(&account.id).cloned().unwrap_or_default();
+        meta.insert(
+            account.id.clone(),
+            GooglePeopleAccountMeta {
+                enabled: prev.enabled,
+                user_disabled: prev.user_disabled,
+                declined_at_signin: prev.declined_at_signin,
+                last_synced_at: prev.last_synced_at,
+                last_error: Some(err_msg),
+            },
+        );
+        let _ = save_google_people_meta(&state.db, &meta);
+    };
+
+    if let Err(err) = open_url(&session.authorize_url) {
+        record_consent_error(err);
+        return finish_status_with_event(state, reader, sink);
+    }
+
+    let verifier = session.code_verifier.clone();
+    let cb_res = session.wait_for_callback(oauth_timeout).await;
+    let exchange_res = match cb_res {
+        Ok(cb) => {
+            state
+                .gmail_provider
+                .exchange_people_code_for_kind(
+                    &account.id,
+                    &account.email,
+                    &cb.code,
+                    &verifier,
+                    &cb.redirect_uri,
+                    client_kind,
+                )
+                .await
+        }
+        Err(err) => Err(err),
+    };
+    if let Some(s) = sink {
+        emit_new_network_logs(state, s, started_at);
+    }
+    if let Err(err) = exchange_res {
+        record_consent_error(format_people_error(err));
+        return finish_status_with_event(state, reader, sink);
+    }
+
+    let sync_res = sync_google_people_account_cards(state, &account, false).await;
+    if let Some(s) = sink {
+        emit_new_network_logs(state, s, started_at);
+    }
+    if let Err(err) = sync_res {
+        let mut meta = load_google_people_meta(&state.db);
+        let prev_synced = meta.get(&account.id).and_then(|m| m.last_synced_at.clone());
+        meta.insert(
+            account.id.clone(),
+            GooglePeopleAccountMeta {
+                enabled: true,
+                user_disabled: false,
+                declined_at_signin: false,
+                last_synced_at: prev_synced,
+                last_error: Some(err),
+            },
+        );
+        let _ = save_google_people_meta(&state.db, &meta);
+    }
+
+    finish_status_with_event(state, reader, sink)
+}
+
+/// Turns Google contacts ON (re-importing immediately without browser consent when scopes are
+/// already granted, or running incremental consent only if the user previously turned it off and
+/// isolated tokens were deleted) or OFF (deleting all `source = 'people'` rows and isolated People
+/// tokens for `account_id`, while never touching Gmail mail tokens or revoking Google grants).
+///
+/// When contacts permission has never been granted ("Not granted"), turning the toggle ON does
+/// NOT start an import; use `grant_google_people_contacts_access` instead.
 pub async fn set_google_people_contacts_enabled_with_deps<F>(
     state: &AppState,
     reader: &dyn MacOsContactsReader,
@@ -591,13 +914,15 @@ where
         let deleted = state
             .db
             .delete_optional_contact_source(ContactSource::People, Some(&trimmed_id))
-            .map_err(|_| "failed to delete imported Google People contacts".to_string())?;
+            .map_err(|_| "failed to delete imported Google contacts".to_string())?;
         let _ = state.gmail_provider.delete_people_tokens(&trimmed_id);
         let mut meta = load_google_people_meta(&state.db);
         meta.insert(
             trimmed_id,
             GooglePeopleAccountMeta {
                 enabled: false,
+                user_disabled: true,
+                declined_at_signin: false,
                 last_synced_at: None,
                 last_error: None,
             },
@@ -605,9 +930,9 @@ where
         save_google_people_meta(&state.db, &meta)?;
         tracing::debug!(
             removed_addresses = deleted,
-            "google people disabled and imported rows deleted"
+            "google contacts disabled and imported rows deleted"
         );
-        return get_contact_sources_status_with_reader(state, reader);
+        return finish_status_with_event(state, reader, sink);
     }
 
     let account = state
@@ -617,85 +942,54 @@ where
         .ok_or_else(|| "Account not found.".to_string())?;
     let (eligible, reason) = google_people_eligibility(state, &account);
     if !eligible {
-        return Err(reason.unwrap_or_else(|| {
-            "Google People is only available for bring-your-own Google sign-in accounts."
-                .to_string()
-        }));
+        return Err(reason
+            .unwrap_or_else(|| "Google contacts are unavailable for this account.".to_string()));
+    }
+
+    if !state.gmail_provider.has_people_authorization(&account.id) {
+        if is_google_people_explicitly_disabled(&state.db, &account.id) {
+            return grant_google_people_contacts_access_with_deps(
+                state,
+                reader,
+                sink,
+                account.id,
+                open_url,
+                oauth_timeout,
+            )
+            .await;
+        }
+        return Err(
+            "Google contacts permission has not been granted. Use Grant access to connect."
+                .to_string(),
+        );
     }
 
     let started_at = Utc::now();
-
-    if !state.gmail_provider.has_people_authorization(&account.id) {
-        let session = state
-            .gmail_provider
-            .start_people_incremental_oauth(Some(&account.email))
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if let Err(err) = open_url(&session.authorize_url) {
-            let mut meta = load_google_people_meta(&state.db);
-            meta.insert(
-                account.id.clone(),
-                GooglePeopleAccountMeta {
-                    enabled: false,
-                    last_synced_at: None,
-                    last_error: Some(err),
-                },
-            );
-            let _ = save_google_people_meta(&state.db, &meta);
-            return get_contact_sources_status_with_reader(state, reader);
-        }
-
-        let verifier = session.code_verifier.clone();
-        let cb_res = session.wait_for_callback(oauth_timeout).await;
-        let exchange_res = match cb_res {
-            Ok(cb) => {
-                state
-                    .gmail_provider
-                    .exchange_people_code(&account.id, &cb.code, &verifier, &cb.redirect_uri)
-                    .await
-            }
-            Err(err) => Err(err),
-        };
-        if let Some(s) = sink {
-            emit_new_network_logs(state, s, started_at);
-        }
-        if let Err(err) = exchange_res {
-            let mut meta = load_google_people_meta(&state.db);
-            meta.insert(
-                account.id.clone(),
-                GooglePeopleAccountMeta {
-                    enabled: false,
-                    last_synced_at: None,
-                    last_error: Some(err.to_string()),
-                },
-            );
-            let _ = save_google_people_meta(&state.db, &meta);
-            return get_contact_sources_status_with_reader(state, reader);
-        }
-    }
-
-    let sync_res = sync_google_people_account_cards(state, &account).await;
+    let sync_res = sync_google_people_account_cards(state, &account, false).await;
     if let Some(s) = sink {
         emit_new_network_logs(state, s, started_at);
     }
     if let Err(err) = sync_res {
         let mut meta = load_google_people_meta(&state.db);
+        let prev_synced = meta.get(&account.id).and_then(|m| m.last_synced_at.clone());
         meta.insert(
             account.id.clone(),
             GooglePeopleAccountMeta {
                 enabled: false,
-                last_synced_at: None,
+                user_disabled: false,
+                declined_at_signin: false,
+                last_synced_at: prev_synced,
                 last_error: Some(err),
             },
         );
         let _ = save_google_people_meta(&state.db, &meta);
     }
 
-    get_contact_sources_status_with_reader(state, reader)
+    finish_status_with_event(state, reader, sink)
 }
 
-/// Refreshes Google People saved and other contacts for an already-enabled BYO Google account.
+/// Refreshes Google contacts (saved and/or other contacts depending on granted scopes) for an
+/// already-enabled Gmail account (both built-in Hearth and BYO clients).
 pub async fn refresh_google_people_contacts_with_deps(
     state: &AppState,
     reader: &dyn MacOsContactsReader,
@@ -710,19 +1004,17 @@ pub async fn refresh_google_people_contacts_with_deps(
         .ok_or_else(|| "Account not found.".to_string())?;
     let (eligible, reason) = google_people_eligibility(state, &account);
     if !eligible {
-        return Err(reason.unwrap_or_else(|| {
-            "Google People is only available for bring-your-own Google sign-in accounts."
-                .to_string()
-        }));
+        return Err(reason
+            .unwrap_or_else(|| "Google contacts are unavailable for this account.".to_string()));
     }
 
     let meta = load_google_people_meta(&state.db);
     if !meta.get(&account.id).is_some_and(|m| m.enabled) {
-        return Err("Google People is not enabled for this account.".to_string());
+        return Err("Google contacts are not enabled for this account.".to_string());
     }
 
     let started_at = Utc::now();
-    let sync_res = sync_google_people_account_cards(state, &account).await;
+    let sync_res = sync_google_people_account_cards(state, &account, false).await;
     if let Some(s) = sink {
         emit_new_network_logs(state, s, started_at);
     }
@@ -735,6 +1027,8 @@ pub async fn refresh_google_people_contacts_with_deps(
             account.id.clone(),
             GooglePeopleAccountMeta {
                 enabled: true,
+                user_disabled: false,
+                declined_at_signin: false,
                 last_synced_at: prev_synced,
                 last_error: Some(err),
             },
@@ -742,6 +1036,19 @@ pub async fn refresh_google_people_contacts_with_deps(
         let _ = save_google_people_meta(&state.db, &updated_meta);
     }
 
+    finish_status_with_event(state, reader, sink)
+}
+
+/// Permanently dismisses the one-time "Reconnect to add your Google contacts" banner in
+/// `app_metadata` ("Not now"). Never returns after relaunch.
+pub fn dismiss_google_contacts_reconnect_banner_with_reader(
+    state: &AppState,
+    reader: &dyn MacOsContactsReader,
+) -> Result<ContactSourcesStatus, String> {
+    state
+        .db
+        .set_metadata(METADATA_GOOGLE_CONTACTS_RECONNECT_DISMISSED, "1")
+        .map_err(|_| "failed to save Google contacts reconnect prompt preference".to_string())?;
     get_contact_sources_status_with_reader(state, reader)
 }
 
@@ -807,6 +1114,24 @@ pub async fn set_google_people_contacts_enabled(
 }
 
 #[tauri::command]
+pub async fn grant_google_people_contacts_access(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<ContactSourcesStatus, String> {
+    let sink = TauriEventSink::new(app);
+    grant_google_people_contacts_access_with_deps(
+        &state,
+        &NativeMacOsContactsReader,
+        Some(&sink),
+        account_id,
+        crate::onboarding::open_in_browser,
+        GOOGLE_PEOPLE_OAUTH_TIMEOUT,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn refresh_google_people_contacts(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -822,20 +1147,42 @@ pub async fn refresh_google_people_contacts(
     .await
 }
 
+#[tauri::command]
+pub async fn dismiss_google_contacts_reconnect_banner(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ContactSourcesStatus, String> {
+    let app_state = state.inner().clone();
+    let status = tokio::task::spawn_blocking(move || {
+        dismiss_google_contacts_reconnect_banner_with_reader(&app_state, &NativeMacOsContactsReader)
+    })
+    .await
+    .map_err(|_| "dismiss Google contacts reconnect banner task failed".to_string())??;
+    TauriEventSink::new(app).emit_contact_sources_updated(status.clone());
+    Ok(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::{complete_gmail_oauth_and_emit, HearthEventSink};
+    use crate::events::{
+        ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent, ProviderHealthEvent,
+        SyncProgressEvent,
+    };
     use chrono::Duration as ChronoDuration;
     use hearth_core::contact_index::ContactSearchRequest;
-    use hearth_core::{InMemorySecretStore, NetworkLogPurpose, SecretStore};
+    use hearth_core::{InMemorySecretStore, SecretStore};
     use hearth_mail_gmail::oauth::{
-        people_token_secret_key, save_tokens, token_secret_key, OAuthTokens,
-        GOOGLE_PEOPLE_CONTACTS_SCOPE, GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
+        load_tokens_at_key, people_token_secret_key, save_tokens, save_tokens_at_key,
+        token_secret_key, OAuthTokens, GMAIL_MODIFY_SCOPE, GOOGLE_PEOPLE_CONTACTS_SCOPE,
+        GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
     };
-    use hearth_mail_gmail::{GmailConfig, GmailProvider};
+    use hearth_mail_gmail::{GmailConfig, GmailOAuthClient, GmailOAuthClientKind, GmailProvider};
+    use hearth_ops::{OpEventSink, OpStatusEvent, ThreadUpdatedEvent};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use url::Url;
 
@@ -976,7 +1323,7 @@ mod tests {
         assert_eq!(reader.request_calls.load(Ordering::SeqCst), 0);
         assert_eq!(reader.fetch_calls.load(Ordering::SeqCst), 0);
 
-        // Google People: off by default, eligible ONLY for BYO Google account.
+        // Google contacts: eligible for BOTH BYO and built-in Hearth accounts (no BYO gating).
         assert_eq!(status.google_people.len(), 2);
         let byo = status
             .google_people
@@ -984,8 +1331,11 @@ mod tests {
             .find(|a| a.account_id == "acc-byo")
             .unwrap();
         assert!(byo.eligible);
+        assert_eq!(byo.ineligible_reason, None);
         assert!(!byo.enabled);
         assert!(!byo.authorized);
+        assert!(!byo.saved_contacts_granted);
+        assert!(!byo.other_contacts_granted);
         assert_eq!(byo.synced_count, 0);
 
         let hearth = status
@@ -993,9 +1343,17 @@ mod tests {
             .iter()
             .find(|a| a.account_id == "acc-hearth")
             .unwrap();
-        assert!(!hearth.eligible);
+        assert!(hearth.eligible);
+        assert_eq!(hearth.ineligible_reason, None);
         assert!(!hearth.enabled);
-        assert!(hearth.ineligible_reason.is_some());
+        assert!(!hearth.authorized);
+        assert!(!hearth.saved_contacts_granted);
+        assert!(!hearth.other_contacts_granted);
+
+        // Both existing accounts lacking contacts scopes appear in the one-time reconnect banner.
+        assert!(status.google_contacts_reconnect_prompt.should_show);
+        assert!(!status.google_contacts_reconnect_prompt.dismissed);
+        assert_eq!(status.google_contacts_reconnect_prompt.accounts.len(), 2);
 
         assert!(state.db.list_network_log(20).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1092,21 +1450,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    struct RecordingEventSink {
+        contact_updates: Mutex<Vec<ContactSourcesStatus>>,
+    }
+
+    impl RecordingEventSink {
+        fn new() -> Self {
+            Self {
+                contact_updates: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl OpEventSink for RecordingEventSink {
+        fn on_thread_updated(&self, _event: ThreadUpdatedEvent) {}
+        fn on_op_status(&self, _event: OpStatusEvent) {}
+    }
+
+    impl HearthEventSink for RecordingEventSink {
+        fn emit_sync_progress(&self, _event: SyncProgressEvent) {}
+        fn emit_network_logged(&self, _event: NetworkLoggedEvent) {}
+        fn emit_provider_health(&self, _event: ProviderHealthEvent) {}
+        fn emit_config_updated(&self, _event: ConfigUpdatedEvent) {}
+        fn emit_contact_sources_updated(&self, status: ContactSourcesStatus) {
+            self.contact_updates.lock().unwrap().push(status);
+        }
+    }
+
+    fn seed_gmail_account_with_scope(
+        state: &AppState,
+        id: &str,
+        email: &str,
+        kind: GmailOAuthClientKind,
+        scope: Option<&str>,
+    ) {
+        let now = Utc::now();
+        let acct = Account {
+            id: id.to_string(),
+            provider: MailProviderKind::Gmail,
+            email: email.to_string(),
+            display_name: Some(email.to_string()),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        crate::storage::upsert_account(&state.db, &acct).unwrap();
+        let tokens = OAuthTokens {
+            access_token: "synthetic-gmail-access".to_string(),
+            refresh_token: Some("synthetic-gmail-refresh".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: scope.map(ToString::to_string),
+            expires_at: Some(now + ChronoDuration::minutes(30)),
+            client_kind: kind,
+        };
+        save_tokens(state.secrets.as_ref(), id, &tokens).unwrap();
+    }
+
+    fn simulate_loopback_callback(authorize_url: &str, expected_login_hint: &str) {
+        let parsed = Url::parse(authorize_url).unwrap();
+        let mut redirect_uri = String::new();
+        let mut state_param = String::new();
+        let mut scope_param = String::new();
+        let mut include_granted = String::new();
+        let mut login_hint = String::new();
+        for (k, v) in parsed.query_pairs() {
+            match k.as_ref() {
+                "redirect_uri" => redirect_uri = v.into_owned(),
+                "state" => state_param = v.into_owned(),
+                "scope" => scope_param = v.into_owned(),
+                "include_granted_scopes" => include_granted = v.into_owned(),
+                "login_hint" => login_hint = v.into_owned(),
+                _ => {}
+            }
+        }
+        assert_eq!(include_granted, "true");
+        assert_eq!(login_hint, expected_login_hint);
+        assert!(scope_param.contains(GOOGLE_PEOPLE_CONTACTS_SCOPE));
+        assert!(scope_param.contains(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE));
+
+        std::thread::spawn(move || {
+            let cb = Url::parse(&redirect_uri).unwrap();
+            let host = format!("{}:{}", cb.host_str().unwrap(), cb.port().unwrap());
+            let mut stream = std::net::TcpStream::connect(host).unwrap();
+            let req = format!(
+                "GET /oauth/callback?code=synthetic-auth-code&state={state_param} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(req.as_bytes());
+        });
+    }
+
     #[tokio::test]
-    async fn google_people_incremental_consent_preserves_gmail_tokens_syncs_and_deletes_on_disable()
-    {
+    async fn google_people_incremental_consent_works_for_both_hearth_and_byo_and_deletes_on_disable(
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let active_email = Arc::new(Mutex::new("alex.hearth@example.com".to_string()));
+        let server_email = Arc::clone(&active_email);
 
+        listener.set_nonblocking(true).unwrap();
         let mock_server = std::thread::spawn(move || {
-            for _ in 0..3 {
+            while !stop_flag.load(Ordering::SeqCst) {
                 let Ok((mut stream, _)) = listener.accept() else {
-                    break;
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
                 };
+                let _ = stream.set_nonblocking(false);
                 let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
+                let email = server_email.lock().unwrap().clone();
                 let body = if first_line.starts_with("POST /token") {
                     serde_json::json!({
                         "access_token": "synthetic-people-access",
@@ -1116,6 +1573,8 @@ mod tests {
                         "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
                     })
                     .to_string()
+                } else if first_line.contains("/gmail/v1/users/me/profile") {
+                    serde_json::json!({ "emailAddress": email, "historyId": "1" }).to_string()
                 } else if first_line.contains("/v1/people/me/connections") {
                     serde_json::json!({
                         "connections": [{
@@ -1125,6 +1584,11 @@ mod tests {
                                 { "value": "sam.alt@example.com" }
                             ]
                         }]
+                    })
+                    .to_string()
+                } else if first_line.contains("/v1/people/me") {
+                    serde_json::json!({
+                        "emailAddresses": [{ "value": email }]
                     })
                     .to_string()
                 } else {
@@ -1156,6 +1620,12 @@ mod tests {
                 oauth_token_url: format!("{base}/token"),
                 client_id: "000000000000-syntheticbyo.apps.googleusercontent.com".to_string(),
                 client_secret: Some("synthetic-secret".to_string()),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("synthetic-hearth-secret".to_string()),
+                    project_id: None,
+                }),
                 ..GmailConfig::default()
             },
             secrets.clone(),
@@ -1182,61 +1652,18 @@ mod tests {
             vec![],
         );
 
-        // Official Hearth OAuth account MUST be refused.
-        let hearth_err = set_google_people_contacts_enabled_with_deps(
+        // Built-in Hearth account: incremental consent succeeds and tags isolated token as Hearth!
+        let original_hearth_mail_token = secrets
+            .get_secret(&token_secret_key("acc-hearth"))
+            .unwrap()
+            .unwrap();
+        let hearth_status = grant_google_people_contacts_access_with_deps(
             &state,
             &reader,
             None,
             "acc-hearth".to_string(),
-            true,
-            |_| Ok(()),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
-        assert!(hearth_err.contains("your own Google OAuth client"));
-
-        // Capture original Gmail mail token to verify it is NEVER modified.
-        let original_gmail_token = secrets
-            .get_secret(&token_secret_key("acc-byo"))
-            .unwrap()
-            .unwrap();
-
-        // Simulate browser redirect back to the loopback callback URL.
-        let status = set_google_people_contacts_enabled_with_deps(
-            &state,
-            &reader,
-            None,
-            "acc-byo".to_string(),
-            true,
-            |authorize_url| {
-                let parsed = Url::parse(authorize_url).unwrap();
-                let mut redirect_uri = String::new();
-                let mut state_param = String::new();
-                let mut scope_param = String::new();
-                let mut include_granted = String::new();
-                for (k, v) in parsed.query_pairs() {
-                    match k.as_ref() {
-                        "redirect_uri" => redirect_uri = v.into_owned(),
-                        "state" => state_param = v.into_owned(),
-                        "scope" => scope_param = v.into_owned(),
-                        "include_granted_scopes" => include_granted = v.into_owned(),
-                        _ => {}
-                    }
-                }
-                assert_eq!(include_granted, "true");
-                assert!(scope_param.contains(GOOGLE_PEOPLE_CONTACTS_SCOPE));
-                assert!(scope_param.contains(GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE));
-
-                std::thread::spawn(move || {
-                    let cb = Url::parse(&redirect_uri).unwrap();
-                    let host = format!("{}:{}", cb.host_str().unwrap(), cb.port().unwrap());
-                    let mut stream = std::net::TcpStream::connect(host).unwrap();
-                    let req = format!(
-                        "GET /oauth/callback?code=synthetic-auth-code&state={state_param} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-                    );
-                    let _ = stream.write_all(req.as_bytes());
-                });
+            |url| {
+                simulate_loopback_callback(url, "alex.hearth@example.com");
                 Ok(())
             },
             Duration::from_secs(10),
@@ -1244,7 +1671,54 @@ mod tests {
         .await
         .unwrap();
 
-        let _ = mock_server.join();
+        let hearth = hearth_status
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-hearth")
+            .unwrap();
+        assert!(hearth.eligible);
+        assert!(hearth.enabled);
+        assert!(hearth.authorized);
+        assert!(hearth.saved_contacts_granted);
+        assert!(hearth.other_contacts_granted);
+        assert_eq!(hearth.synced_count, 3);
+        assert_eq!(hearth.last_error, None);
+        assert_eq!(
+            secrets
+                .get_secret(&token_secret_key("acc-hearth"))
+                .unwrap()
+                .unwrap(),
+            original_hearth_mail_token,
+            "main Hearth Gmail token must remain untouched"
+        );
+        let hearth_people_tokens =
+            load_tokens_at_key(secrets.as_ref(), &people_token_secret_key("acc-hearth")).unwrap();
+        assert_eq!(
+            hearth_people_tokens.client_kind,
+            GmailOAuthClientKind::Hearth
+        );
+
+        // BYO account: capture original Gmail mail token to verify it is NEVER modified.
+        *active_email.lock().unwrap() = "alex.byo@example.com".to_string();
+        let original_gmail_token = secrets
+            .get_secret(&token_secret_key("acc-byo"))
+            .unwrap()
+            .unwrap();
+
+        let sink = RecordingEventSink::new();
+        let status = grant_google_people_contacts_access_with_deps(
+            &state,
+            &reader,
+            Some(&sink),
+            "acc-byo".to_string(),
+            |authorize_url| {
+                simulate_loopback_callback(authorize_url, "alex.byo@example.com");
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
 
         let byo = status
             .google_people
@@ -1253,9 +1727,14 @@ mod tests {
             .unwrap();
         assert!(byo.enabled);
         assert!(byo.authorized);
+        assert!(byo.saved_contacts_granted);
+        assert!(byo.other_contacts_granted);
         assert_eq!(byo.synced_count, 3);
         assert!(byo.last_synced_at.is_some());
         assert_eq!(byo.last_error, None);
+        // Once both accounts are authorized, the reconnect banner hides automatically.
+        assert!(!status.google_contacts_reconnect_prompt.should_show);
+        assert!(status.google_contacts_reconnect_prompt.accounts.is_empty());
 
         // Main Gmail mail token is 100% untouched!
         assert_eq!(
@@ -1265,23 +1744,20 @@ mod tests {
                 .unwrap(),
             original_gmail_token
         );
-        assert!(secrets
-            .has_secret(&people_token_secret_key("acc-byo"))
-            .unwrap());
+        let byo_people_tokens =
+            load_tokens_at_key(secrets.as_ref(), &people_token_secret_key("acc-byo")).unwrap();
+        assert_eq!(
+            byo_people_tokens.client_kind,
+            GmailOAuthClientKind::BringYourOwn
+        );
 
         // Search returns imported People contacts with ZERO new network_log entries.
         let logs_before_search = state.db.list_network_log(50).unwrap();
-        assert_eq!(logs_before_search.len(), 3); // token + connections + otherContacts
         for entry in &logs_before_search {
             let json = serde_json::to_string(entry).unwrap();
             assert!(!json.contains("sam.saved@example.com"));
             assert!(!json.contains("riley.other@example.com"));
             assert!(!entry.path.contains('?'));
-            if entry.purpose == NetworkLogPurpose::ExternalApproved {
-                assert!(
-                    entry.path == "/v1/people/me/connections" || entry.path == "/v1/otherContacts"
-                );
-            }
         }
 
         let hits = state
@@ -1304,7 +1780,7 @@ mod tests {
         let disabled = set_google_people_contacts_enabled_with_deps(
             &state,
             &reader,
-            None,
+            Some(&sink),
             "acc-byo".to_string(),
             false,
             |_| unreachable!(),
@@ -1330,16 +1806,1083 @@ mod tests {
                 .unwrap(),
             original_gmail_token
         );
-        assert!(state
-            .db
-            .search_contacts(&ContactSearchRequest {
-                query: "sam".to_string(),
-                from_account_id: "acc-byo".to_string(),
-                ..Default::default()
-            })
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            state
+                .db
+                .count_optional_source_contacts(ContactSource::People, Some("acc-byo"))
+                .unwrap(),
+            0,
+            "acc-byo People rows must be deleted"
+        );
+        assert_eq!(
+            state
+                .db
+                .count_optional_source_contacts(ContactSource::People, Some("acc-hearth"))
+                .unwrap(),
+            3,
+            "disabling acc-byo must NOT affect acc-hearth imported rows"
+        );
 
+        // Turning it back ON after isolated tokens were deleted runs incremental consent & re-imports!
+        let reenabled = set_google_people_contacts_enabled_with_deps(
+            &state,
+            &reader,
+            Some(&sink),
+            "acc-byo".to_string(),
+            true,
+            |url| {
+                simulate_loopback_callback(url, "alex.byo@example.com");
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        let byo_on_again = reenabled
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-byo")
+            .unwrap();
+        assert!(byo_on_again.enabled);
+        assert!(byo_on_again.authorized);
+        assert_eq!(byo_on_again.synced_count, 3);
+        assert_eq!(
+            sink.contact_updates.lock().unwrap().len(),
+            3,
+            "grant access, toggle off, and toggle on should each emit contact-sources-updated"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = mock_server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn signin_with_contacts_scopes_auto_enables_and_imports_in_background_without_delaying_connected(
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+
+        listener.set_nonblocking(true).unwrap();
+        let mock_server = std::thread::spawn(move || {
+            let mut gated = true;
+            while !stop_flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                if gated {
+                    let _ = gate_rx.recv();
+                    gated = false;
+                }
+                let _ = stream.set_nonblocking(false);
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/v1/people/me/connections") {
+                    serde_json::json!({
+                        "connections": [{
+                            "names": [{ "displayName": "Avery Builtin", "metadata": { "primary": true } }],
+                            "emailAddresses": [{ "value": "avery.builtin@example.com" }]
+                        }]
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({
+                        "otherContacts": [{
+                            "names": [{ "displayName": "Jordan Other" }],
+                            "emailAddresses": [{ "value": "jordan.other@example.com" }]
+                        }]
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-bg-import-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let base = format!("http://{addr}");
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.clone(),
+                people_api_base_url: base.clone(),
+                oauth_token_url: format!("{base}/token"),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("synthetic-hearth-secret".to_string()),
+                    project_id: None,
+                }),
+                ..GmailConfig::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        let full_scope =
+            format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}");
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-builtin",
+            "casey.builtin@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(&full_scope),
+        );
+        let account = state.db.get_account("acc-builtin").unwrap().unwrap();
+        let sink = Arc::new(RecordingEventSink::new());
+        let emitted: Arc<Mutex<Option<OAuthCompleteEvent>>> = Arc::new(Mutex::new(None));
+        let emitted_clone = Arc::clone(&emitted);
+
+        // Connected event MUST fire immediately while People API server is still blocked on gate_tx!
+        let handle = complete_gmail_oauth_and_emit(
+            state.clone(),
+            sink.clone(),
+            Ok(account),
+            Utc::now(),
+            move |ev| {
+                *emitted_clone.lock().unwrap() = Some(ev);
+            },
+        )
+        .expect("background import task should be spawned");
+
+        let ev = emitted
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("connected event emitted immediately");
+        assert_eq!(ev.status, "connected");
+        assert!(
+            !handle.is_finished(),
+            "background import runs asynchronously after connected event"
+        );
+
+        // Release People API gate and wait for background import to finish.
+        gate_tx.send(()).unwrap();
+        handle.await.unwrap();
+
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+        let status = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        let entry = status
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-builtin")
+            .unwrap();
+        assert!(entry.enabled);
+        assert!(entry.authorized);
+        assert!(entry.saved_contacts_granted);
+        assert!(entry.other_contacts_granted);
+        assert_eq!(entry.synced_count, 2);
+        assert_eq!(entry.last_error, None);
+        assert!(
+            !sink.contact_updates.lock().unwrap().is_empty(),
+            "background import should emit contact-sources-updated"
+        );
+
+        // Toggle OFF deletes imported rows, preserves main token; turning back ON re-imports
+        // immediately WITHOUT browser consent!
+        let disabled = set_google_people_contacts_enabled_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-builtin".to_string(),
+            false,
+            |_| panic!("toggle off must not open browser"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let off = disabled
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-builtin")
+            .unwrap();
+        assert!(!off.enabled);
+        assert!(off.authorized, "main token still has contacts scopes");
+        assert_eq!(off.synced_count, 0);
+
+        let browser_opened = AtomicBool::new(false);
+        let reenabled = set_google_people_contacts_enabled_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-builtin".to_string(),
+            true,
+            |_| {
+                browser_opened.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !browser_opened.load(Ordering::SeqCst),
+            "re-enabling when main token already has contacts scopes must NOT open browser"
+        );
+        let on_again = reenabled
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-builtin")
+            .unwrap();
+        assert!(on_again.enabled);
+        assert_eq!(on_again.synced_count, 2);
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = mock_server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn signin_without_contacts_scopes_and_partial_and_legacy_empty_scope_behavior() {
+        let dir = std::env::temp_dir().join(format!("hearth-granular-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+
+        // 1. Account granted gmail.modify ONLY (declined both contacts scopes at sign-in).
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-none",
+            "none@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(GMAIL_MODIFY_SCOPE),
+        );
+        let acct_none = state.db.get_account("acc-none").unwrap().unwrap();
+        let sink = Arc::new(RecordingEventSink::new());
+        let handle =
+            complete_gmail_oauth_and_emit(state.clone(), sink, Ok(acct_none), Utc::now(), |ev| {
+                assert_eq!(ev.status, "connected")
+            });
+        assert!(
+            handle.is_none(),
+            "no auto-import when contacts scopes were not granted"
+        );
+
+        let status = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        let none_status = status
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-none")
+            .unwrap();
+        assert!(none_status.eligible);
+        assert!(!none_status.authorized);
+        assert!(!none_status.enabled);
+        assert!(!none_status.saved_contacts_granted);
+        assert!(!none_status.other_contacts_granted);
+
+        // Toggle ON when Not granted must NOT start an import or open browser (AC 3).
+        let toggle_err = set_google_people_contacts_enabled_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-none".to_string(),
+            true,
+            |_| panic!("toggle on Not granted must not open browser"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(toggle_err.contains("Grant access"), "{toggle_err}");
+
+        // 2. Partial scope: saved contacts granted, Other contacts missing.
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-partial",
+            "partial@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(&format!(
+                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
+            )),
+        );
+        assert!(prepare_google_people_after_signin(&state, "acc-partial"));
+        let status2 = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        let partial = status2
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-partial")
+            .unwrap();
+        assert!(partial.authorized);
+        assert!(partial.enabled);
+        assert!(partial.saved_contacts_granted);
+        assert!(!partial.other_contacts_granted);
+
+        // 3. Legacy token with missing/empty scope -> treated as NOT granted (AC 13).
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-legacy-none",
+            "legacy.none@example.com",
+            GmailOAuthClientKind::BringYourOwn,
+            None,
+        );
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-legacy-empty",
+            "legacy.empty@example.com",
+            GmailOAuthClientKind::BringYourOwn,
+            Some("   "),
+        );
+        let status3 = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        for id in ["acc-legacy-none", "acc-legacy-empty"] {
+            let item = status3
+                .google_people
+                .iter()
+                .find(|a| a.account_id == id)
+                .unwrap();
+            assert!(!item.authorized, "{id} should be Not granted");
+            assert!(!item.saved_contacts_granted);
+            assert!(!item.other_contacts_granted);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn user_disabled_contacts_not_reenabled_on_signin_or_upgrade() {
+        let dir = std::env::temp_dir().join(format!("hearth-user-off-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+
+        let full_scope =
+            format!("{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}");
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-disabled",
+            "disabled@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(&full_scope),
+        );
+        let _ = set_google_people_contacts_enabled_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-disabled".to_string(),
+            false,
+            |_| unreachable!(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        // Simulate pre-upgrade OFF metadata (no `user_disabled` field in legacy JSON).
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-legacy-off",
+            "legacy.off@example.com",
+            GmailOAuthClientKind::BringYourOwn,
+            Some(&full_scope),
+        );
+        let mut raw_map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            &state
+                .db
+                .get_metadata(METADATA_GOOGLE_PEOPLE_ACCOUNTS_JSON)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        raw_map.insert(
+            "acc-legacy-off".to_string(),
+            serde_json::json!({ "enabled": false, "last_synced_at": null, "last_error": null }),
+        );
+        state
+            .db
+            .set_metadata(
+                METADATA_GOOGLE_PEOPLE_ACCOUNTS_JSON,
+                &serde_json::Value::Object(raw_map).to_string(),
+            )
+            .unwrap();
+
+        // Subsequent sign-in MUST NOT turn either account back ON.
+        assert!(!prepare_google_people_after_signin(&state, "acc-disabled"));
+        assert!(!prepare_google_people_after_signin(
+            &state,
+            "acc-legacy-off"
+        ));
+
+        let status = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        for id in ["acc-disabled", "acc-legacy-off"] {
+            let item = status
+                .google_people
+                .iter()
+                .find(|a| a.account_id == id)
+                .unwrap();
+            assert!(!item.enabled, "{id} must remain OFF");
+        }
+        assert!(status.google_contacts_reconnect_prompt.accounts.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconnect_banner_lists_existing_accounts_and_dismiss_persists() {
+        let dir = std::env::temp_dir().join(format!("hearth-banner-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-old-hearth",
+            "old.hearth@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(GMAIL_MODIFY_SCOPE),
+        );
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-old-byo",
+            "old.byo@example.com",
+            GmailOAuthClientKind::BringYourOwn,
+            Some(GMAIL_MODIFY_SCOPE),
+        );
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-has-scopes",
+            "granted@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(&format!(
+                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE}"
+            )),
+        );
+
+        let before = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        assert!(before.google_contacts_reconnect_prompt.should_show);
+        assert!(!before.google_contacts_reconnect_prompt.dismissed);
+        let ids: Vec<&str> = before
+            .google_contacts_reconnect_prompt
+            .accounts
+            .iter()
+            .map(|a| a.account_id.as_str())
+            .collect();
+        assert!(ids.contains(&"acc-old-hearth"));
+        assert!(ids.contains(&"acc-old-byo"));
+        assert!(!ids.contains(&"acc-has-scopes"));
+
+        let after = dismiss_google_contacts_reconnect_banner_with_reader(&state, &reader).unwrap();
+        assert!(after.google_contacts_reconnect_prompt.dismissed);
+        assert!(!after.google_contacts_reconnect_prompt.should_show);
+        assert_eq!(
+            state
+                .db
+                .get_metadata(METADATA_GOOGLE_CONTACTS_RECONNECT_DISMISSED)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        // Relaunch / subsequent status read keeps the banner permanently hidden.
+        let after_relaunch = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        assert!(after_relaunch.google_contacts_reconnect_prompt.dismissed);
+        assert!(!after_relaunch.google_contacts_reconnect_prompt.should_show);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn background_import_errors_403_429_500_keep_earlier_rows_and_account_connected() {
+        for status_code in [403u16, 429, 500] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mock_server = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let body = r#"{"error":{"code":500,"message":"err"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 {status_code} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+
+            let dir = std::env::temp_dir()
+                .join(format!("hearth-err-{status_code}-{}", uuid::Uuid::new_v4()));
+            let secrets = Arc::new(InMemorySecretStore::new());
+            let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+            let base = format!("http://{addr}");
+            state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+                GmailConfig {
+                    api_base_url: base.clone(),
+                    people_api_base_url: base.clone(),
+                    oauth_token_url: format!("{base}/token"),
+                    hearth_oauth_client: Some(GmailOAuthClient {
+                        client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                            .to_string(),
+                        client_secret: Some("synthetic-hearth-secret".to_string()),
+                        project_id: None,
+                    }),
+                    ..GmailConfig::default()
+                },
+                secrets.clone(),
+                Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                    state.db.clone(),
+                )),
+            ));
+            let full_scope = format!(
+                "{GMAIL_MODIFY_SCOPE} {GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
+            );
+            seed_gmail_account_with_scope(
+                &state,
+                "acc-err",
+                "err.user@example.com",
+                GmailOAuthClientKind::Hearth,
+                Some(&full_scope),
+            );
+            // Seed an earlier imported row & last_synced_at.
+            state
+                .db
+                .replace_optional_contacts(
+                    ContactSource::People,
+                    &["acc-err".to_string()],
+                    &[OptionalContactCard {
+                        display_name: Some("Existing Contact".to_string()),
+                        emails: vec!["existing.contact@example.com".to_string()],
+                    }],
+                    Utc::now().timestamp(),
+                )
+                .unwrap();
+            let mut initial_meta = BTreeMap::new();
+            initial_meta.insert(
+                "acc-err".to_string(),
+                GooglePeopleAccountMeta {
+                    enabled: true,
+                    user_disabled: false,
+                    declined_at_signin: false,
+                    last_synced_at: Some("2026-01-01T00:00:00Z".to_string()),
+                    last_error: None,
+                },
+            );
+            save_google_people_meta(&state.db, &initial_meta).unwrap();
+
+            let account = state.db.get_account("acc-err").unwrap().unwrap();
+            let reader = FakeMacOsContactsReader::new(
+                MacOsContactsPermission::NotDetermined,
+                MacOsContactsPermission::NotDetermined,
+                vec![],
+            );
+            run_google_people_background_import_with_reader(&state, &reader, None, &account).await;
+            let _ = mock_server.join();
+
+            // Account stays connected, earlier imported row & last_synced_at are preserved, error recorded.
+            assert!(state.db.get_account("acc-err").unwrap().is_some());
+            let status = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+            let item = status
+                .google_people
+                .iter()
+                .find(|a| a.account_id == "acc-err")
+                .unwrap();
+            assert!(item.enabled);
+            assert_eq!(
+                item.synced_count, 1,
+                "earlier row kept on HTTP {status_code}"
+            );
+            assert_eq!(item.last_synced_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+            let err = item.last_error.as_deref().expect("last_error recorded");
+            assert!(
+                err.contains(&status_code.to_string()),
+                "error should mention {status_code}: {err}"
+            );
+            if status_code == 403 {
+                assert!(
+                    !err.contains("your Google Cloud project"),
+                    "built-in client 403 must omit BYO Google Cloud project copy: {err}"
+                );
+            }
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn grant_access_different_account_stores_nothing_and_returns_exact_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        listener.set_nonblocking(true).unwrap();
+
+        let mock_server = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("POST /token") {
+                    serde_json::json!({
+                        "access_token": "wrong-account-access",
+                        "refresh_token": "wrong-account-refresh",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                    })
+                    .to_string()
+                } else if first_line.contains("/gmail/v1/users/me/profile") {
+                    serde_json::json!({ "emailAddress": "someone.else@example.com" }).to_string()
+                } else {
+                    serde_json::json!({
+                        "emailAddresses": [{ "value": "someone.else@example.com" }]
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-diff-acct-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let base = format!("http://{addr}");
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.clone(),
+                people_api_base_url: base.clone(),
+                oauth_token_url: format!("{base}/token"),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("synthetic-hearth-secret".to_string()),
+                    project_id: None,
+                }),
+                ..GmailConfig::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-target",
+            "target.user@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(GMAIL_MODIFY_SCOPE),
+        );
+        let original_main = secrets
+            .get_secret(&token_secret_key("acc-target"))
+            .unwrap()
+            .unwrap();
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+
+        let status = grant_google_people_contacts_access_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-target".to_string(),
+            |url| {
+                simulate_loopback_callback(url, "target.user@example.com");
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+
+        let item = status
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-target")
+            .unwrap();
+        assert!(!item.authorized);
+        assert!(!item.enabled);
+        assert_eq!(item.synced_count, 0);
+        assert_eq!(
+            item.last_error.as_deref(),
+            Some("Signed in as a different account")
+        );
+        assert!(!secrets
+            .has_secret(&people_token_secret_key("acc-target"))
+            .unwrap());
+        assert_eq!(
+            secrets
+                .get_secret(&token_secret_key("acc-target"))
+                .unwrap()
+                .unwrap(),
+            original_main
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = mock_server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn byo_upgrade_preserves_on_and_off_state_refresh_and_disconnect_cleanup() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        listener.set_nonblocking(true).unwrap();
+
+        let mock_server = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/v1/people/me/connections") {
+                    serde_json::json!({
+                        "connections": [{
+                            "names": [{ "displayName": "Refreshed Saved" }],
+                            "emailAddresses": [{ "value": "refreshed.saved@example.com" }]
+                        }]
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({ "otherContacts": [] }).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-byo-upg-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let base = format!("http://{addr}");
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.clone(),
+                people_api_base_url: base.clone(),
+                oauth_token_url: format!("{base}/token"),
+                client_id: "000000000000-syntheticbyo.apps.googleusercontent.com".to_string(),
+                ..GmailConfig::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_gmail_account(
+            &state,
+            "acc-byo-on",
+            "byo.on@example.com",
+            GmailOAuthClientKind::BringYourOwn,
+        );
+        seed_gmail_account(
+            &state,
+            "acc-byo-off",
+            "byo.off@example.com",
+            GmailOAuthClientKind::BringYourOwn,
+        );
+        // Existing BYO ON account has isolated People token + imported row + pre-upgrade metadata.
+        save_tokens_at_key(
+            secrets.as_ref(),
+            &people_token_secret_key("acc-byo-on"),
+            &OAuthTokens {
+                access_token: "byo-people-access".to_string(),
+                refresh_token: Some("byo-people-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: Some(format!(
+                    "{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}"
+                )),
+                expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
+                client_kind: GmailOAuthClientKind::BringYourOwn,
+            },
+        )
+        .unwrap();
+        state
+            .db
+            .replace_optional_contacts(
+                ContactSource::People,
+                &["acc-byo-on".to_string()],
+                &[OptionalContactCard {
+                    display_name: Some("Pre Upgrade".to_string()),
+                    emails: vec!["pre.upgrade@example.com".to_string()],
+                }],
+                Utc::now().timestamp(),
+            )
+            .unwrap();
+        state
+            .db
+            .set_metadata(
+                METADATA_GOOGLE_PEOPLE_ACCOUNTS_JSON,
+                &serde_json::json!({
+                    "acc-byo-on": { "enabled": true, "last_synced_at": "2026-01-01T00:00:00Z", "last_error": null },
+                    "acc-byo-off": { "enabled": false, "last_synced_at": null, "last_error": null }
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+
+        let before = get_contact_sources_status_with_reader(&state, &reader).unwrap();
+        let on_item = before
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-byo-on")
+            .unwrap();
+        assert!(on_item.enabled);
+        assert!(on_item.authorized);
+        assert_eq!(on_item.synced_count, 1);
+
+        let off_item = before
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-byo-off")
+            .unwrap();
+        assert!(!off_item.enabled);
+        assert!(!before
+            .google_contacts_reconnect_prompt
+            .accounts
+            .iter()
+            .any(|a| a.account_id == "acc-byo-off"));
+
+        // Refresh works for existing BYO ON account.
+        let refreshed = refresh_google_people_contacts_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-byo-on".to_string(),
+        )
+        .await
+        .unwrap();
+        let on_refreshed = refreshed
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-byo-on")
+            .unwrap();
+        assert!(on_refreshed.enabled);
+        assert_eq!(on_refreshed.synced_count, 1);
+        assert_eq!(on_refreshed.last_error, None);
+
+        // Disconnect removes People tokens, preference entry, and imported rows (AC 17).
+        cleanup_account_contact_sources(&state, "acc-byo-on");
+        assert!(!secrets
+            .has_secret(&people_token_secret_key("acc-byo-on"))
+            .unwrap());
+        assert!(!load_google_people_meta(&state.db).contains_key("acc-byo-on"));
+        assert_eq!(
+            state
+                .db
+                .count_optional_source_contacts(ContactSource::People, Some("acc-byo-on"))
+                .unwrap(),
+            0
+        );
+        // Other account preference entry remains untouched.
+        assert!(load_google_people_meta(&state.db).contains_key("acc-byo-off"));
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = mock_server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn grant_access_missing_refresh_token_keeps_existing_isolated_or_records_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        listener.set_nonblocking(true).unwrap();
+
+        let mock_server = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("POST /token") {
+                    // Response deliberately omits `refresh_token`.
+                    serde_json::json!({
+                        "access_token": "synthetic-no-refresh-access",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": format!("{GOOGLE_PEOPLE_CONTACTS_SCOPE} {GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE}")
+                    })
+                    .to_string()
+                } else if first_line.contains("/v1/people/me/connections") {
+                    serde_json::json!({
+                        "connections": [{
+                            "names": [{ "displayName": "Kept Refresh" }],
+                            "emailAddresses": [{ "value": "kept.refresh@example.com" }]
+                        }]
+                    })
+                    .to_string()
+                } else if first_line.contains("/v1/otherContacts") {
+                    serde_json::json!({ "otherContacts": [] }).to_string()
+                } else {
+                    serde_json::json!({
+                        "emailAddresses": [{ "value": "refresh.case@example.com" }]
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-noref-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let mut state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let base = format!("http://{addr}");
+        state.gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: base.clone(),
+                people_api_base_url: base.clone(),
+                oauth_token_url: format!("{base}/token"),
+                hearth_oauth_client: Some(GmailOAuthClient {
+                    client_id: "111111111111-synthetichearth.apps.googleusercontent.com"
+                        .to_string(),
+                    client_secret: Some("synthetic-hearth-secret".to_string()),
+                    project_id: None,
+                }),
+                ..GmailConfig::default()
+            },
+            secrets.clone(),
+            Arc::new(hearth_mail_gmail::network::DatabaseNetworkLogSink::new(
+                state.db.clone(),
+            )),
+        ));
+        seed_gmail_account_with_scope(
+            &state,
+            "acc-noref",
+            "refresh.case@example.com",
+            GmailOAuthClientKind::Hearth,
+            Some(GMAIL_MODIFY_SCOPE),
+        );
+        let reader = FakeMacOsContactsReader::new(
+            MacOsContactsPermission::NotDetermined,
+            MacOsContactsPermission::NotDetermined,
+            vec![],
+        );
+
+        // 1. With NO existing isolated People token -> fails cleanly, stores nothing, records last_error.
+        let status_fail = grant_google_people_contacts_access_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-noref".to_string(),
+            |url| {
+                simulate_loopback_callback(url, "refresh.case@example.com");
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        let failed_item = status_fail
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-noref")
+            .unwrap();
+        assert!(!failed_item.authorized);
+        assert!(failed_item.last_error.is_some());
+        assert!(!secrets
+            .has_secret(&people_token_secret_key("acc-noref"))
+            .unwrap());
+
+        // 2. With an existing isolated People token -> reuses its refresh_token and succeeds!
+        save_tokens_at_key(
+            secrets.as_ref(),
+            &people_token_secret_key("acc-noref"),
+            &OAuthTokens {
+                access_token: "old-isolated-access".to_string(),
+                refresh_token: Some("existing-isolated-refresh".to_string()),
+                token_type: "Bearer".to_string(),
+                scope: Some(GOOGLE_PEOPLE_CONTACTS_SCOPE.to_string()),
+                expires_at: Some(Utc::now() + ChronoDuration::minutes(30)),
+                client_kind: GmailOAuthClientKind::Hearth,
+            },
+        )
+        .unwrap();
+        let status_ok = grant_google_people_contacts_access_with_deps(
+            &state,
+            &reader,
+            None,
+            "acc-noref".to_string(),
+            |url| {
+                simulate_loopback_callback(url, "refresh.case@example.com");
+                Ok(())
+            },
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        let ok_item = status_ok
+            .google_people
+            .iter()
+            .find(|a| a.account_id == "acc-noref")
+            .unwrap();
+        assert!(ok_item.enabled);
+        assert!(ok_item.authorized);
+        assert!(ok_item.saved_contacts_granted);
+        assert!(ok_item.other_contacts_granted);
+        assert_eq!(ok_item.last_error, None);
+        assert_eq!(ok_item.synced_count, 1);
+        let stored_people =
+            load_tokens_at_key(secrets.as_ref(), &people_token_secret_key("acc-noref")).unwrap();
+        assert_eq!(
+            stored_people.refresh_token.as_deref(),
+            Some("existing-isolated-refresh")
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = mock_server.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

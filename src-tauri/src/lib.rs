@@ -93,7 +93,9 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_macos_contacts_enabled",
     "refresh_macos_contacts",
     "set_google_people_contacts_enabled",
+    "grant_google_people_contacts_access",
     "refresh_google_people_contacts",
+    "dismiss_google_contacts_reconnect_banner",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -393,7 +395,9 @@ pub fn run() {
             contact_sources::set_macos_contacts_enabled,
             contact_sources::refresh_macos_contacts,
             contact_sources::set_google_people_contacts_enabled,
+            contact_sources::grant_google_people_contacts_access,
             contact_sources::refresh_google_people_contacts,
+            contact_sources::dismiss_google_contacts_reconnect_banner,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")
@@ -526,6 +530,7 @@ mod tests {
             events::EVENT_OAUTH_COMPLETE,
             events::EVENT_ACCOUNT_AUTH_CHANGED,
             events::EVENT_NOTIFICATION_OPEN_THREAD,
+            events::EVENT_CONTACT_SOURCES_UPDATED,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));

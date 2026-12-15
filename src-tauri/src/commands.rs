@@ -35,8 +35,9 @@ use hearth_ops::{
 use crate::events::{
     AccountAuthChangedEvent, ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent,
     OpStatusEvent, ProviderHealthEvent, SyncProgressEvent, ThreadUpdatedEvent,
-    EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE,
-    EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
+    EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED, EVENT_CONTACT_SOURCES_UPDATED,
+    EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH,
+    EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 use crate::state::AppState;
 use crate::storage;
@@ -211,6 +212,7 @@ pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_provider_health(&self, event: ProviderHealthEvent);
     fn emit_config_updated(&self, event: ConfigUpdatedEvent);
     fn emit_account_auth_changed(&self, _event: AccountAuthChangedEvent) {}
+    fn emit_contact_sources_updated(&self, _status: crate::contact_sources::ContactSourcesStatus) {}
     fn deliver_notification(&self, _notification: crate::notifications::LocalNotification) {}
 }
 
@@ -286,6 +288,10 @@ impl HearthEventSink for TauriEventSink {
 
     fn emit_account_auth_changed(&self, event: AccountAuthChangedEvent) {
         let _ = self.app.emit(EVENT_ACCOUNT_AUTH_CHANGED, event);
+    }
+
+    fn emit_contact_sources_updated(&self, status: crate::contact_sources::ContactSourcesStatus) {
+        let _ = self.app.emit(EVENT_CONTACT_SOURCES_UPDATED, status);
     }
 
     fn deliver_notification(&self, notification: crate::notifications::LocalNotification) {
@@ -1865,27 +1871,69 @@ pub async fn start_oauth_login(
                     }
                     Err(e) => Err(e),
                 };
-                let event = match outcome {
-                    Ok(account) => OAuthCompleteEvent {
-                        provider: MailProviderKind::Gmail,
-                        status: "connected".to_string(),
-                        account: Some(account),
-                        error: None,
+                let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app.clone()));
+                let _ = complete_gmail_oauth_and_emit(
+                    bg_state,
+                    sink,
+                    outcome,
+                    started_at,
+                    |event| {
+                        let _ = app.emit(EVENT_OAUTH_COMPLETE, event);
                     },
-                    Err(e) => OAuthCompleteEvent {
-                        provider: MailProviderKind::Gmail,
-                        status: "failed".to_string(),
-                        account: None,
-                        error: Some(e.to_string()),
-                    },
-                };
-                let sink = TauriEventSink::new(app.clone());
-                emit_new_network_logs(&bg_state, &sink, started_at);
-                let _ = app.emit(EVENT_OAUTH_COMPLETE, event);
+                );
             });
             Ok(start)
         }
     }
+}
+
+/// Finalizes a Gmail OAuth sign-in callback outcome: emits network logs, prepares per-account
+/// Google contacts preference synchronously (zero network calls), immediately emits the
+/// `EVENT_OAUTH_COMPLETE` event without delaying sign-in, and spawns the background Google
+/// contacts import task when contacts scopes were granted and the user has not turned contacts off.
+pub fn complete_gmail_oauth_and_emit<F>(
+    state: AppState,
+    sink: Arc<dyn HearthEventSink>,
+    outcome: hearth_core::Result<Account>,
+    started_at: DateTime<Utc>,
+    emit_oauth_complete: F,
+) -> Option<tokio::task::JoinHandle<()>>
+where
+    F: FnOnce(OAuthCompleteEvent),
+{
+    let connected_account = outcome.as_ref().ok().cloned();
+    let event = match outcome {
+        Ok(account) => OAuthCompleteEvent {
+            provider: MailProviderKind::Gmail,
+            status: "connected".to_string(),
+            account: Some(account),
+            error: None,
+        },
+        Err(e) => OAuthCompleteEvent {
+            provider: MailProviderKind::Gmail,
+            status: "failed".to_string(),
+            account: None,
+            error: Some(e.to_string()),
+        },
+    };
+    emit_new_network_logs(&state, sink.as_ref(), started_at);
+    let should_auto_import = connected_account
+        .as_ref()
+        .is_some_and(|acct| crate::contact_sources::prepare_google_people_after_signin(&state, &acct.id));
+    emit_oauth_complete(event);
+    if should_auto_import {
+        if let Some(account) = connected_account {
+            return Some(tokio::spawn(async move {
+                crate::contact_sources::run_google_people_background_import(
+                    &state,
+                    Some(sink.as_ref()),
+                    &account,
+                )
+                .await;
+            }));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

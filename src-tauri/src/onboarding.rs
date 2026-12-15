@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use chrono::Utc;
 use hearth_core::{Account, Database, HearthError, MailProviderKind, SecretStore};
-use hearth_mail_gmail::oauth::{load_tokens, save_tokens};
+use hearth_mail_gmail::oauth::{
+    load_tokens, load_tokens_at_key, people_token_secret_key, save_tokens, save_tokens_at_key,
+    token_has_gmail_modify_scope, token_people_scope_status, GooglePeopleScopeStatus, OAuthTokens,
+};
 use hearth_mail_gmail::{
     client_from_parts, delete_oauth_client, parse_client_secret_json, save_oauth_client,
     token_secret_key, GmailOAuthClientKind, GmailOAuthClientStatus, GmailProvider,
@@ -199,6 +202,61 @@ pub async fn finish_gmail_login_with_retry(
     .await
 }
 
+fn is_usable_contacts_token(tokens: &OAuthTokens) -> bool {
+    let scopes = token_people_scope_status(tokens);
+    if !scopes.any_granted() {
+        return false;
+    }
+    let has_refresh = tokens
+        .refresh_token
+        .as_deref()
+        .is_some_and(|r| !r.trim().is_empty());
+    let has_unexpired_access = !tokens.access_token.trim().is_empty()
+        && tokens.expires_at.is_none_or(|exp| exp > Utc::now());
+    has_refresh || has_unexpired_access
+}
+
+fn scopes_cover(new_scopes: GooglePeopleScopeStatus, old_scopes: GooglePeopleScopeStatus) -> bool {
+    (!old_scopes.saved_contacts || new_scopes.saved_contacts)
+        && (!old_scopes.other_contacts || new_scopes.other_contacts)
+}
+
+/// Preserves valid Google contacts authorization across a same-address Gmail reconnect when the
+/// new main OAuth grant lacks contacts scopes that an existing isolated People token or the
+/// previous main token held.
+fn preserve_contacts_tokens_on_reconnect(
+    db: &Database,
+    secrets: &dyn SecretStore,
+    account_id: &str,
+    new_tokens: &OAuthTokens,
+) {
+    let new_scopes = token_people_scope_status(new_tokens);
+    let people_key = people_token_secret_key(account_id);
+
+    if let Ok(people_tokens) = load_tokens_at_key(secrets, &people_key) {
+        if is_usable_contacts_token(&people_tokens) {
+            let people_scopes = token_people_scope_status(&people_tokens);
+            if new_scopes.any_granted() && scopes_cover(new_scopes, people_scopes) {
+                let _ = secrets.delete_secret(&people_key);
+            }
+            return;
+        }
+    }
+
+    if crate::contact_sources::is_google_people_explicitly_disabled(db, account_id) {
+        return;
+    }
+
+    if let Ok(old_main) = load_tokens(secrets, account_id) {
+        if is_usable_contacts_token(&old_main) {
+            let old_scopes = token_people_scope_status(&old_main);
+            if !scopes_cover(new_scopes, old_scopes) {
+                let _ = save_tokens_at_key(secrets, &people_key, &old_main);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn finish_gmail_login_for_kind_with_retry(
     gmail: &GmailProvider,
@@ -211,9 +269,21 @@ pub async fn finish_gmail_login_for_kind_with_retry(
     retry_delays: &[Duration],
 ) -> hearth_core::Result<Account> {
     let new_id = format!("acc-gmail-{}", uuid::Uuid::new_v4());
-    gmail
+    let exchanged = gmail
         .exchange_code_for_kind(&new_id, code, code_verifier, redirect_uri, client_kind)
         .await?;
+    if exchanged
+        .scope
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && !token_has_gmail_modify_scope(&exchanged)
+    {
+        let _ = secrets.delete_secret(&token_secret_key(&new_id));
+        return Err(HearthError::Provider {
+            provider: "gmail".to_string(),
+            message: "Gmail access (gmail.modify) was not granted. Nothing was saved; sign in again and allow Gmail access to connect this account.".to_string(),
+        });
+    }
 
     let now = Utc::now();
     let mut account = Account {
@@ -247,6 +317,7 @@ pub async fn finish_gmail_login_for_kind_with_retry(
         .find(|a| a.provider == MailProviderKind::Gmail && a.email.eq_ignore_ascii_case(&email));
     if let Some(mut existing) = existing {
         let tokens = load_tokens(secrets, &new_id)?;
+        preserve_contacts_tokens_on_reconnect(db, secrets, &existing.id, &tokens);
         save_tokens(secrets, &existing.id, &tokens)?;
         let _ = secrets.delete_secret(&token_secret_key(&new_id));
         existing.updated_at = now;
@@ -754,5 +825,233 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn spawn_scoped_google_mock(
+        email: &'static str,
+        token_scope: &'static str,
+        requests: usize,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.starts_with("POST /token") {
+                    serde_json::json!({
+                        "access_token": "synthetic-new-access",
+                        "refresh_token": "synthetic-new-refresh",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                        "scope": token_scope
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({ "emailAddress": email, "historyId": "2" }).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn finish_login_fails_when_gmail_modify_scope_is_missing() {
+        let base = spawn_scoped_google_mock(
+            "noscope@example.com",
+            hearth_mail_gmail::GOOGLE_PEOPLE_CONTACTS_SCOPE,
+            2,
+        );
+        let db = Database::open_in_memory().unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let gmail = gmail_for(&base, secrets.clone());
+
+        let err = finish_gmail_login_for_kind_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c1",
+            "v1",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("Gmail permission was not granted") || err.contains("gmail.modify"),
+            "{err}"
+        );
+        assert!(db.list_accounts().unwrap().is_empty());
+        assert!(!secrets.item_keys().iter().any(|k| k.contains("acc-gmail-")));
+    }
+
+    #[tokio::test]
+    async fn reconnect_preserves_valid_isolated_people_tokens_when_new_grant_lacks_contacts() {
+        let base = spawn_scoped_google_mock(
+            "reconnect.isolated@example.com",
+            hearth_mail_gmail::GMAIL_MODIFY_SCOPE,
+            4,
+        );
+        let db = Database::open_in_memory().unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let gmail = gmail_for(&base, secrets.clone());
+
+        let first = finish_gmail_login_for_kind_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c1",
+            "v1",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+
+        // Seed a valid isolated People token on this account.
+        let people_tokens = OAuthTokens {
+            access_token: "synthetic-people-access".to_string(),
+            refresh_token: Some("synthetic-people-refresh".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some(format!(
+                "{} {}",
+                hearth_mail_gmail::GOOGLE_PEOPLE_CONTACTS_SCOPE,
+                hearth_mail_gmail::GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE
+            )),
+            expires_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+            client_kind: GmailOAuthClientKind::BringYourOwn,
+        };
+        save_tokens_at_key(
+            secrets.as_ref(),
+            &people_token_secret_key(&first.id),
+            &people_tokens,
+        )
+        .unwrap();
+
+        // Same-email reconnect returns gmail.modify ONLY -> isolated People token MUST be kept.
+        let second = finish_gmail_login_for_kind_with_retry(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c2",
+            "v2",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.id, first.id);
+        assert!(gmail.has_people_authorization(&first.id));
+        let kept =
+            load_tokens_at_key(secrets.as_ref(), &people_token_secret_key(&first.id)).unwrap();
+        assert_eq!(
+            kept.refresh_token.as_deref(),
+            Some("synthetic-people-refresh")
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_preserves_previous_main_contacts_token_unless_user_disabled() {
+        // 1. Initial sign-in grants contacts on main token; reconnect lacks contacts -> preserved.
+        let base_full = spawn_scoped_google_mock(
+            "preserve.main@example.com",
+            "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly",
+            2,
+        );
+        let db = Database::open_in_memory().unwrap();
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let gmail_full = gmail_for(&base_full, secrets.clone());
+
+        let first = finish_gmail_login_for_kind_with_retry(
+            &gmail_full,
+            &db,
+            secrets.as_ref(),
+            "c1",
+            "v1",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        assert!(gmail_full.has_people_authorization(&first.id));
+        assert!(!secrets
+            .has_secret(&people_token_secret_key(&first.id))
+            .unwrap());
+
+        let base_mail_only = spawn_scoped_google_mock(
+            "preserve.main@example.com",
+            hearth_mail_gmail::GMAIL_MODIFY_SCOPE,
+            2,
+        );
+        let gmail_mail_only = gmail_for(&base_mail_only, secrets.clone());
+        let second = finish_gmail_login_for_kind_with_retry(
+            &gmail_mail_only,
+            &db,
+            secrets.as_ref(),
+            "c2",
+            "v2",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.id, first.id);
+        assert!(
+            gmail_mail_only.has_people_authorization(&first.id),
+            "previous main contacts token should be preserved into isolated people_tokens"
+        );
+        assert!(secrets
+            .has_secret(&people_token_secret_key(&first.id))
+            .unwrap());
+
+        // 2. When NO valid contacts token existed before, reconnect results in Not granted.
+        let base_no_contacts = spawn_scoped_google_mock(
+            "never.granted@example.com",
+            hearth_mail_gmail::GMAIL_MODIFY_SCOPE,
+            4,
+        );
+        let gmail_none = gmail_for(&base_no_contacts, secrets.clone());
+        let third = finish_gmail_login_for_kind_with_retry(
+            &gmail_none,
+            &db,
+            secrets.as_ref(),
+            "c3",
+            "v3",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        let fourth = finish_gmail_login_for_kind_with_retry(
+            &gmail_none,
+            &db,
+            secrets.as_ref(),
+            "c4",
+            "v4",
+            "http://127.0.0.1/cb",
+            GmailOAuthClientKind::BringYourOwn,
+            &FAST_RETRY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fourth.id, third.id);
+        assert!(!gmail_none.has_people_authorization(&third.id));
     }
 }
