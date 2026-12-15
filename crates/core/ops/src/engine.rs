@@ -163,10 +163,19 @@ impl OpEngine {
                 if create_sender_rule {
                     if let Some(ref target_cat) = resulting_category_id {
                         if target_cat != SPAM_CATEGORY_ID && !is_category_hidden(&tx, target_cat)? {
+                            let account_email: String = tx
+                                .query_row(
+                                    "SELECT LOWER(COALESCE(email, '')) FROM accounts WHERE id = ?1",
+                                    params![req.account_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?
+                                .unwrap_or_default();
                             let explicit_sender = payload_map
                                 .get("sender_key")
                                 .and_then(Value::as_str)
-                                .and_then(normalize_sender_key);
+                                .and_then(normalize_sender_key)
+                                .filter(|k| account_email.is_empty() || k != &account_email);
                             let sender_key = match explicit_sender {
                                 Some(k) => Some(k),
                                 None => {
