@@ -260,11 +260,11 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(otherHtml).toContain('class="list-title" title="Other">Other<');
   });
 
-  it("renders classifier status strip and folder titles in SSR", () => {
+  it("hides idle unclassified nag strip and renders active classifying, error, notice, and folder titles in SSR", () => {
     const unclassified = { ...makeThreads(1)[0], id: "u-1", category_id: null };
     const archived = { ...makeThreads(1)[0], id: "arch-1", is_archived: true };
 
-    const stripHtml = renderToStaticMarkup(
+    const idleHtml = renderToStaticMarkup(
       <SplitInboxView
         categories={DEFAULT_SPLIT_CATEGORIES}
         threads={[unclassified]}
@@ -275,8 +275,24 @@ describe("Inbox UI SSR smoke & spec checks", () => {
         onClassifyBacklog={vi.fn()}
       />,
     );
-    expect(stripHtml).toContain("1 unclassified");
-    expect(stripHtml).toContain("Classify with strix");
+    expect(idleHtml).not.toContain("classify-feedback");
+    expect(idleHtml).not.toContain("1 unclassified");
+    expect(idleHtml).not.toContain("Classify with strix");
+
+    const noticeHtml = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        threads={[unclassified]}
+        accounts={ACCOUNTS}
+        initialCategoryId="all"
+        activeClassifierId="strix"
+        activeClassifierKind="jev_compatible"
+        classifyNotice="Classified 3 threads"
+        onDismissClassifyNotice={vi.fn()}
+      />,
+    );
+    expect(noticeHtml).toContain("Classified 3 threads");
+    expect(noticeHtml).toContain("Dismiss");
 
     const classifyingHtml = renderToStaticMarkup(
       <SplitInboxView

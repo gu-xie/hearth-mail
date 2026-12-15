@@ -12,6 +12,37 @@ import {
 export const ALL_CATEGORY_ID = "all";
 export const ALL_ACCOUNT_ID = "all";
 export const OTHER_CATEGORY_ID = "__other__";
+export const SPAM_CATEGORY_ID = "cat-spam";
+export const SPAM_CATEGORY_SLUG = "spam";
+export const GMAIL_SPAM_LABEL = "SPAM";
+
+export function isSpamCategory(
+  category: Pick<Category, "id" | "slug">,
+): boolean {
+  return (
+    category.id === SPAM_CATEGORY_ID || category.slug === SPAM_CATEGORY_SLUG
+  );
+}
+
+export function isSpamThread(
+  thread: Pick<Thread, "category_id" | "label_ids">,
+): boolean {
+  return (
+    thread.category_id === SPAM_CATEGORY_ID ||
+    thread.category_id === SPAM_CATEGORY_SLUG ||
+    Boolean(thread.label_ids?.includes(GMAIL_SPAM_LABEL))
+  );
+}
+
+export function isUnclassifiedInboxThread(thread: Thread): boolean {
+  return (
+    !thread.is_archived &&
+    !thread.is_trashed &&
+    !isSpamThread(thread) &&
+    !thread.category_id &&
+    !thread.ai_provider_id
+  );
+}
 export const OTHER_CATEGORY: Category = {
   id: OTHER_CATEGORY_ID, slug: OTHER_CATEGORY_ID, name: "Other",
   description: "Uncategorized conversations", sort_order: Number.MAX_SAFE_INTEGER,
@@ -110,13 +141,14 @@ export interface UndoToastState {
 }
 
 export type InboxTheme = "dark" | "light";
-export type AccountFolder = "inbox" | "archived" | "starred" | "all_mail";
+export type AccountFolder = "inbox" | "archived" | "starred" | "all_mail" | "spam";
 
 export interface AccountFolderCounts {
   inbox: number;
   archived: number;
   starred: number;
   all_mail: number;
+  spam: number;
 }
 
 export interface InboxState {
@@ -135,7 +167,10 @@ export interface InboxState {
 
 export function resolveCategories(categories: Category[]): Category[] {
   const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
-  return [...source.filter((c) => c.id !== OTHER_CATEGORY_ID), OTHER_CATEGORY].sort((a, b) => a.sort_order - b.sort_order);
+  return [
+    ...source.filter((c) => c.id !== OTHER_CATEGORY_ID && !isSpamCategory(c)),
+    OTHER_CATEGORY,
+  ].sort((a, b) => a.sort_order - b.sort_order);
 }
 
 export function matchesCategory(
@@ -143,9 +178,12 @@ export function matchesCategory(
   categoryId: string,
   categories: Category[],
 ): boolean {
+  if (isSpamThread(thread)) {
+    return categoryId === SPAM_CATEGORY_ID || categoryId === SPAM_CATEGORY_SLUG;
+  }
   if (!categoryId || categoryId === ALL_CATEGORY_ID) return true;
   if (categoryId === OTHER_CATEGORY_ID) {
-    return !categories.some((c) => c.id !== OTHER_CATEGORY_ID && (thread.category_id === c.id || thread.category_id === c.slug));
+    return !categories.some((c) => c.id !== OTHER_CATEGORY_ID && !isSpamCategory(c) && (thread.category_id === c.id || thread.category_id === c.slug));
   }
   if (thread.category_id === categoryId) return true;
   const cat = categories.find(
@@ -175,6 +213,12 @@ export function filterInboxThreads(
     ) {
       return false;
     }
+    if (folder === "spam") {
+      return isSpamThread(thread);
+    }
+    if (isSpamThread(thread)) {
+      return false;
+    }
     switch (folder) {
       case "archived":
         return thread.is_archived;
@@ -198,6 +242,7 @@ export function computeAccountFolderCounts(
   let archived = 0;
   let starred = 0;
   let all_mail = 0;
+  let spam = 0;
   for (const thread of threads) {
     if (thread.is_trashed) continue;
     if (
@@ -207,12 +252,16 @@ export function computeAccountFolderCounts(
     ) {
       continue;
     }
+    if (isSpamThread(thread)) {
+      spam += 1;
+      continue;
+    }
     all_mail += 1;
     if (thread.is_archived) archived += 1;
     else inbox += 1;
     if (thread.is_starred) starred += 1;
   }
-  return { inbox, archived, starred, all_mail };
+  return { inbox, archived, starred, all_mail, spam };
 }
 
 export function computeCategoryCounts(
@@ -222,12 +271,14 @@ export function computeCategoryCounts(
 ): Record<string, number> {
   const counts: Record<string, number> = { [ALL_CATEGORY_ID]: 0 };
   for (const cat of categories) {
-    counts[cat.id] = 0;
+    if (!isSpamCategory(cat)) {
+      counts[cat.id] = 0;
+    }
   }
   counts[OTHER_CATEGORY_ID] = 0;
 
   for (const thread of threads) {
-    if (thread.is_archived || thread.is_trashed || !thread.is_unread) continue;
+    if (thread.is_archived || thread.is_trashed || !thread.is_unread || isSpamThread(thread)) continue;
     if (
       accountId &&
       accountId !== ALL_ACCOUNT_ID &&
@@ -236,7 +287,12 @@ export function computeCategoryCounts(
       continue;
     }
     counts[ALL_CATEGORY_ID] += 1;
-    const category = categories.find((cat) => cat.id !== OTHER_CATEGORY_ID && (thread.category_id === cat.id || thread.category_id === cat.slug));
+    const category = categories.find(
+      (cat) =>
+        cat.id !== OTHER_CATEGORY_ID &&
+        !isSpamCategory(cat) &&
+        (thread.category_id === cat.id || thread.category_id === cat.slug),
+    );
     const id = category?.id ?? OTHER_CATEGORY_ID;
     counts[id] = (counts[id] ?? 0) + 1;
   }
@@ -255,7 +311,7 @@ export function computeAccountUnreadCounts(
 
   let totalUnread = 0;
   for (const thread of threads) {
-    if (thread.is_archived || thread.is_trashed || !thread.is_unread) continue;
+    if (thread.is_archived || thread.is_trashed || !thread.is_unread || isSpamThread(thread)) continue;
     totalUnread += 1;
     byAccount[thread.account_id] = (byAccount[thread.account_id] ?? 0) + 1;
   }
@@ -311,6 +367,26 @@ export function applyOptimisticOpToThread(
       return { ...thread, is_trashed: true };
     case "untrash":
       return { ...thread, is_trashed: false };
+    case "mark_spam":
+      return {
+        ...thread,
+        category_id: SPAM_CATEGORY_ID,
+        is_archived: false,
+        label_ids: [
+          ...thread.label_ids.filter((id) => id !== "INBOX" && id !== GMAIL_SPAM_LABEL),
+          GMAIL_SPAM_LABEL,
+        ],
+      };
+    case "unmark_spam":
+      return {
+        ...thread,
+        category_id: isSpamThread(thread) ? null : thread.category_id,
+        is_archived: false,
+        label_ids: [
+          ...thread.label_ids.filter((id) => id !== GMAIL_SPAM_LABEL && id !== "INBOX"),
+          "INBOX",
+        ],
+      };
     case "move_category": {
       const nextCat =
         typeof payload?.category_id === "string"
@@ -365,6 +441,10 @@ export function formatOpToastLabel(kind: OpKind, thread: Thread): string {
       return `Marked "${shortSubject}" unread`;
     case "trash":
       return `Trashed "${shortSubject}"`;
+    case "mark_spam":
+      return `Reported "${shortSubject}" as Spam`;
+    case "unmark_spam":
+      return `Moved "${shortSubject}" out of Spam`;
     default:
       return `Updated "${shortSubject}"`;
   }
@@ -393,9 +473,16 @@ export type InboxAction =
       kind: OpKind;
       payload?: Record<string, unknown> | null;
       categories?: Category[];
+      /** When true, applies optimistically and protects via pendingTriage without pushing undo/toast. */
+      silent?: boolean;
     }
   | { type: "ATTACH_OP_ID"; localId: string; opId: string }
-  | { type: "REVERT_LOCAL_OP"; localId: string; errorMessage?: string }
+  | {
+      type: "REVERT_LOCAL_OP";
+      localId: string;
+      errorMessage?: string;
+      preserveSelection?: boolean;
+    }
   | { type: "APPLY_UNDO"; localId?: string }
   | { type: "UNDO_FAILED"; entry: UndoEntry }
   | { type: "TRIAGE_SETTLED"; localId: string; phase: "enqueue" | "undo" }
@@ -455,22 +542,30 @@ function pickLandingCategory(threads: Thread[], accountId: string, categories: C
   return ALL_CATEGORY_ID;
 }
 
-function fieldForKind(kind: OpKind): keyof Thread {
+function fieldsForKind(kind: OpKind): Array<keyof Thread> {
   switch (kind) {
-    case "archive": case "unarchive": return "is_archived";
-    case "star": case "unstar": return "is_starred";
-    case "mark_read": case "mark_unread": return "is_unread";
-    case "trash": case "untrash": return "is_trashed";
-    case "move_category": return "category_id";
-    case "snooze": case "unsnooze": return "snoozed_until";
-    case "apply_label": case "remove_label": return "label_ids";
+    case "archive": case "unarchive": return ["is_archived"];
+    case "star": case "unstar": return ["is_starred"];
+    case "mark_read": case "mark_unread": return ["is_unread"];
+    case "trash": case "untrash": return ["is_trashed"];
+    case "mark_spam": case "unmark_spam": return ["category_id", "is_archived", "label_ids"];
+    case "move_category": return ["category_id"];
+    case "snooze": case "unsnooze": return ["snoozed_until"];
+    case "apply_label": case "remove_label": return ["label_ids"];
   }
+}
+
+function copyOpFields(target: Thread, source: Thread, kind: OpKind): Thread {
+  const next: Thread = { ...target };
+  for (const field of fieldsForKind(kind)) {
+    (next as unknown as Record<string, unknown>)[field] = source[field];
+  }
+  return next;
 }
 
 function restoreThread(threads: Thread[], previous: Thread, kind: OpKind): Thread[] {
   if (threads.some((thread) => thread.id === previous.id)) {
-    const field = fieldForKind(kind);
-    return threads.map((thread) => thread.id === previous.id ? { ...thread, [field]: previous[field] } : thread);
+    return threads.map((thread) => thread.id === previous.id ? copyOpFields(thread, previous, kind) : thread);
   }
   const index = threads.findIndex((thread) => thread.last_message_at < previous.last_message_at);
   const next = [...threads];
@@ -487,9 +582,8 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         const current = state.threads.find((thread) => thread.id === entry.threadId);
         if (!current) continue;
         const incoming = threads.find((thread) => thread.id === entry.threadId);
-        const field = fieldForKind(entry.kind);
         threads = incoming
-          ? threads.map((thread) => thread.id === entry.threadId ? { ...thread, [field]: current[field] } : thread)
+          ? threads.map((thread) => thread.id === entry.threadId ? copyOpFields(thread, current, entry.kind) : thread)
           : restoreThread(threads, current, entry.kind);
       }
       const categoryStillExists = state.categoryId === ALL_CATEGORY_ID || cats.some((cat) => cat.id === state.categoryId || cat.slug === state.categoryId);
@@ -506,7 +600,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       // A classification update may move the open message out of its split.
       // Keep it in the reader until the user navigates, without adding a false list row.
       const moved = state.folder === "inbox" && !stillVisible && categoryId === state.categoryId &&
-        threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed &&
+        threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
           (state.accountId === ALL_ACCOUNT_ID || state.accountId === t.account_id) &&
           !matchesCategory(t, categoryId, cats));
       return {
@@ -648,6 +742,8 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         (action.kind === "archive" && state.folder === "inbox") ||
         (action.kind === "unarchive" && state.folder === "archived") ||
         action.kind === "trash" ||
+        (action.kind === "mark_spam" && state.folder !== "spam") ||
+        (action.kind === "unmark_spam" && state.folder === "spam") ||
         (action.kind === "unstar" && state.folder === "starred") ||
         (action.kind === "move_category" &&
           state.folder === "inbox" &&
@@ -680,6 +776,15 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         label,
         payload: action.payload,
       };
+
+      if (action.silent) {
+        return {
+          ...state,
+          threads: nextThreads,
+          selectedThreadId: nextSelected,
+          pendingTriage: [...state.pendingTriage, { entry: undoEntry, phase: "enqueue" }],
+        };
+      }
 
       return {
         ...state,
@@ -719,7 +824,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       return {
         ...state,
         threads: nextThreads,
-        selectedThreadId: entry.threadId,
+        selectedThreadId: action.preserveSelection ? state.selectedThreadId : entry.threadId,
         undoStack: state.undoStack.filter((u) => u.localId !== action.localId),
         pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId),
         toast: action.errorMessage
@@ -728,7 +833,9 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
               message: action.errorMessage,
               canUndo: false,
             }
-          : null,
+          : action.preserveSelection
+            ? state.toast
+            : null,
       };
     }
 

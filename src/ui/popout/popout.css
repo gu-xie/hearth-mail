@@ -1,6 +1,6 @@
 /* Hearth Mail — Native Pop-out Window Host
- * Dark:  Smoked Glass & Cast Iron
- * Light: Warm Stone & Frosted Paper
+ * Dark:  Smoked Glass & Graphite
+ * Light: Frosted Glass & Mist Grey
  */
 
 .popout-host {
@@ -9,7 +9,7 @@
   width: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg-reader);
+  background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
   overflow: hidden;
@@ -54,6 +54,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.popout-title-quiet {
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: 500;
+  letter-spacing: var(--tracking-ui);
+  color: var(--text-secondary);
 }
 
 .popout-titlebar-meta {
@@ -170,7 +178,7 @@
   gap: var(--space-2);
   padding: var(--space-8) var(--space-6);
   text-align: center;
-  background: var(--bg-reader);
+  background: transparent;
 }
 
 .popout-state-icon {
@@ -209,12 +217,14 @@
 .popout-body > .reader-pane {
   flex: 1;
   min-height: 0;
+  background: transparent;
 }
 
 .popout-body > .reader-pane > .reader-toolbar {
+  box-sizing: border-box;
   height: var(--topbar-height);
   min-height: var(--topbar-height);
-  background: var(--bg-list);
+  background: transparent;
 }
 
 .popout-body > .ai-draft-card {
@@ -223,7 +233,7 @@
   margin: 0;
   border: none;
   border-radius: 0;
-  background: var(--bg-reader);
+  background: transparent;
   box-shadow: none;
   animation: none;
   display: flex;
@@ -232,11 +242,12 @@
 
 .popout-body > .ai-draft-card .reply-draft-header {
   padding: var(--space-1-5) var(--space-4);
+  justify-content: flex-end;
   background: var(--bg-surface);
   border-bottom: var(--hairline) solid var(--border-hairline);
 }
 
-.popout-body > .ai-draft-card .reply-draft-header .reply-draft-title {
+.popout-body > .ai-draft-card .reply-draft-header .reply-draft-header-left {
   display: none;
 }
 
@@ -283,7 +294,7 @@
   max-height: none;
   border: none;
   border-radius: 0;
-  background: var(--bg-reader);
+  background: transparent;
   box-shadow: none;
   animation: none;
   display: flex;

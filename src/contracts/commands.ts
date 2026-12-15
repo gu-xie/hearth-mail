@@ -5,6 +5,7 @@ import type {
   AiDiscoveryResult,
   AppConfig,
   AttachmentInfo,
+  AttachmentPreviewResult,
   AttachmentSaveResult,
   Category,
   ClassifyBacklogRequest,
@@ -46,6 +47,7 @@ export const HEARTH_COMMANDS = {
   OPEN_ATTACHMENT_IN_PROVIDER: "open_attachment_in_provider",
   LIST_MESSAGE_ATTACHMENTS: "list_message_attachments",
   SAVE_MESSAGE_ATTACHMENT: "save_message_attachment",
+  PREVIEW_MESSAGE_ATTACHMENT: "preview_message_attachment",
   CANCEL_ATTACHMENT_DOWNLOAD: "cancel_attachment_download",
   ENQUEUE_OP: "enqueue_op",
   UNDO_OP: "undo_op",
@@ -122,6 +124,21 @@ export const hearthApi = {
       messageId,
       partId,
       requestId,
+    }),
+
+  previewMessageAttachment: (
+    threadId: string,
+    messageId: string,
+    partId: string,
+    requestId: string,
+    openNative?: boolean,
+  ): Promise<AttachmentPreviewResult> =>
+    invoke(HEARTH_COMMANDS.PREVIEW_MESSAGE_ATTACHMENT, {
+      threadId,
+      messageId,
+      partId,
+      requestId,
+      openNative: openNative ?? false,
     }),
 
   cancelAttachmentDownload: (requestId: string): Promise<void> =>

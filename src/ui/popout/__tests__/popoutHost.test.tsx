@@ -118,12 +118,62 @@ it("falls back to demo accounts and demo handlers when popping out compose with 
     expect(titlebar).not.toBeNull();
     expect(titlebar?.textContent).toContain("New Message");
     expect(titlebar?.textContent).toContain("Manual Send Only");
+    // Compose has an interactive From: selector right below, so titlebar must not duplicate the account label
+    expect(titlebar?.querySelector(".popout-titlebar-account")).toBeNull();
     await act(async () => {
       titlebar!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     });
     expect(nativeWindow.startDragging).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("keeps thread popout titlebar minimal without duplicating the subject or showing duplicate account chips in reply popouts", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const demoThread = BROWSER_DEMO_THREADS[0];
+  const account = BROWSER_DEMO_ACCOUNTS.find((a) => a.id === demoThread.account_id)!;
+  vi.mocked(hearthApi.listAccounts).mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+  vi.mocked(hearthApi.getThread).mockResolvedValue({
+    thread: demoThread,
+    labels: [],
+    messages: [],
+  } as never);
+
+  const threadEl = document.body.appendChild(document.createElement("div"));
+  const threadRoot = createRoot(threadEl);
+  const replyEl = document.body.appendChild(document.createElement("div"));
+  const replyRoot = createRoot(replyEl);
+
+  try {
+    await act(async () => {
+      threadRoot.render(<PopoutHost route={{ kind: "thread", id: demoThread.id }} />);
+      replyRoot.render(
+        <PopoutHost route={{ kind: "reply", id: demoThread.id, accountId: demoThread.account_id }} />,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Thread popout sets native window title to the subject, keeps titlebar quiet ("Thread") + single account pill
+    expect(nativeWindow.setTitle).toHaveBeenCalledWith(demoThread.subject);
+    const threadTitlebar = threadEl.querySelector<HTMLElement>(".popout-titlebar")!;
+    expect(threadTitlebar.querySelector(".popout-title")?.textContent).toBe("Thread");
+    expect(threadTitlebar.textContent).not.toContain(demoThread.subject);
+    expect(threadTitlebar.querySelectorAll(".popout-titlebar-account")).toHaveLength(1);
+    expect(threadTitlebar.querySelector(".popout-titlebar-account")?.textContent).toBe(account.email);
+
+    // Reply popout has interactive From: selector + footer attribution, so titlebar omits duplicate account pill
+    const replyTitlebar = replyEl.querySelector<HTMLElement>(".popout-titlebar")!;
+    expect(replyTitlebar.querySelector(".popout-title")?.textContent).toBe(`Re: ${demoThread.subject}`);
+    expect(replyTitlebar.querySelector(".popout-titlebar-account")).toBeNull();
+  } finally {
+    await act(async () => {
+      threadRoot.unmount();
+      replyRoot.unmount();
+    });
   }
 });
 

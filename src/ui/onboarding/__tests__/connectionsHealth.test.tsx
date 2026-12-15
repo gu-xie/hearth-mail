@@ -138,20 +138,55 @@ describe("connections health: summary", () => {
     ).toBe("warn");
 
     const base = health().classifier!;
-    const cloud = summarizeHealth(
+    const jevDefault = summarizeHealth(
       health({
         classifier: {
           ...base,
           profile_id: "jev",
-          badge: { ...base.badge!, scope: "external_host", is_cloud: true, label: "Sends email text to api.jev.ai" },
+          kind: "jev",
+          base_url: "https://api.typesafe.ai",
+          badge: {
+            ...base.badge!,
+            scope: "external_host",
+            host: "api.typesafe.ai",
+            is_cloud: true,
+            leaves_device: true,
+            label: "Jev Cloud",
+          },
         },
       }),
     );
-    expect(cloud[2].tone).toBe("warn");
+    expect(jevDefault[2]).toMatchObject({
+      value: "Jev Cloud connected",
+      tone: "ok",
+    });
+
+    const thirdPartyCloud = summarizeHealth(
+      health({
+        classifier: {
+          ...base,
+          profile_id: "openai",
+          kind: "logprob",
+          base_url: "https://api.openai.com/v1",
+          badge: {
+            ...base.badge!,
+            scope: "external_host",
+            host: "api.openai.com",
+            is_cloud: true,
+            leaves_device: true,
+            label: "Sends email text to api.openai.com",
+          },
+        },
+      }),
+    );
+    expect(thirdPartyCloud[2]).toMatchObject({
+      value: "openai · Sends email text to api.openai.com",
+      tone: "warn",
+    });
 
     const missingKey = summarizeHealth(
       health({
-        classifier: { ...base, profile_id: "jev", needs_attention: true, detail: "No API key in Keychain (hearth.jev)." },
+        classifier: { ...base, profile_id: "jev", kind: "jev", needs_attention: true, detail: "No API key in Keychain (hearth.jev)." },
       }),
     );
     expect(missingKey[2]).toMatchObject({
@@ -202,6 +237,31 @@ describe("connections health: Accounts & Connections tab", () => {
     expect(html).toContain("Connected and syncing.");
     expect(html).toContain("Test sorting server");
     expect(html).not.toContain("Reconnect");
+  });
+
+  it("renders green Connection diagnostics summary when default Jev sorting is healthy", () => {
+    const base = health().classifier!;
+    const jevHealth = health({
+      classifier: {
+        ...base,
+        profile_id: "jev",
+        kind: "jev",
+        base_url: "https://api.typesafe.ai",
+        badge: {
+          scope: "external_host",
+          host: "api.typesafe.ai",
+          label: "Jev Cloud",
+          leaves_device: true,
+          is_cloud: true,
+        },
+        detail: "Jev Cloud",
+      },
+    });
+    const html = render(jevHealth, [account("acc-1", "one@synthetic.example")]);
+    expect(html).toContain("Jev Cloud connected");
+    expect(html).toContain('class="hearth-health-chip ok"');
+    expect(html).not.toContain("Sends email text to api.typesafe.ai");
+    expect(html).not.toContain("hearth-health-chip warn");
   });
 
   it("offers Reconnect for signed-out accounts and Remove for placeholder ones", () => {

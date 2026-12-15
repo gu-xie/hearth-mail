@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
 const css = readFileSync(new URL("../../src/ui/shared/tokens.css", import.meta.url), "utf8");
+const indexCss = readFileSync(new URL("../../src/index.css", import.meta.url), "utf8");
 type Color = [number, number, number];
 
 function declarations(selector: string): Record<string, string> {
@@ -49,11 +50,16 @@ function contrast(a: Color, b: Color): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
-it("enforces a single signature palette with zero legacy data-palette rules", () => {
+it("enforces a single translucent neutral grey palette with zero legacy data-palette or copper rules", () => {
   expect(css).not.toMatch(/\[data-palette\s*=/);
+  for (const legacyHex of ["#c04f1f", "#f29863", "#b34416", "#983811", "#d9612d", "#0b0a09", "#efede8"]) {
+    expect(css.toLowerCase()).not.toContain(legacyHex);
+  }
+  expect(indexCss).toContain(':root[data-tauri="true"]');
+  expect(indexCss).toContain("background: transparent;");
 });
 
-it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA in Dark and Light modes", () => {
+it("keeps text, translucent RGBA surfaces, semantic badges, keycaps, UI controls, and color-scheme WCAG AA in Dark and Light modes", () => {
   const root = declarations(":root");
   const dark = declarations(':root,\n[data-theme="dark"]');
   const light = declarations('[data-theme="light"]');
@@ -68,6 +74,9 @@ it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA 
     "--tracking-ui",
     "--tracking-caps",
     "--topbar-height",
+    "--glass-blur",
+    "--glass-saturate",
+    "--glass-backdrop",
     "--focus-ring",
   ] as const;
 
@@ -83,13 +92,20 @@ it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA 
     };
 
     expect(tokens["color-scheme"], `${mode}: color-scheme`).toBe(mode);
+    expect(tokens["--bg-canvas-backdrop"], `${mode}: --bg-canvas-backdrop`).toBeTruthy();
     expect(tokens["--specular-top"], `${mode}: --specular-top`).toBeTruthy();
     expect(tokens["--border-specular"], `${mode}: --border-specular`).toBeTruthy();
     expect(tokens["--border-hairline"], `${mode}: --border-hairline`).toBeTruthy();
     expect(tokens["--border-strong"], `${mode}: --border-strong`).toBeTruthy();
     expect(tokens["--bg-glass"], `${mode}: --bg-glass`).toBeTruthy();
 
-    const listBg = resolveColor(tokens, "--bg-list");
+    // Primary glass panes must remain translucent RGBA so native macOS vibrancy shines through
+    for (const glassToken of ["--bg-sidebar", "--bg-list", "--bg-reader", "--bg-glass"] as const) {
+      expect(tokens[glassToken], `${mode}: ${glassToken} must be translucent rgba()`).toMatch(/^rgba\(/i);
+    }
+
+    const canvasBg = resolveColor(tokens, "--bg-canvas");
+    const listBg = resolveColor(tokens, "--bg-list", canvasBg);
     const surfaceBgs = [
       "--bg-canvas",
       "--bg-sidebar",
@@ -103,22 +119,30 @@ it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA 
       "--bg-glass",
     ] as const;
 
+    // Verify every surface composited over --bg-canvas AND interactive surfaces composited over --bg-list
     for (const bgToken of surfaceBgs) {
-      const bg = resolveColor(tokens, bgToken, listBg);
-      for (const fgToken of ["--text-primary", "--text-secondary", "--text-muted", "--accent-text"] as const) {
-        const fg = resolveColor(tokens, fgToken, bg);
-        expect(contrast(fg, bg), `${mode}: ${fgToken} on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
+      const backdrops: ReadonlyArray<[string, Color]> =
+        bgToken === "--bg-surface-hover" || bgToken === "--bg-surface-active"
+          ? [["canvas", canvasBg], ["list", listBg]]
+          : [["canvas", canvasBg]];
+
+      for (const [backdropName, backdrop] of backdrops) {
+        const bg = resolveColor(tokens, bgToken, backdrop);
+        for (const fgToken of ["--text-primary", "--text-secondary", "--text-muted", "--accent-text"] as const) {
+          const fg = resolveColor(tokens, fgToken, bg);
+          expect(contrast(fg, bg), `${mode}: ${fgToken} on ${bgToken} (over ${backdropName})`).toBeGreaterThanOrEqual(4.5);
+        }
+        const accentSoft = resolveColor(tokens, "--accent-soft", bg);
+        const accentText = resolveColor(tokens, "--accent-text", accentSoft);
+        expect(
+          contrast(accentText, accentSoft),
+          `${mode}: --accent-text on --accent-soft over ${bgToken} (${backdropName})`,
+        ).toBeGreaterThanOrEqual(4.5);
       }
-      const accentSoft = resolveColor(tokens, "--accent-soft", bg);
-      const accentText = resolveColor(tokens, "--accent-text", accentSoft);
-      expect(
-        contrast(accentText, accentSoft),
-        `${mode}: --accent-text on --accent-soft over ${bgToken}`,
-      ).toBeGreaterThanOrEqual(4.5);
     }
 
     for (const bgToken of ["--bg-canvas", "--bg-sidebar", "--bg-list", "--bg-reader", "--bg-surface", "--bg-surface-hover", "--bg-elevated"] as const) {
-      const bg = resolveColor(tokens, bgToken, listBg);
+      const bg = resolveColor(tokens, bgToken, canvasBg);
       const accent = resolveColor(tokens, "--accent", bg);
       expect(contrast(accent, bg), `${mode}: --accent UI contrast on ${bgToken}`).toBeGreaterThanOrEqual(3.0);
     }
@@ -130,7 +154,7 @@ it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA 
       ["--red", "--red-soft"],
     ] as const) {
       for (const bgToken of ["--bg-list", "--bg-reader", "--bg-surface", "--bg-elevated", "--bg-glass"] as const) {
-        const bg = resolveColor(tokens, bgToken, listBg);
+        const bg = resolveColor(tokens, bgToken, canvasBg);
         const fg = resolveColor(tokens, fgToken, bg);
         expect(contrast(fg, bg), `${mode}: ${fgToken} on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
         const softBg = resolveColor(tokens, softToken, bg);
@@ -156,7 +180,7 @@ it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA 
 
     // Keycap chip contrast on standard surfaces and raised primary buttons
     for (const bgToken of ["--bg-surface", "--bg-elevated", "--bg-glass"] as const) {
-      const bg = resolveColor(tokens, bgToken, listBg);
+      const bg = resolveColor(tokens, bgToken, canvasBg);
       const kbdBg = resolveColor(tokens, "--kbd-bg", bg);
       const kbdFg = resolveColor(tokens, "--text-secondary", kbdBg);
       expect(contrast(kbdFg, kbdBg), `${mode}: .kbd over ${bgToken}`).toBeGreaterThanOrEqual(4.5);

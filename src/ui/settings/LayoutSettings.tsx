@@ -23,12 +23,12 @@ const THEME_OPTIONS: ReadonlyArray<ThemeOption> = [
   {
     id: "dark",
     title: "Dark",
-    subtitle: "Smoked Glass & Cast Iron",
+    subtitle: "Smoked Glass & Graphite",
   },
   {
     id: "light",
     title: "Light",
-    subtitle: "Warm Stone & Frosted Paper",
+    subtitle: "Frosted Glass & Mist Grey",
   },
 ];
 
@@ -62,6 +62,7 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         { action: "Open / Focus thread", keys: ["↵"] },
         { action: "Scroll thread reader", keys: ["Space", "Shift+Space"] },
         { action: "Split Inbox categories", keys: ["1–9", "0"] },
+        { action: "Previous / Next category", keys: ["←", "→"] },
         { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
         { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
       ],
@@ -106,7 +107,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
     <div>
       <h1 className="hearth-page-h1">Appearance &amp; Shortcuts</h1>
       <p className="hearth-page-sub">
-        Smoked Glass &amp; Cast Iron in dark mode, Warm Stone &amp; Frosted Paper
+        Smoked Glass &amp; Graphite in dark mode, Frosted Glass &amp; Mist Grey
         in light mode. Tune inbox density and zero-mouse shortcuts below.
       </p>
 

@@ -640,8 +640,12 @@ export function SettingsPanel({
           </div>
         </nav>
 
-        <main className="hearth-settings-content">
-          <div className="hearth-settings-content-inner">
+        <main
+          className={`hearth-settings-content${activeTab === "network_log" ? " is-wide" : ""}`}
+        >
+          <div
+            className={`hearth-settings-content-inner${activeTab === "network_log" ? " is-wide" : ""}`}
+          >
             {activeTab === "accounts" && (
               <AccountsConnectionsSettings
                 accounts={accounts}

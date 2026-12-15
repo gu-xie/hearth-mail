@@ -3,8 +3,8 @@ import type {
   Account,
   AppConfig,
   GmailOAuthClientStatus,
-  PrivacyScope,
 } from "../../contracts";
+import { badgeClassForScope } from "../privacy/PrivacyBadge.tsx";
 import { offlinePrivacyBadge, safeClassifyEndpointPrivacy } from "../privacy/privacyBadge";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
@@ -40,12 +40,6 @@ import "../privacy/privacy.css";
 import "../settings/settings.css";
 import "./onboarding.css";
 import "./stepMotion.css";
-
-const BADGE_CLASS: Record<PrivacyScope, string> = {
-  on_this_mac: "badge-mac",
-  on_your_network: "badge-lan",
-  external_host: "badge-cloud",
-};
 
 export type FirstRunStep = "oauth" | "gmail" | "classifier" | "general" | "check";
 export type InitialFirstRunStep = FirstRunStep | "mail" | "ai";
@@ -754,7 +748,7 @@ function ClassifierStep({
                 <span className="hearth-first-run-option-title">Jev Cloud</span>
                 {!localOnly && <span className="hearth-recommended-pill">Recommended</span>}
               </span>
-              <span className={`hearth-badge ${BADGE_CLASS[jevInfo.badge.scope]}`}>
+              <span className={`hearth-badge ${badgeClassForScope(jevInfo.badge.scope, jevInfo.badge.host)}`}>
                 {jevInfo.badge.label}
               </span>
             </span>
@@ -833,7 +827,9 @@ function ClassifierStep({
               </span>
               <span
                 className={`hearth-badge ${
-                  localBadge ? BADGE_CLASS[localBadge.scope] : "hearth-badge-neutral"
+                  localBadge
+                    ? badgeClassForScope(localBadge.scope, localBadge.host)
+                    : "hearth-badge-neutral"
                 }`}
               >
                 {localBadge ? localBadge.label : "Enter endpoint URL"}
@@ -919,7 +915,7 @@ function ClassifierStep({
           >
             <span className="hearth-first-run-option-head">
               <span className="hearth-first-run-option-title">No AI sorting</span>
-              <span className={`hearth-badge ${BADGE_CLASS[offBadge.scope]}`}>
+              <span className={`hearth-badge ${badgeClassForScope(offBadge.scope, offBadge.host)}`}>
                 {offBadge.label}
               </span>
             </span>
@@ -1101,7 +1097,9 @@ function GeneralStep({
               <span className="hearth-first-run-option-title">Local / LAN Server</span>
               <span
                 className={`hearth-badge ${
-                  localBadge ? BADGE_CLASS[localBadge.scope] : "hearth-badge-neutral"
+                  localBadge
+                    ? badgeClassForScope(localBadge.scope, localBadge.host)
+                    : "hearth-badge-neutral"
                 }`}
               >
                 {localBadge ? localBadge.label : "Enter endpoint URL"}
@@ -1191,7 +1189,9 @@ function GeneralStep({
               <span className="hearth-first-run-option-title">Cloud OpenAI-Compatible API</span>
               <span
                 className={`hearth-badge ${
-                  cloudBadge ? BADGE_CLASS[cloudBadge.scope] : "badge-cloud"
+                  cloudBadge
+                    ? badgeClassForScope(cloudBadge.scope, cloudBadge.host)
+                    : "badge-cloud"
                 }`}
               >
                 {cloudBadge ? cloudBadge.label : "Enter endpoint URL"}
@@ -1300,7 +1300,7 @@ function GeneralStep({
           >
             <span className="hearth-first-run-option-head">
               <span className="hearth-first-run-option-title">Off — draft manually</span>
-              <span className={`hearth-badge ${BADGE_CLASS[offBadge.scope]}`}>
+              <span className={`hearth-badge ${badgeClassForScope(offBadge.scope, offBadge.host)}`}>
                 {offBadge.label}
               </span>
             </span>
@@ -1421,7 +1421,9 @@ function CheckStep({
           </div>
           <div className="hearth-summary-value">{classifierSummary.title}</div>
           <div className="hearth-summary-detail">{classifierSummary.detail}</div>
-          <span className={`hearth-badge ${BADGE_CLASS[classifierSummary.badge.scope]}`}>
+          <span
+            className={`hearth-badge ${badgeClassForScope(classifierSummary.badge.scope, classifierSummary.badge.host)}`}
+          >
             {classifierSummary.badge.label}
           </span>
         </div>
@@ -1435,7 +1437,9 @@ function CheckStep({
           </div>
           <div className="hearth-summary-value">{draftingSummary.title}</div>
           <div className="hearth-summary-detail">{draftingSummary.detail}</div>
-          <span className={`hearth-badge ${BADGE_CLASS[draftingSummary.badge.scope]}`}>
+          <span
+            className={`hearth-badge ${badgeClassForScope(draftingSummary.badge.scope, draftingSummary.badge.host)}`}
+          >
             {draftingSummary.badge.label}
           </span>
         </div>

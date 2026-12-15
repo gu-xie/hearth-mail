@@ -2,6 +2,20 @@ import type { DraftRequest, DraftResponse, PrivacyBadge } from "../../contracts/
 import { Icon } from "../shared/Icon";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 
+function formatDraftActionLabel(
+  replyMode?: DraftRequest["reply_mode"],
+): string {
+  switch (replyMode) {
+    case "reply_all":
+      return "Reply All";
+    case "forward":
+      return "Forward";
+    case "reply":
+    default:
+      return "Reply";
+  }
+}
+
 export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
   request: DraftRequest;
   badge: PrivacyBadge | null;
@@ -13,6 +27,13 @@ export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
     : "Unknown";
   const payloadChars =
     request.prompt.length + (request.thread_context?.length ?? 0);
+  const actionLabel = formatDraftActionLabel(request.reply_mode);
+  const fromDisplay = request.self_address?.trim() || "(account default)";
+  const toDisplay =
+    request.to && request.to.length > 0 ? request.to.join(", ") : "(none)";
+  const ccDisplay =
+    request.cc && request.cc.length > 0 ? request.cc.join(", ") : "(none)";
+  const subjectDisplay = request.subject?.trim() || "(none)";
 
   return (
     <section
@@ -39,6 +60,28 @@ export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
           {request.thread_id || "none"} · Tone: {request.tone} ·{" "}
           {payloadChars} chars
         </p>
+        <dl className="ai-draft-review-context">
+          <div className="ai-draft-review-context-row">
+            <dt className="ai-draft-review-key">Action:</dt>
+            <dd className="ai-draft-review-val">{actionLabel}</dd>
+          </div>
+          <div className="ai-draft-review-context-row">
+            <dt className="ai-draft-review-key">From:</dt>
+            <dd className="ai-draft-review-val type-mono">{fromDisplay}</dd>
+          </div>
+          <div className="ai-draft-review-context-row">
+            <dt className="ai-draft-review-key">To:</dt>
+            <dd className="ai-draft-review-val type-mono">{toDisplay}</dd>
+          </div>
+          <div className="ai-draft-review-context-row">
+            <dt className="ai-draft-review-key">Cc:</dt>
+            <dd className="ai-draft-review-val type-mono">{ccDisplay}</dd>
+          </div>
+          <div className="ai-draft-review-context-row">
+            <dt className="ai-draft-review-key">Subject:</dt>
+            <dd className="ai-draft-review-val">{subjectDisplay}</dd>
+          </div>
+        </dl>
       </div>
 
       <div className="ai-draft-payload-grid">

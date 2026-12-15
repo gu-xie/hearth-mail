@@ -8,6 +8,7 @@ import {
   hearthApi,
   type Account,
   type AttachmentInfo,
+  type AttachmentPreviewResult,
   type AttachmentProgressEvent,
   type Message,
 } from "../../../contracts";
@@ -17,7 +18,11 @@ import {
   browserFallbackListMessageAttachments,
   browserFallbackSaveMessageAttachment,
 } from "../../../demoFallback";
-import { AttachmentSection, formatAttachmentSize } from "../AttachmentSection";
+import {
+  AttachmentSection,
+  classifyAttachmentChip,
+  formatAttachmentSize,
+} from "../AttachmentSection";
 
 const eventHandlers = new Map<string, Set<EventCallback<unknown>>>();
 
@@ -73,9 +78,9 @@ const sampleAttachments: AttachmentInfo[] = [
   },
   {
     part_id: "3",
-    filename: "report.pdf",
+    filename: "screenshot.png",
     size: null,
-    mime_type: null,
+    mime_type: "image/png",
   },
 ];
 
@@ -109,15 +114,45 @@ afterEach(() => {
 });
 
 describe("AttachmentSection", () => {
-  it("formats attachment sizes accurately", () => {
+  it("formats attachment sizes and classifies file-type chips accurately", () => {
     expect(formatAttachmentSize(null)).toBe("Unknown size");
     expect(formatAttachmentSize(512)).toBe("512 B");
     expect(formatAttachmentSize(2048)).toBe("2 KB");
     expect(formatAttachmentSize(1536)).toBe("1.5 KB");
     expect(formatAttachmentSize(1572864)).toBe("1.5 MB");
+
+    expect(classifyAttachmentChip("invoice.pdf", "application/pdf")).toEqual({
+      label: "PDF",
+      kind: "pdf",
+    });
+    expect(classifyAttachmentChip("photo.png", "image/png")).toEqual({
+      label: "IMG",
+      kind: "img",
+    });
+    expect(classifyAttachmentChip("notes.md", "text/markdown")).toEqual({
+      label: "TXT",
+      kind: "txt",
+    });
+    expect(
+      classifyAttachmentChip(
+        "proposal.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ),
+    ).toEqual({
+      label: "DOC",
+      kind: "doc",
+    });
+    expect(classifyAttachmentChip("archive.zip", "application/zip")).toEqual({
+      label: "ZIP",
+      kind: "zip",
+    });
+    expect(classifyAttachmentChip("mystery.bin", "application/octet-stream")).toEqual({
+      label: "FILE",
+      kind: "file",
+    });
   });
 
-  it("lists attachment filenames, formatted sizes, and mime types with a loading state", async () => {
+  it("renders sleek Smoked Glass cards with chips, filenames, and tabular sizes", async () => {
     const listPending = deferred<AttachmentInfo[]>();
     const listSpy = vi
       .spyOn(hearthApi, "listMessageAttachments")
@@ -138,15 +173,272 @@ describe("AttachmentSection", () => {
     const items = container.querySelectorAll(".attachment-item");
     expect(items).toHaveLength(3);
     expect(container.textContent).toContain("3 files");
+    expect(items[0].querySelector(".attachment-type-chip")?.textContent).toBe("TXT");
     expect(items[0].textContent).toContain("summary.txt");
     expect(items[0].textContent).toContain("512 B");
-    expect(items[0].textContent).toContain("text/plain");
+    expect(items[1].querySelector(".attachment-type-chip")?.textContent).toBe("PDF");
     expect(items[1].textContent).toContain("report.pdf");
     expect(items[1].textContent).toContain("1.5 MB");
-    expect(items[1].textContent).toContain("application/pdf");
-    expect(items[2].textContent).toContain("report.pdf");
+    expect(items[2].querySelector(".attachment-type-chip")?.textContent).toBe("IMG");
+    expect(items[2].textContent).toContain("screenshot.png");
     expect(items[2].textContent).toContain("Unknown size");
+    // Open in Gmail is not shown on healthy cards
+    expect(container.textContent).not.toContain("Open in Gmail");
     expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("opens inline image preview lightbox on primary card click and closes via Esc or backdrop", async () => {
+    vi.spyOn(hearthApi, "listMessageAttachments").mockResolvedValueOnce(
+      sampleAttachments.slice(2, 3),
+    );
+    const previewSpy = vi.spyOn(hearthApi, "previewMessageAttachment").mockResolvedValue({
+      mode: "inline",
+      inline_kind: "image",
+      filename: "screenshot.png",
+      mime_type: "image/png",
+      size_bytes: 4096,
+      data_base64: "iVBORw0KGgo=",
+    });
+
+    await act(async () => {
+      root.render(<AttachmentSection message={message} account={account} isPreview={false} />);
+    });
+
+    const cardTrigger = container.querySelector(
+      'button[aria-label="Open preview for screenshot.png"]',
+    ) as HTMLButtonElement;
+    expect(cardTrigger).not.toBeNull();
+
+    await act(async () => {
+      cardTrigger.click();
+    });
+
+    expect(previewSpy).toHaveBeenCalledWith(
+      "thread",
+      "message",
+      "3",
+      expect.any(String),
+      false,
+    );
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog?.textContent).toContain("screenshot.png");
+    expect(dialog?.textContent).toContain("4 KB");
+    const img = dialog?.querySelector("img.attachment-lightbox-image") as HTMLImageElement;
+    expect(img).not.toBeNull();
+    expect(img.src).toBe("data:image/png;base64,iVBORw0KGgo=");
+
+    // Escape closes the lightbox
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    // Re-open via trailing Preview icon button and close via backdrop click
+    const eyeBtn = container.querySelector(
+      'button[aria-label="Preview screenshot.png"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      eyeBtn.click();
+    });
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    const backdrop = document.body.querySelector(
+      ".attachment-lightbox-backdrop",
+    ) as HTMLDivElement;
+    await act(async () => {
+      backdrop.click();
+    });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("renders PDF inline in a Blob URL iframe and revokes the Blob URL on close", async () => {
+    vi.spyOn(hearthApi, "listMessageAttachments").mockResolvedValueOnce(
+      sampleAttachments.slice(1, 2),
+    );
+    vi.spyOn(hearthApi, "previewMessageAttachment").mockResolvedValueOnce({
+      mode: "inline",
+      inline_kind: "pdf",
+      filename: "report.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 1024,
+      data_base64: btoa("%PDF-1.7 sample"),
+    });
+
+    const createObjectURL = vi.fn(() => "blob:hearth-test-pdf");
+    const revokeObjectURL = vi.fn();
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    try {
+      await act(async () => {
+        root.render(<AttachmentSection message={message} account={account} isPreview={false} />);
+      });
+
+      const cardTrigger = container.querySelector(
+        'button[aria-label="Open preview for report.pdf"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        cardTrigger.click();
+      });
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const iframe = document.body.querySelector(
+        'iframe[title="report.pdf"]',
+      ) as HTMLIFrameElement;
+      expect(iframe).not.toBeNull();
+      expect(iframe.getAttribute("src")).toBe("blob:hearth-test-pdf");
+
+      const closeBtn = document.body.querySelector(
+        'button[aria-label="Close preview"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        closeBtn.click();
+      });
+
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:hearth-test-pdf");
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("renders inline text preview and supports Quick Look and Save As from the lightbox header", async () => {
+    vi.spyOn(hearthApi, "listMessageAttachments").mockResolvedValueOnce(
+      sampleAttachments.slice(0, 1),
+    );
+    const previewSpy = vi
+      .spyOn(hearthApi, "previewMessageAttachment")
+      .mockResolvedValueOnce({
+        mode: "inline",
+        inline_kind: "text",
+        filename: "summary.txt",
+        mime_type: "text/plain",
+        size_bytes: 18,
+        text_content: "Quarterly OKRs:\n- Ship preview",
+      })
+      .mockResolvedValueOnce({
+        mode: "native_quick_look",
+        filename: "summary.txt",
+        mime_type: "text/plain",
+        size_bytes: 18,
+      });
+    const saveSpy = vi
+      .spyOn(hearthApi, "saveMessageAttachment")
+      .mockResolvedValueOnce("saved");
+
+    await act(async () => {
+      root.render(<AttachmentSection message={message} account={account} isPreview={false} />);
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-label="Open preview for summary.txt"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    const pre = document.body.querySelector("pre.attachment-lightbox-text");
+    expect(pre?.textContent).toBe("Quarterly OKRs:\n- Ship preview");
+
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    const quickLookBtn = Array.from(dialog.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Quick Look"),
+    )!;
+    await act(async () => {
+      quickLookBtn.click();
+    });
+
+    expect(previewSpy).toHaveBeenNthCalledWith(
+      2,
+      "thread",
+      "message",
+      "1",
+      expect.any(String),
+      true,
+    );
+    expect(dialog.textContent).toContain("Opened in Quick Look");
+
+    const saveAsBtn = Array.from(dialog.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Save As"),
+    )!;
+    await act(async () => {
+      saveAsBtn.click();
+    });
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(dialog.textContent).toContain("Saved");
+  });
+
+  it("shows quiet transient Opened in Quick Look feedback for non-inline attachments", async () => {
+    vi.spyOn(hearthApi, "listMessageAttachments").mockResolvedValueOnce([
+      {
+        part_id: "9",
+        filename: "deck.pptx",
+        size: 8192,
+        mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      },
+    ]);
+    const nativeResult: AttachmentPreviewResult = {
+      mode: "native_quick_look",
+      filename: "deck.pptx",
+      mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      size_bytes: 8192,
+    };
+    vi.spyOn(hearthApi, "previewMessageAttachment").mockResolvedValueOnce(nativeResult);
+
+    await act(async () => {
+      root.render(<AttachmentSection message={message} account={account} isPreview={false} />);
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-label="Open preview for deck.pptx"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector(".attachment-badge.quick-look")?.textContent).toBe(
+      "Opened in Quick Look",
+    );
+    expect(container.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      "Opened deck.pptx in Quick Look",
+    );
+  });
+
+  it("surfaces preview errors cleanly with Open in Gmail fallback", async () => {
+    vi.spyOn(hearthApi, "listMessageAttachments").mockResolvedValueOnce(
+      sampleAttachments.slice(0, 1),
+    );
+    vi.spyOn(hearthApi, "previewMessageAttachment").mockRejectedValueOnce(
+      new Error("preview network timeout"),
+    );
+
+    await act(async () => {
+      root.render(<AttachmentSection message={message} account={account} isPreview={false} />);
+    });
+
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-label="Open preview for summary.txt"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "preview network timeout",
+    );
+    expect(container.textContent).toContain("Open in Gmail");
   });
 
   it("tracks download progress phases through completion", async () => {
@@ -412,7 +704,8 @@ describe("AttachmentSection", () => {
     });
 
     const buttons = Array.from(container.querySelectorAll("button"));
-    expect(buttons).toHaveLength(2);
+    // Each attachment card exposes card-main preview trigger + Preview icon + Download icon
+    expect(buttons).toHaveLength(6);
     for (const button of buttons) {
       expect(button.type).toBe("button");
       expect(button.tabIndex).toBeGreaterThanOrEqual(0);

@@ -227,6 +227,24 @@ it("coordinates multiple open popouts without duplicate syncs, op-queue races, o
     expect(pop1El.textContent).toContain("Could not update this conversation.");
     expect(pop2El.textContent).not.toContain("Could not update this conversation.");
     expect(hearthApi.triggerSync).not.toHaveBeenCalled();
+
+    // Verify pop-out thread window has zero duplicative account labels, subject headers, or popout buttons
+    const pop1Account = BROWSER_DEMO_ACCOUNTS.find((a) => a.id === t1.account_id)!;
+    const pop1Titlebar = pop1El.querySelector(".popout-titlebar")!;
+    const pop1Toolbar = pop1El.querySelector(".reader-toolbar")!;
+    const pop1Header = pop1El.querySelector(".thread-header")!;
+
+    expect(pop1Titlebar.querySelectorAll(".popout-titlebar-account")).toHaveLength(1);
+    expect(pop1Titlebar.querySelector(".popout-titlebar-account")?.textContent).toBe(pop1Account.email);
+    expect(pop1Titlebar.textContent).not.toContain(t1.subject);
+
+    expect(pop1Toolbar.querySelector(".reader-account-chip")).toBeNull();
+    expect(pop1Toolbar.textContent).not.toContain(pop1Account.email);
+    expect(pop1Toolbar.querySelector('button[aria-label="Open thread in new window"]')).toBeNull();
+
+    expect(pop1Header.querySelector(".thread-meta-account")).toBeNull();
+    expect(pop1Header.querySelector("h1.thread-subject-title")?.textContent).toBe(t1.subject);
+    expect(pop1El.querySelectorAll(".reader-bottom-actions")).toHaveLength(0);
   } finally {
     await act(async () => {
       mainRoot.unmount();

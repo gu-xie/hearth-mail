@@ -11,9 +11,12 @@ import {
   NETWORK_LOG_PURPOSES,
   filterNetworkLog,
   formatByteCount,
+  formatLatencyMs,
   formatNetworkTimestamp,
+  formatPurposeDisplayName,
+  groupNetworkLogByDestination,
   mergeNetworkLogEntry,
-  summarizeNetworkLog,
+  summarizeTrafficDistribution,
   type NetworkPurposeFilter,
   type NetworkScopeFilter,
 } from "./networkLogUtils";
@@ -35,8 +38,8 @@ export interface NetworkLogViewProps {
 
 const SCOPE_FILTERS: ReadonlyArray<{ id: NetworkScopeFilter; label: string }> = [
   { id: "all", label: "All" },
-  { id: "on_this_mac", label: "On this Mac" },
-  { id: "on_your_network", label: "LAN" },
+  { id: "on_this_mac", label: "On This Mac" },
+  { id: "on_your_network", label: "Network" },
   { id: "external_host", label: "Cloud" },
 ];
 
@@ -120,8 +123,32 @@ export function NetworkLogView({
 
   const entries = controlledEntries ?? internalEntries;
 
-  const summary = useMemo(() => summarizeNetworkLog(entries), [entries]);
-  const filteredEntries = useMemo(
+  // Scope-filtered entries drive the destination summary cards.
+  const scopeEntries = useMemo(
+    () => filterNetworkLog(entries, { scope: scopeFilter }),
+    [entries, scopeFilter],
+  );
+
+  // Full distribution + KPIs reflect the active scope view.
+  const distribution = useMemo(
+    () => summarizeTrafficDistribution(scopeEntries),
+    [scopeEntries],
+  );
+
+  // Overall distribution bar always shows full traffic breakdown across all entries
+  // so users can immediately see how traffic splits across Mac / Jev / LAN / External.
+  const overallDistribution = useMemo(
+    () => summarizeTrafficDistribution(entries),
+    [entries],
+  );
+
+  const destinations = useMemo(
+    () => groupNetworkLogByDestination(scopeEntries),
+    [scopeEntries],
+  );
+
+  // Raw entries inside the collapsed-by-default "Inspect recent requests" disclosure
+  const rawFilteredEntries = useMemo(
     () =>
       filterNetworkLog(entries, {
         scope: scopeFilter,
@@ -131,7 +158,7 @@ export function NetworkLogView({
     [entries, scopeFilter, purposeFilter, search],
   );
 
-  const hasActiveFilters =
+  const hasActiveRawFilters =
     scopeFilter !== "all" || purposeFilter !== "all" || search.trim() !== "";
 
   function resetFilters() {
@@ -140,28 +167,79 @@ export function NetworkLogView({
     setSearch("");
   }
 
+  const distributionSegments = useMemo(() => {
+    const total = overallDistribution.total;
+    const items = [
+      {
+        id: "mac",
+        label: "On This Mac",
+        count: overallDistribution.onThisMac,
+        tone: "mac",
+      },
+      {
+        id: "jev",
+        label: "Jev Cloud",
+        count: overallDistribution.jevCloud,
+        tone: "jev",
+      },
+      {
+        id: "lan",
+        label: "Local Network",
+        count: overallDistribution.onYourNetwork,
+        tone: "lan",
+      },
+      {
+        id: "cloud",
+        label: "External Cloud",
+        count: overallDistribution.externalCloud,
+        tone: "cloud",
+      },
+    ];
+    return items.map((item) => ({
+      ...item,
+      pct: total > 0 ? Math.round((item.count / total) * 100) : 0,
+      exactPct: total > 0 ? (item.count / total) * 100 : 0,
+    }));
+  }, [overallDistribution]);
+
   return (
     <section
       className="hearth-netlog-root"
       aria-label="What Left My Mac Network Log"
     >
       <div className="hearth-netlog-header">
-        <div>
+        <div className="hearth-netlog-title-wrap">
           <h1 className="hearth-netlog-title">What Left My Mac</h1>
           <p className="hearth-netlog-sub">
-            Every outbound mail sync, AI classification, draft request, OAuth
-            exchange, and manual send is recorded locally in SQLite{" "}
+            Live overview of every outbound destination recorded locally in SQLite{" "}
             <code className="hearth-mono">network_log</code>.
           </p>
         </div>
 
-        <div className="hearth-netlog-controls">
+        <div className="hearth-netlog-header-actions">
           {localOnlyMode && (
             <span className="hearth-badge badge-mac">
               <Icon name="lock" size={14} />
               <span>Local-Only Active</span>
             </span>
           )}
+          <div
+            className="hearth-pill-group"
+            role="group"
+            aria-label="Filter by privacy scope"
+          >
+            {SCOPE_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`hearth-filter-btn ${scopeFilter === f.id ? "active" : ""}`}
+                aria-pressed={scopeFilter === f.id}
+                onClick={() => setScopeFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className="hearth-netlog-refresh"
@@ -174,208 +252,401 @@ export function NetworkLogView({
         </div>
       </div>
 
-      <div className="hearth-net-stats">
-        <div className="hearth-stat-tile">
-          <div className="hearth-stat-label">
-            <span className="hearth-stat-dot mac" aria-hidden="true" />
-            <span>Stays on this Mac (Loopback)</span>
-          </div>
-          <div className="hearth-stat-val mac hearth-tabular">
-            {summary.onThisMac}
-          </div>
-        </div>
-        <div className="hearth-stat-tile">
-          <div className="hearth-stat-label">
-            <span className="hearth-stat-dot lan" aria-hidden="true" />
-            <span>Stays on your network (LAN)</span>
-          </div>
-          <div className="hearth-stat-val lan hearth-tabular">
-            {summary.onYourNetwork}
-          </div>
-        </div>
-        <div className="hearth-stat-tile">
-          <div className="hearth-stat-label">
-            <span className="hearth-stat-dot cloud" aria-hidden="true" />
-            <span>External / Cloud Hosts</span>
-          </div>
-          <div className="hearth-stat-val cloud hearth-tabular">
-            {summary.externalHost}
-          </div>
-        </div>
-      </div>
-
-      <div className="hearth-netlog-filters">
-        <div
-          className="hearth-pill-group"
-          role="group"
-          aria-label="Filter by privacy scope"
-        >
-          {SCOPE_FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className={`hearth-filter-btn ${scopeFilter === f.id ? "active" : ""}`}
-              aria-pressed={scopeFilter === f.id}
-              onClick={() => setScopeFilter(f.id)}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="hearth-netlog-controls">
-          <select
-            className="hearth-netlog-select"
-            aria-label="Filter by request purpose"
-            value={purposeFilter}
-            onChange={(e) =>
-              setPurposeFilter(e.target.value as NetworkPurposeFilter)
-            }
-          >
-            <option value="all">All purposes</option>
-            {NETWORK_LOG_PURPOSES.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="search"
-            className="hearth-netlog-search"
-            aria-label="Search network log"
-            placeholder="Filter host, path, provider..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-      </div>
-
       {loadError && (
         <div className="hearth-net-error-banner" role="alert">
           Failed to load network log: {loadError}
         </div>
       )}
 
-      <div className="hearth-net-table-wrap">
-        {filteredEntries.length === 0 ? (
-          <div className="hearth-net-empty">
+      {/* 1. KPI Summary Cards Grid */}
+      <div className="hearth-net-kpi-grid" aria-label="Network activity summary">
+        <div className="hearth-kpi-card">
+          <div className="hearth-kpi-label">Total Requests</div>
+          <div className="hearth-kpi-value hearth-mono hearth-tabular">
+            {distribution.total}
+          </div>
+          <div className="hearth-kpi-sub">
+            {distribution.errorCount > 0 ? (
+              <span className="hearth-kpi-sub-err">
+                {distribution.errorCount}{" "}
+                {distribution.errorCount === 1 ? "error" : "errors"}
+              </span>
+            ) : distribution.total > 0 ? (
+              <span className="hearth-kpi-sub-ok">All healthy</span>
+            ) : (
+              <span>No calls recorded</span>
+            )}
+          </div>
+        </div>
+
+        <div className="hearth-kpi-card">
+          <div className="hearth-kpi-label">Total Data Sent</div>
+          <div className="hearth-kpi-value hearth-mono hearth-tabular">
+            {formatByteCount(distribution.bytesSent)}
+          </div>
+          <div className="hearth-kpi-sub hearth-mono hearth-tabular">
+            {formatByteCount(distribution.bytesReceived)} received
+          </div>
+        </div>
+
+        <div className="hearth-kpi-card">
+          <div className="hearth-kpi-label">Avg Latency</div>
+          <div className="hearth-kpi-value hearth-mono hearth-tabular">
+            {formatLatencyMs(distribution.avgLatencyMs)}
+          </div>
+          <div className="hearth-kpi-sub">
+            {distribution.total > 0
+              ? "Mean round-trip time"
+              : "Awaiting activity"}
+          </div>
+        </div>
+
+        <div className="hearth-kpi-card">
+          <div className="hearth-kpi-label">Active Destinations</div>
+          <div className="hearth-kpi-value hearth-mono hearth-tabular">
+            {distribution.activeDestinations}
+          </div>
+          <div className="hearth-kpi-sub">
+            {distribution.activeDestinations === 1
+              ? "Unique host contacted"
+              : "Unique hosts contacted"}
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Traffic Distribution Bar */}
+      <div className="hearth-net-dist-card" aria-label="Traffic distribution">
+        <div className="hearth-net-dist-head">
+          <span className="hearth-net-section-title">Traffic Distribution</span>
+          <span className="hearth-net-dist-total hearth-mono hearth-tabular">
+            {overallDistribution.total}{" "}
+            {overallDistribution.total === 1 ? "request" : "requests"}
+          </span>
+        </div>
+
+        <div
+          className="hearth-dist-bar"
+          role="img"
+          aria-label={
+            overallDistribution.total > 0
+              ? distributionSegments
+                  .filter((s) => s.count > 0)
+                  .map((s) => `${s.label}: ${s.count} (${s.pct}%)`)
+                  .join(", ")
+              : "No network traffic recorded"
+          }
+        >
+          {overallDistribution.total === 0 ? (
+            <div className="hearth-dist-seg empty" style={{ width: "100%" }} />
+          ) : (
+            distributionSegments
+              .filter((seg) => seg.count > 0)
+              .map((seg) => (
+                <div
+                  key={seg.id}
+                  className={`hearth-dist-seg ${seg.tone}`}
+                  style={{ width: `${Math.max(seg.exactPct, 2)}%` }}
+                  title={`${seg.label}: ${seg.count} (${seg.pct}%)`}
+                />
+              ))
+          )}
+        </div>
+
+        <div className="hearth-dist-legend">
+          {distributionSegments.map((seg) => (
+            <div
+              key={seg.id}
+              className={`hearth-dist-legend-item${seg.count === 0 ? " muted" : ""}`}
+            >
+              <span className={`hearth-stat-dot ${seg.tone}`} aria-hidden="true" />
+              <span className="hearth-dist-legend-label">{seg.label}</span>
+              <span className="hearth-dist-legend-val hearth-mono hearth-tabular">
+                {seg.count}
+              </span>
+              {overallDistribution.total > 0 && (
+                <span className="hearth-dist-legend-pct hearth-mono hearth-tabular">
+                  {seg.pct}%
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 3. Grouped Destination Summary */}
+      <div className="hearth-net-dest-section">
+        <div className="hearth-net-dest-section-head">
+          <span className="hearth-net-section-title">Destinations</span>
+          <span className="hearth-net-dest-count hearth-mono hearth-tabular">
+            {destinations.length}{" "}
+            {destinations.length === 1 ? "destination" : "destinations"}
+          </span>
+        </div>
+
+        {destinations.length === 0 ? (
+          <div className="hearth-net-empty hearth-net-empty-card">
             <Icon name="shield" size={20} />
             <p className="hearth-net-empty-text">
               {entries.length === 0
                 ? "No outbound network requests recorded yet."
-                : "No network log entries match the active filters."}
+                : "No destinations match the selected scope filter."}
             </p>
-            {entries.length > 0 && hasActiveFilters && (
+            {entries.length > 0 && scopeFilter !== "all" && (
               <button
                 type="button"
                 className="hearth-netlog-refresh"
-                onClick={resetFilters}
+                onClick={() => setScopeFilter("all")}
               >
-                Reset filters
+                Show all scopes
               </button>
             )}
           </div>
         ) : (
-          <table className="hearth-net-table">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Purpose</th>
-                <th>Provider</th>
-                <th>Request</th>
-                <th>Status</th>
-                <th className="hearth-net-col-num">Bytes (Out / In)</th>
-                <th className="hearth-net-col-num">Duration</th>
-                <th>Scope &amp; Approval</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredEntries.map((entry) => {
-                const badge = classifyNetworkEntryPrivacy(entry);
-                const statusLabel =
-                  entry.status_code !== null && entry.status_code !== undefined
-                    ? String(entry.status_code)
-                    : entry.error
-                      ? "ERR"
-                      : "—";
-                const isStatusError =
-                  Boolean(entry.error) ||
-                  (entry.status_code !== null &&
-                    entry.status_code !== undefined &&
-                    entry.status_code >= 400);
-                const isStatusOk =
-                  !isStatusError &&
-                  entry.status_code !== null &&
-                  entry.status_code !== undefined &&
-                  entry.status_code >= 200 &&
-                  entry.status_code < 300;
+          <div className="hearth-dest-grid">
+            {destinations.map((dest) => (
+              <article key={dest.key} className="hearth-dest-card">
+                <div className="hearth-dest-card-head">
+                  <div className="hearth-dest-host-wrap">
+                    <span className="hearth-dest-host hearth-mono">
+                      {dest.host}
+                    </span>
+                    {dest.providers.length > 0 && (
+                      <span className="hearth-dest-provider">
+                        {dest.providers.join(" · ")}
+                      </span>
+                    )}
+                  </div>
+                  <PrivacyBadge badge={dest.badge} />
+                </div>
 
-                return (
-                  <tr key={entry.id}>
-                    <td
-                      className="hearth-tabular hearth-mono hearth-net-time"
-                      title={entry.created_at}
+                <div className="hearth-dest-purposes">
+                  {dest.purposes.map((purpose) => (
+                    <span
+                      key={purpose}
+                      className="hearth-badge hearth-badge-neutral"
                     >
-                      {formatNetworkTimestamp(entry.created_at)}
-                    </td>
-                    <td>
-                      <span className="hearth-badge hearth-badge-neutral hearth-mono">
-                        {entry.purpose}
-                      </span>
-                    </td>
-                    <td className="hearth-net-provider">{entry.provider_id}</td>
-                    <td className="hearth-mono hearth-net-request">
-                      <div className="hearth-net-request-line">
-                        <strong className="hearth-net-method">
-                          {entry.method}
-                        </strong>{" "}
-                        <span className="hearth-net-host">{entry.host}</span>
-                        <span className="hearth-net-path">{entry.path}</span>
-                      </div>
-                      {entry.error && (
-                        <div className="hearth-net-error-text">
-                          {entry.error}
-                        </div>
-                      )}
-                    </td>
-                    <td className="hearth-tabular hearth-mono">
-                      <span
-                        className={`hearth-badge ${
-                          isStatusError
-                            ? "hearth-badge-error"
-                            : isStatusOk
-                              ? "badge-mac"
-                              : "hearth-badge-neutral"
-                        }`}
-                      >
-                        {statusLabel}
-                      </span>
-                    </td>
-                    <td className="hearth-tabular hearth-mono hearth-net-col-num hearth-net-metrics">
-                      {formatByteCount(entry.bytes_sent)} /{" "}
-                      {formatByteCount(entry.bytes_received)}
-                    </td>
-                    <td className="hearth-tabular hearth-mono hearth-net-col-num hearth-net-metrics">
-                      {entry.duration_ms}ms
-                    </td>
-                    <td>
-                      <div className="hearth-net-scope-cell">
-                        <PrivacyBadge badge={badge} />
-                        {entry.user_approved && (
-                          <span className="hearth-badge hearth-badge-neutral">
-                            User Approved
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      {formatPurposeDisplayName(purpose)}
+                    </span>
+                  ))}
+                  {dest.errorCount > 0 && (
+                    <span className="hearth-badge hearth-badge-error hearth-tabular">
+                      {dest.errorCount}{" "}
+                      {dest.errorCount === 1 ? "error" : "errors"}
+                    </span>
+                  )}
+                  {dest.approvedCount > 0 && (
+                    <span className="hearth-badge hearth-badge-neutral">
+                      User Approved
+                    </span>
+                  )}
+                </div>
+
+                <dl className="hearth-dest-metrics">
+                  <div className="hearth-dest-metric">
+                    <dt>Requests</dt>
+                    <dd className="hearth-mono hearth-tabular">
+                      {dest.requestCount}
+                    </dd>
+                  </div>
+                  <div className="hearth-dest-metric">
+                    <dt>Sent</dt>
+                    <dd className="hearth-mono hearth-tabular">
+                      {formatByteCount(dest.bytesSent)}
+                    </dd>
+                  </div>
+                  <div className="hearth-dest-metric">
+                    <dt>Avg Latency</dt>
+                    <dd className="hearth-mono hearth-tabular">
+                      {formatLatencyMs(dest.avgLatencyMs)}
+                    </dd>
+                  </div>
+                  <div className="hearth-dest-metric">
+                    <dt>Last Activity</dt>
+                    <dd
+                      className="hearth-mono hearth-tabular"
+                      title={dest.lastActivityAt}
+                    >
+                      {formatNetworkTimestamp(dest.lastActivityAt)}
+                    </dd>
+                  </div>
+                </dl>
+              </article>
+            ))}
+          </div>
         )}
       </div>
+
+      {/* 4. Collapsed-by-default Raw Request Inspector */}
+      <details className="hearth-net-raw-disclosure">
+        <summary className="hearth-net-raw-summary">
+          <span className="hearth-net-raw-summary-main">
+            <span className="hearth-net-section-title">
+              Inspect recent requests
+            </span>
+            <span className="hearth-badge hearth-badge-neutral hearth-mono hearth-tabular">
+              {rawFilteredEntries.length}
+            </span>
+          </span>
+          <span className="hearth-net-raw-summary-hint">
+            <span>Raw HTTP call log</span>
+            <Icon name="chevronDown" size={14} />
+          </span>
+        </summary>
+
+        <div className="hearth-net-raw-body">
+          <div className="hearth-netlog-filters">
+            <div className="hearth-netlog-controls">
+              <select
+                className="hearth-netlog-select"
+                aria-label="Filter by request purpose"
+                value={purposeFilter}
+                onChange={(e) =>
+                  setPurposeFilter(e.target.value as NetworkPurposeFilter)
+                }
+              >
+                <option value="all">All purposes</option>
+                {NETWORK_LOG_PURPOSES.map((p) => (
+                  <option key={p} value={p}>
+                    {formatPurposeDisplayName(p)}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="search"
+                className="hearth-netlog-search"
+                aria-label="Search network log"
+                placeholder="Filter host, path, provider..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+
+              {hasActiveRawFilters && (
+                <button
+                  type="button"
+                  className="hearth-netlog-refresh"
+                  onClick={resetFilters}
+                >
+                  Reset filters
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="hearth-net-table-wrap">
+            {rawFilteredEntries.length === 0 ? (
+              <div className="hearth-net-empty">
+                <Icon name="shield" size={20} />
+                <p className="hearth-net-empty-text">
+                  {entries.length === 0
+                    ? "No outbound network requests recorded yet."
+                    : "No network log entries match the active filters."}
+                </p>
+              </div>
+            ) : (
+              <table className="hearth-net-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Purpose</th>
+                    <th>Provider</th>
+                    <th>Request</th>
+                    <th>Status</th>
+                    <th className="hearth-net-col-num">Bytes (Out / In)</th>
+                    <th className="hearth-net-col-num">Duration</th>
+                    <th>Scope</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rawFilteredEntries.map((entry) => {
+                    const badge = classifyNetworkEntryPrivacy(entry);
+                    const statusLabel =
+                      entry.status_code !== null &&
+                      entry.status_code !== undefined
+                        ? String(entry.status_code)
+                        : entry.error
+                          ? "ERR"
+                          : "—";
+                    const isStatusError =
+                      Boolean(entry.error) ||
+                      (entry.status_code !== null &&
+                        entry.status_code !== undefined &&
+                        entry.status_code >= 400);
+                    const isStatusOk =
+                      !isStatusError &&
+                      entry.status_code !== null &&
+                      entry.status_code !== undefined &&
+                      entry.status_code >= 200 &&
+                      entry.status_code < 300;
+
+                    return (
+                      <tr key={entry.id}>
+                        <td
+                          className="hearth-tabular hearth-mono hearth-net-time"
+                          title={entry.created_at}
+                        >
+                          {formatNetworkTimestamp(entry.created_at)}
+                        </td>
+                        <td>
+                          <span className="hearth-badge hearth-badge-neutral">
+                            {formatPurposeDisplayName(entry.purpose)}
+                          </span>
+                        </td>
+                        <td className="hearth-net-provider">
+                          {entry.provider_id}
+                        </td>
+                        <td className="hearth-mono hearth-net-request">
+                          <div className="hearth-net-request-line">
+                            <strong className="hearth-net-method">
+                              {entry.method}
+                            </strong>{" "}
+                            <span className="hearth-net-host">
+                              {entry.host}
+                            </span>
+                            <span className="hearth-net-path">
+                              {entry.path}
+                            </span>
+                          </div>
+                          {entry.error && (
+                            <div className="hearth-net-error-text">
+                              {entry.error}
+                            </div>
+                          )}
+                        </td>
+                        <td className="hearth-tabular hearth-mono">
+                          <span
+                            className={`hearth-badge ${
+                              isStatusError
+                                ? "hearth-badge-error"
+                                : isStatusOk
+                                  ? "badge-mac"
+                                  : "hearth-badge-neutral"
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </td>
+                        <td className="hearth-tabular hearth-mono hearth-net-col-num hearth-net-metrics">
+                          {formatByteCount(entry.bytes_sent)} /{" "}
+                          {formatByteCount(entry.bytes_received)}
+                        </td>
+                        <td className="hearth-tabular hearth-mono hearth-net-col-num hearth-net-metrics">
+                          {entry.duration_ms}ms
+                        </td>
+                        <td>
+                          <div className="hearth-net-scope-cell">
+                            <PrivacyBadge badge={badge} />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </details>
     </section>
   );
 }

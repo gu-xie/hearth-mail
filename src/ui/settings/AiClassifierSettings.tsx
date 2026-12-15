@@ -417,7 +417,7 @@ export function AiClassifierSettings({
             </div>
             <div className="hearth-toggle-desc">
               Prompts before escalating classification from local/LAN profiles to
-              an external host such as <code className="hearth-mono">api.typesafe.ai</code>.
+              a third-party cloud host such as <code className="hearth-mono">api.openai.com</code>.
             </div>
           </div>
           <button

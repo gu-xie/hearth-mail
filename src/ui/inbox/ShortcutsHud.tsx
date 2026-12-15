@@ -23,6 +23,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: "Navigation",
     rows: [
       { label: "Next / previous thread", keys: ["J", "K"] },
+      { label: "Previous / next category", keys: ["←", "→"] },
       { label: "Open focused thread", keys: ["↵"] },
       { label: "Scroll reader down / up", keys: ["Space", "⇧Space"] },
       { label: "All Inbox", keys: ["0"] },

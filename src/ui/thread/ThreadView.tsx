@@ -34,6 +34,7 @@ import "./thread.css";
 import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
 import type { ReplyMode } from "../compose/helpers";
+import { isDefaultJevHost } from "../privacy/privacyBadge";
 
 export const ThreadMessageActionContext = createContext<
   ((thread: Thread, message: Message, mode: ReplyMode) => void) | undefined
@@ -55,6 +56,8 @@ export interface ThreadViewProps {
   onRetry?: () => void;
   onArchive?: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
+  onMarkSpam?: (thread: Thread) => void;
+  onUnmarkSpam?: (thread: Thread) => void;
   onReply?: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
   onForward?: (thread: Thread) => void;
@@ -67,6 +70,10 @@ export interface ThreadViewProps {
   leadingToolbar?: ReactNode;
   /** Optional moment-of-action privacy indicator shown inside the AI category chip. */
   aiPrivacyBadge?: PrivacyBadge | null;
+  /** Whether this thread is quarantined in Spam (shows Not Spam action & blocks remote images). */
+  isSpam?: boolean;
+  /** Whether remote images in HTML emails load automatically (default `true`). */
+  loadRemoteImagesByDefault?: boolean;
   /**
    * Slot/callback for embedding the Phase 1F Review-Only AI Reply composer.
    */
@@ -79,7 +86,13 @@ const MESSAGE_ACTIONS: ReadonlyArray<readonly [ReplyMode, string, IconName]> = [
   ["forward", "Forward", "forwardMail"],
 ];
 
-function privacyScopeClass(scope: PrivacyScope): string {
+function privacyScopeClass(
+  scope: PrivacyScope,
+  host?: string | null,
+): string {
+  if (scope === "external_host" && isDefaultJevHost(host)) {
+    return "scope-mac";
+  }
   switch (scope) {
     case "on_this_mac":
       return "scope-mac";
@@ -140,6 +153,8 @@ export function ThreadView({
   onRetry,
   onArchive,
   onTrash,
+  onMarkSpam,
+  onUnmarkSpam,
   onReply,
   onReplyAll,
   onForward,
@@ -149,6 +164,8 @@ export function ThreadView({
   onToggleUnread,
   leadingToolbar,
   aiPrivacyBadge,
+  isSpam = false,
+  loadRemoteImagesByDefault = true,
   renderReplySlot,
 }: ThreadViewProps) {
   const contextMessageAction = useContext(ThreadMessageActionContext);
@@ -421,9 +438,14 @@ export function ThreadView({
       })
     : null;
 
-  const categoryColor = category?.color ?? "var(--accent)";
-  const categoryName = category?.name ?? "Uncategorized";
-  const accountLabel = account?.display_name ?? account?.email ?? activeThread.account_id;
+  const isSpamThread =
+    isSpam ||
+    activeThread.category_id === "cat-spam" ||
+    activeThread.category_id === "spam" ||
+    Boolean(activeThread.label_ids?.includes("SPAM"));
+  const categoryColor = category?.color ?? (isSpamThread ? "var(--red)" : "var(--accent)");
+  const categoryName = category?.name ?? (isSpamThread ? "Spam" : "Uncategorized");
+  const hasSecondaryToolbar = messages.length > 1 || Boolean(onPopout);
   const aiPillBaseTitle = activeThread.ai_provider_id
     ? `AI classification from ${activeThread.ai_provider_id}`
     : "Category";
@@ -500,6 +522,30 @@ export function ThreadView({
             </span>
             <KeyboardHint>E</KeyboardHint>
           </button>
+          {isSpam && onUnmarkSpam && (
+            <button
+              type="button"
+              className="btn-triage primary toolbar-btn"
+              onClick={() => onUnmarkSpam(activeThread)}
+              title="Move out of Spam to Inbox"
+              aria-label="Not Spam"
+            >
+              <Icon name="shield" />
+              <span className="toolbar-btn-label">Not Spam</span>
+            </button>
+          )}
+          {!isSpam && onMarkSpam && (
+            <button
+              type="button"
+              className="btn-triage toolbar-btn danger"
+              onClick={() => onMarkSpam(activeThread)}
+              title="Report Spam"
+              aria-label="Report Spam"
+            >
+              <Icon name="shield" />
+              <span className="toolbar-btn-label">Spam</span>
+            </button>
+          )}
           {onTrash && (
             <button
               type="button"
@@ -542,41 +588,57 @@ export function ThreadView({
             <KeyboardHint>U</KeyboardHint>
           </button>
         </div>
-        <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
-          {messages.length > 1 && (
-            <button
-              type="button"
-              className="btn-triage toolbar-btn"
-              onClick={toggleExpandAll}
-              title={
-                allExpanded
-                  ? "Collapse older messages (Shift+O)"
-                  : "Expand all messages (Shift+O)"
-              }
-            >
-              <Icon name={allExpanded ? "chevronDown" : "chevronRight"} />
-              <span>{allExpanded ? "Collapse older" : `Expand all (${messages.length})`}</span>
-            </button>
-          )}
-          {onPopout && (
-            <button
-              type="button"
-              className="btn-triage btn-triage-icon"
-              onClick={() => onPopout(activeThread)}
-              title="Open in new window"
-              aria-label="Open thread in new window"
-            >
-              <Icon name="popout" />
-            </button>
-          )}
-          <span className="badge badge-neutral reader-account-chip" data-tauri-drag-region>
-            {accountLabel}
-          </span>
-        </div>
+        {hasSecondaryToolbar && (
+          <div className="toolbar-group toolbar-group-secondary" data-tauri-drag-region>
+            {messages.length > 1 && (
+              <button
+                type="button"
+                className="btn-triage toolbar-btn"
+                onClick={toggleExpandAll}
+                title={
+                  allExpanded
+                    ? "Collapse older messages (Shift+O)"
+                    : "Expand all messages (Shift+O)"
+                }
+              >
+                <Icon name={allExpanded ? "chevronDown" : "chevronRight"} />
+                <span>{allExpanded ? "Collapse older" : `Expand all (${messages.length})`}</span>
+              </button>
+            )}
+            {onPopout && (
+              <button
+                type="button"
+                className="btn-triage btn-triage-icon"
+                onClick={() => onPopout(activeThread)}
+                title="Open in new window"
+                aria-label="Open thread in new window"
+              >
+                <Icon name="popout" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="reader-scroll" key={threadId}>
         <div className="reader-measure">
+          {isSpam && (
+            <div className="reader-preview-notice" role="status" data-testid="spam-quarantine-banner">
+              <span className="reader-preview-copy">
+                <Icon name="shield" />
+                <span>Quarantined in Spam · Remote images are blocked for your safety.</span>
+              </span>
+              {onUnmarkSpam && (
+                <button
+                  type="button"
+                  className="btn-triage"
+                  onClick={() => onUnmarkSpam(activeThread)}
+                >
+                  Not Spam
+                </button>
+              )}
+            </div>
+          )}
           {isPreview && (
             <div className="reader-preview-notice" role="status">
               <span className="reader-preview-copy">
@@ -595,7 +657,7 @@ export function ThreadView({
               <h1 className="thread-subject-title">
                 {activeThread.subject || "(No subject)"}
               </h1>
-              {(category || activeThread.category_id) && (
+              {(category || activeThread.category_id || isSpamThread) && (
                 <div className="thread-ai-pill" title={aiPillTitle}>
                   <span
                     className="thread-cat-dot"
@@ -605,8 +667,9 @@ export function ThreadView({
                   <span>{categoryName}</span>
                   {aiPrivacyBadge && (
                     <span
-                      className={`thread-privacy-indicator ${privacyScopeClass(aiPrivacyBadge.scope)}`}
+                      className={`thread-privacy-indicator ${privacyScopeClass(aiPrivacyBadge.scope, aiPrivacyBadge.host)}`}
                       data-privacy-scope={aiPrivacyBadge.scope}
+                      data-jev-default={isDefaultJevHost(aiPrivacyBadge.host) ? "true" : undefined}
                       title={aiPrivacyBadge.label}
                       aria-label={aiPrivacyBadge.label}
                     >
@@ -618,12 +681,6 @@ export function ThreadView({
             </div>
 
             <div className="thread-meta-bar">
-              {account?.email && (
-                <>
-                  <span className="thread-meta-account">Account: {account.email}</span>
-                  <span className="thread-meta-sep" aria-hidden="true">·</span>
-                </>
-              )}
               <span className="tabular">
                 {isPreview
                   ? "Conversation preview"
@@ -735,7 +792,10 @@ export function ThreadView({
                           </div>
                         )}
                         {hasRenderableHtml(message.body_html) ? (
-                          <HtmlEmailBody html={message.body_html} />
+                          <HtmlEmailBody
+                            html={message.body_html}
+                            loadRemoteImagesByDefault={loadRemoteImagesByDefault}
+                          />
                         ) : (
                           <div className="msg-body">{safeBody}</div>
                         )}

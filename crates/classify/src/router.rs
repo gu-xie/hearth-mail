@@ -707,6 +707,7 @@ fn synthetic_connection_test_request() -> DecisionRequest {
             "newsletters".to_string(),
             "receipts".to_string(),
             "notifications".to_string(),
+            "spam".to_string(),
         ],
         context: None,
     }

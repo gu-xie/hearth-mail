@@ -395,7 +395,17 @@ describe("ThreadView toolbar integration props & privacy indicator", () => {
         {
           scope: "external_host",
           host: "api.typesafe.ai",
-          label: "Sends email text to api.typesafe.ai",
+          label: "Jev Cloud",
+          leaves_device: true,
+          is_cloud: true,
+        },
+        "scope-mac",
+      ],
+      [
+        {
+          scope: "external_host",
+          host: "api.openai.com",
+          label: "Sends email text to api.openai.com",
           leaves_device: true,
           is_cloud: true,
         },
@@ -530,6 +540,87 @@ describe("ThreadView toolbar integration props & privacy indicator", () => {
       host.remove();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("never renders redundant account chips in .reader-toolbar or .thread-header and omits empty secondary toolbar group", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    const singleMessageThread: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: { ...SAMPLE_FETCHED_THREAD.thread, message_count: 1 },
+      messages: [SAMPLE_FETCHED_THREAD.messages[1]],
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <ThreadView
+            thread={SAMPLE_FETCHED_THREAD}
+            account={SAMPLE_ACCOUNT}
+            category={SAMPLE_CATEGORY}
+          />,
+        );
+      });
+
+      const toolbar = host.querySelector(".reader-toolbar")!;
+      expect(toolbar.querySelector(".reader-account-chip")).toBeNull();
+      expect(toolbar.textContent).not.toContain(SAMPLE_ACCOUNT.display_name!);
+      expect(toolbar.textContent).not.toContain(SAMPLE_ACCOUNT.email);
+      expect(host.querySelector(".thread-meta-account")).toBeNull();
+      expect(host.querySelector(".thread-header")!.textContent).not.toContain(SAMPLE_ACCOUNT.email);
+      // Multi-message thread renders Expand all inside secondary group
+      expect(toolbar.querySelector(".toolbar-group-secondary")).not.toBeNull();
+
+      // Single-message thread without onPopout omits secondary toolbar group completely
+      await act(async () => {
+        root.render(
+          <ThreadView
+            thread={singleMessageThread}
+            account={SAMPLE_ACCOUNT}
+            category={SAMPLE_CATEGORY}
+          />,
+        );
+      });
+      expect(host.querySelector(".reader-toolbar .reader-account-chip")).toBeNull();
+      expect(host.querySelector(".reader-toolbar .toolbar-group-secondary")).toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("forwards loadRemoteImagesByDefault to HtmlEmailBody (true by default, opt-in blocking when false)", () => {
+    const threadWithRemoteImg: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      messages: [
+        {
+          ...SAMPLE_FETCHED_THREAD.messages[1],
+          body_html: '<p>Banner</p><img src="https://cdn.example.com/banner.png" alt="banner">',
+        },
+      ],
+    };
+
+    const defaultHtml = renderToStaticMarkup(
+      <ThreadView thread={threadWithRemoteImg} account={SAMPLE_ACCOUNT} />,
+    );
+    expect(defaultHtml).toContain("https://cdn.example.com/banner.png");
+    expect(defaultHtml).not.toContain("Remote images are hidden");
+
+    const blockedHtml = renderToStaticMarkup(
+      <ThreadView
+        thread={threadWithRemoteImg}
+        account={SAMPLE_ACCOUNT}
+        loadRemoteImagesByDefault={false}
+      />,
+    );
+    expect(blockedHtml).toContain("Remote images are hidden");
+    expect(blockedHtml).toContain("data-hearth-src=");
   });
 });
 
@@ -712,5 +803,38 @@ describe("ThreadView keyboard navigation", () => {
       host.remove();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("renders 'Spam' instead of 'Uncategorized' in .thread-ai-pill for spam threads without a matching category", () => {
+    const spamByCategory: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: {
+        ...SAMPLE_FETCHED_THREAD.thread,
+        category_id: "cat-spam",
+        label_ids: ["SPAM"],
+      },
+    };
+    const spamByLabelOnly: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: {
+        ...SAMPLE_FETCHED_THREAD.thread,
+        category_id: null,
+        label_ids: ["SPAM"],
+      },
+    };
+
+    const htmlByCat = renderToStaticMarkup(
+      <ThreadView thread={spamByCategory} isSpam />,
+    );
+    expect(htmlByCat).toContain("thread-ai-pill");
+    expect(htmlByCat).toContain(">Spam<");
+    expect(htmlByCat).not.toContain("Uncategorized");
+
+    const htmlByLabel = renderToStaticMarkup(
+      <ThreadView thread={spamByLabelOnly} />,
+    );
+    expect(htmlByLabel).toContain("thread-ai-pill");
+    expect(htmlByLabel).toContain(">Spam<");
+    expect(htmlByLabel).not.toContain("Uncategorized");
   });
 });

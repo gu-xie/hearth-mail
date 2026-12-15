@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use crate::http::{execute_logged_request, join_endpoint_url};
 use crate::network_log::{privacy_badge_for_url, NetworkLogSink};
 use crate::providers::common::{
-    check_remote_health, parse_jev_value, read_optional_secret, RemoteDecisionPayload,
+    check_remote_health, format_label_definitions, parse_jev_value, read_optional_secret,
+    RemoteDecisionPayload,
 };
 
 pub const DEFAULT_JEV_COMPATIBLE_PATH: &str = "/v1/systemone";
@@ -108,10 +109,12 @@ impl JevCompatibleProvider {
 
     fn encode_request_body(&self, endpoint_path: &str, req: &DecisionRequest) -> Result<Vec<u8>> {
         if endpoint_path.ends_with("/chat/completions") || endpoint_path.ends_with("/api/chat") {
+            let definitions = format_label_definitions(&req.labels, req.context.as_ref());
             let prompt = format!(
-                "Question: {}\nAllowed labels: {}\nReturn JSON with \"label\" and \"confidence\".\n\n{}",
+                "Question: {}\nAllowed labels: {}\nCategory definitions:\n{}\nReturn JSON with \"label\" (exact allowed label slug) and \"confidence\" (0.0 to 1.0).\n\n{}",
                 req.question,
                 req.labels.join(", "),
+                definitions,
                 req.input_text
             );
             let body = json!({
@@ -120,7 +123,7 @@ impl JevCompatibleProvider {
                 "messages": [
                     {
                         "role": "system",
-                        "content": "You are an email classifier. Respond only with JSON {\"label\": string, \"confidence\": number}."
+                        "content": "You are an email classifier. Classify into one of the exact allowed labels, using 'spam' only for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam (never for opted-in newsletters or receipts). Respond only with JSON {\"label\": string, \"confidence\": number}."
                     },
                     {
                         "role": "user",
@@ -131,10 +134,12 @@ impl JevCompatibleProvider {
             serde_json::to_vec(&body)
                 .map_err(|e| HearthError::Serialization(format!("failed to encode chat request: {e}")))
         } else if endpoint_path.ends_with("/api/generate") {
+            let definitions = format_label_definitions(&req.labels, req.context.as_ref());
             let prompt = format!(
-                "Question: {}\nAllowed labels: {}\nRespond with JSON {{\"label\": string, \"confidence\": number}}.\n\n{}",
+                "Question: {}\nAllowed labels: {}\nCategory definitions:\n{}\nRespond with JSON {{\"label\": string, \"confidence\": number}}.\n\n{}",
                 req.question,
                 req.labels.join(", "),
+                definitions,
                 req.input_text
             );
             let body = json!({

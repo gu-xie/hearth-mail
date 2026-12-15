@@ -4,6 +4,19 @@ use serde_json::Value;
 
 use crate::error::{HearthError, Result};
 
+/// Built-in category ID for quarantined spam threads (Gmail `SPAM` or AI-classified spam).
+pub const SPAM_CATEGORY_ID: &str = "cat-spam";
+/// Built-in category slug for quarantined spam threads.
+pub const SPAM_CATEGORY_SLUG: &str = "spam";
+/// Gmail system label ID for spam threads.
+pub const GMAIL_SPAM_LABEL: &str = "SPAM";
+
+/// Returns `true` when `value` refers to the built-in Spam category (`cat-spam` or `spam`).
+pub fn is_spam_category_ref(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    normalized == SPAM_CATEGORY_ID || normalized == SPAM_CATEGORY_SLUG
+}
+
 /// Supported mail backend kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +142,8 @@ pub enum OpKind {
     MoveCategory,
     Snooze,
     Unsnooze,
+    MarkSpam,
+    UnmarkSpam,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,14 +319,58 @@ pub enum DraftTone {
     Direct,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftReplyMode {
+    #[default]
+    Reply,
+    #[serde(alias = "replyAll")]
+    ReplyAll,
+    Forward,
+}
+
+fn deserialize_reply_mode_default<'de, D>(
+    deserializer: D,
+) -> std::result::Result<DraftReplyMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<DraftReplyMode>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_vec_string_default<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftRequest {
     pub request_id: String,
     pub account_id: String,
+    #[serde(default)]
     pub thread_id: Option<String>,
+    #[serde(default)]
     pub prompt: String,
+    #[serde(default)]
     pub thread_context: Option<String>,
+    #[serde(default)]
     pub tone: Option<DraftTone>,
+    #[serde(default, deserialize_with = "deserialize_reply_mode_default")]
+    pub reply_mode: DraftReplyMode,
+    #[serde(default, deserialize_with = "deserialize_vec_string_default")]
+    pub to: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_string_default")]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub self_address: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// Draft suggestion returned by a `DraftProvider`.

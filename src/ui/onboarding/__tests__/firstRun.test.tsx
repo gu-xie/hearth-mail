@@ -463,7 +463,8 @@ describe("first-run wizard: rendering", () => {
     expect(html).not.toContain("Add one in Settings");
     expect(html).toContain("Jev Cloud");
     expect(html).toContain("Recommended");
-    expect(html).toContain("Sends email text to api.typesafe.ai");
+    expect(html).toContain('<span class="hearth-badge badge-mac">Jev Cloud</span>');
+    expect(html).not.toContain("Sends email text to api.typesafe.ai");
     expect(html).toContain("On this Mac / Local Network");
     expect(html).toContain("No AI sorting");
 

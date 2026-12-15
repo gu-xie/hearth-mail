@@ -1,4 +1,4 @@
-/* Hearth Mail — Privacy & What Left My Mac Styles (Smoked Glass & Cast Iron / Warm Stone & Frosted Paper) */
+/* Hearth Mail — Privacy & What Left My Mac Dashboard Styles (Smoked Glass & Graphite / Frosted Glass & Mist Grey) */
 
 .hearth-badge {
   display: inline-flex;
@@ -51,6 +51,8 @@
 }
 
 .hearth-netlog-root {
+  width: 100%;
+  min-width: 0;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-base);
@@ -63,9 +65,14 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-4);
   flex-wrap: wrap;
   margin-bottom: var(--space-5);
+}
+
+.hearth-netlog-title-wrap {
+  min-width: 0;
+  flex: 1 1 260px;
 }
 
 .hearth-netlog-title {
@@ -83,7 +90,14 @@
   font-size: var(--text-md);
   color: var(--text-secondary);
   line-height: var(--leading-normal);
-  max-width: 64ch;
+  max-width: 66ch;
+}
+
+.hearth-netlog-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
 
 .hearth-netlog-filters {
@@ -205,38 +219,175 @@
   border-color: var(--accent-outline);
 }
 
-.hearth-net-stats {
+/* 1. KPI Summary Cards Grid */
+
+.hearth-net-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2-5);
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--space-3);
   margin-bottom: var(--space-4);
 }
 
-.hearth-stat-tile {
-  padding: var(--space-3) var(--space-4);
+.hearth-kpi-card {
+  min-width: 0;
+  padding: var(--space-4);
   border-radius: var(--radius-lg);
   border: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-elevated);
+  background: var(--bg-glass);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
   box-shadow: var(--specular-top);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
-.hearth-stat-label {
+.hearth-kpi-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--text-muted);
+}
+
+.hearth-kpi-value {
+  font-size: var(--text-3xl);
+  font-weight: 650;
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-tight);
+  color: var(--text-primary);
+}
+
+.hearth-kpi-sub {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.hearth-kpi-sub-ok {
+  color: var(--green);
+}
+
+.hearth-kpi-sub-err {
+  color: var(--red);
+}
+
+/* 2. Traffic Distribution Bar */
+
+.hearth-net-dist-card {
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-lg);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-glass);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  box-shadow: var(--specular-top);
+  margin-bottom: var(--space-5);
+}
+
+.hearth-net-dist-head {
   display: flex;
   align-items: center;
-  gap: var(--space-1-5);
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2-5);
+}
+
+.hearth-net-section-title {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: var(--tracking-heading);
+  color: var(--text-primary);
+}
+
+.hearth-net-dist-total,
+.hearth-net-dest-count {
   font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
+.hearth-dist-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-hairline);
+  gap: var(--space-0-5);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-dist-seg {
+  height: 100%;
+  transition: width var(--dur-mid) var(--ease-snappy);
+}
+
+.hearth-dist-seg.mac {
+  background: var(--green);
+}
+
+.hearth-dist-seg.jev {
+  background: color-mix(in srgb, var(--green) 72%, var(--send-bg));
+}
+
+.hearth-dist-seg.lan {
+  background: var(--blue);
+}
+
+.hearth-dist-seg.cloud {
+  background: var(--amber);
+}
+
+.hearth-dist-seg.empty {
+  background: transparent;
+}
+
+.hearth-dist-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+}
+
+.hearth-dist-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.hearth-dist-legend-item.muted {
+  opacity: 0.55;
+}
+
+.hearth-dist-legend-label {
+  color: var(--text-secondary);
+}
+
+.hearth-dist-legend-val {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.hearth-dist-legend-pct {
+  color: var(--text-muted);
+}
+
 .hearth-stat-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--radius-round);
   flex-shrink: 0;
 }
 
 .hearth-stat-dot.mac {
   background: var(--green);
+}
+
+.hearth-stat-dot.jev {
+  background: color-mix(in srgb, var(--green) 72%, var(--send-bg));
 }
 
 .hearth-stat-dot.lan {
@@ -247,32 +398,164 @@
   background: var(--amber);
 }
 
-.hearth-stat-val {
-  font-family: var(--font-display);
-  font-size: var(--text-2xl);
-  font-weight: 650;
-  letter-spacing: var(--tracking-display);
-  margin-top: var(--space-1);
-  font-variant-numeric: tabular-nums;
+/* 3. Grouped Destination Summary Cards */
+
+.hearth-net-dest-section {
+  margin-bottom: var(--space-5);
 }
 
-.hearth-stat-val.mac {
-  color: var(--green);
+.hearth-net-dest-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 
-.hearth-stat-val.lan {
-  color: var(--blue);
+.hearth-dest-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: var(--space-3);
 }
 
-.hearth-stat-val.cloud {
-  color: var(--amber);
+.hearth-dest-card {
+  min-width: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-elevated);
+  box-shadow: var(--specular-top);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  transition: border-color var(--dur-fast) var(--ease-snappy),
+    background var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-dest-card:hover {
+  border-color: var(--border-strong);
+}
+
+.hearth-dest-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.hearth-dest-host-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.hearth-dest-host {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.hearth-dest-provider {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.hearth-dest-purposes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.hearth-dest-metrics {
+  margin: 0;
+  padding-top: var(--space-2-5);
+  border-top: var(--hairline) solid var(--border-hairline);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: var(--space-2);
+}
+
+.hearth-dest-metric {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.hearth-dest-metric dt {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.hearth-dest-metric dd {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* 4. Collapsed-by-default Raw Request Inspector */
+
+.hearth-net-raw-disclosure {
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--specular-top);
+  overflow: hidden;
+}
+
+.hearth-net-raw-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-net-raw-summary::-webkit-details-marker {
+  display: none;
+}
+
+.hearth-net-raw-summary:hover {
+  background: var(--bg-surface-hover);
+}
+
+.hearth-net-raw-summary-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.hearth-net-raw-summary-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-net-raw-disclosure[open] .hearth-net-raw-summary-hint .hearth-icon {
+  transform: rotate(180deg);
+}
+
+.hearth-net-raw-body {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: var(--hairline) solid var(--border-hairline);
 }
 
 .hearth-net-table-wrap {
   border: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-elevated);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--specular-top);
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
   overflow-x: auto;
 }
 
@@ -289,7 +572,7 @@
   text-transform: uppercase;
   letter-spacing: var(--tracking-caps);
   color: var(--text-muted);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   padding: var(--space-2-5) var(--space-3);
   border-bottom: var(--hairline) solid var(--border-hairline);
   white-space: nowrap;
@@ -382,6 +665,13 @@
   font-size: var(--text-md);
 }
 
+.hearth-net-empty-card {
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--specular-top);
+}
+
 .hearth-net-empty > .hearth-icon {
   color: var(--text-faint);
 }
@@ -409,16 +699,13 @@
   word-break: break-word;
 }
 
-@media (max-width: 720px) {
-  .hearth-net-stats {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .hearth-filter-btn,
   .hearth-netlog-refresh,
-  .hearth-net-table td {
+  .hearth-net-table td,
+  .hearth-dist-seg,
+  .hearth-dest-card,
+  .hearth-net-raw-summary {
     transition: none;
   }
 }

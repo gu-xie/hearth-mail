@@ -1,4 +1,4 @@
-/* Hearth Mail — Settings Styles (Smoked Glass & Cast Iron / Warm Stone & Frosted Paper) */
+/* Hearth Mail — Settings Styles (Smoked Glass & Graphite / Frosted Glass & Mist Grey) */
 
 .hearth-settings-root {
   display: flex;
@@ -218,8 +218,17 @@
   min-width: 0;
 }
 
+.hearth-settings-content.is-wide {
+  padding: var(--space-6) var(--space-7) var(--space-12);
+}
+
 .hearth-settings-content-inner {
   max-width: 780px;
+}
+
+.hearth-settings-content-inner.is-wide {
+  max-width: none;
+  width: 100%;
 }
 
 .hearth-page-h1 {

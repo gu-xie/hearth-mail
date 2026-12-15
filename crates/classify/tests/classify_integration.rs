@@ -226,6 +226,7 @@ fn base_config(active: &str, fallback: Vec<&str>, profiles: Vec<(&str, Classifie
         privacy: PrivacyConfig {
             local_only_mode: false,
             ask_before_cloud_fallback: true,
+            ..PrivacyConfig::default()
         },
         ..AppConfig::default()
     }
@@ -1074,4 +1075,98 @@ async fn test_connection_checks_health_and_sample_decision_and_logs_both() {
     assert!(logs
         .iter()
         .any(|l| l.method == "POST" && l.path == "/v1/systemone"));
+}
+
+#[tokio::test]
+async fn spam_label_gets_explicit_definition_in_jev_and_openai_prompts() {
+    let server = MockServer::start(|req| match req.path.as_str() {
+        "/v1/systemone" => MockResponseSpec::json(
+            200,
+            json!({
+                "model": "jev-1.13.0",
+                "answers": {
+                    "category": {
+                        "type": "choice",
+                        "choice": "spam",
+                        "probabilities": { "spam": 0.97, "newsletters": 0.03 },
+                        "confidence": 0.97
+                    }
+                }
+            }),
+        ),
+        "/v1/chat/completions" => MockResponseSpec::json(
+            200,
+            json!({
+                "model": "qwen2.5",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "{\"label\": \"spam\", \"confidence\": 0.95}"
+                    }
+                }]
+            }),
+        ),
+        _ => MockResponseSpec::json(404, json!({})),
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.jev", "tok").unwrap();
+    let sink = Arc::new(hearth_classify::InMemoryNetworkLogSink::new());
+
+    let spam_req = DecisionRequest {
+        request_id: "req-spam-1".to_string(),
+        task: DecisionTaskKind::Choice,
+        question: "Which category fits this thread?".to_string(),
+        input_text: "Subject: URGENT WIRE TRANSFER CLAIM PRIZE\n\nSend bank info now".to_string(),
+        labels: vec![
+            "important".to_string(),
+            "newsletters".to_string(),
+            "spam".to_string(),
+        ],
+        context: None,
+    };
+
+    // 1. Jev /v1/systemone sends rich spam criterion description.
+    let jev = JevProvider::new(
+        "jev",
+        Some(server.base_url()),
+        Some("jev-latest".to_string()),
+        Some("hearth.jev".to_string()),
+        secrets.clone(),
+        sink.clone(),
+    )
+    .unwrap();
+    let jev_resp = jev.decide(spam_req.clone()).await.unwrap();
+    assert_eq!(jev_resp.label.as_deref(), Some("spam"));
+
+    // 2. OpenAI-compatible chat endpoint includes spam guidance in prompt & system message.
+    let compat = JevCompatibleProvider::new(
+        "local",
+        server.base_url(),
+        Some("qwen2.5".to_string()),
+        None,
+        secrets,
+        sink,
+    )
+    .unwrap()
+    .with_decide_path("/v1/chat/completions");
+    let compat_resp = compat.decide(spam_req).await.unwrap();
+    assert_eq!(compat_resp.label.as_deref(), Some("spam"));
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2);
+    let jev_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let spam_criterion = jev_body["questions"]["category"]["criteria"]["spam"]
+        .as_str()
+        .unwrap();
+    assert!(spam_criterion.contains("phishing"));
+    assert!(spam_criterion.contains("quarantined"));
+
+    let chat_body: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    let sys_msg = chat_body["messages"][0]["content"].as_str().unwrap();
+    let usr_msg = chat_body["messages"][1]["content"].as_str().unwrap();
+    assert!(sys_msg.contains("spam"));
+    assert!(usr_msg.contains("Category definitions:"));
+    assert!(usr_msg.contains("phishing"));
 }

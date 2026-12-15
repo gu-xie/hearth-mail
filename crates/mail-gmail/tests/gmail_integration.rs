@@ -1281,3 +1281,220 @@ async fn initial_sync_streams_threads_newest_first_in_small_batches() {
     assert_eq!(details.result.threads_upserted, THREADS);
     assert_eq!(details.result.new_sync_cursor.as_deref(), Some("2006"));
 }
+
+#[tokio::test]
+async fn sync_honors_gmail_spam_label_without_misclassifying_promotions_and_survives_spam_error() {
+    let fail_spam_list = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_spam_srv = Arc::clone(&fail_spam_list);
+
+    let server = MockHttpServer::start(move |req| {
+        if req.method == "GET"
+            && req.target.starts_with("/gmail/v1/users/me/threads?")
+            && req.target.contains("labelIds=SPAM")
+        {
+            if fail_spam_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                return (
+                    500,
+                    json!({ "error": { "message": "transient spam list error" } }).to_string(),
+                );
+            }
+            assert!(
+                req.target.contains("includeSpamTrash=true"),
+                "spam list query must pass includeSpamTrash=true: {}",
+                req.target
+            );
+            (
+                200,
+                json!({
+                    "threads": [
+                        { "id": "thr-gmail-spam", "historyId": "3003" }
+                    ]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            assert!(
+                req.target.contains("includeSpamTrash=false"),
+                "regular inbox sync must exclude spam/trash: {}",
+                req.target
+            );
+            (
+                200,
+                json!({
+                    "threads": [
+                        { "id": "thr-inbox", "historyId": "3001" },
+                        { "id": "thr-promo", "historyId": "3002" }
+                    ]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/threads/thr-inbox?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-inbox",
+                    "historyId": "3001",
+                    "messages": [{
+                        "id": "msg-inbox",
+                        "threadId": "thr-inbox",
+                        "labelIds": ["INBOX", "UNREAD"],
+                        "snippet": "Normal email",
+                        "internalDate": "1734179400000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Maya <maya@example.com>" },
+                                { "name": "Subject", "value": "Project update" }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Quick update") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/threads/thr-promo?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-promo",
+                    "historyId": "3002",
+                    "messages": [{
+                        "id": "msg-promo",
+                        "threadId": "thr-promo",
+                        "labelIds": ["INBOX", "CATEGORY_PROMOTIONS"],
+                        "snippet": "Weekly store sale",
+                        "internalDate": "1734179500000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Store <news@shop.example>" },
+                                { "name": "Subject", "value": "Autumn Newsletter" }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"20% off") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else if req.method == "GET"
+            && req.target == "/gmail/v1/users/me/threads/thr-gmail-spam?format=full"
+        {
+            (
+                200,
+                json!({
+                    "id": "thr-gmail-spam",
+                    "historyId": "3003",
+                    "messages": [{
+                        "id": "msg-spam",
+                        "threadId": "thr-gmail-spam",
+                        "labelIds": ["SPAM", "UNREAD"],
+                        "snippet": "Claim your prize now",
+                        "internalDate": "1734179600000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Winner <scam@bad.invalid>" },
+                                { "name": "Subject", "value": "You won $1,000,000!" }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Click here now") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else {
+            (404, json!({ "error": { "message": "not found" } }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-spam-token");
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        initial_sync_request_delay: Duration::ZERO,
+        spam_sync_max_threads: 25,
+        ..Default::default()
+    };
+    let provider = GmailProvider::with_dependencies(
+        config,
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+
+    let details = provider.sync_detailed(&sample_account(None)).await.unwrap();
+    assert_eq!(details.fetched_threads.len(), 3);
+
+    let inbox = details
+        .fetched_threads
+        .iter()
+        .find(|ft| ft.thread.provider_thread_id == "thr-inbox")
+        .unwrap();
+    assert_eq!(inbox.thread.category_id, None);
+    assert!(!inbox.thread.is_archived);
+
+    let promo = details
+        .fetched_threads
+        .iter()
+        .find(|ft| ft.thread.provider_thread_id == "thr-promo")
+        .unwrap();
+    assert_eq!(
+        promo.thread.category_id, None,
+        "CATEGORY_PROMOTIONS must NOT be auto-tagged as spam"
+    );
+
+    let spam = details
+        .fetched_threads
+        .iter()
+        .find(|ft| ft.thread.provider_thread_id == "thr-gmail-spam")
+        .unwrap();
+    assert_eq!(spam.thread.category_id.as_deref(), Some("cat-spam"));
+    assert!(!spam.thread.is_archived);
+    assert!(spam.thread.label_ids.iter().any(|l| l == "SPAM"));
+
+    // If the Gmail spam endpoint errors, regular inbox sync must still succeed cleanly.
+    fail_spam_list.store(true, std::sync::atomic::Ordering::SeqCst);
+    let resilient = provider.sync_detailed(&sample_account(None)).await.unwrap();
+    assert_eq!(resilient.fetched_threads.len(), 2);
+}
+
+#[tokio::test]
+async fn apply_op_mark_spam_and_unmark_spam_modify_gmail_labels() {
+    let server = MockHttpServer::start(|_| (200, json!({ "id": "thr-spam-op" }).to_string())).await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-op-token");
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let account = sample_account(None);
+
+    let mark_op = make_op(&account.id, "thr-spam-op", OpKind::MarkSpam, None);
+    provider.apply_op(&account, &mark_op).await.unwrap();
+    let reqs = server.requests();
+    assert_eq!(reqs[0].target, "/gmail/v1/users/me/threads/thr-spam-op/modify");
+    let body0: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(
+        body0,
+        json!({ "addLabelIds": ["SPAM"], "removeLabelIds": ["INBOX"] })
+    );
+
+    let unmark_op = make_op(&account.id, "thr-spam-op", OpKind::UnmarkSpam, None);
+    provider.apply_op(&account, &unmark_op).await.unwrap();
+    let reqs = server.requests();
+    assert_eq!(reqs[1].target, "/gmail/v1/users/me/threads/thr-spam-op/modify");
+    let body1: Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert_eq!(
+        body1,
+        json!({ "addLabelIds": ["INBOX"], "removeLabelIds": ["SPAM"] })
+    );
+}

@@ -54,12 +54,15 @@ it("clears a failed background sync without dropping mail and recovers on succes
     } });
   });
   await emit("syncing");
-  expect(document.querySelector(".sync-progress-line")).not.toBeNull();
+  expect(document.documentElement.dataset.tauri).toBe("true");
+  expect(document.querySelector('[data-testid="list-sync-footer"]')?.textContent).toBe("Syncing 1 account…");
+  expect(document.querySelector(".sync-feedback")).toBeNull();
   await emit("failed");
-  expect(document.querySelector(".sync-progress-line")).toBeNull();
+  expect(document.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
   expect(document.body.textContent).toContain("Sync failed · showing cached mail");
   expect(document.querySelector("[data-thread-id]")).not.toBeNull();
   await emit("syncing");
   await emit("complete");
+  expect(document.querySelector('[data-testid="list-sync-footer"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Sync failed");
 });

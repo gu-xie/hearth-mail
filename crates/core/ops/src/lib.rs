@@ -1120,4 +1120,114 @@ mod tests {
             Err(HearthError::Unsupported(_))
         ));
     }
+
+    #[tokio::test]
+    async fn mark_spam_and_unmark_spam_optimistic_undo_and_compensating_ops() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        // Give thr-1 a prior category (`cat-important`) and INBOX label.
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads SET category_id = 'cat-important' WHERE id = 'thr-1'",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO labels (id, account_id, provider_label_id, name, kind, created_at)
+                 VALUES ('acc-1:INBOX', 'acc-1', 'INBOX', 'INBOX', 'system', '2026-01-01T00:00:00Z')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO thread_labels (thread_id, label_id) VALUES ('thr-1', 'acc-1:INBOX')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        // 1. Enqueue MarkSpam -> thread moves to cat-spam, SPAM label added, INBOX removed.
+        let (spam_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MarkSpam,
+                payload_json: None,
+            })
+            .unwrap();
+        let after_spam = read_thread_state(&db, "thr-1");
+        assert_eq!(after_spam.category_id.as_deref(), Some("cat-spam"));
+        assert!(!after_spam.is_archived);
+        assert!(after_spam.labels.contains(&"acc-1:SPAM".to_string()));
+        assert!(!after_spam.labels.contains(&"acc-1:INBOX".to_string()));
+
+        // 2. Instant undo while pending reverts category + labels with zero remote calls.
+        let (undone, _, _) = engine.undo_op(&spam_op.id).unwrap();
+        assert_eq!(undone.status, OpStatus::Undone);
+        let reverted = read_thread_state(&db, "thr-1");
+        assert_eq!(reverted.category_id.as_deref(), Some("cat-important"));
+        assert!(reverted.labels.contains(&"acc-1:INBOX".to_string()));
+        assert!(!reverted.labels.contains(&"acc-1:SPAM".to_string()));
+        assert!(provider.applied_ops().is_empty());
+
+        // 3. Re-enqueue MarkSpam and drain -> succeeds remotely; undo enqueues compensating UnmarkSpam.
+        let (spam_op_2, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MarkSpam,
+                payload_json: None,
+            })
+            .unwrap();
+        let drained = engine.drain_due(&provider).await.unwrap();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].status, OpStatus::Succeeded);
+
+        let (comp_unspam, _, _) = engine.undo_op(&spam_op_2.id).unwrap();
+        assert_eq!(comp_unspam.kind, OpKind::UnmarkSpam);
+        assert_eq!(comp_unspam.undo_of_op_id.as_deref(), Some(spam_op_2.id.as_str()));
+        let after_comp = read_thread_state(&db, "thr-1");
+        assert_eq!(after_comp.category_id.as_deref(), Some("cat-important"));
+        assert!(after_comp.labels.contains(&"acc-1:INBOX".to_string()));
+        assert!(!after_comp.labels.contains(&"acc-1:SPAM".to_string()));
+
+        let drained_comp = engine.drain_due(&provider).await.unwrap();
+        assert_eq!(drained_comp.len(), 1);
+        assert_eq!(drained_comp[0].kind, OpKind::UnmarkSpam);
+
+        // 4. Direct UnmarkSpam on a spam thread clears cat-spam to None (returns to Inbox/Other).
+        let (_, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MarkSpam,
+                payload_json: None,
+            })
+            .unwrap();
+        engine.drain_due(&provider).await.unwrap();
+        let (unmark_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::UnmarkSpam,
+                payload_json: None,
+            })
+            .unwrap();
+        let rescued = read_thread_state(&db, "thr-1");
+        assert_eq!(rescued.category_id, None);
+        assert!(!rescued.is_archived);
+        assert!(rescued.labels.contains(&"acc-1:INBOX".to_string()));
+        assert!(!rescued.labels.contains(&"acc-1:SPAM".to_string()));
+
+        // Undoing direct UnmarkSpam restores cat-spam.
+        engine.undo_op(&unmark_op.id).unwrap();
+        let restored_spam = read_thread_state(&db, "thr-1");
+        assert_eq!(restored_spam.category_id.as_deref(), Some("cat-spam"));
+        assert!(restored_spam.labels.contains(&"acc-1:SPAM".to_string()));
+    }
 }

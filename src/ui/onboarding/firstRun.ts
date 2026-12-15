@@ -57,7 +57,7 @@ const PREFERRED_PROFILE: Record<AiMode, string> = {
 const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
   cloud: {
     title: "Jev Cloud",
-    detail: "Sends email text to Jev for sorting. API key stays in macOS Keychain.",
+    detail: "Fast Split Inbox sorting hosted by Jev. API key stays in macOS Keychain.",
   },
   this_mac: {
     title: "On this Mac",

@@ -124,6 +124,8 @@ pub struct DraftingConfig {
     pub timeout_ms: u64,
     #[serde(default = "default_true")]
     pub ask_before_cloud_fallback: bool,
+    #[serde(default = "default_true")]
+    pub auto_draft_on_reply: bool,
     #[serde(default)]
     pub profiles: BTreeMap<String, DraftProfile>,
 }
@@ -240,6 +242,8 @@ pub struct PrivacyConfig {
     pub local_only_mode: bool,
     #[serde(default = "default_true")]
     pub ask_before_cloud_fallback: bool,
+    #[serde(default = "default_true")]
+    pub load_remote_images_by_default: bool,
 }
 
 /// Built-in updater preferences (`[updates]`).
@@ -350,6 +354,7 @@ impl Default for DraftingConfig {
             fallback: Vec::new(),
             timeout_ms: default_draft_timeout_ms(),
             ask_before_cloud_fallback: true,
+            auto_draft_on_reply: true,
             profiles,
         }
     }
@@ -393,6 +398,7 @@ impl Default for PrivacyConfig {
         Self {
             local_only_mode: false,
             ask_before_cloud_fallback: true,
+            load_remote_images_by_default: true,
         }
     }
 }
@@ -747,7 +753,7 @@ ask_before_cloud_fallback = true
         assert_eq!(jev.keychain_item.as_deref(), Some("hearth.jev"));
         let jev_badge = classifier_profile_privacy_badge(jev).unwrap();
         assert_eq!(jev_badge.scope, PrivacyScope::ExternalHost);
-        assert_eq!(jev_badge.label, "Sends email text to api.typesafe.ai");
+        assert_eq!(jev_badge.label, "Jev Cloud");
 
         // Legacy placeholder `https://api.jev.ai` upgrades cleanly to `https://api.typesafe.ai`.
         let legacy_jev = ClassifierProfile {
@@ -773,7 +779,7 @@ ask_before_cloud_fallback = true
         );
         assert_eq!(
             classifier_profile_privacy_badge(&legacy_jev).unwrap().label,
-            "Sends email text to api.typesafe.ai"
+            "Jev Cloud"
         );
     }
 
@@ -826,6 +832,58 @@ api_key = "should-not-be-here"
         let err = parse_config("[onboarding]\nstep = 2\n")
             .expect_err("unknown onboarding fields must be rejected");
         assert!(err.to_string().contains("failed to parse config.toml"));
+    }
+
+    #[test]
+    fn auto_draft_on_reply_and_remote_images_default_true_and_parse_explicit_false() {
+        let defaults = AppConfig::default();
+        assert!(defaults.drafting.auto_draft_on_reply);
+        assert!(defaults.privacy.load_remote_images_by_default);
+
+        // Existing config files omitting both fields must still parse cleanly and default to true.
+        let spec_cfg = parse_config(SPEC_TOML).expect("spec toml should parse");
+        assert!(spec_cfg.drafting.auto_draft_on_reply);
+        assert!(spec_cfg.privacy.load_remote_images_by_default);
+
+        let empty_cfg = parse_config("").expect("empty config.toml parses");
+        assert!(empty_cfg.drafting.auto_draft_on_reply);
+        assert!(empty_cfg.privacy.load_remote_images_by_default);
+
+        // Explicit false values parse and round-trip cleanly.
+        let explicit_toml = r#"
+[drafting]
+active = "off"
+auto_draft_on_reply = false
+
+[drafting.profiles.off]
+kind = "off"
+
+[privacy]
+local_only_mode = false
+ask_before_cloud_fallback = true
+load_remote_images_by_default = false
+"#;
+        let parsed = parse_config(explicit_toml).expect("explicit false values parse");
+        assert!(!parsed.drafting.auto_draft_on_reply);
+        assert!(!parsed.privacy.load_remote_images_by_default);
+
+        let round_tripped = parse_config(&serialize_config(&parsed).expect("serialize"))
+            .expect("round-tripped config parses");
+        assert!(!round_tripped.drafting.auto_draft_on_reply);
+        assert!(!round_tripped.privacy.load_remote_images_by_default);
+
+        // JSON IPC payloads omitting the new fields default to true.
+        let legacy_draft_json: DraftingConfig = serde_json::from_str(
+            r#"{"active":"off","fallback":[],"timeout_ms":8000,"ask_before_cloud_fallback":true,"profiles":{}}"#,
+        )
+        .expect("legacy DraftingConfig JSON parses");
+        assert!(legacy_draft_json.auto_draft_on_reply);
+
+        let legacy_privacy_json: PrivacyConfig = serde_json::from_str(
+            r#"{"local_only_mode":false,"ask_before_cloud_fallback":true}"#,
+        )
+        .expect("legacy PrivacyConfig JSON parses");
+        assert!(legacy_privacy_json.load_remote_images_by_default);
     }
 
     #[test]

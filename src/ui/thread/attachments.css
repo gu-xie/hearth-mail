@@ -1,3 +1,5 @@
+/* Smoked Glass Attachments & Preview Lightbox */
+
 .message-attachments {
   position: relative;
   margin: var(--space-4) 0 0;
@@ -56,23 +58,28 @@
   margin: var(--space-1) 0 0;
 }
 
+/* Compact responsive Smoked Glass card grid */
 .attachment-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: var(--space-2);
 }
 
 .attachment-item {
-  padding: var(--space-2) var(--space-3);
   border: var(--hairline) solid var(--border-hairline);
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  background: var(--bg-glass);
+  backdrop-filter: blur(16px) saturate(125%);
+  -webkit-backdrop-filter: blur(16px) saturate(125%);
   box-shadow: var(--specular-top);
-  transition: border-color var(--dur-fast) var(--ease-snappy),
-    background var(--dur-fast) var(--ease-snappy);
+  transition:
+    border-color var(--dur-fast) var(--ease-snappy),
+    background var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy);
+  min-width: 0;
 }
 
 .attachment-item:hover {
@@ -84,38 +91,101 @@
   border-color: var(--border-strong);
 }
 
-.attachment-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
+.attachment-item.is-previewing {
+  border-color: var(--accent-outline);
 }
 
-.attachment-leading {
+.attachment-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-1-5);
+  min-height: 46px;
+}
+
+.attachment-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2-5);
-  min-width: 0;
-  flex: 1 1 200px;
+  padding: var(--space-1) var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy);
 }
 
-.attachment-file-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  border: var(--hairline) solid var(--border-hairline);
-  background: var(--bg-surface);
-  color: var(--text-muted);
+.attachment-card-main:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.attachment-card-main:disabled {
+  cursor: progress;
+}
+
+/* Crisp monospace file-type chip */
+.attachment-type-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  box-shadow: var(--specular-top);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: var(--leading-none);
+  color: var(--text-secondary);
   flex-shrink: 0;
+}
+
+.attachment-type-chip[data-kind="pdf"] {
+  background: var(--red-soft);
+  border-color: var(--red-outline);
+  color: var(--red);
+}
+
+.attachment-type-chip[data-kind="img"] {
+  background: var(--blue-soft);
+  border-color: var(--blue-outline);
+  color: var(--blue);
+}
+
+.attachment-type-chip[data-kind="txt"] {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+  color: var(--accent-text);
+}
+
+.attachment-type-chip[data-kind="doc"] {
+  background: var(--green-soft);
+  border-color: var(--green-outline);
+  color: var(--green);
+}
+
+.attachment-type-chip[data-kind="zip"] {
+  background: var(--amber-soft);
+  border-color: var(--amber-outline);
+  color: var(--amber);
 }
 
 .attachment-info {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
 }
 
 .attachment-name {
@@ -132,8 +202,7 @@
 .attachment-meta-row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin-top: var(--space-0-5);
+  gap: var(--space-1-5);
   font-size: var(--text-xs);
   line-height: var(--leading-tight);
   color: var(--text-muted);
@@ -144,12 +213,6 @@
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-}
-
-.attachment-mime {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
   color: var(--text-muted);
 }
 
@@ -157,26 +220,87 @@
 .attachment-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.attachment-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy);
+}
+
+.attachment-icon-btn:hover:not(:disabled) {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  box-shadow: var(--specular-top);
+}
+
+.attachment-icon-btn.primary {
+  color: var(--text-secondary);
+}
+
+.attachment-icon-btn.primary:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent-outline);
+  color: var(--accent-text);
+}
+
+.attachment-icon-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent-outline);
+  box-shadow: var(--focus-ring);
+}
+
+.attachment-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.attachment-cancel-btn,
+.attachment-retry-btn {
+  height: 26px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .attachment-phase,
 .attachment-badge {
   display: inline-flex;
   align-items: center;
-  padding: var(--space-0-5) var(--space-2);
+  padding: var(--space-0-5) var(--space-1-5);
   border-radius: var(--radius-pill);
   font-size: var(--text-xs);
   font-weight: 500;
   line-height: var(--leading-tight);
   background: var(--accent-soft);
   color: var(--accent-text);
+  white-space: nowrap;
 }
 
 .attachment-badge.saved {
   background: var(--green-soft);
   color: var(--green);
+}
+
+.attachment-badge.quick-look {
+  background: var(--blue-soft);
+  color: var(--blue);
 }
 
 .attachment-badge.cancelled {
@@ -185,7 +309,8 @@
 }
 
 .attachment-error {
-  margin: var(--space-2) 0 0;
+  margin: 0;
+  padding: 0 var(--space-2-5) var(--space-2);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
   color: var(--red);
@@ -195,17 +320,252 @@
   margin-top: var(--space-2);
 }
 
+.attachment-fallback .attachment-error {
+  padding: 0;
+  margin-top: var(--space-1);
+}
+
 .attachment-fallback .attachment-actions {
   margin-top: var(--space-2);
+  gap: var(--space-2-5);
 }
 
 .attachment-handoff-footer {
-  padding-top: var(--space-2-5);
+  padding-top: var(--space-2);
   border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.attachment-fallback-link {
+  border: 0;
+  padding: var(--space-0-5) 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-snappy);
+}
+
+.attachment-fallback-link:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.attachment-fallback-link:focus-visible {
+  outline: none;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--focus-ring);
+}
+
+.attachment-fallback-link:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .message-attachments .btn-triage:focus-visible {
   outline: 1px solid transparent;
   border-color: var(--accent-outline);
   box-shadow: var(--focus-ring);
+}
+
+/* Smoked Glass Attachment Preview Lightbox */
+.attachment-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: var(--overlay-scrim);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  animation: attachment-fade-in var(--dur-mid) var(--ease-out) both;
+}
+
+.attachment-lightbox {
+  width: min(1040px, 92vw);
+  height: min(820px, 88vh);
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text-primary);
+  animation: attachment-lightbox-in var(--dur-mid) var(--ease-snappy) both;
+}
+
+/* Unified 44px Lightbox Header */
+.attachment-lightbox-header {
+  box-sizing: border-box;
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  padding: 0 var(--space-3);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.attachment-lightbox-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.attachment-lightbox-title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-lightbox-size {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.attachment-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
+}
+
+.attachment-lightbox-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--specular-top);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.attachment-lightbox-close:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.attachment-lightbox-close:focus-visible {
+  outline: none;
+  border-color: var(--accent-outline);
+  box-shadow: var(--focus-ring);
+}
+
+.attachment-lightbox-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg-canvas);
+  overflow: auto;
+}
+
+.attachment-lightbox-image-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  overflow: auto;
+}
+
+.attachment-lightbox-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-card);
+  cursor: zoom-in;
+}
+
+.attachment-lightbox-image.actual-size {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.attachment-lightbox-pdf {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--email-canvas);
+}
+
+.attachment-lightbox-text {
+  flex: 1;
+  margin: 0;
+  padding: var(--space-5);
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  line-height: var(--leading-relaxed);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+}
+
+.attachment-lightbox-fallback {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+}
+
+@keyframes attachment-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes attachment-lightbox-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attachment-lightbox-backdrop,
+  .attachment-lightbox {
+    animation: none;
+  }
 }

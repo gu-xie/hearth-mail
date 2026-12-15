@@ -23,12 +23,16 @@ export interface VirtualizedThreadListProps {
   inboxEmpty?: boolean;
   canUndo?: boolean;
   hasOlderThreads?: boolean;
+  loadingOlderThreads?: boolean;
+  olderThreadsError?: boolean;
+  onLoadOlderThreads?: () => void;
   categories: Category[];
   accounts: Account[];
   selectedThreadId: string | null;
   selectedThreadIds?: ReadonlySet<string>;
   activeCategoryName: string;
   showAccountChips?: boolean;
+  showCategoryPills?: boolean;
   dense?: boolean;
   isLoading?: boolean;
   onSelectThread: (thread: Thread) => void;
@@ -42,6 +46,8 @@ export interface VirtualizedThreadListProps {
   onToggleStarThread: (thread: Thread) => void;
   onArchiveThreads?: (threads: Thread[]) => void;
   onTrashThreads?: (threads: Thread[]) => void;
+  onMarkSpamThreads?: (threads: Thread[]) => void;
+  onUnmarkSpamThreads?: (threads: Thread[]) => void;
   onOpenMovePicker?: (threads: Thread[]) => void;
   onMarkThreadsUnread?: (threads: Thread[], unread: boolean) => void;
   onStarThreads?: (threads: Thread[], starred: boolean) => void;
@@ -50,6 +56,7 @@ export interface VirtualizedThreadListProps {
   onReplyAllThread?: (thread: Thread) => void;
   onForwardThread?: (thread: Thread) => void;
   onContextMenuOpenChange?: (open: boolean) => void;
+  onVisibleThreadsChange?: (visibleThreads: Thread[]) => void;
 }
 
 const ACCOUNT_PALETTE = [
@@ -60,6 +67,51 @@ const ACCOUNT_PALETTE = [
   "#fb7185",
   "#2dd4bf",
 ];
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  mdash: "\u2014",
+  ndash: "\u2013",
+  hellip: "\u2026",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  ldquo: "\u201C",
+  rdquo: "\u201D",
+  copy: "\u00A9",
+  reg: "\u00AE",
+  trade: "\u2122",
+};
+
+const HTML_ENTITY_RE = /&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g;
+
+/** Decodes common HTML named and numeric character entities into plain text. */
+export function decodeHtmlEntities(text: string): string {
+  if (!text || !text.includes("&")) return text;
+  return text.replace(HTML_ENTITY_RE, (match, entity: string) => {
+    if (entity.startsWith("#x") || entity.startsWith("#X")) {
+      const code = Number.parseInt(entity.slice(2), 16);
+      if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+        return code === 0xa0 ? " " : String.fromCodePoint(code);
+      }
+      return match;
+    }
+    if (entity.startsWith("#")) {
+      const code = Number.parseInt(entity.slice(1), 10);
+      if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+        return code === 0xa0 ? " " : String.fromCodePoint(code);
+      }
+      return match;
+    }
+    return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? match;
+  });
+}
+
+const LOAD_OLDER_THRESHOLD_PX = 300;
 
 export function getAccountColor(account: Account | undefined, index: number): string {
   if (!account) return "#818cf8";
@@ -77,12 +129,16 @@ export function VirtualizedThreadList({
   inboxEmpty = false,
   canUndo = false,
   hasOlderThreads = false,
+  loadingOlderThreads = false,
+  olderThreadsError = false,
+  onLoadOlderThreads,
   categories,
   accounts,
   selectedThreadId,
   selectedThreadIds,
   activeCategoryName,
   showAccountChips = true,
+  showCategoryPills = true,
   dense = false,
   isLoading = false,
   onSelectThread,
@@ -96,6 +152,8 @@ export function VirtualizedThreadList({
   onToggleStarThread,
   onArchiveThreads,
   onTrashThreads,
+  onMarkSpamThreads,
+  onUnmarkSpamThreads,
   onOpenMovePicker,
   onMarkThreadsUnread,
   onStarThreads,
@@ -104,6 +162,7 @@ export function VirtualizedThreadList({
   onReplyAllThread,
   onForwardThread,
   onContextMenuOpenChange,
+  onVisibleThreadsChange,
 }: VirtualizedThreadListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const markerRef = useRef<HTMLSpanElement | null>(null);
@@ -133,6 +192,7 @@ export function VirtualizedThreadList({
   const pointerDown = useRef(false);
   const pointerThread = useRef<string | null>(null);
   const keyboardUntil = useRef(0);
+  const lastLoadRequestKeyRef = useRef<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [canReturn, setCanReturn] = useState(false);
   const previousEmptyState = useRef<{ count: number; category: string; loading: boolean } | null>(null);
@@ -318,6 +378,25 @@ export function VirtualizedThreadList({
     [threads.length, scrollTop, viewportHeight, rowHeight],
   );
 
+  const visibleSlice = useMemo(
+    () => threads.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [threads, virtualWindow.startIndex, virtualWindow.endIndex],
+  );
+
+  useEffect(() => {
+    if (!onVisibleThreadsChange) return;
+    onVisibleThreadsChange(isLoading ? [] : visibleSlice);
+  }, [onVisibleThreadsChange, isLoading, visibleSlice]);
+
+  const effectiveShowAccountChips = showAccountChips && accounts.length > 1;
+  const tailKey = `${threads.length}:${threads[threads.length - 1]?.id ?? ""}`;
+
+  useEffect(() => {
+    if (!hasOlderThreads || olderThreadsError) {
+      lastLoadRequestKeyRef.current = null;
+    }
+  }, [hasOlderThreads, olderThreadsError]);
+
   const hasMultiSelection = Boolean(selectedThreadIds && selectedThreadIds.size > 0);
   const contextTargetThreads = useMemo(() => {
     if (!context) return [];
@@ -363,6 +442,8 @@ export function VirtualizedThreadList({
             <p className="empty-subtitle">All caught up. Press <KeyboardHint>?</KeyboardHint> for shortcuts.</p>
           ) : hasOlderThreads && activeCategoryName === "Inbox" ? (
             <p>Load older mail to see earlier conversations.</p>
+          ) : activeCategoryName === "Spam" ? (
+            <p>Spam messages stay quarantined out of your Inbox.</p>
           ) : (
             <p>Press <KeyboardHint>0</KeyboardHint> to see all conversations.</p>
           )}
@@ -371,11 +452,6 @@ export function VirtualizedThreadList({
       </div>
     );
   }
-
-  const visibleSlice = threads.slice(
-    virtualWindow.startIndex,
-    virtualWindow.endIndex,
-  );
 
   const reveal = () => {
     const list = containerRef.current;
@@ -432,6 +508,8 @@ export function VirtualizedThreadList({
               }
             : undefined
         }
+        onMarkSpam={onMarkSpamThreads}
+        onUnmarkSpam={onUnmarkSpamThreads}
         onOpenMovePicker={onOpenMovePicker}
         onMarkUnread={(targets, unread) => {
           onMarkThreadsUnread?.(targets, unread);
@@ -463,8 +541,27 @@ export function VirtualizedThreadList({
       aria-label="Thread list"
       data-testid="virtualized-thread-list"
       onScroll={(e) => {
+        const el = e.currentTarget;
         if (markerRef.current) markerRef.current.style.transition = "none";
-        setScrollTop(e.currentTarget.scrollTop);
+        const nextScrollTop = el.scrollTop;
+        setScrollTop(nextScrollTop);
+        if (
+          hasOlderThreads &&
+          !loadingOlderThreads &&
+          !olderThreadsError &&
+          onLoadOlderThreads
+        ) {
+          const effectiveViewport = el.clientHeight || viewportHeight;
+          const totalHeight = Math.max(el.scrollHeight, virtualWindow.totalHeight);
+          const distanceFromBottom = totalHeight - (nextScrollTop + effectiveViewport);
+          if (
+            distanceFromBottom <= LOAD_OLDER_THRESHOLD_PX &&
+            lastLoadRequestKeyRef.current !== tailKey
+          ) {
+            lastLoadRequestKeyRef.current = tailKey;
+            onLoadOlderThreads();
+          }
+        }
       }}
     >
       <div
@@ -606,7 +703,7 @@ export function VirtualizedThreadList({
 
                 <div className="row-line-2">
                   <span className="row-subject">
-                    {thread.subject || "(No subject)"}
+                    {decodeHtmlEntities(thread.subject) || "(No subject)"}
                   </span>
                   {thread.message_count > 1 && (
                     <span className="row-msg-count tabular">
@@ -616,9 +713,9 @@ export function VirtualizedThreadList({
                 </div>
 
                 <div className="row-line-3">
-                  <span className="row-snippet">{thread.snippet}</span>
+                  <span className="row-snippet">{decodeHtmlEntities(thread.snippet)}</span>
                   <div className="row-pills">
-                    {cat && (
+                    {showCategoryPills && cat && (
                       <span className="cat-pill" title={`Category: ${cat.name}`}>
                         <span
                           className="cat-pill-dot"
@@ -627,7 +724,7 @@ export function VirtualizedThreadList({
                         <span>{cat.name}</span>
                       </span>
                     )}
-                    {showAccountChips && acctMeta && (
+                    {effectiveShowAccountChips && acctMeta && (
                       <span
                         className="acct-tag"
                         style={{ borderLeft: `2px solid ${acctMeta.color}` }}
@@ -642,6 +739,34 @@ export function VirtualizedThreadList({
           })}
         </div>
       </div>
+      {loadingOlderThreads && (
+        <div
+          className="thread-list-loading-more"
+          role="status"
+          aria-live="polite"
+          data-testid="thread-list-loading-more"
+        >
+          <span className="thread-list-spinner" aria-hidden="true" />
+          <span>Loading older mail…</span>
+        </div>
+      )}
+      {olderThreadsError && hasOlderThreads && !loadingOlderThreads && (
+        <div className="thread-list-load-error" role="status">
+          <span>Couldn&apos;t load older mail.</span>
+          {onLoadOlderThreads && (
+            <button
+              type="button"
+              className="thread-list-retry-btn"
+              onClick={() => {
+                lastLoadRequestKeyRef.current = tailKey;
+                onLoadOlderThreads();
+              }}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
     </div>
     </div>
   );

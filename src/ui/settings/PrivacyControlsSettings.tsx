@@ -140,6 +140,39 @@ export function PrivacyControlsSettings({
         <div className="hearth-toggle-row">
           <div>
             <div className="hearth-toggle-title">
+              Load remote images automatically (
+              <code className="hearth-mono">load_remote_images_by_default</code>)
+            </div>
+            <div className="hearth-toggle-desc">
+              Show remote images in HTML emails by default. Turn off to block
+              remote images until you click Load images on each message.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.privacy.load_remote_images_by_default ?? true}
+            aria-label="Load remote images automatically"
+            className={`hearth-switch ${
+              (config.privacy.load_remote_images_by_default ?? true) ? "on" : ""
+            }`}
+            onClick={() =>
+              onChange({
+                ...config,
+                privacy: {
+                  ...config.privacy,
+                  load_remote_images_by_default: !(
+                    config.privacy.load_remote_images_by_default ?? true
+                  ),
+                },
+              })
+            }
+          />
+        </div>
+
+        <div className="hearth-toggle-row">
+          <div>
+            <div className="hearth-toggle-title">
               Ask before falling back to cloud (
               <code className="hearth-mono">ask_before_cloud_fallback</code>)
             </div>

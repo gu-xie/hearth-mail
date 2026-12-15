@@ -1,5 +1,6 @@
 import { hearthApi } from "../../contracts/commands";
 import type {
+  DraftReplyMode,
   DraftRequest,
   DraftTone,
   EmailAddress,
@@ -10,6 +11,7 @@ import type {
   SendResult,
 } from "../../contracts/types";
 import { renderSafeEmailBody } from "../thread/sanitize";
+import { isDefaultJevHost } from "../privacy/privacyBadge";
 import { readSelfAliases } from "./selfAliases";
 
 export const AI_DRAFT_REVIEW_BANNER =
@@ -26,7 +28,13 @@ export const DRAFT_TONES: ReadonlyArray<{ value: DraftTone; label: string }> = [
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function privacyBadgeClass(scope: PrivacyScope): string {
+export function privacyBadgeClass(
+  scope: PrivacyScope,
+  host?: string | null,
+): string {
+  if (scope === "external_host" && isDefaultJevHost(host)) {
+    return "badge-mac";
+  }
   switch (scope) {
     case "on_this_mac":
       return "badge-mac";
@@ -42,10 +50,15 @@ export function resolvePrivacyBadge(
   leavesDevice?: boolean,
 ): { scope: PrivacyScope; className: string; label: string } {
   if (badge) {
+    const isJevDefault = isDefaultJevHost(badge.host);
+    const label =
+      isJevDefault && badge.label.startsWith("Sends email text to ")
+        ? "Jev Cloud"
+        : badge.label;
     return {
       scope: badge.scope,
-      className: privacyBadgeClass(badge.scope),
-      label: badge.label,
+      className: privacyBadgeClass(badge.scope, badge.host),
+      label,
     };
   }
   if (leavesDevice) {
@@ -108,6 +121,80 @@ export function formatEmailAddresses(addresses: EmailAddress[]): string {
     .join(", ");
 }
 
+export function formatRecipientStrings(raw: string): string[] {
+  const { addresses } = parseRecipientList(raw);
+  return addresses.map((addr) =>
+    addr.name ? `${addr.name} <${addr.email}>` : addr.email,
+  );
+}
+
+export function mapReplyModeToDraftMode(mode: ReplyMode): DraftReplyMode {
+  switch (mode) {
+    case "replyAll":
+      return "reply_all";
+    case "forward":
+      return "forward";
+    default:
+      return "reply";
+  }
+}
+
+const NON_CONVERSATIONAL_CATEGORIES = new Set([
+  "newsletters",
+  "newsletter",
+  "notifications",
+  "notification",
+  "receipts",
+  "receipt",
+  "spam",
+]);
+
+export function isNonConversationalCategory(category?: string | null): boolean {
+  if (!category) return false;
+  const normalized = category
+    .trim()
+    .toLowerCase()
+    .replace(/^cat[-_\s]+/, "")
+    .replace(/[\s_-]+/g, "");
+  return NON_CONVERSATIONAL_CATEGORIES.has(normalized);
+}
+
+const NO_REPLY_LOCAL_PATTERN =
+  /(^|[._+-])(no[-._]?reply|do[-._]?not[-._]?reply|donotreply)([._+-]|$)/i;
+
+export function isNoReplyAddress(addressOrEmail: string): boolean {
+  const trimmed = addressOrEmail.trim();
+  if (!trimmed) return false;
+  const angleMatch = trimmed.match(/<([^<>]+)>$/);
+  const email = (angleMatch ? angleMatch[1] : trimmed).trim();
+  const atIndex = email.indexOf("@");
+  if (atIndex <= 0) return false;
+  const local = email.slice(0, atIndex).trim();
+  return NO_REPLY_LOCAL_PATTERN.test(local);
+}
+
+export function areAllNoReplyRecipients(recipients: string[]): boolean {
+  if (recipients.length === 0) return false;
+  return recipients.every((recipient) => isNoReplyAddress(recipient));
+}
+
+export function shouldSkipAutoGhostForContext(params: {
+  mode: ReplyMode;
+  threadCategory?: string | null;
+  toRecipients: string[];
+}): boolean {
+  if (params.mode === "forward") {
+    return false;
+  }
+  if (isNonConversationalCategory(params.threadCategory)) {
+    return true;
+  }
+  if (areAllNoReplyRecipients(params.toRecipients)) {
+    return true;
+  }
+  return false;
+}
+
 export function deriveReplySubject(subject?: string | null): string {
   const trimmed = (subject ?? "").trim();
   if (!trimmed) {
@@ -133,8 +220,14 @@ export function buildDraftRequest(params: {
   prompt: string;
   threadContext?: string | null;
   tone?: DraftTone | null;
+  replyMode?: DraftReplyMode | null;
+  to?: string[] | null;
+  cc?: string[] | null;
+  subject?: string | null;
+  selfAddress?: string | null;
+  category?: string | null;
 }): DraftRequest {
-  return {
+  const req: DraftRequest = {
     request_id: params.requestId ?? createDraftRequestId(),
     account_id: params.accountId,
     thread_id: params.threadId ?? null,
@@ -142,6 +235,25 @@ export function buildDraftRequest(params: {
     thread_context: params.threadContext ?? null,
     tone: params.tone ?? DEFAULT_DRAFT_TONE,
   };
+  if (params.replyMode !== undefined) {
+    req.reply_mode = params.replyMode;
+  }
+  if (params.to !== undefined) {
+    req.to = params.to;
+  }
+  if (params.cc !== undefined) {
+    req.cc = params.cc;
+  }
+  if (params.subject !== undefined) {
+    req.subject = params.subject;
+  }
+  if (params.selfAddress !== undefined) {
+    req.self_address = params.selfAddress;
+  }
+  if (params.category !== undefined) {
+    req.category = params.category;
+  }
+  return req;
 }
 
 export function validateReplySend(input: {

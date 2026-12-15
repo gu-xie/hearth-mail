@@ -6,11 +6,15 @@ import {
   hearthApi,
   type AppConfig,
   type AttachmentInfo,
+  type AttachmentPreviewResult,
   type AttachmentProgressEvent,
   type ClassifyBacklogRequest,
   type ClassifyBacklogResult,
   type DecisionRequest,
   type DecisionResponse,
+  type DraftReplyMode,
+  type DraftRequest,
+  type ListThreadsRequest,
 } from "../index";
 
 describe("Hearth Mail Phase 0 contracts", () => {
@@ -18,6 +22,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(ALLOWED_OP_KINDS).not.toContain("send");
     expect(ALLOWED_OP_KINDS).toContain("archive");
     expect(ALLOWED_OP_KINDS).toContain("move_category");
+    expect(ALLOWED_OP_KINDS).toContain("mark_spam");
+    expect(ALLOWED_OP_KINDS).toContain("unmark_spam");
   });
 
   it("rejects sendMessage unless user_confirmed_send is explicitly true", async () => {
@@ -40,6 +46,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(commandValues).toContain("open_attachment_in_provider");
     expect(commandValues).toContain("list_message_attachments");
     expect(commandValues).toContain("save_message_attachment");
+    expect(commandValues).toContain("preview_message_attachment");
     expect(commandValues).toContain("cancel_attachment_download");
     expect(commandValues).toContain("check_send_intent");
     expect(commandValues).toContain("list_pending_send_intents");
@@ -57,10 +64,12 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("exposes attachment contracts and attachment-progress event", () => {
     expect(HEARTH_COMMANDS.LIST_MESSAGE_ATTACHMENTS).toBe("list_message_attachments");
     expect(HEARTH_COMMANDS.SAVE_MESSAGE_ATTACHMENT).toBe("save_message_attachment");
+    expect(HEARTH_COMMANDS.PREVIEW_MESSAGE_ATTACHMENT).toBe("preview_message_attachment");
     expect(HEARTH_COMMANDS.CANCEL_ATTACHMENT_DOWNLOAD).toBe("cancel_attachment_download");
     expect(HEARTH_EVENTS.ATTACHMENT_PROGRESS).toBe("attachment-progress");
     expect(typeof hearthApi.listMessageAttachments).toBe("function");
     expect(typeof hearthApi.saveMessageAttachment).toBe("function");
+    expect(typeof hearthApi.previewMessageAttachment).toBe("function");
     expect(typeof hearthApi.cancelAttachmentDownload).toBe("function");
 
     const info: AttachmentInfo = {
@@ -69,11 +78,28 @@ describe("Hearth Mail Phase 0 contracts", () => {
       size: 2048,
       mime_type: "application/pdf",
     };
+    const previewInline: AttachmentPreviewResult = {
+      mode: "inline",
+      inline_kind: "pdf",
+      filename: "report.pdf",
+      mime_type: "application/pdf",
+      size_bytes: 2048,
+      data_base64: "JVBERi0xLjc=",
+    };
+    const previewNative: AttachmentPreviewResult = {
+      mode: "native_quick_look",
+      filename: "deck.pptx",
+      mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      size_bytes: 16384,
+    };
     const progress: AttachmentProgressEvent = {
       request_id: "req-att-1",
       phase: "downloading",
     };
     expect(info.part_id).toBe("1.2");
+    expect(previewInline.mode).toBe("inline");
+    expect(previewInline.inline_kind).toBe("pdf");
+    expect(previewNative.mode).toBe("native_quick_look");
     expect(progress.phase).toBe("downloading");
   });
 
@@ -132,6 +158,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
         fallback: [],
         timeout_ms: 8000,
         ask_before_cloud_fallback: true,
+        auto_draft_on_reply: true,
         profiles: {
           off: { kind: "off" },
         },
@@ -151,6 +178,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       privacy: {
         local_only_mode: false,
         ask_before_cloud_fallback: true,
+        load_remote_images_by_default: true,
       },
       updates: {
         auto_check: true,
@@ -172,6 +200,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       limit: 50,
       reclassify_all: false,
       profile_id: "jev",
+      thread_ids: ["thr-1", "thr-2"],
     };
     const res: ClassifyBacklogResult = {
       active_profile: "jev",
@@ -183,6 +212,53 @@ describe("Hearth Mail Phase 0 contracts", () => {
       last_error: null,
     };
     expect(req.limit).toBe(50);
+    expect(req.thread_ids).toEqual(["thr-1", "thr-2"]);
     expect(res.classified).toBe(11);
+  });
+
+  it("supports backward-compatible and mode-/recipient-aware DraftRequest contracts", () => {
+    expect(HEARTH_COMMANDS.GENERATE_DRAFT).toBe("generate_draft");
+    expect(typeof hearthApi.generateDraft).toBe("function");
+
+    const legacyReq: DraftRequest = {
+      request_id: "req-legacy",
+      account_id: "acc-1",
+      thread_id: "thr-1",
+      prompt: "Confirm Tuesday",
+      thread_context: "Can we meet Tuesday?",
+      tone: "concise",
+    };
+    expect(legacyReq.reply_mode).toBeUndefined();
+
+    const modes: DraftReplyMode[] = ["reply", "reply_all", "forward"];
+    expect(modes).toEqual(["reply", "reply_all", "forward"]);
+
+    const contextAwareReq: DraftRequest = {
+      request_id: "req-context",
+      account_id: "acc-1",
+      thread_id: "thr-1",
+      prompt: "",
+      thread_context: "From: alice@example.com\nLet's review Q3 numbers.",
+      tone: "concise",
+      reply_mode: "reply_all",
+      to: ["Alice <alice@example.com>", "Bob <bob@example.com>"],
+      cc: ["Finance <finance@example.com>"],
+      subject: "Re: Q3 numbers",
+      self_address: "Me <me@example.com>",
+      category: "Important",
+    };
+    expect(contextAwareReq.reply_mode).toBe("reply_all");
+    expect(contextAwareReq.to).toHaveLength(2);
+    expect(contextAwareReq.cc).toEqual(["Finance <finance@example.com>"]);
+    expect(contextAwareReq.subject).toBe("Re: Q3 numbers");
+    expect(contextAwareReq.self_address).toBe("Me <me@example.com>");
+    expect(contextAwareReq.category).toBe("Important");
+
+    const spamQuery: ListThreadsRequest = {
+      account_id: "acc-1",
+      folder: "spam",
+      limit: 50,
+    };
+    expect(spamQuery.folder).toBe("spam");
   });
 });

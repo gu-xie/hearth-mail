@@ -42,10 +42,18 @@ it("uses the shared components and tokens for interface styling", () => {
   expect(violations).toEqual([]);
 });
 
-it("defines the canonical single-palette Smoked Glass & Cast Iron / Warm Stone & Frosted Paper token contract", () => {
+it("defines the canonical single-palette Smoked Glass & Graphite / Frosted Glass & Mist Grey token contract", () => {
   const tokensCss = readFileSync(join(sourceRoot, "ui/shared/tokens.css"), "utf8");
+  const emblemTsx = readFileSync(join(sourceRoot, "ui/shared/HearthEmblem.tsx"), "utf8");
 
   expect(tokensCss).not.toMatch(/\[data-palette\s*=/);
+  for (const legacyCopper of ["#c04f1f", "#f29863", "#b34416", "#983811", "#d9612d"]) {
+    expect(tokensCss.toLowerCase()).not.toContain(legacyCopper);
+  }
+  for (const legacyEmblemHex of ["#f6b27a", "#d86832", "#9c3711", "#5c534a", "#423b34"]) {
+    expect(emblemTsx.toLowerCase()).not.toContain(legacyEmblemHex);
+  }
+
   expect(tokensCss).toContain("--font-display:");
   expect(tokensCss).toContain("--font-sans:");
   expect(tokensCss).toContain("--font-mono:");
@@ -54,6 +62,10 @@ it("defines the canonical single-palette Smoked Glass & Cast Iron / Warm Stone &
   expect(tokensCss).toContain("--tracking-ui:");
   expect(tokensCss).toContain("--tracking-caps:");
   expect(tokensCss).toContain("--topbar-height: 44px;");
+  expect(tokensCss).toContain("--glass-blur: 28px;");
+  expect(tokensCss).toContain("--glass-saturate: 140%;");
+  expect(tokensCss).toContain("--glass-backdrop:");
+  expect(tokensCss).toContain("--bg-canvas-backdrop:");
   expect(tokensCss).toContain("--specular-top:");
   expect(tokensCss).toContain("--border-specular:");
   expect(tokensCss).toContain("--border-hairline:");

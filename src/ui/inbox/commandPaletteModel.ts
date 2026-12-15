@@ -2,6 +2,7 @@ import type { Account, Category, Thread } from "../../contracts";
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
+  isSpamThread,
   resolveCategories,
 } from "./inboxState";
 
@@ -84,6 +85,9 @@ export interface BuildPaletteItemsOptions {
   canUndo: boolean;
   onArchive: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
+  onMarkSpam?: (thread: Thread) => void;
+  onUnmarkSpam?: (thread: Thread) => void;
+  onOpenSpamFolder?: () => void;
   onOpenMovePicker?: () => void;
   onReply: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
@@ -94,6 +98,8 @@ export interface BuildPaletteItemsOptions {
   onUndo: () => void;
   onOpenSearch?: () => void;
   onSwitchCategory: (categoryId: string) => void;
+  onPrevCategory?: () => void;
+  onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -171,6 +177,27 @@ export function buildCommandPaletteItems(
         if (selectedThread) opts.onTrash?.(selectedThread);
       },
     },
+    ...(selectedThread && isSpamThread(selectedThread) && opts.onUnmarkSpam
+      ? [
+          {
+            id: "unmark-spam",
+            label: "Not Spam (Move to Inbox)",
+            group: "Triage" as const,
+            keywords: "not spam ham restore inbox unspam",
+            run: () => opts.onUnmarkSpam?.(selectedThread),
+          },
+        ]
+      : selectedThread && !isSpamThread(selectedThread) && opts.onMarkSpam
+        ? [
+            {
+              id: "mark-spam",
+              label: "Report Spam",
+              group: "Triage" as const,
+              keywords: "spam junk phishing report block",
+              run: () => opts.onMarkSpam?.(selectedThread),
+            },
+          ]
+        : []),
     {
       id: "move-category",
       label: "Move to Category…",
@@ -223,6 +250,22 @@ export function buildCommandPaletteItems(
       keywords: "search find filter query mail",
       run: () => opts.onOpenSearch?.(),
     },
+    {
+      id: "prev-category",
+      label: "Previous Category",
+      group: "Navigation",
+      hint: "←",
+      keywords: "previous left arrow category label split",
+      run: () => opts.onPrevCategory?.(),
+    },
+    {
+      id: "next-category",
+      label: "Next Category",
+      group: "Navigation",
+      hint: "→",
+      keywords: "next right arrow category label split",
+      run: () => opts.onNextCategory?.(),
+    },
     ...resolvedCategories.map((cat, idx) => ({
       id: `cat-${cat.id}`,
       label: `Switch Category: ${cat.name}`,
@@ -239,6 +282,17 @@ export function buildCommandPaletteItems(
       keywords: "all inbox unified",
       run: () => opts.onSwitchCategory(ALL_CATEGORY_ID),
     },
+    ...(opts.onOpenSpamFolder
+      ? [
+          {
+            id: "folder-spam",
+            label: "Switch Folder: Spam",
+            group: "Navigation" as const,
+            keywords: "spam junk quarantine folder",
+            run: opts.onOpenSpamFolder,
+          },
+        ]
+      : []),
     {
       id: "acct-all",
       label: "Switch Account: All Accounts (Unified)",

@@ -692,7 +692,9 @@ fn validate_payload_for_kind(kind: &OpKind, payload: &Map<String, Value>) -> Res
         | OpKind::Unstar
         | OpKind::Trash
         | OpKind::Untrash
-        | OpKind::Unsnooze => {}
+        | OpKind::Unsnooze
+        | OpKind::MarkSpam
+        | OpKind::UnmarkSpam => {}
     }
     Ok(())
 }
@@ -960,6 +962,51 @@ fn apply_optimistic_mutation(
                 params![now_str, thread_id],
             )?;
         }
+        OpKind::MarkSpam => {
+            conn.execute(
+                "UPDATE threads SET category_id = ?1, is_archived = 0, updated_at = ?2 WHERE id = ?3",
+                params![hearth_core::types::SPAM_CATEGORY_ID, now_str, thread_id],
+            )?;
+            let spam_label_id =
+                ensure_system_label(conn, account_id, hearth_core::types::GMAIL_SPAM_LABEL, now_str)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                params![thread_id, spam_label_id],
+            )?;
+            conn.execute(
+                "DELETE FROM thread_labels
+                 WHERE thread_id = ?1
+                   AND label_id IN (
+                       SELECT id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'
+                   )",
+                params![thread_id, account_id],
+            )?;
+        }
+        OpKind::UnmarkSpam => {
+            let restored_category = payload
+                .get("category_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !hearth_core::types::is_spam_category_ref(s))
+                .and_then(|cat_ref| resolve_category_id(conn, cat_ref).ok());
+            conn.execute(
+                "UPDATE threads SET category_id = ?1, is_archived = 0, updated_at = ?2 WHERE id = ?3",
+                params![restored_category, now_str, thread_id],
+            )?;
+            conn.execute(
+                "DELETE FROM thread_labels
+                 WHERE thread_id = ?1
+                   AND label_id IN (
+                       SELECT id FROM labels WHERE account_id = ?2 AND provider_label_id = ?3
+                   )",
+                params![thread_id, account_id, hearth_core::types::GMAIL_SPAM_LABEL],
+            )?;
+            let inbox_label_id = ensure_system_label(conn, account_id, "INBOX", now_str)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                params![thread_id, inbox_label_id],
+            )?;
+        }
     }
 
     let resulting_category_id: Option<String> = conn.query_row(
@@ -1045,6 +1092,27 @@ fn revert_thread_from_snapshot(
                 params![op.thread_id, now_str],
             )?;
         }
+        OpKind::MarkSpam | OpKind::UnmarkSpam => {
+            conn.execute(
+                "UPDATE threads SET category_id = ?1, is_archived = ?2, updated_at = ?3 WHERE id = ?4",
+                params![
+                    previous.category_id,
+                    if previous.is_archived { 1 } else { 0 },
+                    now_str,
+                    op.thread_id
+                ],
+            )?;
+            conn.execute(
+                "DELETE FROM thread_labels WHERE thread_id = ?1",
+                params![op.thread_id],
+            )?;
+            for label_id in &previous.label_ids {
+                conn.execute(
+                    "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                    params![op.thread_id, label_id],
+                )?;
+            }
+        }
     }
 
     let resulting_category_id: Option<String> = conn.query_row(
@@ -1117,8 +1185,47 @@ fn build_inverse_op(
             }
             None => OpKind::Unsnooze,
         },
+        OpKind::MarkSpam => {
+            if let Some(prev_cat) = previous
+                .category_id
+                .as_deref()
+                .filter(|c| !hearth_core::types::is_spam_category_ref(c))
+            {
+                payload.insert(
+                    "category_id".to_string(),
+                    Value::String(prev_cat.to_string()),
+                );
+            }
+            OpKind::UnmarkSpam
+        }
+        OpKind::UnmarkSpam => OpKind::MarkSpam,
     };
     Ok((inv_kind, payload))
+}
+
+fn ensure_system_label(
+    conn: &Connection,
+    account_id: &str,
+    provider_label_id: &str,
+    now_str: &str,
+) -> Result<String> {
+    if let Some(existing_id) = conn
+        .query_row(
+            "SELECT id FROM labels WHERE account_id = ?1 AND provider_label_id = ?2",
+            params![account_id, provider_label_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(existing_id);
+    }
+    let id = format!("{account_id}:{provider_label_id}");
+    conn.execute(
+        "INSERT OR IGNORE INTO labels (id, account_id, provider_label_id, name, kind, color, created_at)
+         VALUES (?1, ?2, ?3, ?3, 'system', NULL, ?4)",
+        params![id, account_id, provider_label_id, now_str],
+    )?;
+    Ok(id)
 }
 
 fn insert_operation(conn: &Connection, op: &Operation) -> Result<()> {
@@ -1260,6 +1367,8 @@ fn op_kind_to_str(kind: &OpKind) -> &'static str {
         OpKind::MoveCategory => "move_category",
         OpKind::Snooze => "snooze",
         OpKind::Unsnooze => "unsnooze",
+        OpKind::MarkSpam => "mark_spam",
+        OpKind::UnmarkSpam => "unmark_spam",
     }
 }
 
@@ -1278,6 +1387,8 @@ fn parse_op_kind(value: &str) -> rusqlite::Result<OpKind> {
         "move_category" => Ok(OpKind::MoveCategory),
         "snooze" => Ok(OpKind::Snooze),
         "unsnooze" => Ok(OpKind::Unsnooze),
+        "mark_spam" => Ok(OpKind::MarkSpam),
+        "unmark_spam" => Ok(OpKind::UnmarkSpam),
         other => Err(rusqlite::Error::FromSqlConversionFailure(
             4,
             rusqlite::types::Type::Text,

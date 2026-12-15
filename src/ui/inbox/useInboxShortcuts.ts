@@ -41,6 +41,8 @@ export type InboxShortcutAction =
   | { type: "toggle_shortcuts_hud" }
   | { type: "sync_now" }
   | { type: "switch_category"; categoryId: string }
+  | { type: "prev_category" }
+  | { type: "next_category" }
   | { type: "switch_account"; accountId: string };
 
 interface ElementLike {
@@ -71,6 +73,38 @@ export function isEditableEventTarget(
   if (typeof el.closest === "function") {
     try {
       if (el.closest('[contenteditable="true"], [contenteditable=""], input, textarea, select')) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid selector in non-DOM mocks
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when focus/target is inside a modal dialog, popover, or menu
+ * where inbox single-key navigation (including ArrowLeft/ArrowRight) must be ignored.
+ */
+export function isModalOrPopoverTarget(
+  target: EventTarget | null | undefined,
+): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as ElementLike;
+  const role = (el.getAttribute?.("role") ?? "").toLowerCase();
+  if (role === "dialog" || role === "alertdialog" || role === "menu") {
+    return true;
+  }
+  if (el.getAttribute?.("aria-modal") === "true") {
+    return true;
+  }
+  if (typeof el.closest === "function") {
+    try {
+      if (
+        el.closest(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [aria-modal="true"]',
+        )
+      ) {
         return true;
       }
     } catch {
@@ -178,6 +212,14 @@ export function resolveInboxShortcut(
     return null;
   }
 
+  // Ignore triage/category shortcuts when focus is inside an open modal, dialog, or menu
+  if (
+    isModalOrPopoverTarget(event.target) ||
+    isModalOrPopoverTarget(ctx.activeElement)
+  ) {
+    return null;
+  }
+
   // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5)
   if (event.ctrlKey && !event.metaKey && !hasAlt && /^[0-9]$/.test(key)) {
     const accountId = resolveAccountByShortcutDigit(key, ctx.accounts);
@@ -228,6 +270,12 @@ export function resolveInboxShortcut(
   }
   if (lower === "k" || key === "ArrowUp") {
     return { type: "move_selection", delta: -1 };
+  }
+  if (key === "ArrowLeft") {
+    return { type: "prev_category" };
+  }
+  if (key === "ArrowRight") {
+    return { type: "next_category" };
   }
   if (lower === "x") {
     return { type: "toggle_select" };
@@ -299,6 +347,8 @@ export interface UseInboxShortcutsOptions {
   onToggleUnread: (thread: Thread) => void;
   onScrollReader?: (direction: 1 | -1) => void;
   onSwitchCategory: (categoryId: string) => void;
+  onPrevCategory?: () => void;
+  onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
   onTogglePalette: () => void;
   onClosePalette: () => void;
@@ -333,6 +383,8 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onToggleUnread,
     onScrollReader,
     onSwitchCategory,
+    onPrevCategory,
+    onNextCategory,
     onSwitchAccount,
     onTogglePalette,
     onClosePalette,
@@ -475,6 +527,14 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onSwitchCategory(action.categoryId);
           break;
+        case "prev_category":
+          event.preventDefault();
+          onPrevCategory?.();
+          break;
+        case "next_category":
+          event.preventDefault();
+          onNextCategory?.();
+          break;
         case "switch_account":
           event.preventDefault();
           onSwitchAccount(action.accountId);
@@ -506,6 +566,8 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onToggleUnread,
     onScrollReader,
     onSwitchCategory,
+    onPrevCategory,
+    onNextCategory,
     onSwitchAccount,
     onTogglePalette,
     onClosePalette,

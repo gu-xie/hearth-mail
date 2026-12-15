@@ -5,6 +5,8 @@ import { prepareEmailHtml } from "./htmlEmail";
 
 export interface HtmlEmailBodyProps {
   html: string;
+  /** Whether remote images load automatically (default `true`). Set `false` to block until clicked. */
+  loadRemoteImagesByDefault?: boolean;
   /** Opens a clicked link outside the app; defaults to the system browser via the backend. */
   openLink?: (url: string) => void;
 }
@@ -43,10 +45,18 @@ function defaultOpenLink(url: string) {
 
 /**
  * Renders a sanitized HTML email inside a sandboxed iframe (no scripts, forms or navigation),
- * sized to its content. Remote images stay blocked until the user asks for them.
+ * sized to its content. Remote images load automatically unless `loadRemoteImagesByDefault`
+ * is `false`, in which case they stay blocked until the user asks for them.
  */
-export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBodyProps) {
-  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+export function HtmlEmailBody({
+  html,
+  loadRemoteImagesByDefault = true,
+  openLink = defaultOpenLink,
+}: HtmlEmailBodyProps) {
+  const [allowRemoteImages, setAllowRemoteImages] = useState(loadRemoteImagesByDefault);
+  useEffect(() => {
+    setAllowRemoteImages(loadRemoteImagesByDefault);
+  }, [loadRemoteImagesByDefault, html]);
   const prepared = useMemo(
     () => prepareEmailHtml(html, { allowRemoteImages }),
     [html, allowRemoteImages],
