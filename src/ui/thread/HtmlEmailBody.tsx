@@ -12,17 +12,35 @@ const MIN_HEIGHT = 48;
 
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 
+export type LinkClick =
+  /** Not on a link: leave the click alone. */
+  | null
+  /** A `#fragment` link: let the frame scroll to it. */
+  | { kind: "in-page" }
+  /** Any other link: cancel the frame's own navigation, and open `url` outside if present. */
+  | { kind: "external"; url: string | null };
+
+function linkHref(el: Element): string | null {
+  const tag = el.localName;
+  if (tag !== "a" && tag !== "area") return null;
+  return el.getAttribute("href") ?? el.getAttributeNS(XLINK_NS, "href");
+}
+
 /**
- * Where a click inside the email should go: a URL to open outside the app, `"in-page"` for
- * `#fragment` links (left to the frame), or `null` when the click was not on a link. Covers
- * HTML `<a>`/`<area>` and SVG `<a href|xlink:href>`.
+ * Decides what a click inside the email does. Walks up to the nearest `<a>`/`<area>` (HTML or
+ * SVG) that actually has an `href`/`xlink:href`, so an inner link without one can't hand the
+ * click to an outer link that would navigate the frame. Every link except a non-empty
+ * `#fragment` is cancelled in the frame; only real URLs are handed to the system browser.
  */
-export function linkTargetForClick(target: Element | null): string | "in-page" | null {
-  const anchor = target?.closest?.("a, area");
-  if (!anchor) return null;
-  const href = (anchor.getAttribute("href") ?? anchor.getAttributeNS(XLINK_NS, "href") ?? "").trim();
-  if (!href) return null;
-  return href.startsWith("#") ? "in-page" : href;
+export function linkTargetForClick(target: Element | null): LinkClick {
+  for (let el: Element | null = target; el; el = el.parentElement) {
+    const raw = linkHref(el);
+    if (raw === null) continue;
+    const href = raw.trim();
+    if (href.startsWith("#") && href.length > 1) return { kind: "in-page" };
+    return { kind: "external", url: href && !href.startsWith("#") ? href : null };
+  }
+  return null;
 }
 
 function defaultOpenLink(url: string) {
@@ -60,10 +78,10 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
     measure();
 
     const onClick = (event: MouseEvent) => {
-      const target = linkTargetForClick(event.target as Element | null);
-      if (!target || target === "in-page") return;
+      const click = linkTargetForClick(event.target as Element | null);
+      if (!click || click.kind === "in-page") return;
       event.preventDefault();
-      openLinkRef.current(target);
+      if (click.url) openLinkRef.current(click.url);
     };
     doc.addEventListener("click", onClick);
 

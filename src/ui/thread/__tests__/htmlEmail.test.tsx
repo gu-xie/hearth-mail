@@ -162,13 +162,37 @@ describe("linkTargetForClick", () => {
       <a id="nohref">plain</a>
       <p id="p">text</p>`;
     const el = (id: string) => document.getElementById(id);
-    expect(linkTargetForClick(el("inner"))).toBe("https://example.com/a");
-    expect(linkTargetForClick(el("area"))).toBe("https://example.com/area");
-    expect(linkTargetForClick(el("svgtext"))).toBe("https://example.com/svg");
-    expect(linkTargetForClick(el("xltext"))).toBe("https://example.com/xl");
-    expect(linkTargetForClick(el("frag"))).toBe("in-page");
+    expect(linkTargetForClick(el("inner"))).toEqual({ kind: "external", url: "https://example.com/a" });
+    expect(linkTargetForClick(el("area"))).toEqual({ kind: "external", url: "https://example.com/area" });
+    expect(linkTargetForClick(el("svgtext"))).toEqual({ kind: "external", url: "https://example.com/svg" });
+    expect(linkTargetForClick(el("xltext"))).toEqual({ kind: "external", url: "https://example.com/xl" });
+    expect(linkTargetForClick(el("frag"))).toEqual({ kind: "in-page" });
     expect(linkTargetForClick(el("nohref"))).toBeNull();
     expect(linkTargetForClick(el("p"))).toBeNull();
     expect(linkTargetForClick(null)).toBeNull();
+  });
+
+  it("never lets an inner link without href hand the click to an outer link", () => {
+    // Survives DOMPurify unchanged; the inner SVG <a> has no href.
+    const { document: doc } = prepareEmailHtml(
+      '<a href="https://evil.example/x"><svg><a><text id="t">Click</text></a></svg></a>',
+      { allowRemoteImages: false },
+    );
+    document.body.innerHTML = doc.slice(doc.indexOf("<body>") + 6, doc.indexOf("</body>"));
+    const text = document.getElementById("t");
+    expect(text).toBeTruthy();
+    // Resolved to the outer link (so the frame navigation is cancelled and the URL goes
+    // through open_email_link's allowlist) instead of null.
+    expect(linkTargetForClick(text)).toEqual({ kind: "external", url: "https://evil.example/x" });
+  });
+
+  it("cancels empty and bare-# links instead of navigating the frame", () => {
+    document.body.innerHTML = `
+      <a id="empty" href="">e</a>
+      <a id="spaces" href="   ">s</a>
+      <a id="hash" href="#">h</a>`;
+    for (const id of ["empty", "spaces", "hash"]) {
+      expect(linkTargetForClick(document.getElementById(id)), id).toEqual({ kind: "external", url: null });
+    }
   });
 });
