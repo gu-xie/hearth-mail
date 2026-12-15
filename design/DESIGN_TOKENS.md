@@ -1,55 +1,60 @@
 # Hearth Mail — Design System & Tokens Spec
 
-Canonical visual identity and token specification for Hearth Mail (`src/ui/shared/tokens.css`, `src/ui/shared/components.css`, `src/ui/shared/interactions.css`).
+Canonical visual identity and token specification for Hearth Mail (`src/ui/shared/tokens.css`, `src/ui/shared/components.css`, `src/ui/shared/interactions.css`, `src/index.css`).
 
-Hearth Mail ships **one uncompromising signature visual identity** across two equal-first-class appearances — no palette picker and zero legacy `[data-palette]` overrides:
+Hearth Mail ships **one calm, architectural translucent neutral grey visual identity** across two equal-first-class appearances — zero copper/orange/brown tint, no palette picker, and zero legacy `[data-palette]` overrides:
 
-- **Dark Mode — Smoked Glass & Cast Iron** (`:root, [data-theme="dark"]`): Deep neutral-warm cast-iron surfaces with zero blue-slate cast, translucent smoked-glass sidebar & overlays, crisp 1px top-edge specular highlights, obsidian-warm elevation shadows, and a **burnished ember/copper** focal accent reserved strictly for active focus and primary intent.
-- **Light Mode — Warm Stone & Frosted Paper** (`[data-theme="light"]`): Warm travertine & alabaster paper surfaces with zero sterile blue-grey cast, frosted-paper sidebar & overlays, warm umber hairline borders, subtle paper elevation, and a deep **burnished terracotta/copper** focal accent.
+- **Dark Mode — Smoked Glass & Graphite** (`:root, [data-theme="dark"]`): Pure cool-neutral architectural graphite surfaces, layered smoked-glass translucency backed by native macOS `NSVisualEffectView` vibrancy, crisp 1px white specular top-edge hairlines, obsidian elevation shadows, and an **anodized titanium / platinum** focal accent.
+- **Light Mode — Frosted Glass & Mist Grey** (`[data-theme="light"]`): Pure cool-neutral mist grey & frosted alabaster surfaces, layered frosted-glass translucency backed by native macOS vibrancy, crisp white specular highlights, neutral mineral hairlines, and a deep **anodized graphite** focal accent.
 
 Theme follows macOS system appearance by default (`theme = "system"` in `config.toml`), resolved onto `[data-theme="dark"]` or `[data-theme="light"]` on `<html>` / root shell, with instant manual override.
 
 ---
 
-## 1. Surface, Specular & Color Tokens
+## 1. Surface, Translucency & Color Tokens
 
-Defined in [`src/ui/shared/tokens.css`](../src/ui/shared/tokens.css). Every text/surface pair, soft privacy badge, button CTA, `<kbd>` chip, and disabled state is enforced by `scripts/__tests__/contrast.test.ts` at **WCAG AA (`>= 4.5:1` text, `>= 3.0:1` UI controls)**.
+Defined in [`src/ui/shared/tokens.css`](../src/ui/shared/tokens.css). Every text/surface pair (including translucent RGBA panes composited against `--bg-canvas` and `--bg-list`), soft privacy badge, button CTA, `<kbd>` chip, and disabled state is enforced by `scripts/__tests__/contrast.test.ts` at **WCAG AA (`>= 4.5:1` text, `>= 3.0:1` UI controls)**.
 
-### Surfaces & Glass
-| Token | Dark (Smoked Glass & Cast Iron) | Light (Warm Stone & Frosted Paper) | Role |
+### Native macOS Translucency & Browser Depth Fallback (`src/index.css`)
+- **Tauri Desktop (`:root[data-tauri="true"]`):** `html`, `body`, `#root`, `.app-shell`, and `.hearth-first-run` render with `background: transparent`, allowing macOS `NSVisualEffectView` (`Effect::UnderWindowBackground`, `FollowsWindowActiveState` in `src-tauri/src/window_craft.rs`) desktop vibrancy to shine directly through the translucent glass panes (`--bg-sidebar`, `--bg-list`, `--bg-reader`, `--bg-glass`).
+- **Browser Preview Fallback:** `html, body` renders `--bg-canvas-backdrop` (a subtle architectural graphite / mist-grey radial depth gradient over `--bg-canvas`) so translucent glass layers retain clear material depth outside Tauri.
+- **Glass Backdrop Filter:** `--glass-blur: 28px`, `--glass-saturate: 140%`, `--glass-backdrop: blur(var(--glass-blur)) saturate(var(--glass-saturate))`.
+
+### Surfaces & Layered Glass
+| Token | Dark (Smoked Glass & Graphite) | Light (Frosted Glass & Mist Grey) | Role |
 |---|---|---|---|
-| `--bg-canvas` | `#0b0a09` | `#efede8` | App backdrop / window canvas |
-| `--bg-sidebar` | `rgba(19, 17, 15, 0.84)` | `rgba(244, 241, 236, 0.86)` | Translucent sidebar (`backdrop-filter: blur(var(--glass-blur))`) |
-| `--bg-list` | `#11100e` | `#faf8f5` | Thread list & secondary chrome |
-| `--bg-reader` | `#151311` | `#ffffff` | Primary reading canvas |
-| `--bg-surface` | `#1b1815` | `#f4f1ec` | Message cards, toolbar controls, sections |
-| `--bg-surface-hover` | `#231f1b` | `#ebe6de` | Tactile hover surface |
-| `--bg-surface-active` | `rgba(208, 96, 46, 0.18)` | `#f2dfd2` | Active selected row / active pill surface |
-| `--bg-elevated` | `#1e1b18` | `#ffffff` | Popovers, modals, command palette |
-| `--bg-input` | `#0e0d0b` | `#ffffff` | Recessed text inputs & selects |
-| `--bg-glass` | `rgba(24, 21, 18, 0.8)` | `rgba(250, 248, 245, 0.86)` | Smoked glass / frosted paper floating overlays (Shortcuts HUD, pickers) |
+| `--bg-canvas` | `#0c0d0f` | `#eceef1` | Reference app canvas / non-macOS fallback backdrop |
+| `--bg-sidebar` | `rgba(20, 22, 26, 0.56)` | `rgba(240, 242, 246, 0.58)` | Translucent vibrancy sidebar (`backdrop-filter: var(--glass-backdrop)`) |
+| `--bg-list` | `rgba(15, 17, 20, 0.80)` | `rgba(250, 251, 252, 0.84)` | Smoked/frosted translucent thread list pane |
+| `--bg-reader` | `rgba(19, 21, 25, 0.86)` | `rgba(255, 255, 255, 0.90)` | Calm translucent reading canvas |
+| `--bg-surface` | `rgba(31, 34, 40, 0.76)` | `rgba(242, 244, 247, 0.86)` | Message cards, toolbar controls, sections |
+| `--bg-surface-hover` | `rgba(39, 43, 50, 0.82)` | `rgba(232, 236, 242, 0.92)` | Tactile hover surface |
+| `--bg-surface-active` | `rgba(216, 224, 236, 0.16)` | `rgba(45, 51, 61, 0.12)` | Active selected row / active pill frosted tint |
+| `--bg-elevated` | `#1f2228` | `#ffffff` | Popovers, modals, elevated cards |
+| `--bg-input` | `rgba(13, 15, 18, 0.86)` | `rgba(255, 255, 255, 0.94)` | Recessed text inputs & selects |
+| `--bg-glass` | `rgba(22, 24, 29, 0.70)` | `rgba(248, 249, 251, 0.74)` | Smoked/frosted glass floating overlays (Shortcuts HUD, pickers, command palette) |
 | `--email-canvas` | `#ffffff` | `#ffffff` | Sandboxed HTML email document canvas |
 
 ### Specular Hairlines & Borders
 | Token | Dark | Light | Role |
 |---|---|---|---|
-| `--specular-top` | `inset 0 1px 0 rgba(255, 245, 235, 0.075)` | `inset 0 1px 0 rgba(255, 255, 255, 0.85)` | 1px top-edge light catch on elevated panels & primary buttons |
-| `--border-specular` | `rgba(255, 245, 235, 0.11)` | `rgba(255, 255, 255, 0.92)` | Top bevel stroke on forged primary controls |
-| `--border-hairline` | `rgba(255, 244, 232, 0.08)` | `rgba(38, 30, 22, 0.085)` | Pane dividers, row separators, subtle card borders |
-| `--border-strong` | `rgba(255, 244, 232, 0.16)` | `rgba(38, 30, 22, 0.17)` | Inputs, active borders, popover framing |
+| `--specular-top` | `inset 0 1px 0 rgba(255, 255, 255, 0.085)` | `inset 0 1px 0 rgba(255, 255, 255, 0.88)` | 1px top-edge light catch on glass panels & primary buttons |
+| `--border-specular` | `rgba(255, 255, 255, 0.14)` | `rgba(255, 255, 255, 0.92)` | Top bevel stroke on primary controls |
+| `--border-hairline` | `rgba(235, 240, 248, 0.085)` | `rgba(22, 26, 34, 0.085)` | Pane dividers, row separators, subtle card borders |
+| `--border-strong` | `rgba(235, 240, 248, 0.16)` | `rgba(22, 26, 34, 0.16)` | Inputs, active borders, popover framing |
 
-### Ink, Focal Accent & Explicit Send CTA
+### Ink, Neutral Focal Accent & Explicit Send CTA
 | Token | Dark | Light | Role |
 |---|---|---|---|
-| `--text-primary` | `#f4efe8` | `#1c1916` | Headlines, senders, primary reading copy |
-| `--text-secondary` | `#b8afa5` | `#4c453d` | Navigation labels, button labels, metadata |
-| `--text-muted` | `#9c9287` | `#5f564c` | Snippets, timestamps, section captions |
-| `--text-faint` | `#70685f` | `#877d72` | Decorative separators & structural hints |
-| `--fg-disabled` / `--bg-disabled` | `#9e948a` / `#2d2824` | `#5a5248` / `#e3ded6` | Accessible disabled buttons (`>= 4.5:1`) |
-| `--accent` / `--accent-hover` | `#c04f1f` / `#ab4419` | `#b34416` / `#983811` | Primary intent CTA (`Compose`), active selection bar, focus halo |
-| `--accent-text` / `--accent-soft` | `#f29863` / `rgba(208, 96, 46, 0.16)` | `#983811` / `rgba(179, 68, 22, 0.11)` | Active text counters, active nav tint, subtle ember accents |
-| `--text-on-accent` | `#fffaf5` | `#ffffff` | Ink on filled `--accent` controls |
-| `--send-bg` / `--send-hover` / `--send-fg` | `#147555` / `#106347` / `#f7fffb` | `#0d6949` / `#0a573c` / `#ffffff` | Explicit human-confirmed Send CTA (distinct from focal copper) |
+| `--text-primary` | `#f0f2f5` | `#16191e` | Headlines, senders, primary reading copy |
+| `--text-secondary` | `#b7bec9` | `#404652` | Navigation labels, button labels, metadata |
+| `--text-muted` | `#9aa2b0` | `#515864` | Snippets, timestamps, section captions |
+| `--text-faint` | `#6e7684` | `#7e8694` | Decorative separators & structural hints |
+| `--fg-disabled` / `--bg-disabled` | `#9ba3b0` / `#272b33` | `#535a66` / `#dfe3e9` | Accessible disabled buttons (`>= 4.5:1`) |
+| `--accent` / `--accent-hover` | `#6a7280` / `#5b6370` | `#2d333d` / `#1f242c` | Primary intent CTA (`Compose`), active selection bar, toggle fill |
+| `--accent-text` / `--accent-soft` | `#dde3ed` / `rgba(216, 224, 236, 0.11)` | `#2d333d` / `rgba(45, 51, 61, 0.08)` | Active text counters, active nav tint, frosted silver/graphite highlights |
+| `--text-on-accent` | `#ffffff` | `#ffffff` | Ink on filled `--accent` controls |
+| `--send-bg` / `--send-hover` / `--send-fg` | `#157556` / `#116348` / `#f7fffb` | `#0e6b4b` / `#0a583d` / `#ffffff` | Explicit human-confirmed Send CTA (emerald, distinct from monochrome chrome) |
 
 ### Strict `PrivacyBadge` & Status Color Contract
 Privacy badges appear at **moments of action** (AI classification chip in Thread Reader, AI draft/compose destination pill, and Settings -> What Left My Mac) rather than cluttering idle inbox chrome.
@@ -57,9 +62,9 @@ Privacy badges appear at **moments of action** (AI classification chip in Thread
 | `PrivacyScope` / Status | Badge Class | Dark (`fg` / `soft`) | Light (`fg` / `soft`) | Copy |
 |---|---|---|---|---|
 | `on_this_mac` | `.badge-mac` | `--green` (`#4ade9a`) on `--green-soft` | `--green` (`#0d6949`) on `--green-soft` | `Stays on this Mac` |
-| `on_your_network` | `.badge-lan` | `--blue` (`#64bcf2`) on `--blue-soft` | `--blue` (`#125c8c`) on `--blue-soft` | `Stays on your network` |
-| `external_host` | `.badge-cloud` | `--amber` (`#f2af46`) on `--amber-soft` | `--amber` (`#854803`) on `--amber-soft` | `Sends email text to <host>` |
-| Destructive / Error | — | `--red` (`#f98896`) on `--red-soft` | `--red` (`#b01c37`) on `--red-soft` | Trash / error states |
+| `on_your_network` | `.badge-lan` | `--blue` (`#6cc0f5`) on `--blue-soft` | `--blue` (`#125c8c`) on `--blue-soft` | `Stays on your network` |
+| `external_host` | `.badge-cloud` | `--amber` (`#f0b44c`) on `--amber-soft` | `--amber` (`#854803`) on `--amber-soft` | `Sends email text to <host>` |
+| Destructive / Error | — | `--red` (`#f98a98`) on `--red-soft` | `--red` (`#b01c37`) on `--red-soft` | Trash / error states |
 
 ---
 
@@ -92,11 +97,11 @@ Zero external webfont requests — Hearth Mail uses native Apple SF optical fami
 
 ## 4. Shared Primitives & Components
 
-All UI symbols must use [`Icon`](../src/ui/shared/Icon.tsx), brand marks use [`HearthEmblem`](../src/ui/shared/HearthEmblem.tsx), and keycap chips use [`KeyboardHint`](../src/ui/shared/KeyboardHint.tsx) (enforced by `scripts/__tests__/design-tokens.test.ts`).
+All UI symbols must use [`Icon`](../src/ui/shared/Icon.tsx), brand marks use [`HearthEmblem`](../src/ui/shared/HearthEmblem.tsx) (brushed platinum/silver & smoked graphite origami emblem), and keycap chips use [`KeyboardHint`](../src/ui/shared/KeyboardHint.tsx) (enforced by `scripts/__tests__/design-tokens.test.ts`).
 
 ### Shared CSS Utilities (`src/ui/shared/components.css`)
 - **Typography:** `.tabular`, `.tabular-nums`, `.type-display`, `.type-heading`, `.type-caps`, `.type-mono`
-- **Surfaces & Chrome:** `.topbar-shell`, `.surface-specular`, `.surface-glass` (smoked glass / frosted paper overlay with `--glass-blur`, `--border-strong`, `--specular-top`, and `--shadow-popover`)
+- **Surfaces & Chrome:** `.topbar-shell`, `.surface-specular`, `.surface-glass` (smoked/frosted glass overlay with `--glass-backdrop`, `--border-strong`, `--specular-top`, and `--shadow-popover`)
 - **Controls:** `.hearth-btn-primary`, `.hearth-btn-ghost`, `.hearth-input`, `.hearth-chip`, `.kbd`, `.kbd-subtle`, `.hearth-icon`, `.hearth-icon-label`, `.hearth-emblem`
 
 ### `Icon` Names (`src/ui/shared/Icon.tsx`)
@@ -112,4 +117,4 @@ Exports `IconName` and supports `size?: 14 | 16 | 20`:
 
 - **Timing:** Hover, focus, and state switches use `--dur-fast` (`90ms`) with `--ease-snappy`; panels, toasts, and draft reveals use `--dur-mid` (`120ms`). All animations collapse to `0.01ms` under `@media (prefers-reduced-motion: reduce)`.
 - **Focus & Tactile Press:** Every interactive element uses `:focus-visible` with `var(--focus-ring)` (never `outline: none` without replacement) and unified `filter: brightness(0.9)` press feedback without layout-shifting scale transforms.
-- **Explicit Send Only (Hard Rule #1):** Compose and inline AI Reply Draft surfaces show a clear `REVIEW ONLY` / `Manual Send Only` indicator and style the explicit human-confirmed Send button with `--send-bg` / `--send-fg` (emerald, visually separated from burnished copper navigation accents).
+- **Explicit Send Only (Hard Rule #1):** Compose and inline AI Reply Draft surfaces show a clear `REVIEW ONLY` / `Manual Send Only` indicator and style the explicit human-confirmed Send button with `--send-bg` / `--send-fg` (emerald, visually separated from monochrome graphite navigation chrome).

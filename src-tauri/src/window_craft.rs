@@ -1,12 +1,13 @@
-//! Native macOS window craft for Hearth Mail (HEA-55).
+//! Native macOS window craft for Hearth Mail (HEA-55 / HEA-62).
 //!
 //! Keeps the main window and detached pop-out windows visually unified under
-//! Smoked Glass & Cast Iron (Dark) and Warm Stone & Frosted Paper (Light):
+//! Smoked Glass & Graphite (Dark) and Frosted Glass & Mist Grey (Light):
 //! - Overlay titlebar with hidden native title and traffic lights vertically
 //!   centered in the unified 44px topbar rhythm (`x = 16`, `y = 22`).
 //! - Transparent WKWebView (`drawsBackground = false`) backed by macOS
 //!   `NSVisualEffectView` (`UnderWindowBackground`, `FollowsWindowActiveState`)
-//!   so dark/light startup and pop-out creation never flash stark white.
+//!   so live desktop vibrancy shines beneath translucent glass panes and startup
+//!   never flashes stark white.
 //! - Live `NSWindow` / `NSApp` appearance synchronization whenever `config.layout.theme`
 //!   loads at startup or changes via `save_config` (`system` -> follows macOS
 //!   appearance automatically, `dark` -> DarkAqua, `light` -> Aqua).
@@ -25,10 +26,10 @@ pub const MACOS_TRAFFIC_LIGHT_X: f64 = 16.0;
 /// Vertical offset centering macOS traffic light buttons inside the 44px topbar.
 pub const MACOS_TRAFFIC_LIGHT_Y: f64 = 22.0;
 
-/// Smoked Glass & Cast Iron (Dark) warm charcoal canvas fallback (`#0b0a09`).
-pub const DARK_CANVAS_BG: Color = Color(11, 10, 9, 255);
-/// Warm Stone & Frosted Paper (Light) warm mineral stone canvas fallback (`#efede8`).
-pub const LIGHT_CANVAS_BG: Color = Color(239, 237, 232, 255);
+/// Smoked Glass & Graphite (Dark) neutral graphite canvas fallback (`#0c0d0f`).
+pub const DARK_CANVAS_BG: Color = Color(12, 13, 15, 255);
+/// Frosted Glass & Mist Grey (Light) neutral mist canvas fallback (`#eceef1`).
+pub const LIGHT_CANVAS_BG: Color = Color(236, 238, 241, 255);
 
 /// Maps Hearth Mail's `ThemeMode` to Tauri's native window/app theme.
 /// `ThemeMode::System` maps to `None` so macOS appearance changes propagate natively.
@@ -133,7 +134,9 @@ mod tests {
     }
 
     #[test]
-    fn selects_warm_cast_iron_or_stone_fallback_colors() {
+    fn selects_neutral_graphite_or_mist_fallback_colors() {
+        assert_eq!(DARK_CANVAS_BG, Color(12, 13, 15, 255));
+        assert_eq!(LIGHT_CANVAS_BG, Color(236, 238, 241, 255));
         assert_eq!(fallback_canvas_color(ThemeMode::Dark, None), DARK_CANVAS_BG);
         assert_eq!(
             fallback_canvas_color(ThemeMode::Light, None),

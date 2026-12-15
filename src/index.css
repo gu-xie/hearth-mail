@@ -14,7 +14,6 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
-  background: var(--bg-canvas);
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-normal);
@@ -22,6 +21,26 @@ body,
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+/* Browser fallback: subtle architectural graphite / mist depth beneath translucent panes */
+html,
+body {
+  background: var(--bg-canvas-backdrop);
+}
+
+#root,
+:root .app-shell {
+  background: transparent;
+}
+
+/* Native Tauri macOS translucency: let NSVisualEffectView vibrancy flow beneath glass panes */
+:root[data-tauri="true"],
+:root[data-tauri="true"] body,
+:root[data-tauri="true"] #root,
+:root[data-tauri="true"] .app-shell,
+:root[data-tauri="true"] .hearth-first-run {
+  background: transparent;
 }
 
 button,

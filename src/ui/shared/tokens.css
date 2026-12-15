@@ -1,7 +1,7 @@
 /*
  * Hearth Mail — Canonical Design Tokens
- * Dark:  Smoked Glass & Cast Iron
- * Light: Warm Stone & Frosted Paper
+ * Dark:  Smoked Glass & Graphite
+ * Light: Frosted Glass & Mist Grey
  */
 
 :root {
@@ -53,7 +53,9 @@
   --hairline: 1px;
   --focus-width: 2px;
   --focus-offset: 2px;
-  --glass-blur: 24px;
+  --glass-blur: 28px;
+  --glass-saturate: 140%;
+  --glass-backdrop: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 
   /* Radii */
   --radius-xs: 4px;
@@ -75,126 +77,134 @@
 
   /* HTML email is authored for a white page in every theme. */
   --email-canvas: #ffffff;
-  --switch-thumb: #fffaf5;
+  --switch-thumb: #ffffff;
 
   /* Raised keycaps inside filled primary / send buttons */
-  --kbd-raised-bg: rgba(18, 12, 8, 0.24);
-  --kbd-raised-border: rgba(255, 250, 245, 0.26);
+  --kbd-raised-bg: rgba(12, 14, 18, 0.28);
+  --kbd-raised-border: rgba(255, 255, 255, 0.26);
 
-  /* Focus halo */
-  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 44%, transparent),
-    0 2px 10px color-mix(in srgb, var(--accent) 22%, transparent);
+  /* Specular silver / graphite focus halo */
+  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent-text) 52%, transparent),
+    0 2px 10px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-/* Dark Theme: Smoked Glass & Cast Iron */
+/* Dark Theme: Smoked Glass & Graphite */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Cast-iron surface hierarchy (zero blue-slate cast) */
-  --bg-canvas: #0b0a09;
-  --bg-sidebar: rgba(19, 17, 15, 0.84);
-  --bg-list: #11100e;
-  --bg-reader: #151311;
-  --bg-surface: #1b1815;
-  --bg-surface-hover: #231f1b;
-  --bg-surface-active: rgba(208, 96, 46, 0.18);
-  --bg-elevated: #1e1b18;
-  --bg-input: #0e0d0b;
-  --bg-glass: rgba(24, 21, 18, 0.8);
+  /* Neutral graphite & smoked-glass surface hierarchy */
+  --bg-canvas: #0c0d0f;
+  --bg-canvas-backdrop:
+    radial-gradient(ellipse 85% 60% at 15% 0%, rgba(164, 176, 196, 0.11), transparent 62%),
+    radial-gradient(ellipse 70% 55% at 88% 100%, rgba(120, 132, 152, 0.09), transparent 60%),
+    #0c0d0f;
+  --bg-sidebar: rgba(20, 22, 26, 0.56);
+  --bg-list: rgba(15, 17, 20, 0.80);
+  --bg-reader: rgba(19, 21, 25, 0.86);
+  --bg-surface: rgba(31, 34, 40, 0.76);
+  --bg-surface-hover: rgba(39, 43, 50, 0.82);
+  --bg-surface-active: rgba(216, 224, 236, 0.16);
+  --bg-elevated: #1f2228;
+  --bg-input: rgba(13, 15, 18, 0.86);
+  --bg-glass: rgba(22, 24, 29, 0.70);
 
-  /* Specular highlights & warm hairlines */
-  --specular-top: inset 0 1px 0 rgba(255, 245, 235, 0.075);
-  --border-specular: rgba(255, 245, 235, 0.11);
-  --border-hairline: rgba(255, 244, 232, 0.08);
-  --border-strong: rgba(255, 244, 232, 0.16);
+  /* Frosted specular highlights & neutral glass hairlines */
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --border-specular: rgba(255, 255, 255, 0.14);
+  --border-hairline: rgba(235, 240, 248, 0.085);
+  --border-strong: rgba(235, 240, 248, 0.16);
 
-  /* Warm alabaster & ash ink */
-  --text-primary: #f4efe8;
-  --text-secondary: #b8afa5;
-  --text-muted: #9c9287;
-  --text-faint: #70685f;
-  --fg-disabled: #9e948a;
-  --bg-disabled: #2d2824;
+  /* Cool-neutral architectural ink */
+  --text-primary: #f0f2f5;
+  --text-secondary: #b7bec9;
+  --text-muted: #9aa2b0;
+  --text-faint: #6e7684;
+  --fg-disabled: #9ba3b0;
+  --bg-disabled: #272b33;
 
-  /* Burnished ember / copper focal accent */
-  --accent: #c04f1f;
-  --accent-hover: #ab4419;
-  --accent-soft: rgba(208, 96, 46, 0.16);
-  --accent-text: #f29863;
-  --text-on-accent: #fffaf5;
+  /* Anodized titanium / platinum focal accent */
+  --accent: #6a7280;
+  --accent-hover: #5b6370;
+  --accent-soft: rgba(216, 224, 236, 0.11);
+  --accent-text: #dde3ed;
+  --text-on-accent: #ffffff;
 
-  /* Explicit Send CTA (mineral emerald — distinct from focal copper) */
-  --send-bg: #147555;
-  --send-hover: #106347;
+  /* Explicit Send CTA (mineral emerald — distinct from neutral graphite chrome) */
+  --send-bg: #157556;
+  --send-hover: #116348;
   --send-fg: #f7fffb;
 
   /* Semantic privacy & status tokens */
   --green: #4ade9a;
   --green-soft: rgba(52, 211, 153, 0.14);
-  --blue: #64bcf2;
+  --blue: #6cc0f5;
   --blue-soft: rgba(96, 184, 240, 0.14);
-  --amber: #f2af46;
-  --amber-soft: rgba(242, 173, 66, 0.15);
-  --red: #f98896;
-  --red-soft: rgba(244, 92, 112, 0.15);
+  --amber: #f0b44c;
+  --amber-soft: rgba(240, 180, 76, 0.14);
+  --red: #f98a98;
+  --red-soft: rgba(244, 92, 112, 0.14);
 
   /* Elevation & smoked glass shadows */
-  --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 244, 232, 0.08);
-  --shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.66), 0 0 0 1px rgba(255, 244, 232, 0.11);
-  --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.36);
-  --shadow-notice: 0 12px 32px rgba(0, 0, 0, 0.44);
-  --shadow-active-dot: 0 0 10px rgba(208, 96, 46, 0.34);
-  --overlay-scrim: rgba(8, 7, 6, 0.62);
-  --emblem-shadow: drop-shadow(0 1px 5px rgba(208, 96, 46, 0.32));
+  --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.34);
+  --shadow-notice: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --shadow-active-dot: 0 0 10px rgba(216, 224, 236, 0.32);
+  --overlay-scrim: rgba(8, 10, 13, 0.60);
+  --emblem-shadow: drop-shadow(0 1px 5px rgba(220, 228, 240, 0.24));
 
   /* Keycaps & scrollbars */
-  --kbd-bg: rgba(255, 245, 235, 0.065);
-  --kbd-border: rgba(255, 245, 235, 0.13);
-  --scrollbar-thumb: rgba(255, 244, 232, 0.14);
-  --scrollbar-thumb-hover: rgba(255, 244, 232, 0.26);
+  --kbd-bg: rgba(235, 240, 248, 0.07);
+  --kbd-border: rgba(235, 240, 248, 0.14);
+  --scrollbar-thumb: rgba(235, 240, 248, 0.14);
+  --scrollbar-thumb-hover: rgba(235, 240, 248, 0.26);
 }
 
-/* Light Theme: Warm Stone & Frosted Paper */
+/* Light Theme: Frosted Glass & Mist Grey */
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Warm mineral stone & alabaster paper hierarchy */
-  --bg-canvas: #efede8;
-  --bg-sidebar: rgba(244, 241, 236, 0.86);
-  --bg-list: #faf8f5;
-  --bg-reader: #ffffff;
-  --bg-surface: #f4f1ec;
-  --bg-surface-hover: #ebe6de;
-  --bg-surface-active: #f2dfd2;
+  /* Cool-neutral mist grey & frosted mineral glass hierarchy */
+  --bg-canvas: #eceef1;
+  --bg-canvas-backdrop:
+    radial-gradient(ellipse 85% 60% at 15% 0%, rgba(255, 255, 255, 0.85), transparent 62%),
+    radial-gradient(ellipse 70% 55% at 88% 100%, rgba(196, 204, 216, 0.42), transparent 60%),
+    #eceef1;
+  --bg-sidebar: rgba(240, 242, 246, 0.58);
+  --bg-list: rgba(250, 251, 252, 0.84);
+  --bg-reader: rgba(255, 255, 255, 0.90);
+  --bg-surface: rgba(242, 244, 247, 0.86);
+  --bg-surface-hover: rgba(232, 236, 242, 0.92);
+  --bg-surface-active: rgba(45, 51, 61, 0.12);
   --bg-elevated: #ffffff;
-  --bg-input: #ffffff;
-  --bg-glass: rgba(250, 248, 245, 0.86);
+  --bg-input: rgba(255, 255, 255, 0.94);
+  --bg-glass: rgba(248, 249, 251, 0.74);
 
-  /* Crisp frosted-paper specular & warm umber hairlines */
-  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  /* Frosted specular highlights & crisp neutral hairlines */
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
   --border-specular: rgba(255, 255, 255, 0.92);
-  --border-hairline: rgba(38, 30, 22, 0.085);
-  --border-strong: rgba(38, 30, 22, 0.17);
+  --border-hairline: rgba(22, 26, 34, 0.085);
+  --border-strong: rgba(22, 26, 34, 0.16);
 
-  /* Deep warm espresso & mineral stone ink */
-  --text-primary: #1c1916;
-  --text-secondary: #4c453d;
-  --text-muted: #5f564c;
-  --text-faint: #877d72;
-  --fg-disabled: #5a5248;
-  --bg-disabled: #e3ded6;
+  /* Deep anodized graphite & neutral slate ink */
+  --text-primary: #16191e;
+  --text-secondary: #404652;
+  --text-muted: #515864;
+  --text-faint: #7e8694;
+  --fg-disabled: #535a66;
+  --bg-disabled: #dfe3e9;
 
-  /* Deep burnished terracotta / copper focal accent */
-  --accent: #b34416;
-  --accent-hover: #983811;
-  --accent-soft: rgba(179, 68, 22, 0.11);
-  --accent-text: #983811;
+  /* Deep anodized graphite focal accent */
+  --accent: #2d333d;
+  --accent-hover: #1f242c;
+  --accent-soft: rgba(45, 51, 61, 0.08);
+  --accent-text: #2d333d;
   --text-on-accent: #ffffff;
 
   /* Explicit Send CTA */
-  --send-bg: #0d6949;
-  --send-hover: #0a573c;
+  --send-bg: #0e6b4b;
+  --send-hover: #0a583d;
   --send-fg: #ffffff;
 
   /* Semantic privacy & status tokens */
@@ -207,20 +217,20 @@
   --red: #b01c37;
   --red-soft: rgba(185, 28, 60, 0.11);
 
-  /* Subtle warm paper elevation shadows */
-  --shadow-window: 0 24px 64px rgba(28, 22, 16, 0.14), 0 0 0 1px rgba(38, 30, 22, 0.08);
-  --shadow-popover: 0 16px 40px rgba(28, 22, 16, 0.13), 0 0 0 1px rgba(38, 30, 22, 0.1);
-  --shadow-card: 0 6px 20px rgba(28, 22, 16, 0.08);
-  --shadow-notice: 0 10px 26px rgba(28, 22, 16, 0.12);
-  --shadow-active-dot: 0 0 8px rgba(179, 68, 22, 0.24);
-  --overlay-scrim: rgba(28, 22, 16, 0.34);
-  --emblem-shadow: drop-shadow(0 1px 3px rgba(179, 68, 22, 0.22));
+  /* Subtle frosted mineral elevation shadows */
+  --shadow-window: 0 24px 64px rgba(18, 22, 30, 0.13), 0 0 0 1px rgba(22, 26, 34, 0.08);
+  --shadow-popover: 0 16px 40px rgba(18, 22, 30, 0.12), 0 0 0 1px rgba(22, 26, 34, 0.10);
+  --shadow-card: 0 6px 20px rgba(18, 22, 30, 0.07);
+  --shadow-notice: 0 10px 26px rgba(18, 22, 30, 0.11);
+  --shadow-active-dot: 0 0 8px rgba(45, 51, 61, 0.22);
+  --overlay-scrim: rgba(18, 22, 30, 0.32);
+  --emblem-shadow: drop-shadow(0 1px 3px rgba(22, 26, 34, 0.18));
 
   /* Keycaps & scrollbars */
-  --kbd-bg: rgba(38, 30, 22, 0.055);
-  --kbd-border: rgba(38, 30, 22, 0.14);
-  --scrollbar-thumb: rgba(38, 30, 22, 0.16);
-  --scrollbar-thumb-hover: rgba(38, 30, 22, 0.28);
+  --kbd-bg: rgba(22, 26, 34, 0.055);
+  --kbd-border: rgba(22, 26, 34, 0.14);
+  --scrollbar-thumb: rgba(22, 26, 34, 0.16);
+  --scrollbar-thumb-hover: rgba(22, 26, 34, 0.28);
 }
 
 :root,
