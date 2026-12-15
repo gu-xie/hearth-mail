@@ -3,10 +3,12 @@ pub mod attachments;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
+pub mod default_mail;
 pub mod events;
 pub mod fake_provider;
 pub mod lifecycle;
 pub mod macos_install;
+pub mod mailto;
 pub mod notifications;
 pub mod onboarding;
 pub mod popout;
@@ -113,6 +115,9 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "grant_google_people_contacts_access",
     "refresh_google_people_contacts",
     "dismiss_google_contacts_reconnect_banner",
+    "take_pending_mailto_links",
+    "get_default_mail_app_status",
+    "set_default_mail_app",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -414,9 +419,15 @@ pub fn run() {
     let app_state = AppState::from_env().expect("failed to initialize Hearth Mail state");
     let scheduler_state = app_state.clone();
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        mailto::handle_single_instance_args(app, &argv);
+    }));
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_deep_link::init());
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_notification::init());
 
@@ -424,6 +435,7 @@ pub fn run() {
         .manage(app_state)
         .manage(updater::UpdaterState::default())
         .manage(SettingsMenuDedupe::default())
+        .manage(mailto::MailtoQueueState::default())
         .setup(move |app| {
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
@@ -512,6 +524,8 @@ pub fn run() {
                 });
             }
             updater::spawn_auto_checker(app.handle().clone());
+            mailto::setup_deep_link_handler(app);
+            default_mail::ensure_registered_on_startup();
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -688,6 +702,9 @@ pub fn run() {
             contact_sources::grant_google_people_contacts_access,
             contact_sources::refresh_google_people_contacts,
             contact_sources::dismiss_google_contacts_reconnect_banner,
+            mailto::take_pending_mailto_links,
+            default_mail::get_default_mail_app_status,
+            default_mail::set_default_mail_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")
@@ -834,6 +851,7 @@ mod tests {
             events::EVENT_CONTACT_SOURCES_UPDATED,
             events::EVENT_SEND_QUEUE_CHANGED,
             events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+            events::EVENT_MAILTO_OPEN,
             EVENT_MENU,
         ];
         for e in events {
