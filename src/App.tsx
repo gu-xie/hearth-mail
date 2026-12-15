@@ -1158,7 +1158,6 @@ function MainApp() {
         unclassifiedInboxCount={unclassifiedInboxCount}
         onClassifyBacklog={handleClassifyBacklog}
         senderRules={shownSenderRules}
-        onUpsertSenderRule={handleUpsertSenderRule}
         onDeleteSenderRule={handleDeleteSenderRule}
       />
   ) : null;

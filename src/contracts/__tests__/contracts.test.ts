@@ -313,10 +313,10 @@ describe("Hearth Mail Phase 0 contracts", () => {
     const rule: SenderRule = {
       id: "rule-1",
       account_id: "acc-1",
-      sender_key: "no-reply@swappa.com",
-      subject_pattern: "buyer comment|new offer",
-      category_id: "cat-needs-reply",
-      source: "allowlist",
+      sender_key: "billing@vendor-demo.example",
+      subject_pattern: null,
+      category_id: "cat-receipts",
+      source: "correction",
       hit_count: 3,
       last_used_at: 1734200000,
       created_at: 1734100000,
@@ -327,7 +327,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       enabled: true,
       updated_at: 1734200000,
     };
-    expect(rule.source).toBe("allowlist");
+    expect(rule.source).toBe("correction");
     expect(pref.enabled).toBe(true);
   });
 

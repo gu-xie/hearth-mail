@@ -335,6 +335,15 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0007_simple_labels",
         sql: include_str!("../migrations/0007_simple_labels.sql"),
     },
+    Migration {
+        version: 8,
+        name: "0008_remove_relay_allowlist",
+        sql: "DELETE FROM sender_rules WHERE source = 'allowlist';
+        UPDATE threads
+           SET needs_reply = 0,
+               needs_reply_source = NULL
+         WHERE needs_reply_source = 'allowlist';",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -430,7 +439,7 @@ impl Database {
                     let _ = conn.pragma_update(None, "foreign_keys", "ON");
                 }
                 step_res?;
-                if rebuilds_fk_parent || migration.version == 7 {
+                if rebuilds_fk_parent || migration.version == 7 || migration.version == 8 {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
                         .query_map([], |row| row.get::<_, String>(0))?
@@ -1878,6 +1887,11 @@ pub fn upsert_sender_rule_conn(
             ))
         })?;
     let source_str = input.source.as_str();
+    if source_str != SenderRuleSource::Correction.as_str() {
+        return Err(HearthError::Config(format!(
+            "unsupported sender rule source '{source_str}'"
+        )));
+    }
 
     let replaced_rule: Option<SenderRule> = conn
         .query_row(
@@ -2354,8 +2368,8 @@ fn run_v6_data_migration(tx: &Connection) -> Result<()> {
     }
 
     // 2. Delete obsolete sender_rules for newsletters, promotions, social, and legacy important
-    //    (Gu's decision 2). Rules for receipts, shipping, security, notifications, needs-reply,
-    //    and all allowlist entries carry over untouched.
+    //    (Gu's decision 2). Rules for receipts, shipping, security, notifications, and needs-reply
+    //    carry over untouched.
     tx.execute(
         "DELETE FROM sender_rules
          WHERE LOWER(category_id) IN (
@@ -2988,7 +3002,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3027,7 +3041,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3103,18 +3117,19 @@ mod tests {
         assert!(newsletters.is_hidden);
         assert_eq!(newsletters.kind, CategoryKind::Legacy);
 
-        // Default allowlist entries & Robinhood bundle preference seeded.
-        let allowlist = db
-            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+        // Fresh DB has zero allowlist rules after migration 8; Robinhood bundle preference stays seeded.
+        assert!(db.list_sender_rules(None, None).unwrap().is_empty());
+        let allowlist_rows: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
             .unwrap();
-        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "hellosign.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "adobesign.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "pandadoc.com"));
-        assert!(allowlist
-            .iter()
-            .all(|r| r.category_id == "cat-needs-reply"));
+        assert_eq!(allowlist_rows, 0);
 
         let robinhood = db
             .get_sender_bundle_pref("robinhood.com")
@@ -3471,11 +3486,11 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v3 -> latest (v7) via Database::init (account has no CATEGORY_* labels -> fallback mode).
+        // Upgrade v3 -> latest (v8) via Database::init (account has no CATEGORY_* labels -> fallback mode).
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -3690,64 +3705,16 @@ mod tests {
         assert!(db.delete_sender_rule(&second.rule.id).unwrap());
         assert!(!db.delete_sender_rule(&second.rule.id).unwrap());
 
-        // Sender-key and subject-pattern matcher verification against seeded allowlist rules.
-        let allowlist = db
-            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
-            .unwrap();
-        let swappa = allowlist.iter().find(|r| r.sender_key == "swappa.com").unwrap();
-        assert!(matches_sender_key("no-reply@swappa.com", &swappa.sender_key));
-        assert!(matches_sender_key("mail@alerts.swappa.com", &swappa.sender_key));
-        assert!(!matches_sender_key("no-reply@notswappa.com", &swappa.sender_key));
-        assert!(matches_subject_pattern(
-            "New buyer comment on your listing",
-            swappa.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Weekly Swappa price guide",
-            swappa.subject_pattern.as_deref()
-        ));
-
-        let docusign = allowlist
-            .iter()
-            .find(|r| r.sender_key == "docusign.net")
-            .unwrap();
-        assert!(matches_sender_key("dse_na4@docusign.net", &docusign.sender_key));
-        assert!(matches_subject_pattern(
-            "Please sign: Rental Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(matches_subject_pattern(
-            "Please DocuSign: Consulting Agreement 2026",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(matches_subject_pattern(
-            "Waiting for your signature: Vendor NDA",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Completed: Please sign: Rental Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Completed: Please DocuSign: Consulting Agreement 2026",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Everyone has signed Rental Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Canceled: Please DocuSign: Consulting Agreement",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(!matches_subject_pattern(
-            "Expired: Action required: sign NDA",
-            docusign.subject_pattern.as_deref()
-        ));
-        assert!(allowlist.iter().any(|r| r.sender_key == "sign.dropbox.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "signrequest.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "boldsign.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "zohosign.com"));
+        // Sender-key and subject-pattern matcher verification with synthetic patterns.
+        assert!(matches_sender_key("alerts@vendor.example.com", "vendor.example.com"));
+        assert!(matches_sender_key("mail@sub.vendor.example.com", "vendor.example.com"));
+        assert!(!matches_sender_key("alerts@othervendor.example.com", "vendor.example.com"));
+        let pattern = Some("action required|review document|!completed|!canceled");
+        assert!(matches_subject_pattern("Action required: Synthetic Agreement", pattern));
+        assert!(matches_subject_pattern("Please review document #104", pattern));
+        assert!(!matches_subject_pattern("Completed: Action required: Synthetic Agreement", pattern));
+        assert!(!matches_subject_pattern("Canceled: Review document #104", pattern));
+        assert!(!matches_subject_pattern("Weekly synthetic summary", pattern));
     }
 
     #[test]
@@ -3827,11 +3794,11 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v4 -> latest (v7).
+        // Upgrade v4 -> latest (v8).
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4097,11 +4064,11 @@ mod tests {
             .unwrap();
         }
 
-        // Run v5 -> v6 upgrade.
-        let db = Database::init(conn, false).expect("upgrade v5 -> v6 cleanly");
+        // Run v5 -> latest (v8) upgrade.
+        let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7]
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4118,7 +4085,8 @@ mod tests {
         assert_eq!(all_sources["acc-gmail"], AccountTabSource::Gmail);
         assert_eq!(all_sources["acc-imap"], AccountTabSource::Hearth);
 
-        // Sender rules: newsletters, promotions, social DELETED; Updates sub-labels, needs-reply, allowlist PRESERVED.
+        // Sender rules: newsletters, promotions, social DELETED by v7; allowlist rows DELETED by v8;
+        // Updates sub-labels and needs-reply corrections PRESERVED.
         let corrections = db
             .list_sender_rules(Some("acc-gmail"), Some(SenderRuleSource::Correction))
             .unwrap();
@@ -4135,11 +4103,17 @@ mod tests {
                 "rule {kept} must be preserved by migration 6"
             );
         }
-        let allowlist = db
-            .list_sender_rules(None, Some(SenderRuleSource::Allowlist))
+        let allowlist_rows: i64 = db
+            .with_connection(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
             .unwrap();
-        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
-        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
+        assert_eq!(allowlist_rows, 0);
 
         type ThreadSnap = (
             Option<String>,
@@ -4183,7 +4157,7 @@ mod tests {
         assert_eq!(snap("g-upd-other"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
         assert_eq!(snap("g-no-cat"), (Some("cat-primary".into()), Some("fallback".into()), None, None, false, None, None));
         assert_eq!(snap("g-multi"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
-        assert_eq!(snap("g-nr"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), true, Some("allowlist".into()), None));
+        assert_eq!(snap("g-nr"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-notifications".into()), Some("fallback".into()), false, None, None));
         assert_eq!(snap("g-manual-nr"), (Some("cat-primary".into()), Some("gmail_category".into()), None, None, true, Some("manual".into()), Some("local".into())));
         assert_eq!(snap("g-manual-rcpt-primary"), (Some("cat-primary".into()), Some("gmail_category".into()), Some("cat-receipts".into()), Some("manual".into()), false, None, Some("local".into())));
         assert_eq!(snap("g-manual-ship-upd"), (Some("cat-updates".into()), Some("gmail_category".into()), Some("cat-shipping".into()), Some("manual".into()), false, None, Some("local".into())));
@@ -4579,5 +4553,267 @@ mod tests {
         );
         assert_eq!(read_snippets("thr-no-body", "msg-no-body"), (t3, m3, 0));
         assert_eq!(read_snippets("thr-clean", "msg-clean"), (t4, m4, 0));
+    }
+
+    #[test]
+    fn migration_8_fresh_db_has_zero_allowlist_rules_and_preserves_learned_corrections() {
+        let db = Database::open_in_memory().expect("open fresh db");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
+
+        let allowlist_count: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(allowlist_count, 0, "fresh DB must contain 0 allowlist rows");
+        assert!(db.list_sender_rules(None, None).unwrap().is_empty());
+
+        // Learned correction rules still work normally.
+        let outcome = db
+            .upsert_sender_rule(&UpsertSenderRule {
+                account_id: Some("acc-1".into()),
+                sender_key: "billing@shop.example.com".into(),
+                subject_pattern: None,
+                category_id: "cat-receipts".into(),
+                source: SenderRuleSource::Correction,
+            })
+            .expect("create learned correction rule");
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, outcome.rule.id);
+        assert_eq!(rules[0].category_id, "cat-receipts");
+    }
+
+    #[test]
+    fn migration_8_upgrade_from_v7_deletes_allowlist_preserves_corrections_and_clears_threads() {
+        let tmp_dir = std::env::temp_dir().join(format!("hearth-m8-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("hearth.db");
+
+        let now = "2026-12-15T12:00:00Z";
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+
+            // Apply migrations 1..=7 only (simulating pre-migration-8 database).
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 7) {
+                let rebuilds = m.version == 5;
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute_batch(m.sql).unwrap();
+                if m.version == 4 {
+                    run_v4_data_migration(&tx).unwrap();
+                } else if m.version == 7 {
+                    run_v6_data_migration(&tx).unwrap();
+                }
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    params![m.version, m.name, now],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+            }
+
+            // Confirm migration 4 seeded 13 allowlist rows.
+            let seeded_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(seeded_count, 13, "v7 DB should start with 13 seeded allowlist rows");
+
+            // Add an account, user-added allowlist rows, and learned correction rows with hit counts.
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-1', 'gmail', 'alex@example.com', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+
+            conn.execute(
+                "INSERT INTO sender_rules (
+                    id, account_id, sender_key, subject_pattern, category_id, source, hit_count, last_used_at, created_at
+                 ) VALUES
+                    ('user-allow-1', NULL, 'custom-relay.example.com', 'please review', 'cat-needs-reply', 'allowlist', 4, 1700000100, 1700000000),
+                    ('user-allow-2', 'acc-1', 'portal.example.com', NULL, 'cat-needs-reply', 'allowlist', 1, 1700000200, 1700000050),
+                    ('corr-1', 'acc-1', 'orders@store.example.com', NULL, 'cat-receipts', 'correction', 7, 1700000500, 1700000001),
+                    ('corr-2', 'acc-1', 'vip@client.example.com', 'invoice', 'cat-needs-reply', 'correction', 3, 1700000600, 1700000002),
+                    ('corr-global', NULL, 'alerts@bank.example.com', NULL, 'cat-security', 'correction', 12, NULL, 1700000003)",
+                [],
+            )
+            .unwrap();
+
+            // Seed threads with varied needs_reply_source values.
+            for (tid, needs_reply, nr_source) in [
+                ("thr-allow-1", 1, Some("allowlist")),
+                ("thr-allow-2", 1, Some("allowlist")),
+                ("thr-manual", 1, Some("manual")),
+                ("thr-rule", 1, Some("rule")),
+                ("thr-sender-rule", 1, Some("sender_rule")),
+                ("thr-model", 1, Some("model")),
+                ("thr-none", 0, None),
+            ] {
+                conn.execute(
+                    "INSERT INTO threads (
+                        id, account_id, provider_thread_id, subject, snippet, participants_json,
+                        category_id, sub_category_id, needs_reply, needs_reply_source,
+                        is_unread, is_starred, is_archived, is_trashed,
+                        last_message_at, message_count, created_at, updated_at
+                     ) VALUES (
+                        ?1, 'acc-1', ?1, 'Synthetic subject', 'Synthetic snippet', '[]',
+                        'cat-updates', 'cat-notifications', ?2, ?3,
+                        1, 0, 0, 0, ?4, 1, ?4, ?4
+                     )",
+                    params![tid, needs_reply, nr_source, now],
+                )
+                .unwrap();
+            }
+        }
+
+        // Open DB -> runs migration 8.
+        let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
+
+        // 1. Zero allowlist rows remain (seeded + user-added all deleted).
+        let allowlist_remaining: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sender_rules WHERE source = 'allowlist'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(allowlist_remaining, 0);
+
+        // 2. All correction rows preserved verbatim (exact ids, categories, hit_counts, timestamps).
+        let rules = db.list_sender_rules(None, None).unwrap();
+        assert_eq!(rules.len(), 3);
+        let by_id = |id: &str| -> &SenderRule {
+            rules.iter().find(|r| r.id == id).expect("correction rule preserved")
+        };
+        let c1 = by_id("corr-1");
+        assert_eq!(c1.account_id.as_deref(), Some("acc-1"));
+        assert_eq!(c1.sender_key, "orders@store.example.com");
+        assert_eq!(c1.category_id, "cat-receipts");
+        assert_eq!(c1.hit_count, 7);
+        assert_eq!(c1.last_used_at, Some(1700000500));
+
+        let c2 = by_id("corr-2");
+        assert_eq!(c2.account_id.as_deref(), Some("acc-1"));
+        assert_eq!(c2.sender_key, "vip@client.example.com");
+        assert_eq!(c2.subject_pattern.as_deref(), Some("invoice"));
+        assert_eq!(c2.category_id, "cat-needs-reply");
+        assert_eq!(c2.hit_count, 3);
+        assert_eq!(c2.last_used_at, Some(1700000600));
+
+        let c3 = by_id("corr-global");
+        assert_eq!(c3.account_id, None);
+        assert_eq!(c3.sender_key, "alerts@bank.example.com");
+        assert_eq!(c3.category_id, "cat-security");
+        assert_eq!(c3.hit_count, 12);
+        assert_eq!(c3.last_used_at, None);
+
+        // 3. Thread needs_reply cleared ONLY for needs_reply_source = 'allowlist'.
+        let read_nr = |db: &Database, tid: &str| -> (bool, Option<String>) {
+            db.with_connection(|conn| {
+                conn.query_row(
+                    "SELECT needs_reply, needs_reply_source FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?)),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap()
+        };
+        assert_eq!(read_nr(&db, "thr-allow-1"), (false, None));
+        assert_eq!(read_nr(&db, "thr-allow-2"), (false, None));
+        assert_eq!(read_nr(&db, "thr-manual"), (true, Some("manual".into())));
+        assert_eq!(read_nr(&db, "thr-rule"), (true, Some("rule".into())));
+        assert_eq!(read_nr(&db, "thr-sender-rule"), (true, Some("sender_rule".into())));
+        assert_eq!(read_nr(&db, "thr-model"), (true, Some("model".into())));
+        assert_eq!(read_nr(&db, "thr-none"), (false, None));
+
+        // 4. Re-opening DB on disk is idempotent and passes PRAGMA foreign_key_check with 0 violations.
+        drop(db);
+        let reopened = Database::open_file(&db_path).expect("reopen upgraded DB cleanly");
+        reopened.run_migrations().expect("idempotent run_migrations on reopen");
+        assert_eq!(
+            reopened.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
+        assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
+        assert_eq!(read_nr(&reopened, "thr-manual"), (true, Some("manual".into())));
+
+        let fk_violations: Vec<String> = reopened
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .filter_map(std::result::Result::ok)
+                    .collect();
+                Ok(rows)
+            })
+            .unwrap();
+        assert!(
+            fk_violations.is_empty(),
+            "expected zero FK violations, found {fk_violations:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn upsert_sender_rule_rejects_allowlist_source() {
+        assert_eq!(SenderRuleSource::parse("allowlist"), None);
+        assert_eq!(SenderRuleSource::parse("ALLOWLIST"), None);
+        assert_eq!(
+            SenderRuleSource::parse("correction"),
+            Some(SenderRuleSource::Correction)
+        );
+
+        let payload = serde_json::json!({
+            "account_id": null,
+            "sender_key": "relay.example.com",
+            "subject_pattern": "please review",
+            "category_id": "cat-needs-reply",
+            "source": "allowlist",
+        });
+        let err = serde_json::from_value::<UpsertSenderRule>(payload)
+            .expect_err("UpsertSenderRule must reject source = 'allowlist'");
+        assert!(
+            err.to_string().contains("allowlist"),
+            "unexpected error message: {err}"
+        );
     }
 }

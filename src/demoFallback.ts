@@ -106,8 +106,8 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     classification_source: "gmail_category",
     sub_category_id: null,
     sub_classification_source: null,
-    needs_reply: true,
-    needs_reply_source: "allowlist",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -136,8 +136,8 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
     classification_source: "gmail_category",
     sub_category_id: null,
     sub_classification_source: null,
-    needs_reply: true,
-    needs_reply_source: "allowlist",
+    needs_reply: false,
+    needs_reply_source: null,
     is_unread: false,
     is_starred: false,
     is_archived: false,
@@ -762,28 +762,6 @@ export const BROWSER_DEMO_BUNDLE_PREFS: SenderBundlePref[] =
 
 export const BROWSER_DEMO_SENDER_RULES: SenderRule[] = [
   {
-    id: "rule-demo-allow-swappa",
-    account_id: null,
-    sender_key: "swappa.com",
-    subject_pattern: "buyer comment|new comment|new offer",
-    category_id: "needs-reply",
-    source: "allowlist",
-    hit_count: 3,
-    last_used_at: NOW_EPOCH - 3600,
-    created_at: NOW_EPOCH - 86400 * 7,
-  },
-  {
-    id: "rule-demo-allow-docusign",
-    account_id: null,
-    sender_key: "docusign.net",
-    subject_pattern: "please docusign|please sign|signature requested|!completed|!signed",
-    category_id: "needs-reply",
-    source: "allowlist",
-    hit_count: 2,
-    last_used_at: NOW_EPOCH - 5400,
-    created_at: NOW_EPOCH - 86400 * 7,
-  },
-  {
     id: "rule-demo-corr-billing",
     account_id: "acc-demo-personal",
     sender_key: "billing@cedarridge-demo.example",
@@ -940,24 +918,24 @@ export function classifyDemoThread(
   // 3. Cross-category Needs Reply flag
   let needsReply = false;
   let needsReplySource: Thread["needs_reply_source"] = null;
-  const allowlist = activeRules.find(
+  const needsReplyCorrection = activeRules.find(
     (r) =>
-      r.source === "allowlist" &&
+      r.source === "correction" &&
       r.category_id.replace(/^cat-/, "") === "needs-reply" &&
       matchesDemoSenderRule(r, thread, selfEmails),
   );
-  if (allowlist) {
+  if (needsReplyCorrection) {
     needsReply = true;
-    needsReplySource = "allowlist";
+    needsReplySource = "sender_rule";
   } else {
-    const isAutomatedRelaySender =
+    const isAutomatedSender =
       /(?:^|[._+-])(?:no-?reply|donotreply|do-not-reply|mailer-daemon|dse)(?:@|$)/.test(
         senderEmail,
       ) ||
       /(?:^|\.)(?:docusign\.(?:net|com)|swappa\.com|hellosign\.com|dropboxsign\.com|adobesign\.com|echosign\.com|pandadoc\.com|signnow\.com)$/.test(
         senderDomain,
       );
-    if (!isAutomatedRelaySender && /\?|confirm|reply|review/.test(text)) {
+    if (!isAutomatedSender && /\?|confirm|reply|review/.test(text)) {
       needsReply = true;
       needsReplySource = "model";
     }
