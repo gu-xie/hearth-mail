@@ -57,6 +57,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_gmail_oauth_client",
     "clear_gmail_oauth_client",
     "open_external_url",
+    "open_email_link",
     "discover_ai_servers",
     "get_connections_health",
 ];
@@ -277,6 +278,7 @@ pub fn run() {
             onboarding::set_gmail_oauth_client,
             onboarding::clear_gmail_oauth_client,
             onboarding::open_external_url,
+            onboarding::open_email_link,
             ai_discovery::discover_ai_servers,
             connections_health::get_connections_health,
         ])

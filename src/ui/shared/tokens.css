@@ -16,6 +16,8 @@
   --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent), 0 2px 10px color-mix(in srgb, var(--accent) 16%, transparent);
   --send-bg: #047857;
   --send-fg: #ffffff;
+  /* HTML email is authored for a white page in every theme. */
+  --email-canvas: #ffffff;
   --space-0-5: 2px;
   --space-1: 4px;
   --space-2: 8px;

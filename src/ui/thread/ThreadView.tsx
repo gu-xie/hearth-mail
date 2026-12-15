@@ -1,4 +1,6 @@
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { HtmlEmailBody } from "./HtmlEmailBody";
+import { hasRenderableHtml } from "./htmlEmail";
 import { Icon } from "../shared/Icon";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
@@ -374,7 +376,11 @@ export function ThreadView({
                         {ccList && <div>Cc: {ccList}</div>}
                       </div>
                     )}
-                    <div className="msg-body">{safeBody}</div>
+                    {hasRenderableHtml(message.body_html) ? (
+                      <HtmlEmailBody html={message.body_html} />
+                    ) : (
+                      <div className="msg-body">{safeBody}</div>
+                    )}
                     {message.has_attachments && (
                       <AttachmentSection message={message} account={account} isPreview={isPreview} />
                     )}

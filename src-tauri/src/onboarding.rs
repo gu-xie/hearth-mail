@@ -39,6 +39,23 @@ pub fn is_allowed_external_url(raw: &str) -> bool {
             .is_some_and(|h| EXTERNAL_URL_ALLOWLIST.contains(&h))
 }
 
+/// Links clicked inside a rendered email: only `http(s)` and `mailto`, never `file:`,
+/// `javascript:`, custom app schemes or URLs with embedded credentials. Returns the normalized
+/// URL to hand to the system browser.
+pub fn email_link_target(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    match url.scheme() {
+        "http" | "https" => {
+            if !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
+                return None;
+            }
+        }
+        "mailto" => {}
+        _ => return None,
+    }
+    Some(url.to_string())
+}
+
 pub fn gmail_client_status(state: &AppState) -> GmailOAuthClientStatus {
     state.gmail_provider.oauth_client_status()
 }
@@ -244,6 +261,16 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
     open_in_browser(url.trim())
 }
 
+/// Opens a link the user clicked in an email body in the default browser (or mail handler).
+#[tauri::command]
+pub async fn open_email_link(url: String) -> Result<(), String> {
+    let target = email_link_target(&url).ok_or_else(|| {
+        HearthError::InvalidUrl("Only web (http/https) and mailto links can be opened".to_string())
+            .to_string()
+    })?;
+    open_in_browser(&target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +281,27 @@ mod tests {
     use std::sync::Arc;
 
     const FAKE_ID: &str = "000000000000-synthetictestclient.apps.googleusercontent.com";
+
+    #[test]
+    fn email_links_allow_only_web_and_mailto() {
+        assert_eq!(
+            email_link_target(" https://example.com/a?b=1 ").as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+        assert!(email_link_target("http://example.com").is_some());
+        assert!(email_link_target("mailto:someone@example.com").is_some());
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "x-apple.systempreferences:",
+            "https://user:pw@example.com/",
+            "/relative/path",
+            "",
+        ] {
+            assert!(email_link_target(bad).is_none(), "{bad} should be rejected");
+        }
+    }
 
     #[test]
     fn external_url_allowlist_is_strict() {

@@ -23,7 +23,7 @@ vi.mock("../ui/popout/popout", async (importOriginal) => {
 });
 
 async function settleUntil(done: () => boolean) {
-  const deadline = Date.now() + 2500;
+  const deadline = Date.now() + 5000; // generous: the full suite runs files in parallel
   while (!done() && Date.now() < deadline) {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
   }
