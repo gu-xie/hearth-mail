@@ -1285,6 +1285,22 @@ button.hearth-step-pill:hover:not(:disabled) {
   color: var(--red);
 }
 
+.hearth-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.hearth-wizard-footer-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 @media (max-width: 680px) {
   .hearth-wizard-card {
     padding: var(--space-4);

@@ -4,23 +4,12 @@ use url::Url;
 use crate::error::{HearthError, Result};
 use crate::types::{PrivacyBadge, PrivacyScope};
 
-/// Returns true for built-in default Jev Cloud sorting hosts (`api.typesafe.ai`, `api.jev.ai`).
-///
-/// These endpoints still set `leaves_device = true` and `is_cloud = true` so local-only mode
-/// enforcement and network log auditing remain completely accurate, while the UI presents them
-/// as the calm green default rather than a third-party external host warning.
-pub fn is_default_jev_host(host: &str) -> bool {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    trimmed.eq_ignore_ascii_case("api.typesafe.ai") || trimmed.eq_ignore_ascii_case("api.jev.ai")
-}
-
 /// Computes the `PrivacyBadge` strictly from a provider URL.
 ///
 /// The badge is never user-editable:
 /// - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> `"Stays on this Mac"` (`leaves_device = false`, `is_cloud = false`)
 /// - RFC1918 / link-local / ULA / `.local` LAN hosts -> `"Stays on your network"` (`leaves_device = true`, `is_cloud = false`)
-/// - Default Jev Cloud (`api.typesafe.ai`, `api.jev.ai`) -> `"Jev Cloud"` (`leaves_device = true`, `is_cloud = true`)
-/// - Other external hosts -> `"Sends email text to <host>"` (`leaves_device = true`, `is_cloud = true`)
+/// - Any external host (including `api.typesafe.ai` / `api.jev.ai`) -> `"Sends email text to <host>"` (`leaves_device = true`, `is_cloud = true`)
 pub fn classify_endpoint_privacy(base_url: &str) -> Result<PrivacyBadge> {
     let parsed = Url::parse(base_url)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid endpoint URL '{base_url}': {e}")))?;
@@ -48,16 +37,6 @@ pub fn classify_endpoint_privacy(base_url: &str) -> Result<PrivacyBadge> {
             label: "Stays on your network".to_string(),
             leaves_device: true,
             is_cloud: false,
-        });
-    }
-
-    if is_default_jev_host(&host_lower) {
-        return Ok(PrivacyBadge {
-            scope: PrivacyScope::ExternalHost,
-            label: "Jev Cloud".to_string(),
-            host: host_lower,
-            leaves_device: true,
-            is_cloud: true,
         });
     }
 
@@ -152,21 +131,23 @@ mod tests {
     }
 
     #[test]
-    fn classifies_default_jev_urls_as_jev_cloud_while_preserving_cloud_flags() {
-        assert!(is_default_jev_host("api.typesafe.ai"));
-        assert!(is_default_jev_host("API.TYPESAFE.AI"));
-        assert!(is_default_jev_host("api.jev.ai"));
-        assert!(!is_default_jev_host("api.openai.com"));
-        assert!(!is_default_jev_host("localhost"));
-
-        for (url, expected_host) in [
-            ("https://api.typesafe.ai/v1", "api.typesafe.ai"),
-            ("https://api.jev.ai/v1", "api.jev.ai"),
+    fn classifies_jev_urls_as_external_cloud_with_exact_host() {
+        for (url, expected_host, expected_label) in [
+            (
+                "https://api.typesafe.ai/v1",
+                "api.typesafe.ai",
+                "Sends email text to api.typesafe.ai",
+            ),
+            (
+                "https://api.jev.ai/v1",
+                "api.jev.ai",
+                "Sends email text to api.jev.ai",
+            ),
         ] {
-            let badge = classify_endpoint_privacy(url).expect("valid default jev url");
+            let badge = classify_endpoint_privacy(url).expect("valid jev cloud url");
             assert_eq!(badge.scope, PrivacyScope::ExternalHost);
             assert_eq!(badge.host, expected_host);
-            assert_eq!(badge.label, "Jev Cloud");
+            assert_eq!(badge.label, expected_label);
             assert!(badge.leaves_device);
             assert!(badge.is_cloud);
         }

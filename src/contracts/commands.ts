@@ -13,6 +13,7 @@ import type {
   ClassifyThreadRequest,
   ConnectionsHealth,
   DecisionResponse,
+  DisconnectAccountResult,
   DraftRequest,
   DraftResponse,
   EnqueueOpRequest,
@@ -102,7 +103,7 @@ export const hearthApi = {
   startOAuthLogin: (provider: MailProviderKind): Promise<OAuthLoginStart> =>
     invoke(HEARTH_COMMANDS.START_OAUTH_LOGIN, { provider }),
 
-  removeAccount: (accountId: string): Promise<void> =>
+  removeAccount: (accountId: string): Promise<DisconnectAccountResult> =>
     invoke(HEARTH_COMMANDS.REMOVE_ACCOUNT, { accountId }),
 
   triggerSync: (accountId: string): Promise<SyncResult> =>

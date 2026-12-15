@@ -1,6 +1,7 @@
 import { Icon } from "../shared/Icon";
 import { useState } from "react";
 import { hearthApi, type AppConfig } from "../../contracts";
+import { PRIVACY_POLICY_URL, openPrivacyPolicy } from "../privacy/privacyBadge";
 import { stripSecretsFromConfig } from "./configUtils";
 
 export interface PrivacyControlsSettingsProps {
@@ -8,6 +9,7 @@ export interface PrivacyControlsSettingsProps {
   networkLogCount?: number;
   onChange: (nextConfig: AppConfig) => void;
   onOpenNetworkLog?: () => void;
+  onOpenExternalUrl?: (url: string) => Promise<void>;
   /** Optional hook to override default sanitized JSON export behavior. */
   onExportData?: (payload: {
     exportedAt: string;
@@ -20,6 +22,7 @@ export function PrivacyControlsSettings({
   networkLogCount,
   onChange,
   onOpenNetworkLog,
+  onOpenExternalUrl,
   onExportData,
 }: PrivacyControlsSettingsProps) {
   const [exportStatus, setExportStatus] = useState<string | null>(null);
@@ -110,8 +113,8 @@ export function PrivacyControlsSettings({
               Local-only mode (<code className="hearth-mono">local_only_mode</code>)
             </div>
             <div className="hearth-toggle-desc">
-              Blocks all external cloud AI hosts. Only loopback (
-              <code className="hearth-mono">127.0.0.1</code> /{" "}
+              Blocks all external cloud AI hosts and GitHub update checks. Only
+              loopback (<code className="hearth-mono">127.0.0.1</code> /{" "}
               <code className="hearth-mono">localhost</code>) and RFC1918 /{" "}
               <code className="hearth-mono">*.local</code> LAN endpoints are
               permitted.
@@ -250,6 +253,30 @@ export function PrivacyControlsSettings({
             {exportStatus}
           </div>
         )}
+      </div>
+
+      <div className="hearth-section-card">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">About &amp; Privacy Policy</span>
+        </div>
+        <p className="hearth-section-copy">
+          Hearth Mail runs locally on your Mac with no Hearth servers,
+          telemetry, or analytics. Read the full policy for how Google API data,
+          local storage, optional AI providers, and account disconnection work.
+        </p>
+        <a
+          href={PRIVACY_POLICY_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hearth-btn"
+          onClick={(e) => {
+            e.preventDefault();
+            void openPrivacyPolicy(onOpenExternalUrl).catch(() => {});
+          }}
+        >
+          <span>Privacy policy</span>
+          <Icon name="forward" size={14} />
+        </a>
       </div>
     </div>
   );

@@ -12,7 +12,6 @@ import type {
   SendResult,
 } from "../../contracts/types";
 import { renderSafeEmailBody } from "../thread/sanitize";
-import { isDefaultJevHost } from "../privacy/privacyBadge";
 import { readSelfAliases } from "./selfAliases";
 
 export const AI_DRAFT_REVIEW_BANNER =
@@ -31,11 +30,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function privacyBadgeClass(
   scope: PrivacyScope,
-  host?: string | null,
+  _host?: string | null,
 ): string {
-  if (scope === "external_host" && isDefaultJevHost(host)) {
-    return "badge-mac";
-  }
   switch (scope) {
     case "on_this_mac":
       return "badge-mac";
@@ -51,15 +47,10 @@ export function resolvePrivacyBadge(
   leavesDevice?: boolean,
 ): { scope: PrivacyScope; className: string; label: string } {
   if (badge) {
-    const isJevDefault = isDefaultJevHost(badge.host);
-    const label =
-      isJevDefault && badge.label.startsWith("Sends email text to ")
-        ? "Jev Cloud"
-        : badge.label;
     return {
       scope: badge.scope,
       className: privacyBadgeClass(badge.scope, badge.host),
-      label,
+      label: badge.label,
     };
   }
   if (leavesDevice) {
