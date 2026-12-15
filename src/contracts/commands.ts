@@ -13,12 +13,16 @@ import type {
   ClassifyThreadRequest,
   ConnectImapAccountResult,
   ConnectionsHealth,
+  ContactIndexState,
+  ContactSearchRequest,
+  ContactSuggestion,
   DecisionResponse,
   DisconnectAccountResult,
   DraftRequest,
   DraftResponse,
   EnqueueOpRequest,
   FetchedThread,
+  ForgottenContact,
   GmailOAuthClientStatus,
   ImapAccountConfig,
   ImapConnectionParams,
@@ -107,6 +111,12 @@ export const HEARTH_COMMANDS = {
   RECONNECT_IMAP_ACCOUNT: "reconnect_imap_account",
   SWITCH_ACCOUNT_TO_APP_PASSWORD: "switch_account_to_app_password",
   LIST_IMAP_ACCOUNT_CONFIGS: "list_imap_account_configs",
+  SEARCH_CONTACTS: "search_contacts",
+  FORGET_CONTACT: "forget_contact",
+  RESTORE_CONTACT: "restore_contact",
+  LIST_FORGOTTEN_CONTACTS: "list_forgotten_contacts",
+  GET_CONTACT_INDEX_STATUS: "get_contact_index_status",
+  SET_CONTACT_SELF_ALIASES: "set_contact_self_aliases",
 } as const;
 
 export const hearthApi = {
@@ -371,4 +381,28 @@ export const hearthApi = {
   /** Lists non-secret IMAP connection configs stored in SQLite. */
   listImapAccountConfigs: (): Promise<ImapAccountConfig[]> =>
     invoke(HEARTH_COMMANDS.LIST_IMAP_ACCOUNT_CONFIGS),
+
+  /** Queries the local SQLite contact index for recipient autocomplete suggestions (no network). */
+  searchContacts: (req: ContactSearchRequest): Promise<ContactSuggestion[]> =>
+    invoke(HEARTH_COMMANDS.SEARCH_CONTACTS, { req }),
+
+  /** Hides an email address from autocomplete suggestions across accounts. */
+  forgetContact: (email: string): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.FORGET_CONTACT, { email }),
+
+  /** Restores a previously forgotten email address so it can be suggested again. */
+  restoreContact: (email: string): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.RESTORE_CONTACT, { email }),
+
+  /** Lists all forgotten contact addresses for Settings → Contacts. */
+  listForgottenContacts: (): Promise<ForgottenContact[]> =>
+    invoke(HEARTH_COMMANDS.LIST_FORGOTTEN_CONTACTS),
+
+  /** Reports local contact-index backfill cursor state per account. */
+  getContactIndexStatus: (): Promise<ContactIndexState[]> =>
+    invoke(HEARTH_COMMANDS.GET_CONTACT_INDEX_STATUS),
+
+  /** Persists declared self aliases so local indexing and search exclude them. */
+  setContactSelfAliases: (aliases: string[]): Promise<string[]> =>
+    invoke(HEARTH_COMMANDS.SET_CONTACT_SELF_ALIASES, { aliases }),
 };
