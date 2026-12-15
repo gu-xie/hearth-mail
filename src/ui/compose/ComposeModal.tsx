@@ -448,22 +448,28 @@ export function ComposeModal({
         onKeyDown={handleEditorKeyDown}
       >
         <div className="modal-header">
-          <span>New Message</span>
-          <div style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
-      {onPopout && draftId && (
-        <button
-          type="button"
-          className="btn-triage btn-popout"
-          title="Open in New Window"
-          aria-label="Pop out message into new window"
-          disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
-          onClick={() => void localDraft.handoff((key) => onPopout(key, accountId))}
-        >
-          <Icon name="popout" size={14} />
-          <span>Pop out</span>
-        </button>
-      )}
-            <span className="badge badge-neutral">Manual Send Only</span>
+          <span className="modal-header-title">
+            <Icon name="mail" size={14} />
+            <span>New Message</span>
+          </span>
+          <div className="modal-header-actions">
+            {onPopout && draftId && (
+              <button
+                type="button"
+                className="btn-triage btn-popout"
+                title="Open in New Window"
+                aria-label="Pop out message into new window"
+                disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
+                onClick={() => void localDraft.handoff((key) => onPopout(key, accountId))}
+              >
+                <Icon name="popout" size={14} />
+                <span>Pop out</span>
+              </button>
+            )}
+            <span className="badge badge-neutral">
+              <Icon name="shield" size={14} />
+              <span>Manual Send Only</span>
+            </span>
             <button
               type="button"
               className="btn-icon"
@@ -472,7 +478,7 @@ export function ComposeModal({
               disabled={isSending}
               onClick={handleClose}
             >
-              <Icon name="close" />
+              <Icon name="close" size={14} />
             </button>
           </div>
         </div>
@@ -486,11 +492,14 @@ export function ComposeModal({
               className={`send-safety-banner ${sendOutcome === "failed" ? "is-failed" : ""}`}
               role="alert"
             >
-              <p className="send-safety-message">
-                {sendOutcome === "failed"
-                  ? (errorMsg ?? checkSentNotice ?? "Message was not sent. Your draft is preserved.")
-                  : (errorMsg ??
-                    "Delivery may have completed. Check Sent for this message before retrying.")}
+              <p className="send-safety-message hearth-icon-label">
+                <Icon name="warning" size={14} />
+                <span>
+                  {sendOutcome === "failed"
+                    ? (errorMsg ?? checkSentNotice ?? "Message was not sent. Your draft is preserved.")
+                    : (errorMsg ??
+                      "Delivery may have completed. Check Sent for this message before retrying.")}
+                </span>
               </p>
               {checkSentNotice && sendOutcome === "unknown" && (
                 <p className="send-safety-status" role="status">
@@ -575,7 +584,7 @@ export function ComposeModal({
               )}
             </div>
           )}
-        {!localDraft.ready ? <div role="status">Loading local draft…</div> : <fieldset disabled={sent || isDiscarding || !localDraft.owned || (localDraft.pendingSend && !editingWhileUnknown)} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        {!localDraft.ready ? <div className="ai-draft-status-bar" role="status">Loading local draft…</div> : <fieldset className="compose-fieldset" disabled={sent || isDiscarding || !localDraft.owned || (localDraft.pendingSend && !editingWhileUnknown)}>
         <div className="form-row">
           <label className="form-label" htmlFor="compose-from">
             From
@@ -583,7 +592,7 @@ export function ComposeModal({
           <select
             disabled={isSending}
             id="compose-from"
-            className="form-input"
+            className="form-input form-input-mono"
             value={accountId}
             onChange={(e) => {
               const next = e.target.value;
@@ -630,7 +639,7 @@ export function ComposeModal({
             disabled={isSending}
             id="compose-to"
             type="text"
-            className="form-input"
+            className="form-input form-input-mono"
             placeholder="recipient@example.com"
             value={toRaw}
             onChange={(e) => { setToRaw(e.target.value); setAwaitingConfirm(false); }}
@@ -645,7 +654,7 @@ export function ComposeModal({
             disabled={isSending}
             id="compose-cc"
             type="text"
-            className="form-input"
+            className="form-input form-input-mono"
             placeholder="Optional Cc recipients..."
             value={ccRaw}
             onChange={(e) => { setCcRaw(e.target.value); setAwaitingConfirm(false); }}
@@ -660,7 +669,7 @@ export function ComposeModal({
             disabled={isSending}
             id="compose-bcc"
             type="text"
-            className="form-input"
+            className="form-input form-input-mono"
             placeholder="Optional Bcc recipients..."
             value={bccRaw}
             onChange={(e) => { setBccRaw(e.target.value); setAwaitingConfirm(false); }}
@@ -675,7 +684,7 @@ export function ComposeModal({
             disabled={isSending}
             id="compose-subject"
             type="text"
-            className="form-input"
+            className="form-input form-input-subject"
             placeholder="Subject line..."
             value={subject}
             onChange={(e) => { setSubject(e.target.value); setAwaitingConfirm(false); }}
@@ -733,34 +742,48 @@ export function ComposeModal({
         </div>
 
         {showPreview && <DraftRequestPreview request={draftRequest} badge={privacyBadge} onConfirm={() => void handleGenerateAiDraft()} onCancel={() => setShowPreview(false)} />}
-        {isGenerating && <div className="ai-draft-review" role="status">Generating draft…</div>}
-        <textarea
-          ref={bodyRef}
-          disabled={isSending}
-          id="compose-body"
-          className="ai-draft-editor"
-          style={{ minHeight: "170px" }}
-          aria-label="Message body"
-          placeholder="Write your message, or generate a review-only AI draft..."
-          value={bodyText}
-          onChange={(e) => {
-            setBodyText(e.target.value);
-            if (awaitingConfirm) {
-              setAwaitingConfirm(false);
-            }
-          }}
-        />
+        {isGenerating && (
+          <div className="ai-draft-status-bar" role="status">
+            <Icon name="sparkle" size={14} />
+            <span>Generating draft…</span>
+          </div>
+        )}
+        <div className="compose-editor-wrap">
+          <textarea
+            ref={bodyRef}
+            disabled={isSending}
+            id="compose-body"
+            className="ai-draft-editor compose-body-editor"
+            aria-label="Message body"
+            placeholder="Write your message, or generate a review-only AI draft..."
+            value={bodyText}
+            onChange={(e) => {
+              setBodyText(e.target.value);
+              if (awaitingConfirm) {
+                setAwaitingConfirm(false);
+              }
+            }}
+          />
+        </div>
 
         {draftResponse && !isSending && <DraftSuggestion response={draftResponse}
           onInsert={() => { const el = bodyRef.current; const start = el?.selectionStart ?? bodyText.length; const end = el?.selectionEnd ?? start; setBodyText(bodyText.slice(0, start) + draftResponse.body_text + bodyText.slice(end)); setDraftResponse(null); setAwaitingConfirm(false); }}
           onReplace={() => { setBodyText(draftResponse.body_text); setDraftResponse(null); setAwaitingConfirm(false); }}
           onDismiss={() => setDraftResponse(null)} />}
-        {sent && <div className="ai-draft-review" role="status">Sent</div>}
+        {sent && (
+          <div className="ai-draft-status-bar is-sent" role="status">
+            <Icon name="check" size={14} />
+            <span>Sent</span>
+          </div>
+        )}
         {awaitingConfirm && (
           <div className="ai-draft-confirm" role="alert">
-            <span>
-              Confirm sending this message? Press <KeyboardHint>⌘↵</KeyboardHint>{" "}
-              again or click Send.
+            <span className="ai-draft-confirm-copy">
+              <Icon name="send" size={14} />
+              <span>
+                Confirm sending this message? Press <KeyboardHint>⌘↵</KeyboardHint>{" "}
+                again or click Send.
+              </span>
             </span>
             <div className="ai-draft-actions">
               <button
@@ -776,7 +799,8 @@ export function ComposeModal({
                 disabled={!validation.valid || isSending || isGenerating || isCheckingSent || sendBlockedBySafety}
                 onClick={() => void handleExplicitSendClick()}
               >
-                Confirm Send
+                <Icon name="send" size={14} />
+                <span>Confirm Send</span>
               </button>
             </div>
           </div>
@@ -789,7 +813,7 @@ export function ComposeModal({
         )}
 
         <div className="ai-draft-footer">
-          <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
+          <span className="ai-draft-footer-hint">
             Review recipients &amp; text before pressing Send
           </span>
           <div className="ai-draft-actions">
@@ -807,7 +831,8 @@ export function ComposeModal({
               disabled={!validation.valid || isSending || isGenerating || isCheckingSent || sendBlockedBySafety}
               onClick={() => void handleExplicitSendClick()}
             >
-              {isSending ? "Sending..." : "Send"}{" "}
+              <Icon name="send" size={14} />
+              <span>{isSending ? "Sending..." : "Send"}</span>
               <KeyboardHint>⌘↵</KeyboardHint>
             </button>
           </div>
