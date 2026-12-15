@@ -120,7 +120,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
           },
           jev: {
             kind: "jev",
-            model: "jev-1.14",
+            model: "jev-latest",
             keychain_item: "hearth.jev",
           },
         },

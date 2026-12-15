@@ -50,6 +50,7 @@ function api(overrides: Partial<PreflightApi> = {}): PreflightApi {
   return {
     listAccounts: async () => [account],
     triggerSync: async () => ({ threads_upserted: 42 }),
+    checkAccountConnection: async () => ({ email: "someone@example.test", latency_ms: 140 }),
     checkClassifierHealth: async () => ({ status: "healthy", latency_ms: 30 }),
     hasProviderSecret: async () => true,
     ...overrides,
@@ -251,7 +252,7 @@ describe("first-run wizard: pre-flight check", () => {
     const checks = await runPreflight(api(), DEFAULT_APP_CONFIG, (c) => seen.push(c));
     expect(checks.map((c) => c.status)).toEqual(["ok", "ok", "ok", "ok"]);
     expect(checks[0].detail).toBe("someone@example.test");
-    expect(checks[1].detail).toBe("42 threads synced");
+    expect(checks[1].detail).toBe("Mailbox reachable in 140 ms · syncing in the background.");
     expect(checks[2].detail).toContain("30 ms");
     expect(checks[3].detail).toContain("Drafting manually");
     expect(preflightPassed(checks)).toBe(true);
@@ -277,9 +278,45 @@ describe("first-run wizard: pre-flight check", () => {
     expect(preflightPassed(checks)).toBe(false);
   });
 
-  it("fails on a sync error but only warns when the AI server is down", async () => {
+  it("never waits on the full sync: probes Gmail and starts the sync in the background", async () => {
+    const started: string[] = [];
+    const checks = await runPreflight(
+      api({
+        listAccounts: async () => [account, { ...account, id: "acct-2", email: "two@example.test" }],
+        // A sync that never settles must not hold the preflight.
+        triggerSync: (id) => {
+          started.push(id);
+          return new Promise(() => {});
+        },
+        checkAccountConnection: async (id) => ({
+          email: null,
+          latency_ms: id === "acct-2" ? 300 : 90,
+        }),
+      }),
+      DEFAULT_APP_CONFIG,
+      noop,
+    );
+    expect(started).toEqual([account.id, "acct-2"]);
+    expect(checks[1]).toMatchObject({
+      status: "ok",
+      detail: "2 mailboxes reachable in 300 ms · syncing in the background.",
+    });
+    expect(preflightPassed(checks)).toBe(true);
+  });
+
+  it("ignores background sync errors", async () => {
+    const checks = await runPreflight(
+      api({ triggerSync: async () => Promise.reject(new Error("quota")) }),
+      DEFAULT_APP_CONFIG,
+      noop,
+    );
+    await Promise.resolve();
+    expect(checks[1].status).toBe("ok");
+  });
+
+  it("fails when Gmail does not answer the probe but only warns when the AI server is down", async () => {
     const syncFails = await runPreflight(
-      api({ triggerSync: async () => Promise.reject(new Error("token expired")) }),
+      api({ checkAccountConnection: async () => Promise.reject(new Error("token expired")) }),
       DEFAULT_APP_CONFIG,
       noop,
     );
@@ -624,7 +661,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
     expect(onFinish).toHaveBeenCalledTimes(1);
   });
 
-  it("enables Open Hearth Mail when an account is connected even if first sync hits a transient error", async () => {
+  it("enables Open Hearth Mail when an account is connected even if Gmail does not answer the probe", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="app"></div>';
     root = createRoot(document.getElementById("app")!);
@@ -642,7 +679,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
           onExploreDemo={noop}
           gmailSetupApi={browserGmailSetupApi}
           preflightApi={api({
-            triggerSync: async () => {
+            checkAccountConnection: async () => {
               throw new Error(
                 "provider error (gmail): Gmail API returned HTTP 403: Quota exceeded",
               );
@@ -653,7 +690,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
       );
     });
 
-    expect(document.body.textContent).toContain("background sync will retry automatically");
+    expect(document.body.textContent).toContain("sync keeps retrying");
     const openBtn = [...document.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Open Hearth Mail",
     ) as HTMLButtonElement;

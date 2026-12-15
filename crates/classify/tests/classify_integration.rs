@@ -236,12 +236,12 @@ async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
     let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/models") => MockResponseSpec::json(
             200,
-            json!({ "models": [{ "id": "jev-1.14" }] }),
+            json!({ "models": [{ "id": "jev-latest" }] }),
         ),
         ("POST", "/v1/systemone") => MockResponseSpec::json(
             200,
             json!({
-                "model": "jev-1.14.0",
+                "model": "jev-1.13.0",
                 "answers": {
                     "category": {
                         "type": "choice",
@@ -275,7 +275,7 @@ async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
             ClassifierProfile {
                 kind: ClassifierProfileKind::Jev,
                 base_url: Some(cloud_url),
-                model: Some("jev-1.14".to_string()),
+                model: Some("jev-latest".to_string()),
                 keychain_item: Some("hearth.jev".to_string()),
             },
         )],
@@ -312,7 +312,7 @@ async fn jev_sends_bearer_auth_sets_leaves_device_and_writes_network_log() {
         Some("Bearer synthetic-jev-token")
     );
     let sent_json: serde_json::Value = serde_json::from_str(&post_req.body).unwrap();
-    assert_eq!(sent_json["model"], "jev-1.14");
+    assert_eq!(sent_json["model"], "jev-latest");
     assert!(sent_json["state"].is_string());
     assert_eq!(sent_json["questions"]["category"]["type"], "choice");
     assert!(sent_json["questions"]["category"]["criteria"]["receipts"].is_string());
@@ -779,7 +779,7 @@ async fn local_only_mode_blocks_cloud_profile_before_any_network_call() {
             ClassifierProfile {
                 kind: ClassifierProfileKind::Jev,
                 base_url: Some(cloud_url.clone()),
-                model: Some("jev-1.14".to_string()),
+                model: Some("jev-latest".to_string()),
                 keychain_item: Some("hearth.jev".to_string()),
             },
         )],
@@ -819,7 +819,7 @@ async fn local_only_mode_blocks_cloud_profile_before_any_network_call() {
                 ClassifierProfile {
                     kind: ClassifierProfileKind::Jev,
                     base_url: Some(cloud_url),
-                    model: Some("jev-1.14".to_string()),
+                    model: Some("jev-latest".to_string()),
                     keychain_item: Some("hearth.jev".to_string()),
                 },
             ),
@@ -872,7 +872,7 @@ async fn ask_before_cloud_fallback_blocks_unapproved_and_logs_user_approved_when
                 ClassifierProfile {
                     kind: ClassifierProfileKind::Jev,
                     base_url: Some(cloud_url),
-                    model: Some("jev-1.14".to_string()),
+                    model: Some("jev-latest".to_string()),
                     keychain_item: Some("hearth.jev".to_string()),
                 },
             ),

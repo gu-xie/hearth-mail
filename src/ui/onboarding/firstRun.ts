@@ -168,7 +168,7 @@ export type ClassifierChoice = "cloud" | "local" | "off";
 
 export const DEFAULT_LOCAL_CLASSIFIER_URL = "http://127.0.0.1:11434";
 export const DEFAULT_LOCAL_CLASSIFIER_MODEL = "clef-flash";
-export const DEFAULT_JEV_MODEL = "jev-1.14";
+export const DEFAULT_JEV_MODEL = "jev-latest";
 
 export function jevClassifierProfileInfo(config: AppConfig): {
   profileId: string;
@@ -589,7 +589,12 @@ export interface PreflightCheck {
 /** Backend calls the pre-flight check makes; swappable for tests and the browser preview. */
 export interface PreflightApi {
   listAccounts: () => Promise<Account[]>;
+  /** Starts a full sync; the preflight never waits on it (it runs in the background). */
   triggerSync: (accountId: string) => Promise<{ threads_upserted: number }>;
+  /** Lightweight reachability probe (one Gmail profile request) used instead of a full sync. */
+  checkAccountConnection?: (
+    accountId: string,
+  ) => Promise<{ email: string | null; latency_ms: number }>;
   checkClassifierHealth: (
     profileId: string,
   ) => Promise<{ status: string; message?: string | null; latency_ms?: number | null }>;
@@ -599,6 +604,7 @@ export interface PreflightApi {
 export const tauriPreflightApi: PreflightApi = {
   listAccounts: () => hearthApi.listAccounts(),
   triggerSync: (id) => hearthApi.triggerSync(id),
+  checkAccountConnection: (id) => hearthApi.checkAccountConnection(id),
   checkClassifierHealth: (id) => hearthApi.checkClassifierHealth(id),
   hasProviderSecret: (itemKey) => hearthApi.hasProviderSecret(itemKey),
 };
@@ -606,7 +612,7 @@ export const tauriPreflightApi: PreflightApi = {
 export function initialPreflightChecks(): PreflightCheck[] {
   return [
     { id: "account", title: "Mail account", status: "pending", detail: "Checking…" },
-    { id: "sync", title: "First sync", status: "pending", detail: "Waiting…" },
+    { id: "sync", title: "Mailbox access", status: "pending", detail: "Waiting…" },
     { id: "classifier", title: "AI Classifier", status: "pending", detail: "Waiting…" },
     { id: "drafting", title: "General Intelligence", status: "pending", detail: "Waiting…" },
   ];
@@ -617,8 +623,10 @@ function message(err: unknown): string {
 }
 
 /**
- * Runs the live checks in order and reports each result as it lands. A missing account or
- * failed sync is `fail`; unreachable or unkeyed AI profiles are `warn`, because mail works without them.
+ * Runs the live checks and reports each result as it lands. Mail gets a lightweight probe (one
+ * Gmail profile request per account) and the full sync is started in the background without
+ * waiting on it; the AI checks run alongside. A missing or unreachable account is `fail`;
+ * unreachable or unkeyed AI profiles are `warn`, because mail works without them.
  */
 export async function runPreflight(
   api: PreflightApi,
@@ -631,36 +639,51 @@ export async function runPreflight(
     onUpdate(checks);
   };
 
-  let accounts: Account[] = [];
-  try {
-    accounts = await api.listAccounts();
-  } catch (err) {
-    set("account", "fail", message(err));
-  }
-  const account = accounts[0];
-  if (account) {
+  const checkMail = async () => {
+    let accounts: Account[] = [];
+    try {
+      accounts = await api.listAccounts();
+    } catch (err) {
+      set("account", "fail", message(err));
+      set("sync", "fail", "Connect an account first.");
+      return;
+    }
+    const account = accounts[0];
+    if (!account) {
+      set("account", "fail", "No mail account connected yet.");
+      set("sync", "fail", "Connect an account first.");
+      return;
+    }
     const others = accounts.length > 1 ? ` and ${accounts.length - 1} more` : "";
     set("account", "ok", `${account.email}${others}`);
-    set("sync", "pending", "Syncing…");
+
+    // Fire-and-forget: the backend serializes syncs per account, so this coalesces with any
+    // sync already running from sign-in, and the inbox fills progressively as batches land.
+    for (const a of accounts) void api.triggerSync(a.id).catch(() => {});
+
+    const probe = api.checkAccountConnection;
+    if (!probe) {
+      set("sync", "ok", "Syncing in the background.");
+      return;
+    }
+    set("sync", "pending", "Contacting Gmail…");
     try {
-      const results = await Promise.all(accounts.map((a) => api.triggerSync(a.id)));
-      const total = results.reduce((n, r) => n + r.threads_upserted, 0);
-      set("sync", "ok", `${total} ${total === 1 ? "thread" : "threads"} synced`);
+      const results = await Promise.all(accounts.map((a) => probe(a.id)));
+      const slowest = Math.max(...results.map((r) => r.latency_ms));
+      const what = accounts.length === 1 ? "Mailbox" : `${accounts.length} mailboxes`;
+      set("sync", "ok", `${what} reachable in ${slowest} ms · syncing in the background.`);
     } catch (err) {
       set("sync", "fail", message(err));
     }
-  } else if (checks[0].status === "pending") {
-    set("account", "fail", "No mail account connected yet.");
-    set("sync", "fail", "Connect an account first.");
-  } else {
-    set("sync", "fail", "Connect an account first.");
-  }
+  };
 
-  const profileId = config.classifier.active;
-  const profile = config.classifier.profiles[profileId];
-  if (!profile || profile.kind === "off") {
-    set("classifier", "ok", "AI sorting is off.");
-  } else {
+  const checkClassifier = async () => {
+    const profileId = config.classifier.active;
+    const profile = config.classifier.profiles[profileId];
+    if (!profile || profile.kind === "off") {
+      set("classifier", "ok", "AI sorting is off.");
+      return;
+    }
     set("classifier", "pending", `Contacting ${profileId}…`);
     try {
       const health = await api.checkClassifierHealth(profileId);
@@ -677,13 +700,15 @@ export async function runPreflight(
     } catch (err) {
       set("classifier", "warn", message(err));
     }
-  }
+  };
 
-  const draftId = config.drafting.active;
-  const draftProfile = config.drafting.profiles[draftId];
-  if (!draftProfile || draftProfile.kind === "off") {
-    set("drafting", "ok", "Drafting manually (AI off).");
-  } else {
+  const checkDrafting = async () => {
+    const draftId = config.drafting.active;
+    const draftProfile = config.drafting.profiles[draftId];
+    if (!draftProfile || draftProfile.kind === "off") {
+      set("drafting", "ok", "Drafting manually (AI off).");
+      return;
+    }
     const badge = getDraftProfilePrivacyBadge(draftProfile);
     if (config.privacy.local_only_mode && badge?.is_cloud) {
       set("drafting", "warn", `${draftId} is blocked by local-only mode.`);
@@ -697,11 +722,7 @@ export async function runPreflight(
             `${draftProfile.model ?? draftId} · Keychain ready (${badge?.label ?? draftId}).`,
           );
         } else {
-          set(
-            "drafting",
-            "warn",
-            `${draftId} needs an API key saved in Keychain before drafting.`,
-          );
+          set("drafting", "warn", `${draftId} needs an API key saved in Keychain before drafting.`);
         }
       } catch (err) {
         set("drafting", "warn", message(err));
@@ -713,12 +734,13 @@ export async function runPreflight(
         `${draftProfile.model ?? draftId} · ${badge?.label ?? draftProfile.base_url ?? draftId}.`,
       );
     }
-  }
+  };
 
+  await Promise.all([checkMail(), checkClassifier(), checkDrafting()]);
   return checks;
 }
 
-/** Ready to open the inbox once the account and first sync passed. */
+/** Ready to open the inbox once the account is connected and Gmail answered the probe. */
 export function preflightPassed(checks: readonly PreflightCheck[]): boolean {
   return checks
     .filter((c) => c.id !== "classifier" && c.id !== "drafting")

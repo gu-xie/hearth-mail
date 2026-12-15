@@ -10,6 +10,10 @@ use crate::types::PrivacyBadge;
 
 pub const DEFAULT_JEV_BASE_URL: &str = "https://api.typesafe.ai";
 const LEGACY_JEV_HOSTS: &[&str] = &["api.jev.ai"];
+/// TypeSafe's native model alias (tracks the newest official Jev build).
+pub const DEFAULT_JEV_MODEL: &str = "jev-latest";
+/// Model ids earlier Hearth builds wrote that TypeSafe rejects ("Unknown model").
+const LEGACY_JEV_MODELS: &[&str] = &["jev-1.14"];
 pub const APP_SUPPORT_DIR_NAME: &str = "Hearth Mail";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 
@@ -28,6 +32,16 @@ pub fn resolve_jev_base_url(base_url: Option<&str>) -> &str {
         }
     }
     raw
+}
+
+/// Resolves the effective model for a `kind = "jev"` profile: unset or legacy ids that TypeSafe
+/// never served (e.g. `jev-1.14`) become `jev-latest`; any other explicit id is kept as is.
+pub fn resolve_jev_model(model: Option<&str>) -> &str {
+    match model.map(str::trim).filter(|s| !s.is_empty()) {
+        None => DEFAULT_JEV_MODEL,
+        Some(m) if LEGACY_JEV_MODELS.iter().any(|l| m.eq_ignore_ascii_case(l)) => DEFAULT_JEV_MODEL,
+        Some(m) => m,
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -246,7 +260,7 @@ impl Default for ClassifierConfig {
             ClassifierProfile {
                 kind: ClassifierProfileKind::Jev,
                 base_url: None,
-                model: Some("jev-1.14".to_string()),
+                model: Some("jev-latest".to_string()),
                 keychain_item: Some("hearth.jev".to_string()),
             },
         );
@@ -405,10 +419,27 @@ pub fn default_config_path() -> Result<PathBuf> {
 }
 
 pub fn parse_config(toml_str: &str) -> Result<AppConfig> {
-    let config: AppConfig = toml::from_str(toml_str)
+    let mut config: AppConfig = toml::from_str(toml_str)
         .map_err(|e| HearthError::Config(format!("failed to parse config.toml: {e}")))?;
+    migrate_legacy_jev_models(&mut config);
     validate_config(&config)?;
     Ok(config)
+}
+
+/// Rewrites Jev profiles saved with a model id TypeSafe never served (`jev-1.14`) to
+/// `jev-latest`, so Settings shows what is actually sent and the next save fixes the file.
+fn migrate_legacy_jev_models(config: &mut AppConfig) {
+    for profile in config.classifier.profiles.values_mut() {
+        if profile.kind != ClassifierProfileKind::Jev {
+            continue;
+        }
+        if let Some(model) = profile.model.as_deref() {
+            let resolved = resolve_jev_model(Some(model));
+            if resolved != model {
+                profile.model = Some(resolved.to_string());
+            }
+        }
+    }
 }
 
 pub fn serialize_config(config: &AppConfig) -> Result<String> {
@@ -583,7 +614,7 @@ secondary = "local"
 
 [classifier.profiles.jev]
 kind = "jev"
-model = "jev-1.14"
+model = "jev-latest"
 keychain_item = "hearth.jev"
 
 [classifier.profiles.strix]
@@ -658,12 +689,23 @@ ask_before_cloud_fallback = true
         let legacy_jev = ClassifierProfile {
             kind: ClassifierProfileKind::Jev,
             base_url: Some("https://api.jev.ai".to_string()),
-            model: Some("jev-1.14".to_string()),
+            model: Some("jev-latest".to_string()),
             keychain_item: Some("hearth.jev".to_string()),
         };
         assert_eq!(
             resolve_jev_base_url(legacy_jev.base_url.as_deref()),
             DEFAULT_JEV_BASE_URL
+        );
+        assert_eq!(resolve_jev_model(Some("jev-1.14")), "jev-latest");
+        assert_eq!(resolve_jev_model(None), "jev-latest");
+        assert_eq!(resolve_jev_model(Some("jev-preview")), "jev-preview");
+        let migrated = parse_config(
+            "[classifier]\nactive = \"jev\"\n[classifier.profiles.jev]\nkind = \"jev\"\nmodel = \"jev-1.14\"\nkeychain_item = \"hearth.jev\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            migrated.classifier.profiles["jev"].model.as_deref(),
+            Some("jev-latest")
         );
         assert_eq!(
             classifier_profile_privacy_badge(&legacy_jev).unwrap().label,
@@ -679,7 +721,7 @@ active = "jev"
 
 [classifier.profiles.jev]
 kind = "jev"
-model = "jev-1.14"
+model = "jev-latest"
 api_key = "should-not-be-here"
 "#;
         let err = parse_config(bad_toml).expect_err("unknown api_key field must be rejected");

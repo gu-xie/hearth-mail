@@ -340,6 +340,10 @@ export const browserFallbackPreflightApi: PreflightApi = {
   triggerSync: async (accountId) => ({
     threads_upserted: BROWSER_DEMO_THREADS.filter((t) => t.account_id === accountId).length,
   }),
+  checkAccountConnection: async (accountId) => ({
+    email: BROWSER_DEMO_ACCOUNTS.find((a) => a.id === accountId)?.email ?? null,
+    latency_ms: 8,
+  }),
   checkClassifierHealth: async (profileId) => ({
     status: "healthy",
     latency_ms: 12,

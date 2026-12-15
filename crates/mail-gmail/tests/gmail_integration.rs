@@ -1209,3 +1209,75 @@ async fn gmail_oauth_does_not_follow_token_endpoint_redirects() {
     assert_eq!(logs[0].bytes_received, 0);
     assert_eq!(logs[0].error.as_deref(), Some("HTTP 307 redirect was not followed"));
 }
+
+#[tokio::test]
+async fn initial_sync_streams_threads_newest_first_in_small_batches() {
+    const THREADS: usize = 7;
+    let server = MockHttpServer::start(|req| {
+        if req.method == "GET" && req.target.starts_with("/gmail/v1/users/me/threads?") {
+            let threads: Vec<Value> = (0..THREADS)
+                .map(|i| json!({ "id": format!("thr-{i}"), "historyId": format!("{}", 2000 + i) }))
+                .collect();
+            (200, json!({ "threads": threads }).to_string())
+        } else if let Some(rest) = req.target.strip_prefix("/gmail/v1/users/me/threads/thr-") {
+            let idx: usize = rest.trim_end_matches("?format=full").parse().unwrap();
+            (
+                200,
+                json!({
+                    "id": format!("thr-{idx}"),
+                    "historyId": format!("{}", 2000 + idx),
+                    "messages": [{
+                        "id": format!("msg-{idx}"),
+                        "threadId": format!("thr-{idx}"),
+                        "labelIds": ["INBOX"],
+                        "snippet": "synthetic",
+                        "internalDate": "1734179400000",
+                        "payload": {
+                            "mimeType": "text/plain",
+                            "headers": [
+                                { "name": "From", "value": "Sam <sam@example.com>" },
+                                { "name": "Subject", "value": format!("Thread {idx}") }
+                            ],
+                            "body": { "data": base64url_encode_no_pad(b"Body") }
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+        } else {
+            (404, json!({ "error": { "message": "unexpected mock path" } }).to_string())
+        }
+    })
+    .await;
+
+    let db = Database::open_in_memory().unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    store_valid_tokens(secrets.as_ref(), "acc-gmail-1", "synthetic-sync-token");
+    let config = GmailConfig {
+        api_base_url: server.base_url.clone(),
+        initial_sync_request_delay: Duration::ZERO,
+        initial_sync_concurrency: 3,
+        initial_sync_batch_size: 3,
+        ..Default::default()
+    };
+    let provider = GmailProvider::from_database(config, secrets, db);
+
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let mut on_batch = |batch: Vec<hearth_core::FetchedThread>| -> hearth_core::Result<()> {
+        batches.push(batch.into_iter().map(|t| t.thread.subject).collect());
+        Ok(())
+    };
+    let details = provider
+        .sync_progressive(&sample_account(None), &mut on_batch)
+        .await
+        .unwrap();
+
+    // Delivered progressively (3 + 3 + 1), in Gmail's newest-first order, nothing held back.
+    assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![3, 3, 1]);
+    let order: Vec<String> = batches.concat();
+    let expected: Vec<String> = (0..THREADS).map(|i| format!("Thread {i}")).collect();
+    assert_eq!(order, expected);
+    assert!(details.fetched_threads.is_empty());
+    assert_eq!(details.result.threads_upserted, THREADS);
+    assert_eq!(details.result.new_sync_cursor.as_deref(), Some("2006"));
+}

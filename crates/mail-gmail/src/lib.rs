@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::stream::{self, StreamExt};
 use chrono::{Duration as ChronoDuration, Utc};
 use hearth_core::{
     Account, Database, FetchedThread, HearthError, KeychainSecretStore, MailProvider,
@@ -69,6 +70,12 @@ pub struct GmailConfig {
     /// Gentle pacing delay between thread fetches during initial sync to stay below
     /// Gmail's 250 quota-units/sec/user burst ceiling.
     pub initial_sync_request_delay: Duration,
+    /// Thread fetches kept in flight at once during initial sync (paced by
+    /// `initial_sync_request_delay`, so the quota ceiling still holds).
+    pub initial_sync_concurrency: usize,
+    /// Threads handed to the caller per batch during initial sync, so the inbox fills
+    /// progressively instead of waiting for the whole first sync.
+    pub initial_sync_batch_size: usize,
 }
 
 impl Default for GmailConfig {
@@ -85,6 +92,8 @@ impl Default for GmailConfig {
             rate_limit_max_retries: 4,
             rate_limit_base_backoff: Duration::from_secs(1),
             initial_sync_request_delay: Duration::from_millis(45),
+            initial_sync_concurrency: 4,
+            initial_sync_batch_size: 10,
         }
     }
 }
@@ -272,13 +281,41 @@ impl GmailProvider {
     /// (`sync_cursor == Some(history_id)` with automatic HTTP 404 fallback to initial sync),
     /// returning both `SyncResult` and the fetched/deleted thread payloads.
     pub async fn sync_detailed(&self, account: &Account) -> Result<GmailSyncDetails> {
-        match account.sync_cursor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(history_id) => self.sync_incremental(account, history_id).await,
-            None => self.sync_initial(account).await,
-        }
+        let mut collected: Vec<FetchedThread> = Vec::new();
+        let mut collect = |batch: Vec<FetchedThread>| -> Result<()> {
+            collected.extend(batch);
+            Ok(())
+        };
+        let mut details = self.sync_progressive(account, &mut collect).await?;
+        details.fetched_threads = collected;
+        Ok(details)
     }
 
-    async fn sync_initial(&self, account: &Account) -> Result<GmailSyncDetails> {
+    /// Same as [`Self::sync_detailed`], but hands fetched threads to `on_batch` as they arrive
+    /// (newest first, in batches of `initial_sync_batch_size` during initial sync) so callers can
+    /// persist and show them right away. The returned `fetched_threads` is always empty; deleted
+    /// thread ids and the new sync cursor come back in the result once the whole sync finished.
+    pub async fn sync_progressive(
+        &self,
+        account: &Account,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+    ) -> Result<GmailSyncDetails> {
+        let mut details = match account.sync_cursor.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(history_id) => self.sync_incremental(account, history_id, on_batch).await?,
+            None => self.sync_initial(account, on_batch).await?,
+        };
+        let remaining = std::mem::take(&mut details.fetched_threads);
+        if !remaining.is_empty() {
+            on_batch(remaining)?;
+        }
+        Ok(details)
+    }
+
+    async fn sync_initial(
+        &self,
+        account: &Account,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
+    ) -> Result<GmailSyncDetails> {
         let mut thread_ids: Vec<String> = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         let mut latest_history_id: Option<String> = None;
@@ -334,22 +371,51 @@ impl GmailProvider {
             }
         }
 
-        let mut fetched_threads = Vec::with_capacity(thread_ids.len());
+        // Fetch a few threads at once, each start paced `initial_sync_request_delay` apart so the
+        // burst stays under Gmail's per-user quota, and hand them over in small batches (newest
+        // first) so the inbox fills within a second instead of after the whole first sync.
+        let concurrency = self.config.initial_sync_concurrency.max(1);
+        let batch_size = self.config.initial_sync_batch_size.max(1);
+        let delay = self.config.initial_sync_request_delay;
+        let started = tokio::time::Instant::now();
+        // Owned ids (not `&String`) keep the stream's future `Send` for `async_trait` callers.
+        let planned: Vec<(tokio::time::Instant, String)> = thread_ids
+            .into_iter()
+            .enumerate()
+            .map(|(idx, tid)| {
+                let offset = delay.saturating_mul(u32::try_from(idx).unwrap_or(u32::MAX));
+                (started + offset, tid)
+            })
+            .collect();
+        let mut fetches = stream::iter(planned)
+            .map(|(start_at, tid)| async move {
+                tokio::time::sleep_until(start_at).await;
+                self.fetch_thread_with_history(account, &tid).await
+            })
+            .buffered(concurrency);
+
+        let mut batch: Vec<FetchedThread> = Vec::with_capacity(batch_size);
+        let mut threads_upserted = 0usize;
         let mut messages_upserted = 0usize;
 
-        for (idx, tid) in thread_ids.iter().enumerate() {
-            if idx > 0 && !self.config.initial_sync_request_delay.is_zero() {
-                tokio::time::sleep(self.config.initial_sync_request_delay).await;
-            }
-            match self.fetch_thread_with_history(account, tid).await {
+        while let Some(outcome) = fetches.next().await {
+            match outcome {
                 Ok((fetched, hist)) => {
                     update_latest_history_id(&mut latest_history_id, hist.as_deref());
                     messages_upserted += fetched.messages.len();
-                    fetched_threads.push(fetched);
+                    threads_upserted += 1;
+                    batch.push(fetched);
+                    if batch.len() >= batch_size {
+                        on_batch(std::mem::replace(&mut batch, Vec::with_capacity(batch_size)))?;
+                    }
                 }
                 Err(HearthError::NotFound(_)) => continue,
                 Err(err) => return Err(err),
             }
+        }
+        drop(fetches);
+        if !batch.is_empty() {
+            on_batch(batch)?;
         }
 
         if latest_history_id.is_none() {
@@ -359,14 +425,14 @@ impl GmailProvider {
         let result = SyncResult {
             account_id: account.id.clone(),
             new_sync_cursor: latest_history_id,
-            threads_upserted: fetched_threads.len(),
+            threads_upserted,
             messages_upserted,
             synced_at: Utc::now(),
         };
 
         Ok(GmailSyncDetails {
             result,
-            fetched_threads,
+            fetched_threads: Vec::new(),
             deleted_thread_ids: Vec::new(),
         })
     }
@@ -375,6 +441,7 @@ impl GmailProvider {
         &self,
         account: &Account,
         start_history_id: &str,
+        on_batch: &mut (dyn FnMut(Vec<FetchedThread>) -> Result<()> + Send),
     ) -> Result<GmailSyncDetails> {
         let mut changed_thread_ids: Vec<String> = Vec::new();
         let mut changed_seen: HashSet<String> = HashSet::new();
@@ -406,7 +473,7 @@ impl GmailProvider {
 
             if resp.status == 404 {
                 // Expired or invalid historyId: fall back cleanly to full initial sync.
-                return self.sync_initial(account).await;
+                return Box::pin(self.sync_initial(account, on_batch)).await;
             }
             if !(200..300).contains(&resp.status) {
                 return Err(self.api_error(resp.status, &resp.body));

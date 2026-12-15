@@ -130,13 +130,13 @@ describe("URL privacy badge computation", () => {
       offlinePrivacyBadge(),
     );
     expect(
-      getClassifierProfilePrivacyBadge({ kind: "jev", model: "jev-1.14" })?.label,
+      getClassifierProfilePrivacyBadge({ kind: "jev", model: "jev-latest" })?.label,
     ).toBe("Sends email text to api.typesafe.ai");
     expect(
       getClassifierProfilePrivacyBadge({
         kind: "jev",
         base_url: "https://api.jev.ai",
-        model: "jev-1.14",
+        model: "jev-latest",
       })?.label,
     ).toBe("Sends email text to api.typesafe.ai");
     expect(

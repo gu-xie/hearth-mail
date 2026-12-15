@@ -150,6 +150,13 @@ export interface SendResult {
   sent_at: string;
 }
 
+/** Result of the lightweight `check_account_connection` probe (one Gmail profile request). */
+export interface AccountConnectionCheck {
+  account_id: string;
+  email: string | null;
+  latency_ms: number;
+}
+
 export interface SyncResult {
   account_id: string;
   new_sync_cursor?: string | null;
