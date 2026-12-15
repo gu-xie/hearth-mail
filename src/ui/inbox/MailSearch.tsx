@@ -140,13 +140,15 @@ export function MailSearch({
     const focused = document.activeElement;
     const prev = previousFocus.current;
     previousFocus.current = null;
-    if (
+    const focusInOverlay = Boolean(focused && backdropRef.current?.contains(focused));
+    const prevUsable = Boolean(
       prev &&
-      prev !== document.body &&
-      prev.isConnected &&
-      (focused === document.body || backdropRef.current?.contains(focused))
-    ) {
-      prev.focus();
+        prev !== document.body &&
+        prev.isConnected &&
+        !prev.closest("[inert], .is-exiting, [hidden]"),
+    );
+    if (prevUsable && (!focused || focused === document.body || focusInOverlay)) {
+      prev!.focus({ preventScroll: true });
     }
     if (
       document.activeElement instanceof HTMLElement &&
@@ -356,6 +358,7 @@ export function MailSearch({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();

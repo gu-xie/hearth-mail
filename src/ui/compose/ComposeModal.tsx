@@ -150,6 +150,7 @@ export function ComposeModal({
 
   const [present, setPresent] = useState(isOpen);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
 
@@ -162,13 +163,15 @@ export function ComposeModal({
     const focused = document.activeElement;
     const prev = previousFocus.current;
     previousFocus.current = null;
-    if (
+    const focusInOverlay = Boolean(focused && overlayRef.current?.contains(focused));
+    const prevUsable = Boolean(
       prev &&
-      prev !== document.body &&
-      prev.isConnected &&
-      (focused === document.body || overlayRef.current?.contains(focused))
-    ) {
-      prev.focus();
+        prev !== document.body &&
+        prev.isConnected &&
+        !prev.closest("[inert], .is-exiting, [hidden]"),
+    );
+    if (prevUsable && (!focused || focused === document.body || focusInOverlay)) {
+      prev!.focus({ preventScroll: true });
     }
     if (
       document.activeElement instanceof HTMLElement &&
@@ -207,8 +210,12 @@ export function ComposeModal({
     if (isOpen) {
       setSent(false);
       const target = toRaw.trim() ? bodyRef.current : toRef.current;
-      target?.focus();
-      if (target instanceof HTMLTextAreaElement) target.setSelectionRange(target.value.length, target.value.length);
+      if (target) {
+        target.focus();
+        if (target instanceof HTMLTextAreaElement) target.setSelectionRange(target.value.length, target.value.length);
+      } else {
+        dialogRef.current?.focus({ preventScroll: true });
+      }
     } else {
       requestVersion.current++;
       setIsGenerating(false);
@@ -464,6 +471,7 @@ export function ComposeModal({
   }
 
   function handleEditorKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!isOpen) return;
     if (event.key === "Escape") {
       if (event.target instanceof HTMLSelectElement) return;
       event.preventDefault();
@@ -518,10 +526,12 @@ export function ComposeModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="compose-modal"
         role="dialog"
         aria-modal="true"
         aria-label="New Message"
+        tabIndex={-1}
         onKeyDown={handleEditorKeyDown}
       >
         <div className="modal-header">

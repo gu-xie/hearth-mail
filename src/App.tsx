@@ -428,7 +428,10 @@ function MainApp() {
         if (!active || reloadTimer) return;
         reloadTimer = setTimeout(() => {
           reloadTimer = null;
-          if (active) void loadInboxPages().catch(() => {});
+          if (active) {
+            void loadInboxPages().catch(() => {});
+            void loadSpamThreads().catch(() => {});
+          }
         }, 120);
       }),
     );
@@ -988,6 +991,23 @@ function MainApp() {
           setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
           setComposeAccountId(sender);
           setComposeOpen(true);
+        }}
+        onOpenThread={(thread) => {
+          setReplyTarget((curr) =>
+            curr && (curr.thread.id !== thread.id || curr.thread.account_id !== thread.account_id)
+              ? null
+              : curr,
+          );
+        }}
+        onSelectedThreadChange={(thread) => {
+          setReplyTarget((curr) =>
+            curr &&
+            (!thread ||
+              curr.thread.id !== thread.id ||
+              curr.thread.account_id !== thread.account_id)
+              ? null
+              : curr,
+          );
         }}
         onReply={(thread, mode) =>
           setReplyTarget(

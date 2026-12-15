@@ -35,13 +35,15 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
     const focused = document.activeElement;
     const prev = previousFocus.current;
     previousFocus.current = null;
-    if (
+    const focusInOverlay = Boolean(focused && overlayRef.current?.contains(focused));
+    const prevUsable = Boolean(
       prev &&
-      prev !== document.body &&
-      prev.isConnected &&
-      (focused === document.body || overlayRef.current?.contains(focused))
-    ) {
-      prev.focus();
+        prev !== document.body &&
+        prev.isConnected &&
+        !prev.closest("[inert], .is-exiting, [hidden]"),
+    );
+    if (prevUsable && (!focused || focused === document.body || focusInOverlay)) {
+      prev!.focus({ preventScroll: true });
     }
     if (
       document.activeElement instanceof HTMLElement &&
@@ -111,6 +113,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
     // Enter and arrow keys belong to the input method while composing text.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Tab") {

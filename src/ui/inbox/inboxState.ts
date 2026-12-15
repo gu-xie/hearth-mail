@@ -173,6 +173,35 @@ export function resolveCategories(categories: Category[]): Category[] {
   ].sort((a, b) => a.sort_order - b.sort_order);
 }
 
+/**
+ * Resolves a thread's `category_id` (real `cat-*` ID, bare slug, or legacy ID)
+ * to a Category entry from `categories`, returning null for uncategorized/spam.
+ */
+export function resolveThreadCategory(
+  categoryId: string | null | undefined,
+  categories: Category[],
+): Category | null {
+  if (!categoryId) return null;
+  const source = categories.length > 0 ? categories : DEFAULT_SPLIT_CATEGORIES;
+  const nonOther = source.filter(
+    (c) => c.id !== OTHER_CATEGORY_ID && !isSpamCategory(c),
+  );
+  const exact = nonOther.find(
+    (c) => c.id === categoryId || c.slug === categoryId,
+  );
+  if (exact) return exact;
+  if (categoryId.startsWith("cat-")) {
+    const slug = categoryId.slice(4);
+    if (!slug || slug === SPAM_CATEGORY_SLUG) return null;
+    const bySlug = nonOther.find((c) => c.slug === slug);
+    if (bySlug) return bySlug;
+  }
+  if (categoryId === OTHER_CATEGORY_ID) {
+    return categories.find((c) => c.id === OTHER_CATEGORY_ID) ?? null;
+  }
+  return null;
+}
+
 export function matchesCategory(
   thread: Thread,
   categoryId: string,

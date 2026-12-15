@@ -411,6 +411,7 @@ describe("Inbox interactive folder switching, search toggle, and window dragging
       expect.stringContaining("Archived"),
       expect.stringContaining("Starred"),
       expect.stringContaining("All Mail"),
+      expect.stringContaining("Spam"),
     ]);
 
     const archivedBtn = folderBtns.find((b) => b.textContent?.includes("Archived"))!;

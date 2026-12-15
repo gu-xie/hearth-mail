@@ -28,6 +28,11 @@
   box-shadow: var(--specular-top), var(--shadow-card), 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
+:root :is(.sidebar, .sidebar-scroll, .list-pane, .thread-list-region, .thread-list, .reader-wrapper, .reader-pane, .reader-scroll):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
 /* Frosted top-edge specular polish on primary interactive buttons */
 :root .btn-compose {
   border-color: var(--border-specular);

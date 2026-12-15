@@ -80,6 +80,8 @@
 
   /* HTML email is authored for a white page in every theme. */
   --email-canvas: #ffffff;
+  --email-skeleton-base: rgba(22, 26, 34, 0.065);
+  --email-skeleton-sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
   --switch-thumb: #ffffff;
 
   /* Raised keycaps inside filled primary / send buttons */

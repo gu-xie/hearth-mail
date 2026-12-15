@@ -12,6 +12,35 @@ function rowFor(id: string): HTMLElement | undefined {
 let pendingFlipList: HTMLElement | null = null;
 let pendingFlipBefore: Map<string | undefined, number> | null = null;
 let pendingFlipFrame: number | null = null;
+let pendingUndoFrame: number | null = null;
+
+export function clearTriageMotion(list?: HTMLElement | null) {
+  if (pendingFlipFrame !== null) {
+    cancelAnimationFrame(pendingFlipFrame);
+    pendingFlipFrame = null;
+  }
+  if (pendingUndoFrame !== null) {
+    cancelAnimationFrame(pendingUndoFrame);
+    pendingUndoFrame = null;
+  }
+  pendingFlipList = null;
+  pendingFlipBefore = null;
+  const target =
+    list === undefined ? (typeof document !== "undefined" ? document : null) : list;
+  if (target) {
+    for (const el of target.querySelectorAll<HTMLElement>("[data-thread-id]")) {
+      el.classList.remove("triage-shift", "triage-return");
+      el.style.removeProperty("--triage-offset");
+      el.style.removeProperty("--return-transform");
+      el.style.removeProperty("--return-opacity");
+    }
+  }
+  if (typeof document !== "undefined") {
+    for (const clip of document.body.querySelectorAll(".triage-ghost-clip")) {
+      clip.remove();
+    }
+  }
+}
 
 function scheduleRowShift(list: HTMLElement) {
   if (!pendingFlipBefore || pendingFlipList !== list) {
@@ -94,7 +123,12 @@ export function animateUndo(id: string) {
   const opacity = style?.opacity;
   clip?.remove();
   if (reducedMotion()) return;
-  requestAnimationFrame(() => {
+  if (pendingUndoFrame !== null) {
+    cancelAnimationFrame(pendingUndoFrame);
+    pendingUndoFrame = null;
+  }
+  pendingUndoFrame = requestAnimationFrame(() => {
+    pendingUndoFrame = null;
     const row = rowFor(id);
     if (!row) return;
     row.classList.remove("triage-return", "triage-shift");
@@ -104,8 +138,11 @@ export function animateUndo(id: string) {
     }
     void row.offsetWidth;
     row.classList.add("triage-return");
-    const cleanup = (event: AnimationEvent) => {
-      if (event.animationName !== "triage-return") return;
+    let done = false;
+    const cleanup = (event?: AnimationEvent) => {
+      if (done) return;
+      if (event && event.animationName !== "triage-return") return;
+      done = true;
       row.classList.remove("triage-return");
       row.style.removeProperty("--return-transform");
       row.style.removeProperty("--return-opacity");
@@ -114,5 +151,6 @@ export function animateUndo(id: string) {
     };
     row.addEventListener("animationend", cleanup);
     row.addEventListener("animationcancel", cleanup);
+    window.setTimeout(() => cleanup(), 260);
   });
 }

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { PopoutHost } from "../PopoutHost";
-import { hearthApi, listenHearthEvent } from "../../../contracts";
+import { HEARTH_EVENTS, hearthApi, listenHearthEvent, type Category } from "../../../contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
   BROWSER_DEMO_THREADS,
@@ -19,7 +19,17 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => nativeWindow 
 vi.mock("../../../windowMetrics", () => ({ useWindowMetrics: vi.fn() }));
 vi.mock("../../../contracts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../contracts")>();
-  return { ...actual, hearthApi: { getThread: vi.fn(), listAccounts: vi.fn().mockResolvedValue([]), getConfig: vi.fn().mockRejectedValue(null), setZoom: vi.fn().mockResolvedValue(undefined) }, listenHearthEvent: vi.fn().mockResolvedValue(() => {}) };
+  return {
+    ...actual,
+    hearthApi: {
+      getThread: vi.fn(),
+      listAccounts: vi.fn().mockResolvedValue([]),
+      listCategories: vi.fn().mockResolvedValue([]),
+      getConfig: vi.fn().mockRejectedValue(null),
+      setZoom: vi.fn().mockResolvedValue(undefined),
+    },
+    listenHearthEvent: vi.fn().mockResolvedValue(() => {}),
+  };
 });
 
 it("keeps an unready draft window open instead of closing without saving", async () => {
@@ -196,6 +206,85 @@ it("renders smoked-glass error banner with dismiss and reply error state when th
     const dismiss = element.querySelector<HTMLButtonElement>(".popout-alert-dismiss")!;
     await act(async () => { dismiss.click(); });
     expect(element.querySelector(".popout-alert")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("hydrates hearthApi.listCategories() and passes resolved category names to ReplyDraftCard in reply pop-outs", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const sqliteCategories: Category[] = [
+    {
+      id: "cat-newsletters",
+      slug: "newsletters",
+      name: "Newsletters",
+      description: "Subscriptions and recurring digests",
+      sort_order: 3,
+      is_system: true,
+      color: "#38bdf8",
+      icon: null,
+    },
+    {
+      id: "cat-custom-digest",
+      slug: "custom-digest",
+      name: "Daily Digest",
+      description: "Custom digest category",
+      sort_order: 6,
+      is_system: false,
+      color: "#a855f7",
+      icon: null,
+    },
+  ];
+  const baseThread = {
+    ...BROWSER_DEMO_THREADS[3],
+    id: "thr-sqlite-nl",
+    category_id: "cat-newsletters",
+  };
+  let onThreadUpdated: ((event: { thread_id: string; category_id?: string | null }) => void) | undefined;
+  vi.mocked(listenHearthEvent).mockImplementation(((name: unknown, cb: (event: never) => void) => {
+    if (name === HEARTH_EVENTS.THREAD_UPDATED) {
+      onThreadUpdated = cb as typeof onThreadUpdated;
+    }
+    return Promise.resolve(() => {});
+  }) as typeof listenHearthEvent);
+  vi.mocked(hearthApi.listAccounts).mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+  vi.mocked(hearthApi.listCategories).mockResolvedValue(sqliteCategories);
+  vi.mocked(hearthApi.getThread)
+    .mockResolvedValueOnce({ thread: baseThread, labels: [], messages: [] } as never)
+    .mockResolvedValueOnce({
+      thread: { ...baseThread, category_id: "cat-custom-digest" },
+      labels: [],
+      messages: [],
+    } as never);
+
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(
+        <PopoutHost
+          route={{ kind: "reply", id: baseThread.id, accountId: baseThread.account_id }}
+        />,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(hearthApi.listCategories).toHaveBeenCalledTimes(1);
+    expect(replyDraftCardSpy).toHaveBeenCalled();
+    const initialProps = replyDraftCardSpy.mock.calls[replyDraftCardSpy.mock.calls.length - 1][0];
+    expect(initialProps.threadCategory).toBe("Newsletters");
+
+    await act(async () => {
+      onThreadUpdated?.({ thread_id: baseThread.id, category_id: "cat-custom-digest" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const updatedProps = replyDraftCardSpy.mock.calls[replyDraftCardSpy.mock.calls.length - 1][0];
+    expect(updatedProps.threadCategory).toBe("Daily Digest");
   } finally {
     await act(async () => root.unmount());
   }
