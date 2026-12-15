@@ -1,7 +1,9 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use hearth_core::{
-    Account, Database, EmailAddress, FetchedThread, HearthError, MailProviderKind, Message,
-    NetworkLogEntry, NetworkLogPurpose, Result, Thread,
+    Account, Database, EmailAddress, FetchedThread, HearthError, LabelKind, MailProviderKind,
+    Message, NetworkLogEntry, NetworkLogPurpose, Result, Thread,
 };
 use rusqlite::{params, OptionalExtension};
 
@@ -117,7 +119,24 @@ pub fn upsert_fetched_threads(
 
         for ft in fetched_threads {
             let t = &ft.thread;
-            let resolved_cat = if let Some(cat_ref) = t.category_id.as_deref() {
+            let has_gmail_spam = t
+                .label_ids
+                .iter()
+                .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL)
+                || ft.messages.iter().any(|m| {
+                    m.label_ids
+                        .iter()
+                        .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL)
+                });
+            let has_gmail_inbox = t.label_ids.iter().any(|l| l == "INBOX")
+                || ft
+                    .messages
+                    .iter()
+                    .any(|m| m.label_ids.iter().any(|l| l == "INBOX"));
+
+            let resolved_cat = if has_gmail_spam && !t.is_trashed {
+                Some(hearth_core::types::SPAM_CATEGORY_ID.to_string())
+            } else if let Some(cat_ref) = t.category_id.as_deref() {
                 tx.query_row(
                     "SELECT id FROM categories WHERE id = ?1 OR slug = ?1",
                     params![cat_ref],
@@ -127,6 +146,12 @@ pub fn upsert_fetched_threads(
             } else {
                 None
             };
+            let effective_is_archived = if has_gmail_spam && !t.is_trashed {
+                false
+            } else {
+                t.is_archived
+            };
+            let clear_gmail_spam_on_inbox: i64 = if !has_gmail_spam && has_gmail_inbox { 1 } else { 0 };
 
             let participants_json = serde_json::to_string(&t.participants)
                 .map_err(|e| HearthError::Serialization(e.to_string()))?;
@@ -146,7 +171,13 @@ pub fn upsert_fetched_threads(
                     subject = excluded.subject,
                     snippet = excluded.snippet,
                     participants_json = excluded.participants_json,
-                    category_id = COALESCE(threads.category_id, excluded.category_id),
+                    category_id = CASE
+                        WHEN excluded.category_id = 'cat-spam' THEN 'cat-spam'
+                        WHEN threads.category_id = 'cat-spam'
+                             AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id = 'gmail-spam')
+                             AND ?19 = 1 THEN excluded.category_id
+                        ELSE COALESCE(threads.category_id, excluded.category_id)
+                    END,
                     is_unread = excluded.is_unread,
                     is_starred = excluded.is_starred,
                     is_archived = excluded.is_archived,
@@ -155,7 +186,12 @@ pub fn upsert_fetched_threads(
                     last_message_at = excluded.last_message_at,
                     message_count = excluded.message_count,
                     ai_confidence = COALESCE(threads.ai_confidence, excluded.ai_confidence),
-                    ai_provider_id = COALESCE(threads.ai_provider_id, excluded.ai_provider_id),
+                    ai_provider_id = CASE
+                        WHEN threads.category_id = 'cat-spam'
+                             AND threads.ai_provider_id = 'gmail-spam'
+                             AND ?19 = 1 THEN excluded.ai_provider_id
+                        ELSE COALESCE(threads.ai_provider_id, excluded.ai_provider_id)
+                    END,
                     updated_at = excluded.updated_at",
                 params![
                     t.id,
@@ -167,7 +203,7 @@ pub fn upsert_fetched_threads(
                     resolved_cat,
                     if t.is_unread { 1 } else { 0 },
                     if t.is_starred { 1 } else { 0 },
-                    if t.is_archived { 1 } else { 0 },
+                    if effective_is_archived { 1 } else { 0 },
                     if t.is_trashed { 1 } else { 0 },
                     snoozed_until,
                     last_message_at,
@@ -176,8 +212,98 @@ pub fn upsert_fetched_threads(
                     t.ai_provider_id,
                     created_at,
                     updated_at,
+                    clear_gmail_spam_on_inbox,
                 ],
             )?;
+
+            for lbl in &ft.labels {
+                let kind_str = match lbl.kind {
+                    LabelKind::System => "system",
+                    LabelKind::User => "user",
+                    LabelKind::Category => "category",
+                };
+                tx.execute(
+                    "INSERT INTO labels (id, account_id, provider_label_id, name, kind, color, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(account_id, provider_label_id) DO UPDATE SET
+                        name = excluded.name,
+                        kind = excluded.kind,
+                        color = COALESCE(excluded.color, labels.color)",
+                    params![
+                        lbl.id,
+                        lbl.account_id,
+                        lbl.provider_label_id,
+                        lbl.name,
+                        kind_str,
+                        lbl.color,
+                        lbl.created_at.to_rfc3339(),
+                    ],
+                )?;
+            }
+
+            let mut effective_label_ids: Vec<String> = Vec::new();
+            let mut seen_label_ids: HashSet<String> = HashSet::new();
+            for lbl in &ft.labels {
+                if seen_label_ids.insert(lbl.provider_label_id.clone()) {
+                    effective_label_ids.push(lbl.provider_label_id.clone());
+                }
+            }
+            for provider_label_id in &t.label_ids {
+                if seen_label_ids.insert(provider_label_id.clone()) {
+                    effective_label_ids.push(provider_label_id.clone());
+                }
+            }
+            for msg in &ft.messages {
+                for provider_label_id in &msg.label_ids {
+                    if seen_label_ids.insert(provider_label_id.clone()) {
+                        effective_label_ids.push(provider_label_id.clone());
+                    }
+                }
+            }
+
+            if !effective_label_ids.is_empty() {
+                tx.execute(
+                    "DELETE FROM thread_labels WHERE thread_id = ?1",
+                    params![t.id],
+                )?;
+                for provider_label_id in &effective_label_ids {
+                    let kind_str = if provider_label_id.starts_with("CATEGORY_") {
+                        "category"
+                    } else if matches!(
+                        provider_label_id.as_str(),
+                        "INBOX"
+                            | "SENT"
+                            | "TRASH"
+                            | "SPAM"
+                            | "DRAFT"
+                            | "UNREAD"
+                            | "STARRED"
+                            | "IMPORTANT"
+                            | "CHAT"
+                    ) {
+                        "system"
+                    } else {
+                        "user"
+                    };
+                    let fallback_label_id = format!("{}:{provider_label_id}", t.account_id);
+                    tx.execute(
+                        "INSERT OR IGNORE INTO labels (id, account_id, provider_label_id, name, kind, color, created_at)
+                         VALUES (?1, ?2, ?3, ?3, ?4, NULL, ?5)",
+                        params![
+                            fallback_label_id,
+                            t.account_id,
+                            provider_label_id,
+                            kind_str,
+                            updated_at,
+                        ],
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO thread_labels (thread_id, label_id)
+                         SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = ?3",
+                        params![t.id, t.account_id, provider_label_id],
+                    )?;
+                }
+            }
 
             for msg in &ft.messages {
                 let from_json = serde_json::to_string(&msg.from_addr)
@@ -381,6 +507,56 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
     })
 }
 
+pub fn thread_has_gmail_spam_label(db: &Database, thread_id: &str) -> Result<bool> {
+    db.with_connection(|conn| {
+        let has_spam: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM thread_labels tl
+                JOIN labels l ON l.id = tl.label_id
+                WHERE tl.thread_id = ?1
+                  AND l.provider_label_id = ?2
+            )",
+            params![thread_id, hearth_core::types::GMAIL_SPAM_LABEL],
+            |row| row.get(0),
+        )?;
+        Ok(has_spam)
+    })
+}
+
+pub fn list_spam_provider_thread_ids(db: &Database, account_id: &str) -> Result<HashSet<String>> {
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT t.provider_thread_id
+             FROM threads t
+             WHERE t.account_id = ?1
+               AND (
+                   t.category_id = ?2
+                   OR EXISTS (
+                       SELECT 1
+                       FROM thread_labels tl
+                       JOIN labels l ON l.id = tl.label_id
+                       WHERE tl.thread_id = t.id
+                         AND l.provider_label_id = ?3
+                   )
+               )",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                account_id,
+                hearth_core::types::SPAM_CATEGORY_ID,
+                hearth_core::types::GMAIL_SPAM_LABEL
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut out = HashSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    })
+}
+
 pub fn update_thread_classification(
     db: &Database,
     thread_id: &str,
@@ -392,6 +568,12 @@ pub fn update_thread_classification(
         Some(raw) => resolve_category_id(db, raw)?,
         None => None,
     };
+    let effective_provider_id = if provider_id.trim().is_empty() {
+        "classifier"
+    } else {
+        provider_id
+    };
+    let is_spam = resolved_cat.as_deref() == Some(hearth_core::types::SPAM_CATEGORY_ID);
     let now = Utc::now().to_rfc3339();
     db.with_connection(|conn| {
         let account_id: Option<String> = conn
@@ -404,15 +586,28 @@ pub fn update_thread_classification(
         let Some(account_id) = account_id else {
             return Ok(None);
         };
-        conn.execute(
-            "UPDATE threads
-             SET category_id = ?2,
-                 ai_confidence = ?3,
-                 ai_provider_id = ?4,
-                 updated_at = ?5
-             WHERE id = ?1",
-            params![thread_id, resolved_cat, confidence, provider_id, now],
-        )?;
+        if is_spam {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = ?2,
+                     is_archived = 0,
+                     ai_confidence = ?3,
+                     ai_provider_id = ?4,
+                     updated_at = ?5
+                 WHERE id = ?1",
+                params![thread_id, resolved_cat, confidence, effective_provider_id, now],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE threads
+                 SET category_id = ?2,
+                     ai_confidence = ?3,
+                     ai_provider_id = ?4,
+                     updated_at = ?5
+                 WHERE id = ?1",
+                params![thread_id, resolved_cat, confidence, effective_provider_id, now],
+            )?;
+        }
         Ok(Some((account_id, resolved_cat)))
     })
 }
@@ -432,12 +627,13 @@ pub fn list_threads_for_classification(
     reclassify_all: bool,
     limit: usize,
 ) -> Result<Vec<ThreadClassificationCandidate>> {
+    // When `!reclassify_all`, NEVER re-evaluate threads already stamped with `ai_provider_id`
+    // (including threads evaluated and left in Other with `category_id IS NULL`).
+    let _ = only_unevaluated;
     let category_filter = if reclassify_all {
         ""
-    } else if only_unevaluated {
-        "AND t.category_id IS NULL AND t.ai_provider_id IS NULL"
     } else {
-        "AND t.category_id IS NULL"
+        "AND t.category_id IS NULL AND t.ai_provider_id IS NULL"
     };
 
     let sql = format!(
@@ -462,6 +658,14 @@ pub fn list_threads_for_classification(
          )
          WHERE t.is_trashed = 0
            AND t.is_archived = 0
+           AND COALESCE(t.category_id, '') != 'cat-spam'
+           AND NOT EXISTS (
+               SELECT 1
+               FROM thread_labels tl
+               JOIN labels l ON l.id = tl.label_id
+               WHERE tl.thread_id = t.id
+                 AND l.provider_label_id = 'SPAM'
+           )
            AND (?1 IS NULL OR t.account_id = ?1)
            {category_filter}
          ORDER BY t.last_message_at DESC

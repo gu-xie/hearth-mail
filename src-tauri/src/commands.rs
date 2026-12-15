@@ -39,10 +39,12 @@ pub struct OAuthLoginStart {
     pub state: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListThreadsRequest {
     pub account_id: Option<String>,
     pub category_id: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
     pub limit: Option<u32>,
     pub before: Option<(String, String)>,
     pub text: Option<String>,
@@ -328,7 +330,7 @@ async fn sync_account(
                     });
                     Ok(())
                 };
-                let details = state
+                let mut details = state
                     .gmail_provider
                     .sync_progressive(account, &mut on_batch)
                     .await
@@ -336,6 +338,47 @@ async fn sync_account(
                 if !details.deleted_thread_ids.is_empty() {
                     storage::upsert_fetched_threads(&state.db, &[], &details.deleted_thread_ids)
                         .map_err(err_str)?;
+                }
+                // On incremental sync (existing cursor), perform a lightweight best-effort
+                // capped fetch for any Gmail `SPAM` threads not yet cached locally so upgraded
+                // accounts populate the Spam carve-out without slowing or failing inbox sync.
+                let is_incremental = account
+                    .sync_cursor
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                let spam_cap = state.gmail_provider.config().spam_sync_max_threads;
+                if is_incremental && spam_cap > 0 {
+                    if let Ok(existing_spam) =
+                        storage::list_spam_provider_thread_ids(&state.db, &account.id)
+                    {
+                        if let Ok(new_spam) = state
+                            .gmail_provider
+                            .fetch_recent_spam_threads(account, spam_cap, &existing_spam)
+                            .await
+                        {
+                            if !new_spam.is_empty() {
+                                let spam_msg_count: usize =
+                                    new_spam.iter().map(|ft| ft.messages.len()).sum();
+                                if storage::upsert_fetched_threads(&state.db, &new_spam, &[])
+                                    .is_ok()
+                                {
+                                    details.result.threads_upserted += new_spam.len();
+                                    details.result.messages_upserted += spam_msg_count;
+                                    for ft in &new_spam {
+                                        sink.on_thread_updated(OpsThreadUpdatedEvent {
+                                            account_id: account.id.clone(),
+                                            thread_id: ft.thread.id.clone(),
+                                            category_id: Some(
+                                                hearth_core::types::SPAM_CATEGORY_ID.to_string(),
+                                            ),
+                                            reason: "sync_upserted".to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 storage::update_account_sync(
                     &state.db,
@@ -657,24 +700,78 @@ pub async fn check_send_intent_with_state(
     }
 }
 
+fn build_classification_context(categories: &[Category]) -> Option<Value> {
+    let mut descriptions = serde_json::Map::new();
+    for cat in categories {
+        if let Some(desc) = cat
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            descriptions.insert(
+                cat.slug.clone(),
+                Value::String(format!("{} — {}", cat.name, desc)),
+            );
+        }
+    }
+    if descriptions.is_empty() {
+        None
+    } else {
+        Some(serde_json::json!({ "label_descriptions": descriptions }))
+    }
+}
+
 pub async fn classify_thread_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
     req: ClassifyThreadRequest,
 ) -> Result<DecisionResponse, String> {
+    // If Gmail already flagged this thread as SPAM, immediately assign `cat-spam` locally
+    // without wasting an AI classification call.
+    if storage::thread_has_gmail_spam_label(&state.db, &req.thread_id).unwrap_or(false) {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        if let Some((account_id, resolved_cat)) = storage::update_thread_classification(
+            &state.db,
+            &req.thread_id,
+            Some(hearth_core::types::SPAM_CATEGORY_ID),
+            1.0,
+            "gmail-spam",
+        )
+        .map_err(err_str)?
+        {
+            sink.on_thread_updated(OpsThreadUpdatedEvent {
+                account_id,
+                thread_id: req.thread_id,
+                category_id: resolved_cat,
+                reason: "classified".to_string(),
+            });
+        }
+        return Ok(DecisionResponse {
+            request_id,
+            provider_id: "gmail-spam".to_string(),
+            model: "gmail-spam-filter".to_string(),
+            label: Some(hearth_core::types::SPAM_CATEGORY_SLUG.to_string()),
+            confidence: 1.0,
+            scores: vec![hearth_core::LabelScore {
+                label: hearth_core::types::SPAM_CATEGORY_SLUG.to_string(),
+                probability: 1.0,
+            }],
+            raw_score: None,
+            latency_ms: 0,
+            leaves_device: false,
+        });
+    }
+
     let router = state
         .classifier_router(req.profile_id.as_deref())
         .map_err(|e| e.to_string())?;
     let started_at = Utc::now();
 
+    let categories = state.db.list_categories().map_err(err_str)?;
+    let context = build_classification_context(&categories);
     let labels = if req.labels.is_empty() {
-        state
-            .db
-            .list_categories()
-            .map_err(err_str)?
-            .into_iter()
-            .map(|c| c.slug)
-            .collect()
+        categories.into_iter().map(|c| c.slug).collect()
     } else {
         req.labels
     };
@@ -682,10 +779,10 @@ pub async fn classify_thread_with_sink(
     let decision_req = DecisionRequest {
         request_id: uuid::Uuid::new_v4().to_string(),
         task: DecisionTaskKind::Choice,
-        question: "Which split-inbox category best matches this thread?".to_string(),
+        question: "Which split-inbox category best matches this thread? Use 'spam' for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam.".to_string(),
         input_text: format!("Subject: {}\n\n{}", req.subject, req.body_excerpt),
         labels,
-        context: None,
+        context,
     };
 
     let outcome = router
@@ -781,13 +878,9 @@ pub async fn classify_backlog_with_sink(
         );
     }
 
-    let labels: Vec<String> = state
-        .db
-        .list_categories()
-        .map_err(err_str)?
-        .into_iter()
-        .map(|c| c.slug)
-        .collect();
+    let categories = state.db.list_categories().map_err(err_str)?;
+    let classification_context = build_classification_context(&categories);
+    let labels: Vec<String> = categories.into_iter().map(|c| c.slug).collect();
 
     let account_filter = req
         .account_id
@@ -873,10 +966,10 @@ pub async fn classify_backlog_with_sink(
         let decision_req = DecisionRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
             task: DecisionTaskKind::Choice,
-            question: "Which split-inbox category best matches this thread?".to_string(),
+            question: "Which split-inbox category best matches this thread? Use 'spam' for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam.".to_string(),
             input_text: format!("Subject: {}\n\n{}", candidate.subject, candidate.body_excerpt),
             labels: labels.clone(),
-            context: None,
+            context: classification_context.clone(),
         };
 
         let res = router.classify(decision_req).await;
@@ -1210,9 +1303,8 @@ pub async fn list_categories(state: State<'_, AppState>) -> Result<Vec<Category>
     state.db.list_categories().map_err(err_str)
 }
 
-#[tauri::command]
-pub async fn list_threads(
-    state: State<'_, AppState>,
+pub fn list_threads_with_state(
+    state: &AppState,
     query: ListThreadsRequest,
 ) -> Result<Vec<Thread>, String> {
     state
@@ -1220,6 +1312,7 @@ pub async fn list_threads(
         .query_threads(hearth_core::db::ThreadQuery {
             account_id: query.account_id.as_deref(),
             category_id: query.category_id.as_deref(),
+            folder: query.folder.as_deref(),
             limit: query.limit.unwrap_or(50),
             before: query.before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())),
             text: query.text.as_deref(),
@@ -1227,6 +1320,14 @@ pub async fn list_threads(
             has_attachments: query.has_attachments.unwrap_or(false),
         })
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_threads(
+    state: State<'_, AppState>,
+    query: ListThreadsRequest,
+) -> Result<Vec<Thread>, String> {
+    list_threads_with_state(&state, query)
 }
 
 #[tauri::command]
@@ -1840,7 +1941,8 @@ mod tests {
                 .iter()
                 .map(|c| c.thread_id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["thr-uncat-1", "thr-uncat-html"]
+            vec!["thr-uncat-1"],
+            "evaluated Other threads (ai_provider_id IS NOT NULL) must be skipped when reclassify_all=false"
         );
 
         let all =
@@ -2372,6 +2474,287 @@ mod tests {
         assert_eq!(off_batch.active_profile, "off");
         assert_eq!(off_batch.total_candidates, 0);
         assert_eq!(off_batch.classified, 0);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn spam_quarantine_end_to_end_gmail_ai_ops_and_evaluated_other_skip() {
+        let request_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let request_count_srv = Arc::clone(&request_count);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                request_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req_text = String::from_utf8_lossy(&buf[..n]);
+                let (label, confidence) = if req_text.contains("Crypto Scam") {
+                    ("spam", 0.96)
+                } else {
+                    ("other", 0.30)
+                };
+                let resp_body = serde_json::json!({
+                    "request_id": "req-spam-e2e",
+                    "provider_id": "mock-jev",
+                    "model": "clef-flash",
+                    "label": label,
+                    "confidence": confidence,
+                    "scores": [{ "label": label, "probability": confidence }],
+                    "latency_ms": 4,
+                    "leaves_device": false
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-spam-e2e-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: Some("User".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_ft = |id: &str, subject: &str, labels: Vec<&str>, offset_secs: i64| {
+            let ts = now + chrono::Duration::seconds(offset_secs);
+            FetchedThread {
+                thread: Thread {
+                    id: id.to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_thread_id: format!("p-{id}"),
+                    subject: subject.to_string(),
+                    snippet: subject.to_string(),
+                    participants: vec![],
+                    category_id: None,
+                    is_unread: true,
+                    is_starred: false,
+                    is_archived: false,
+                    is_trashed: false,
+                    snoozed_until: None,
+                    last_message_at: ts,
+                    message_count: 1,
+                    label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    created_at: ts,
+                    updated_at: ts,
+                },
+                messages: vec![hearth_core::Message {
+                    id: format!("msg-{id}"),
+                    thread_id: id.to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_message_id: format!("pm-{id}"),
+                    from_addr: EmailAddress {
+                        name: None,
+                        email: "sender@example.com".to_string(),
+                    },
+                    to_addrs: vec![],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: subject.to_string(),
+                    snippet: subject.to_string(),
+                    body_text: Some(subject.to_string()),
+                    body_html: None,
+                    sent_at: ts,
+                    is_unread: true,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
+                    created_at: ts,
+                }],
+                labels: vec![],
+            }
+        };
+
+        // Upsert 3 threads: one pre-labeled Gmail SPAM, one incoming AI-spam candidate, one Other candidate.
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                make_ft("thr-gmail-spam", "Lottery Winner", vec!["SPAM"], 30),
+                make_ft("thr-ai-spam", "Crypto Scam Alert", vec!["INBOX"], 20),
+                make_ft("thr-other", "Random Hello", vec!["INBOX"], 10),
+            ],
+            &[],
+        )
+        .unwrap();
+
+        let ids_in_folder = |folder: Option<&str>| -> Vec<String> {
+            list_threads_with_state(
+                &state,
+                ListThreadsRequest {
+                    account_id: Some("acc-1".to_string()),
+                    folder: folder.map(ToString::to_string),
+                    limit: Some(50),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+        };
+
+        // 1. Gmail SPAM thread is auto-tagged `cat-spam`, excluded from inbox/archived/starred/all, and ONLY in spam.
+        assert_eq!(ids_in_folder(Some("spam")), vec!["thr-gmail-spam"]);
+        assert_eq!(ids_in_folder(Some("inbox")), vec!["thr-ai-spam", "thr-other"]);
+        assert_eq!(ids_in_folder(Some("all")), vec!["thr-ai-spam", "thr-other"]);
+        assert!(ids_in_folder(Some("archived")).is_empty());
+        assert!(ids_in_folder(Some("starred")).is_empty());
+
+        let sink = Arc::new(RecordingEventSink::default());
+
+        // 2. Direct classify_thread on Gmail SPAM thread short-circuits with 0 AI network calls!
+        let direct = classify_thread_with_sink(
+            &state,
+            sink.as_ref(),
+            ClassifyThreadRequest {
+                thread_id: "thr-gmail-spam".to_string(),
+                subject: "Lottery Winner".to_string(),
+                body_excerpt: "Claim prize".to_string(),
+                labels: vec![],
+                profile_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(direct.label.as_deref(), Some("spam"));
+        assert_eq!(direct.provider_id, "gmail-spam");
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 3. Backlog classify skips `thr-gmail-spam`, classifies `thr-ai-spam` -> cat-spam and `thr-other` -> Other (None).
+        let first_pass = classify_backlog_with_sink(
+            &state,
+            sink.as_ref(),
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(false),
+                profile_id: None,
+                thread_ids: None,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first_pass.total_candidates, 2);
+        assert_eq!(first_pass.classified, 2);
+        assert_eq!(first_pass.categorized, 1);
+        assert_eq!(first_pass.left_in_other, 1);
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // AI-classified `thr-ai-spam` is now quarantined out of core Inbox & All Mail into Spam!
+        assert_eq!(ids_in_folder(Some("spam")), vec!["thr-gmail-spam", "thr-ai-spam"]);
+        assert_eq!(ids_in_folder(Some("inbox")), vec!["thr-other"]);
+        assert_eq!(ids_in_folder(Some("all")), vec!["thr-other"]);
+        assert_eq!(ids_in_folder(None), vec!["thr-other"]);
+
+        // 4. Subsequent classify_backlog with `reclassify_all = false` MUST skip the evaluated Other thread!
+        let second_pass = classify_backlog_with_sink(
+            &state,
+            sink.as_ref(),
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(false),
+                profile_id: None,
+                thread_ids: None,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second_pass.total_candidates, 0);
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // 5. Explicit `reclassify_all = true` re-evaluates `thr-other` (still skipping spam threads!).
+        let reclass = classify_backlog_with_sink(
+            &state,
+            sink.as_ref(),
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(25),
+                reclassify_all: Some(true),
+                profile_id: None,
+                thread_ids: None,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reclass.total_candidates, 1);
+        assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // 6. MarkSpam moves `thr-other` into Spam; UnmarkSpam moves `thr-other` back into Inbox!
+        enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-other".to_string(),
+                message_id: None,
+                kind: OpKind::MarkSpam,
+                payload_json: None,
+            },
+        )
+        .unwrap();
+        assert!(ids_in_folder(Some("inbox")).is_empty());
+        assert_eq!(
+            ids_in_folder(Some("spam")),
+            vec!["thr-gmail-spam", "thr-ai-spam", "thr-other"]
+        );
+
+        enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-other".to_string(),
+                message_id: None,
+                kind: OpKind::UnmarkSpam,
+                payload_json: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(ids_in_folder(Some("inbox")), vec!["thr-other"]);
+        assert_eq!(ids_in_folder(Some("spam")), vec!["thr-gmail-spam", "thr-ai-spam"]);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

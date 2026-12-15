@@ -195,7 +195,17 @@ pub(crate) fn gmail_thread_to_fetched(
     let has_inbox = messages
         .iter()
         .any(|m| m.label_ids.iter().any(|l| l == "INBOX"));
-    let is_archived = !messages.is_empty() && !is_trashed && !has_inbox;
+    let has_spam = messages.iter().any(|m| {
+        m.label_ids
+            .iter()
+            .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL)
+    });
+    let is_archived = !messages.is_empty() && !is_trashed && !has_inbox && !has_spam;
+    let category_id = if has_spam && !is_trashed {
+        Some(hearth_core::types::SPAM_CATEGORY_ID.to_string())
+    } else {
+        None
+    };
 
     let thread = Thread {
         id: thread_id,
@@ -204,7 +214,7 @@ pub(crate) fn gmail_thread_to_fetched(
         subject: thread_subject.unwrap_or_default(),
         snippet: thread_snippet.unwrap_or_default(),
         participants,
-        category_id: None,
+        category_id,
         is_unread,
         is_starred,
         is_archived,

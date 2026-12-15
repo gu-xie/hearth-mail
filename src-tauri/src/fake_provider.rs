@@ -193,6 +193,38 @@ impl MailProvider for FakeMailProvider {
                     }
                 }
                 OpKind::ApplyLabel | OpKind::RemoveLabel => {}
+                OpKind::MarkSpam => {
+                    ft.thread.category_id = Some(hearth_core::types::SPAM_CATEGORY_ID.to_string());
+                    ft.thread.is_archived = false;
+                    ft.thread.label_ids.retain(|l| l != "INBOX");
+                    if !ft
+                        .thread
+                        .label_ids
+                        .iter()
+                        .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL)
+                    {
+                        ft.thread
+                            .label_ids
+                            .push(hearth_core::types::GMAIL_SPAM_LABEL.to_string());
+                    }
+                }
+                OpKind::UnmarkSpam => {
+                    let restored = op
+                        .payload_json
+                        .as_ref()
+                        .and_then(|v| v.get("category_id"))
+                        .and_then(|v| v.as_str())
+                        .filter(|c| !hearth_core::types::is_spam_category_ref(c))
+                        .map(ToString::to_string);
+                    ft.thread.category_id = restored;
+                    ft.thread.is_archived = false;
+                    ft.thread
+                        .label_ids
+                        .retain(|l| l != hearth_core::types::GMAIL_SPAM_LABEL);
+                    if !ft.thread.label_ids.iter().any(|l| l == "INBOX") {
+                        ft.thread.label_ids.push("INBOX".to_string());
+                    }
+                }
             }
             ft.thread.updated_at = Utc::now();
         }

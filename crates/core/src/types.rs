@@ -4,6 +4,19 @@ use serde_json::Value;
 
 use crate::error::{HearthError, Result};
 
+/// Built-in category ID for quarantined spam threads (Gmail `SPAM` or AI-classified spam).
+pub const SPAM_CATEGORY_ID: &str = "cat-spam";
+/// Built-in category slug for quarantined spam threads.
+pub const SPAM_CATEGORY_SLUG: &str = "spam";
+/// Gmail system label ID for spam threads.
+pub const GMAIL_SPAM_LABEL: &str = "SPAM";
+
+/// Returns `true` when `value` refers to the built-in Spam category (`cat-spam` or `spam`).
+pub fn is_spam_category_ref(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    normalized == SPAM_CATEGORY_ID || normalized == SPAM_CATEGORY_SLUG
+}
+
 /// Supported mail backend kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +142,8 @@ pub enum OpKind {
     MoveCategory,
     Snooze,
     Unsnooze,
+    MarkSpam,
+    UnmarkSpam,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

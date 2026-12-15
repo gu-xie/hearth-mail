@@ -25,6 +25,54 @@ pub(crate) struct RemoteDecisionPayload<'a> {
     pub model: Option<&'a str>,
 }
 
+/// Returns a model-friendly criterion description for a category slug (including the built-in
+/// `spam` quarantine target), honoring optional overrides under `context["label_descriptions"]`.
+pub(crate) fn label_criterion_description(label: &str, context: Option<&Value>) -> String {
+    if let Some(custom) = context
+        .and_then(|v| v.get("label_descriptions"))
+        .and_then(|v| v.get(label))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return custom.to_string();
+    }
+
+    match label.trim().to_ascii_lowercase().as_str() {
+        "important" | "cat-important" => {
+            "Important — high-priority conversations from people you work with or personal contacts"
+                .to_string()
+        }
+        "needs-reply" | "cat-needs-reply" => {
+            "Needs Reply — threads asking a direct question or waiting on your response".to_string()
+        }
+        "newsletters" | "cat-newsletters" => {
+            "Newsletters — opted-in subscriptions, digests, product updates, and legitimate promotional mail"
+                .to_string()
+        }
+        "receipts" | "cat-receipts" => {
+            "Receipts — orders, invoices, billing statements, and travel confirmations".to_string()
+        }
+        "notifications" | "cat-notifications" => {
+            "Notifications — automated alerts, CI updates, and service notices".to_string()
+        }
+        "spam" | "cat-spam" => {
+            "Spam — unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam that should be quarantined out of the inbox"
+                .to_string()
+        }
+        _ => label.to_string(),
+    }
+}
+
+/// Formats a compact bullet list of allowed labels and their descriptions for LLM prompts.
+pub(crate) fn format_label_definitions(labels: &[String], context: Option<&Value>) -> String {
+    labels
+        .iter()
+        .map(|label| format!("- {}: {}", label, label_criterion_description(label, context)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) fn read_optional_secret(
     secret_store: &dyn SecretStore,
     keychain_item: Option<&str>,

@@ -76,6 +76,9 @@ pub struct GmailConfig {
     /// Threads handed to the caller per batch during initial sync, so the inbox fills
     /// progressively instead of waiting for the whole first sync.
     pub initial_sync_batch_size: usize,
+    /// Maximum recent Gmail `SPAM`-labeled threads fetched per sync to populate the
+    /// dedicated Spam carve-out folder (capped & best-effort so inbox sync never slows).
+    pub spam_sync_max_threads: usize,
 }
 
 impl Default for GmailConfig {
@@ -94,6 +97,7 @@ impl Default for GmailConfig {
             initial_sync_request_delay: Duration::from_millis(45),
             initial_sync_concurrency: 4,
             initial_sync_batch_size: 10,
+            spam_sync_max_threads: 25,
         }
     }
 }
@@ -334,6 +338,7 @@ impl GmailProvider {
             {
                 let mut pairs = url.query_pairs_mut();
                 pairs.append_pair("maxResults", &page_size.to_string());
+                pairs.append_pair("includeSpamTrash", "false");
                 if let Some(token) = page_token.as_deref() {
                     pairs.append_pair("pageToken", token);
                 }
@@ -416,6 +421,27 @@ impl GmailProvider {
         drop(fetches);
         if !batch.is_empty() {
             on_batch(batch)?;
+        }
+
+        // Lightweight capped Gmail SPAM fetch so pre-existing Gmail-filtered spam
+        // populates the dedicated Spam carve-out without ever delaying or failing inbox sync.
+        if self.config.spam_sync_max_threads > 0 {
+            if let Ok(spam_threads) = self
+                .fetch_recent_spam_threads(
+                    account,
+                    self.config.spam_sync_max_threads,
+                    &seen_ids,
+                )
+                .await
+            {
+                if !spam_threads.is_empty() {
+                    for ft in &spam_threads {
+                        messages_upserted += ft.messages.len();
+                        threads_upserted += 1;
+                    }
+                    on_batch(spam_threads)?;
+                }
+            }
         }
 
         if latest_history_id.is_none() {
@@ -582,6 +608,110 @@ impl GmailProvider {
             fetched_threads,
             deleted_thread_ids,
         })
+    }
+
+    /// Lists up to `max_threads` recent Gmail thread IDs carrying the `"SPAM"` label.
+    pub async fn list_spam_thread_ids(
+        &self,
+        account: &Account,
+        max_threads: usize,
+    ) -> Result<Vec<String>> {
+        let cap = max_threads.min(100);
+        if cap == 0 {
+            return Ok(Vec::new());
+        }
+        let mut url = self.endpoint_url("/gmail/v1/users/me/threads")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("labelIds", hearth_core::types::GMAIL_SPAM_LABEL);
+            pairs.append_pair("includeSpamTrash", "true");
+            pairs.append_pair("maxResults", &cap.to_string());
+        }
+
+        let resp = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSync,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+            )
+            .await?;
+
+        if !(200..300).contains(&resp.status) {
+            return Err(self.api_error(resp.status, &resp.body));
+        }
+
+        let list: GmailThreadListResponse = serde_json::from_slice(&resp.body).map_err(|e| {
+            HearthError::Serialization(format!("invalid Gmail spam threads.list response: {e}"))
+        })?;
+
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for summary in list.threads.unwrap_or_default() {
+            if seen.insert(summary.id.clone()) {
+                ids.push(summary.id);
+                if ids.len() >= cap {
+                    break;
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Best-effort capped fetch of recent Gmail `"SPAM"` threads, skipping any
+    /// `provider_thread_id` already present in `skip_provider_thread_ids`.
+    /// Only returns threads whose fetched Gmail labels actually include `"SPAM"`.
+    pub async fn fetch_recent_spam_threads(
+        &self,
+        account: &Account,
+        max_threads: usize,
+        skip_provider_thread_ids: &HashSet<String>,
+    ) -> Result<Vec<FetchedThread>> {
+        let candidate_ids: Vec<String> = self
+            .list_spam_thread_ids(account, max_threads)
+            .await?
+            .into_iter()
+            .filter(|tid| !skip_provider_thread_ids.contains(tid))
+            .collect();
+        if candidate_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let concurrency = self.config.initial_sync_concurrency.max(1);
+        let delay = self.config.initial_sync_request_delay;
+        let started = tokio::time::Instant::now();
+        let planned: Vec<(tokio::time::Instant, String)> = candidate_ids
+            .into_iter()
+            .enumerate()
+            .map(|(idx, tid)| {
+                let offset = delay.saturating_mul(u32::try_from(idx).unwrap_or(u32::MAX));
+                (started + offset, tid)
+            })
+            .collect();
+
+        let mut fetches = stream::iter(planned)
+            .map(|(start_at, tid)| async move {
+                tokio::time::sleep_until(start_at).await;
+                self.fetch_thread_with_history(account, &tid).await
+            })
+            .buffered(concurrency);
+
+        let mut out = Vec::new();
+        while let Some(outcome) = fetches.next().await {
+            if let Ok((fetched, _hist)) = outcome {
+                let has_spam = fetched
+                    .thread
+                    .label_ids
+                    .iter()
+                    .any(|l| l == hearth_core::types::GMAIL_SPAM_LABEL);
+                if has_spam && !fetched.thread.is_trashed {
+                    out.push(fetched);
+                }
+            }
+        }
+        Ok(out)
     }
 
     async fn fetch_profile_history_id(&self, account: &Account) -> Result<Option<String>> {
@@ -984,6 +1114,24 @@ impl MailProvider for GmailProvider {
                 self.modify_thread_labels(account, &thread_id, &add_labels, &remove_labels)
                     .await
             }
+            OpKind::MarkSpam => {
+                self.modify_thread_labels(
+                    account,
+                    &thread_id,
+                    &[hearth_core::types::GMAIL_SPAM_LABEL.to_string()],
+                    &["INBOX".to_string()],
+                )
+                .await
+            }
+            OpKind::UnmarkSpam => {
+                self.modify_thread_labels(
+                    account,
+                    &thread_id,
+                    &["INBOX".to_string()],
+                    &[hearth_core::types::GMAIL_SPAM_LABEL.to_string()],
+                )
+                .await
+            }
         }
     }
 
@@ -1139,7 +1287,7 @@ fn resolve_category_label_mutation(op: &Operation) -> Result<(Vec<String>, Vec<S
     };
 
     let mut add = extract_string_array(payload.get("add_label_ids"));
-    let remove = extract_string_array(payload.get("remove_label_ids"));
+    let mut remove = extract_string_array(payload.get("remove_label_ids"));
 
     if add.is_empty() {
         if let Some(explicit_label) = payload
@@ -1161,6 +1309,11 @@ fn resolve_category_label_mutation(op: &Operation) -> Result<(Vec<String>, Vec<S
         {
             if let Some(gmail_label) = map_hearth_category_to_gmail_label(cat) {
                 add.push(gmail_label.to_string());
+                if gmail_label == hearth_core::types::GMAIL_SPAM_LABEL
+                    && !remove.iter().any(|l| l == "INBOX")
+                {
+                    remove.push("INBOX".to_string());
+                }
             }
         }
     }
@@ -1184,6 +1337,7 @@ fn map_hearth_category_to_gmail_label(category: &str) -> Option<&'static str> {
         "important" | "cat-important" => Some("IMPORTANT"),
         "newsletters" | "cat-newsletters" | "promotions" => Some("CATEGORY_PROMOTIONS"),
         "notifications" | "cat-notifications" | "updates" => Some("CATEGORY_UPDATES"),
+        "spam" | "cat-spam" => Some(hearth_core::types::GMAIL_SPAM_LABEL),
         "primary" | "personal" => Some("CATEGORY_PERSONAL"),
         "social" => Some("CATEGORY_SOCIAL"),
         "forums" => Some("CATEGORY_FORUMS"),

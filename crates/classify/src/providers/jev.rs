@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use crate::http::{execute_logged_request, join_endpoint_url};
 use crate::network_log::{privacy_badge_for_url, NetworkLogSink};
 use crate::providers::common::{
-    check_remote_health, extract_error_detail, parse_native_jev_response, read_optional_secret,
-    RemoteDecisionPayload,
+    check_remote_health, extract_error_detail, label_criterion_description,
+    parse_native_jev_response, read_optional_secret, RemoteDecisionPayload,
 };
 
 pub const DEFAULT_JEV_DECIDE_PATH: &str = "/v1/decide";
@@ -138,7 +138,10 @@ impl DecisionProvider for JevProvider {
         let body = if url.path().ends_with("/v1/systemone") {
             let mut criteria: BTreeMap<&str, Value> = BTreeMap::new();
             for label in &req.labels {
-                criteria.insert(label.as_str(), Value::String(label.clone()));
+                criteria.insert(
+                    label.as_str(),
+                    Value::String(label_criterion_description(label, req.context.as_ref())),
+                );
             }
             let payload = json!({
                 "model": self.model,
