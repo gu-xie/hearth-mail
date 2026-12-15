@@ -20,6 +20,9 @@ use crate::types::{
 /// `app_metadata` key indicating a one-time post-migration v4 inbox reclassification is pending.
 pub const METADATA_NEEDS_V4_RECLASSIFY: &str = "needs_v4_reclassify";
 
+/// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v1).
+pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
+
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
     pub version: i64,
@@ -426,7 +429,24 @@ impl Database {
                 }
             }
         }
+        run_snippet_cleanup_v1_if_needed(&mut conn)?;
         Ok(())
+    }
+
+    /// Recomputes stored message and thread preview snippets from stored message bodies
+    /// (falling back to sanitizing existing snippet text when no body is stored).
+    ///
+    /// Safe and idempotent to call multiple times: only rows whose snippet actually changes
+    /// are updated, and no other columns are modified.
+    pub fn regenerate_stored_snippets(&self) -> Result<usize> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
+        let tx = conn.transaction()?;
+        let updated = regenerate_stored_snippets_tx(&tx)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     pub fn applied_migration_versions(&self) -> Result<Vec<i64>> {
@@ -1765,6 +1785,111 @@ fn run_v4_data_migration(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn run_snippet_cleanup_v1_if_needed(conn: &mut Connection) -> Result<usize> {
+    let already_done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key = ?1",
+            params![METADATA_SNIPPET_CLEANUP_V1],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if already_done.as_deref() == Some("1") {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction()?;
+    let updated = regenerate_stored_snippets_tx(&tx)?;
+    tx.execute(
+        "INSERT INTO app_metadata (key, value, updated_at)
+         VALUES (?1, '1', ?2)
+         ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at",
+        params![METADATA_SNIPPET_CLEANUP_V1, Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()?;
+    Ok(updated)
+}
+
+fn regenerate_stored_snippets_tx(tx: &Connection) -> Result<usize> {
+    struct StoredMessageRow {
+        id: String,
+        thread_id: String,
+        snippet: String,
+        body_text: Option<String>,
+        body_html: Option<String>,
+    }
+
+    let messages: Vec<StoredMessageRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, thread_id, snippet, body_text, body_html
+             FROM messages
+             ORDER BY sent_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StoredMessageRow {
+                id: row.get(0)?,
+                thread_id: row.get(1)?,
+                snippet: row.get(2)?,
+                body_text: row.get(3)?,
+                body_html: row.get(4)?,
+            })
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    let mut updated_rows = 0usize;
+    let mut latest_snippet_by_thread: HashMap<String, String> = HashMap::new();
+
+    for msg in messages {
+        let rebuilt = crate::snippet::build_snippet(
+            msg.body_text.as_deref(),
+            msg.body_html.as_deref(),
+            Some(msg.snippet.as_str()),
+        );
+        if rebuilt != msg.snippet {
+            tx.execute(
+                "UPDATE messages SET snippet = ?1 WHERE id = ?2",
+                params![rebuilt, msg.id],
+            )?;
+            updated_rows += 1;
+        }
+        if !rebuilt.is_empty() && !latest_snippet_by_thread.contains_key(&msg.thread_id) {
+            latest_snippet_by_thread.insert(msg.thread_id, rebuilt);
+        }
+    }
+
+    let threads: Vec<(String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, snippet FROM threads")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    for (thread_id, old_snippet) in threads {
+        let new_snippet = match latest_snippet_by_thread.get(&thread_id) {
+            Some(s) => s.clone(),
+            None => crate::snippet::sanitize_snippet_text(&old_snippet),
+        };
+        if new_snippet != old_snippet {
+            tx.execute(
+                "UPDATE threads SET snippet = ?1 WHERE id = ?2",
+                params![new_snippet, thread_id],
+            )?;
+            updated_rows += 1;
+        }
+    }
+
+    Ok(updated_rows)
+}
+
 fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     let provider_str: String = row.get(1)?;
     let provider = MailProviderKind::parse(&provider_str).ok_or_else(|| {
@@ -2767,5 +2892,216 @@ mod tests {
         .unwrap();
         assert!(db.get_imap_account_config("acc-imap-1").unwrap().is_none());
         assert!(db.list_threads(None, None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn snippet_cleanup_migration_rebuilds_css_previews_and_is_idempotent() {
+        // Build a v5 database without the snippet_cleanup_v1_done marker, simulating an
+        // existing user upgrading from v0.11.6 / v0.11.8 with CSS-polluted snippets.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        let now = "2026-12-15T12:00:00Z";
+        for m in MIGRATIONS {
+            let rebuilds_fk_parent = m.version == 5;
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(m.sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![m.version, m.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES ('acc-1', 'imap', 'reader@example.test', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // 1. HTML-only newsletter whose stored snippet was truncated raw CSS.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, is_starred, created_at, updated_at
+             ) VALUES (
+                'thr-html-css', 'acc-1', 'p-1', 'Weekly Digest',
+                'body {width: 600px;margin: 0 auto;} table {border-...', ?1, 1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-html-css', 'thr-html-css', 'acc-1', 'pm-1',
+                '{\"email\":\"news@example.test\"}', 'Weekly Digest',
+                'body {width: 600px;margin: 0 auto;} table {border-...',
+                NULL,
+                '<html><head><style>body {width: 600px;margin: 0 auto;} table {border-collapse: collapse;}</style></head><body><!--[if mso]><style>sup { font-size: 100% !important; }</style><![endif]--><p>View this post on the web</p><p>Top stories &amp; insights for this week.</p></body></html>',
+                ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 2. Multipart email where text/plain should be preferred over HTML.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-plain-pref', 'acc-1', 'p-2', 'Meeting Notes',
+                'sup { font-size: 100% !important; } body { p...', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-plain-pref', 'thr-plain-pref', 'acc-1', 'pm-2',
+                '{\"email\":\"sam@example.test\"}', 'Meeting Notes',
+                'sup { font-size: 100% !important; } body { p...',
+                'Plain text summary with {placeholder} kept intact.',
+                '<style>sup { font-size: 100% !important; }</style><p>HTML fallback</p>',
+                ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 3. Legacy row with no stored body_text / body_html and CSS-only snippet.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-no-body', 'acc-1', 'p-3', 'CSS Only Fallback',
+                'body {width: 600px;margin: 0 auto;} table {border-...', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-no-body', 'thr-no-body', 'acc-1', 'pm-3',
+                '{\"email\":\"legacy@example.test\"}', 'CSS Only Fallback',
+                'body {width: 600px;margin: 0 auto;} table {border-...',
+                NULL, NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 4. Clean plain-text row must remain completely unchanged.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-clean', 'acc-1', 'p-4', 'Lunch?',
+                'Want to grab tacos at noon?', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-clean', 'thr-clean', 'acc-1', 'pm-4',
+                '{\"email\":\"pat@example.test\"}', 'Lunch?',
+                'Want to grab tacos at noon?',
+                'Want to grab tacos at noon?', NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // First run: Database::init executes run_migrations() and regenerates stored snippets.
+        let db = Database::init(conn, false).expect("init upgrades and cleans snippets");
+        assert_eq!(
+            db.get_metadata(METADATA_SNIPPET_CLEANUP_V1)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let read_snippets = |tid: &str, mid: &str| -> (String, String, i64) {
+            db.with_connection(|c| {
+                let (t_snip, is_starred): (String, i64) = c.query_row(
+                    "SELECT snippet, is_starred FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let m_snip: String = c.query_row(
+                    "SELECT snippet FROM messages WHERE id = ?1",
+                    params![mid],
+                    |r| r.get(0),
+                )?;
+                Ok((t_snip, m_snip, is_starred))
+            })
+            .unwrap()
+        };
+
+        let (t1, m1, starred1) = read_snippets("thr-html-css", "msg-html-css");
+        assert_eq!(t1, "View this post on the web Top stories & insights for this week.");
+        assert_eq!(m1, "View this post on the web Top stories & insights for this week.");
+        assert_eq!(starred1, 1, "unrelated thread columns must not be modified");
+
+        let (t2, m2, _) = read_snippets("thr-plain-pref", "msg-plain-pref");
+        assert_eq!(t2, "Plain text summary with {placeholder} kept intact.");
+        assert_eq!(m2, "Plain text summary with {placeholder} kept intact.");
+
+        let (t3, m3, _) = read_snippets("thr-no-body", "msg-no-body");
+        assert_eq!(t3, "");
+        assert_eq!(m3, "");
+
+        let (t4, m4, _) = read_snippets("thr-clean", "msg-clean");
+        assert_eq!(t4, "Want to grab tacos at noon?");
+        assert_eq!(m4, "Want to grab tacos at noon?");
+
+        // Second run: calling both run_migrations() and regenerate_stored_snippets() again
+        // must be completely idempotent (0 updates, identical values).
+        db.run_migrations().expect("second run_migrations is a no-op");
+        assert_eq!(
+            db.regenerate_stored_snippets().unwrap(),
+            0,
+            "second regeneration pass must update zero rows"
+        );
+        assert_eq!(
+            read_snippets("thr-html-css", "msg-html-css"),
+            (t1, m1, 1)
+        );
+        assert_eq!(
+            read_snippets("thr-plain-pref", "msg-plain-pref"),
+            (t2, m2, 0)
+        );
+        assert_eq!(read_snippets("thr-no-body", "msg-no-body"), (t3, m3, 0));
+        assert_eq!(read_snippets("thr-clean", "msg-clean"), (t4, m4, 0));
     }
 }
