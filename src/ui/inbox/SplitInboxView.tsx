@@ -4,9 +4,18 @@ import type {
   ClassifierProfileKind,
   ColorPalette,
   ListThreadsRequest,
+  OpQueueItem,
   PrivacyBadge,
   SenderBundlePref,
 } from "../../contracts";
+import {
+  formatAccountSyncStatus,
+  formatFailedOpsSummary,
+  formatRetryingOpsSummary,
+  normalizeSyncIssue,
+  type AccountSyncIssue,
+  type SyncFailureValue,
+} from "./syncErrorUtils";
 import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
 import { MoveCategoryPicker } from "./MoveCategoryPicker";
@@ -123,8 +132,13 @@ export interface SplitInboxViewProps {
   lastSyncedAt?: string | null;
   dataIncomplete?: boolean;
   syncIncomplete?: boolean;
-  syncFailures?: Record<string, boolean>;
+  syncFailures?: Record<string, SyncFailureValue>;
   syncProgress?: Record<string, { phase: string; processed: number; total?: number | null }>;
+  unresolvedOps?: OpQueueItem[];
+  reconnectingAccountId?: string | null;
+  onReconnectAccount?: (account: Account) => void;
+  onRetryFailedOps?: (accountId?: string, opIds?: string[]) => void;
+  onUndoFailedOp?: (op: OpQueueItem) => void;
   shortcutsEnabled?: boolean;
   enableTauriEvents?: boolean;
   enableWindowTriage?: boolean;
@@ -233,16 +247,24 @@ function buildSyncButtonTooltip(options: {
   lastSyncedAt: string | null;
   accounts: Account[];
   activeAccountId: string;
-  syncFailures: Record<string, boolean>;
+  syncFailures: Record<string, SyncFailureValue>;
+  nowMs: number;
 }): string {
-  const { isSyncing, lastSyncedAt, accounts, activeAccountId, syncFailures } = options;
+  const { isSyncing, lastSyncedAt, accounts, activeAccountId, syncFailures, nowMs } = options;
   if (isSyncing) return "Syncing… (⌘R)";
   const scopedAccounts = accounts.filter(
     (account) => activeAccountId === ALL_ACCOUNT_ID || account.id === activeAccountId,
   );
-  const failed = scopedAccounts.filter((account) => Boolean(syncFailures[account.id]));
+  const failed = scopedAccounts
+    .map((account) => ({ account, issue: normalizeSyncIssue(syncFailures[account.id]) }))
+    .filter((item): item is { account: Account; issue: AccountSyncIssue } => item.issue !== null);
   if (failed.length > 0) {
-    return `Sync failed (${failed.map((a) => a.display_name ?? a.email).join(", ")}) · Retry sync (⌘R)`;
+    const summary = failed
+      .map(({ account, issue }) =>
+        formatAccountSyncStatus(account.display_name ?? account.email, issue, nowMs),
+      )
+      .join(" · ");
+    return `${summary} · Retry sync (⌘R)`;
   }
   const latestAccountSync = scopedAccounts
     .map((account) => account.last_sync_at)
@@ -307,6 +329,11 @@ export function SplitInboxView({
   syncIncomplete = false,
   syncFailures = {},
   syncProgress = {},
+  unresolvedOps = [],
+  reconnectingAccountId = null,
+  onReconnectAccount,
+  onRetryFailedOps,
+  onUndoFailedOp,
   shortcutsEnabled = true,
   enableTauriEvents = false,
   enableWindowTriage = enableTauriEvents,
@@ -2292,17 +2319,67 @@ export function SplitInboxView({
       ),
     [accounts, state.accountId],
   );
-  const failedAccounts = useMemo(
-    () => scopedAccounts.filter((account) => Boolean(syncFailures[account.id])),
+  const scopedAccountIssues = useMemo(
+    () =>
+      scopedAccounts
+        .map((account) => ({
+          account,
+          issue: normalizeSyncIssue(syncFailures[account.id]),
+        }))
+        .filter(
+          (item): item is { account: Account; issue: AccountSyncIssue } =>
+            item.issue !== null,
+        ),
     [scopedAccounts, syncFailures],
   );
-  const hasScopedSyncFailure = failedAccounts.length > 0;
+  const scopedUnresolvedOps = useMemo(
+    () =>
+      unresolvedOps.filter(
+        (op) => state.accountId === ALL_ACCOUNT_ID || op.account_id === state.accountId,
+      ),
+    [unresolvedOps, state.accountId],
+  );
+  const scopedFailedOps = useMemo(
+    () => scopedUnresolvedOps.filter((op) => op.status === "failed"),
+    [scopedUnresolvedOps],
+  );
+  const scopedRetryingOps = useMemo(
+    () =>
+      scopedUnresolvedOps.filter(
+        (op) =>
+          (op.status === "pending" || op.status === "in_flight") &&
+          Boolean(op.error_kind),
+      ),
+    [scopedUnresolvedOps],
+  );
+  const hasRateLimitedCountdown = useMemo(
+    () =>
+      scopedAccountIssues.some((item) => item.issue.kind === "rate_limited") ||
+      scopedRetryingOps.some((op) => op.error_kind === "rate_limited"),
+    [scopedAccountIssues, scopedRetryingOps],
+  );
+  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!hasRateLimitedCountdown) return;
+    setCountdownNowMs(Date.now());
+    const timer = window.setInterval(() => setCountdownNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRateLimitedCountdown]);
+  const hasScopedSyncFailure = scopedAccountIssues.length > 0;
+  const hasAnySyncFailure = useMemo(
+    () => Object.values(syncFailures).some((value) => normalizeSyncIssue(value) !== null),
+    [syncFailures],
+  );
   const activeSyncProgressCount = Object.values(syncProgress).filter(
-    (progress) => progress.phase !== "classifying",
+    (progress) => progress.phase !== "classifying" && progress.phase !== "rate_limited",
   ).length;
   const activeSyncCount =
     activeSyncProgressCount > 0 ? activeSyncProgressCount : isSyncing ? 1 : 0;
-  const showSyncFeedback = (!isLoadingList && dataIncomplete) || hasScopedSyncFailure;
+  const showSyncFeedback =
+    (!isLoadingList && dataIncomplete) ||
+    hasScopedSyncFailure ||
+    scopedFailedOps.length > 0 ||
+    scopedRetryingOps.length > 0;
   const syncClassifying = Object.values(syncProgress).some(
     (progress) => progress.phase === "classifying",
   );
@@ -2378,8 +2455,9 @@ export function SplitInboxView({
         accounts,
         activeAccountId: state.accountId,
         syncFailures,
+        nowMs: countdownNowMs,
       }),
-    [isSyncing, lastSyncedAt, accounts, state.accountId, syncFailures],
+    [isSyncing, lastSyncedAt, accounts, state.accountId, syncFailures, countdownNowMs],
   );
 
   const inboxUnread = categoryCounts[ALL_CATEGORY_ID] ?? 0;
@@ -2615,6 +2693,13 @@ export function SplitInboxView({
                     <span className="truncate">{label}</span>
                   </span>
                   <span className="nav-item-right">
+                    {normalizeSyncIssue(syncFailures[account.id])?.kind === "auth_dead_token" && (
+                      <span
+                        className="acct-auth-dot"
+                        title="Reconnect required"
+                        aria-label="Reconnect required"
+                      />
+                    )}
                     {ctrlHeld && shortcut ? (
                       <KeyboardHint subtle>{shortcut}</KeyboardHint>
                     ) : (
@@ -2846,16 +2931,94 @@ export function SplitInboxView({
           {showSyncFeedback && (
             <div className="sync-feedback" role="status">
               {dataIncomplete && (
-                <span>
+                <span className="sync-feedback-item">
                   Some inbox data could not be loaded.{" "}
                   <button type="button" onClick={handleSyncNow}>Retry</button>
                 </span>
               )}
-              {failedAccounts.map((account) => (
-                <span key={account.id} className="sync-feedback-error">
-                  {account.display_name ?? account.email}: Sync failed · showing cached mail
+              {scopedAccountIssues.map(({ account, issue }) => {
+                const label = account.display_name ?? account.email;
+                const statusText = formatAccountSyncStatus(label, issue, countdownNowMs);
+                const isRateLimited = issue.kind === "rate_limited";
+                const isDeadToken = issue.kind === "auth_dead_token";
+                const isReconnecting = reconnectingAccountId === account.id;
+                return (
+                  <span
+                    key={account.id}
+                    className={`sync-feedback-item ${isRateLimited ? "sync-feedback-warn" : "sync-feedback-error"}`}
+                    data-sync-error-kind={issue.kind}
+                    data-account-id={account.id}
+                  >
+                    <span>{statusText}</span>
+                    {isDeadToken && onReconnectAccount && (
+                      <button
+                        type="button"
+                        className="sync-feedback-reconnect-btn"
+                        data-testid={`inbox-reconnect-btn-${account.id}`}
+                        disabled={isReconnecting}
+                        onClick={() => onReconnectAccount(account)}
+                      >
+                        {isReconnecting ? "Reconnecting…" : "Reconnect"}
+                      </button>
+                    )}
+                    {!isDeadToken && !isRateLimited && onSyncNow && (
+                      <button
+                        type="button"
+                        onClick={() => onSyncNow(account.id)}
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+              {scopedRetryingOps.length > 0 && (
+                <span
+                  className="sync-feedback-item sync-feedback-warn"
+                  data-testid="writeback-retrying-banner"
+                >
+                  <span>{formatRetryingOpsSummary(scopedRetryingOps, countdownNowMs)}</span>
                 </span>
-              ))}
+              )}
+              {scopedFailedOps.length > 0 && (
+                <span
+                  className="sync-feedback-item sync-feedback-error"
+                  data-testid="writeback-failed-banner"
+                >
+                  <span>{formatFailedOpsSummary(scopedFailedOps)}</span>
+                  <span className="sync-feedback-actions">
+                    {onRetryFailedOps && (
+                      <button
+                        type="button"
+                        data-testid="writeback-retry-btn"
+                        onClick={() =>
+                          onRetryFailedOps(
+                            state.accountId === ALL_ACCOUNT_ID ? undefined : state.accountId,
+                            scopedFailedOps.map((o) => o.op_id),
+                          )
+                        }
+                      >
+                        Retry
+                      </button>
+                    )}
+                    {onUndoFailedOp && (
+                      <button
+                        type="button"
+                        data-testid="writeback-revert-btn"
+                        onClick={() => {
+                          for (const op of scopedFailedOps) {
+                            onUndoFailedOp(op);
+                          }
+                        }}
+                      >
+                        {scopedFailedOps.every((o) => o.kind === "archive")
+                          ? "Return to Inbox"
+                          : "Revert"}
+                      </button>
+                    )}
+                  </span>
+                </span>
+              )}
             </div>
           )}
 
@@ -2922,7 +3085,7 @@ export function SplitInboxView({
           )}
 
           {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
-          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">
@@ -3018,7 +3181,7 @@ export function SplitInboxView({
               </div>
             </div>
           )}
-          {(dataIncomplete || syncIncomplete || Object.values(syncFailures).some(Boolean)) && visibleThreads.length === 0 && !isLoadingList ? (
+          {(dataIncomplete || syncIncomplete || hasAnySyncFailure) && visibleThreads.length === 0 && !isLoadingList ? (
             <div className="empty-state" role="status">Inbox data is incomplete. Retry sync to check for mail.</div>
           ) : <VirtualizedThreadList
             threads={visibleThreads}
@@ -3034,7 +3197,7 @@ export function SplitInboxView({
             loadingOlderThreads={loadingOlderThreads}
             olderThreadsError={olderThreadsError}
             onLoadOlderThreads={onLoadOlderThreads}
-            inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !Object.values(syncFailures).some(Boolean) &&
+            inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !hasAnySyncFailure &&
               !state.threads.some((t) => !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
                 (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId))}
             categories={allCategories}

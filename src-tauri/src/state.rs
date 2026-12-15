@@ -1,8 +1,8 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hearth_classify::{ClassifyResult, ClassifierRouter};
 use hearth_core::{
     classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
@@ -166,6 +166,9 @@ pub struct AppState {
     pub imap_provider: Arc<ImapProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    op_drain_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    rate_limited_until: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
+    spam_synced_accounts: Arc<Mutex<HashSet<String>>>,
     pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub v6_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub draft_cancels: DraftCancelRegistry,
@@ -222,6 +225,9 @@ impl AppState {
             imap_provider,
             outlook_provider,
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
+            op_drain_locks: Arc::new(Mutex::new(HashMap::new())),
+            rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
+            spam_synced_accounts: Arc::new(Mutex::new(HashSet::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             v6_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             draft_cancels: DraftCancelRegistry::default(),
@@ -320,6 +326,95 @@ impl AppState {
                 .entry(account_id.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
         )
+    }
+
+    /// Returns a per-account async mutex so bulk op enqueues and periodic syncs drain one
+    /// account's `op_queue` sequentially instead of spawning concurrent mutation storms.
+    pub fn account_op_drain_lock(&self, account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .op_drain_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            guard
+                .entry(account_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    /// Records a per-account rate-limit cooldown timestamp (monotonic max).
+    pub fn record_account_rate_limit(&self, account_id: &str, until: DateTime<Utc>) {
+        let mut guard = self
+            .rate_limited_until
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .entry(account_id.to_string())
+            .and_modify(|cur| {
+                if until > *cur {
+                    *cur = until;
+                }
+            })
+            .or_insert(until);
+    }
+
+    /// Clears any local rate-limit cooldown for `account_id` (e.g. after a successful sync).
+    pub fn clear_account_rate_limit(&self, account_id: &str) {
+        let mut guard = self
+            .rate_limited_until
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(account_id);
+    }
+
+    /// Returns the effective future rate-limit cooldown for `account_id`, combining
+    /// `GmailProvider::rate_limited_until` and any op-queue cooldown.
+    pub fn effective_rate_limited_until(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let from_gmail = self.gmail_provider.rate_limited_until(account_id);
+        let from_state = {
+            let mut guard = self
+                .rate_limited_until
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(&ts) = guard.get(account_id) {
+                if ts <= now {
+                    guard.remove(account_id);
+                    None
+                } else {
+                    Some(ts)
+                }
+            } else {
+                None
+            }
+        };
+        match (from_gmail.filter(|&t| t > now), from_state) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Returns `true` once per app session per account so incremental Gmail spam backfill runs
+    /// once per session instead of burning quota on every 10-second poll.
+    pub fn should_run_session_spam_sync(&self, account_id: &str) -> bool {
+        let guard = self
+            .spam_synced_accounts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !guard.contains(account_id)
+    }
+
+    pub fn mark_session_spam_synced(&self, account_id: &str) {
+        let mut guard = self
+            .spam_synced_accounts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(account_id.to_string());
     }
 
     pub fn op_engine(&self, event_sink: Option<Arc<dyn OpEventSink>>) -> OpEngine {

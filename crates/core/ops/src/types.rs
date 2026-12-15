@@ -1,9 +1,10 @@
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use hearth_core::{OpKind, OpStatus, SenderRule, SiblingThreadSnapshot};
+use hearth_core::{OpKind, OpStatus, Operation, ProviderErrorKind, SenderRule, SiblingThreadSnapshot};
 
 /// Request to optimistically mutate local thread state and enqueue a non-sending remote op.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +77,48 @@ pub struct OpStatusEvent {
     pub thread_id: String,
     pub status: OpStatus,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverted: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Snapshot of a pending, in-flight, or failed queued mutation returned by `list_unresolved_ops`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpQueueItem {
+    pub op_id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub kind: OpKind,
+    pub status: OpStatus,
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
+    pub available_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Outcome of draining all currently-due operations for a single account.
+#[derive(Debug, Clone, Default)]
+pub struct AccountDrainSummary {
+    pub processed: Vec<Operation>,
+    pub rate_limited_until: Option<DateTime<Utc>>,
+    pub auth_dead_token_reason: Option<String>,
+    pub failed_count: usize,
 }
 
 /// Optional callback sink for broadcasting queue and thread events to a UI host (e.g., `src-tauri`).

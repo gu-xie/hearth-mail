@@ -203,8 +203,57 @@ pub fn upsert_fetched_threads_with_new_messages(
             )?;
         }
 
+        let mut repair_done_cache: HashMap<String, bool> = HashMap::new();
+
         for ft in fetched_threads {
             let t = &ft.thread;
+            // Protect threads with unresolved local write-back ops (pending or in_flight)
+            // so background sync never overwrites optimistic archive/trash/star/read/spam state
+            // before the op reaches the server.
+            let has_active_local_op: bool = tx.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM op_queue
+                    WHERE thread_id = ?1 AND status IN ('pending', 'in_flight')
+                )",
+                params![t.id],
+                |row| row.get(0),
+            )?;
+
+            // #121 AC5: While the one-time archive repair has not yet completed for this account,
+            // never let an incoming server upsert pull a locally archived (non-trashed, non-spam)
+            // thread back into Inbox.
+            let repair_done = if let Some(&done) = repair_done_cache.get(&t.account_id) {
+                done
+            } else {
+                let key = crate::repair::archive_repair_metadata_key(&t.account_id);
+                let done = tx
+                    .query_row(
+                        "SELECT value FROM app_metadata WHERE key = ?1",
+                        params![key],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .as_deref()
+                    == Some("1");
+                repair_done_cache.insert(t.account_id.clone(), done);
+                done
+            };
+            let preserve_pre_repair_archive = if !repair_done {
+                tx.query_row(
+                    "SELECT is_archived = 1
+                            AND is_trashed = 0
+                            AND COALESCE(category_id, '') != ?2
+                     FROM threads
+                     WHERE id = ?1",
+                    params![t.id, hearth_core::types::SPAM_CATEGORY_ID],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+                .unwrap_or(false)
+            } else {
+                false
+            };
+
             let has_gmail_spam = t
                 .label_ids
                 .iter()
@@ -324,11 +373,11 @@ pub fn upsert_fetched_threads_with_new_messages(
                         WHEN excluded.category_id = 'cat-spam' THEN NULL
                         ELSE COALESCE(threads.needs_reply_source, excluded.needs_reply_source)
                     END,
-                    is_unread = excluded.is_unread,
-                    is_starred = excluded.is_starred,
-                    is_archived = excluded.is_archived,
-                    is_trashed = excluded.is_trashed,
-                    snoozed_until = excluded.snoozed_until,
+                    is_unread = CASE WHEN ?25 = 1 THEN threads.is_unread ELSE excluded.is_unread END,
+                    is_starred = CASE WHEN ?25 = 1 THEN threads.is_starred ELSE excluded.is_starred END,
+                    is_archived = CASE WHEN ?25 = 1 OR ?26 = 1 THEN threads.is_archived ELSE excluded.is_archived END,
+                    is_trashed = CASE WHEN ?25 = 1 THEN threads.is_trashed ELSE excluded.is_trashed END,
+                    snoozed_until = CASE WHEN ?25 = 1 THEN threads.snoozed_until ELSE excluded.snoozed_until END,
                     last_message_at = excluded.last_message_at,
                     message_count = excluded.message_count,
                     ai_confidence = COALESCE(threads.ai_confidence, excluded.ai_confidence),
@@ -372,6 +421,8 @@ pub fn upsert_fetched_threads_with_new_messages(
                     created_at,
                     updated_at,
                     clear_gmail_spam_on_inbox,
+                    if has_active_local_op { 1i64 } else { 0i64 },
+                    if preserve_pre_repair_archive { 1i64 } else { 0i64 },
                 ],
             )?;
 
@@ -420,12 +471,15 @@ pub fn upsert_fetched_threads_with_new_messages(
                 }
             }
 
-            if !effective_label_ids.is_empty() {
+            if !effective_label_ids.is_empty() && !has_active_local_op {
                 tx.execute(
                     "DELETE FROM thread_labels WHERE thread_id = ?1",
                     params![t.id],
                 )?;
                 for provider_label_id in &effective_label_ids {
+                    if preserve_pre_repair_archive && provider_label_id == "INBOX" {
+                        continue;
+                    }
                     let kind_str = if provider_label_id.starts_with("CATEGORY_") {
                         "category"
                     } else if matches!(
@@ -1493,7 +1547,8 @@ pub fn list_network_log_after(
     db.with_connection(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, purpose, provider_id, method, host, path, status_code,
-                    bytes_sent, bytes_received, duration_ms, user_approved, error, created_at
+                    bytes_sent, bytes_received, duration_ms, user_approved, error,
+                    throttled, retry_attempt, repair_count, created_at
              FROM network_log
              WHERE created_at >= ?1
              ORDER BY created_at ASC",
@@ -1509,7 +1564,9 @@ pub fn list_network_log_after(
                     )
                 })?;
             let status_code: Option<i64> = row.get(6)?;
-            let created_at: String = row.get(12)?;
+            let retry_attempt: Option<i64> = row.get(13)?;
+            let repair_count: Option<i64> = row.get(14)?;
+            let created_at: String = row.get(15)?;
             Ok(NetworkLogEntry {
                 id: row.get(0)?,
                 purpose,
@@ -1523,6 +1580,9 @@ pub fn list_network_log_after(
                 duration_ms: row.get::<_, i64>(9)? as u64,
                 user_approved: row.get::<_, i64>(10)? != 0,
                 error: row.get(11)?,
+                throttled: row.get::<_, i64>(12)? != 0,
+                retry_attempt: retry_attempt.and_then(|v| u32::try_from(v).ok()),
+                repair_count: repair_count.and_then(|v| u32::try_from(v).ok()),
                 created_at: parse_rfc3339(&created_at)?,
             })
         })?;
@@ -1738,5 +1798,40 @@ pub fn hydrate_notification_candidates(
             }
         }
         Ok(())
+    })
+}
+
+/// Returns `(thread_id, provider_thread_id)` pairs for threads that are locally archived
+/// (and neither trashed nor spam, and without a pending/in-flight `unarchive` op) for the
+/// one-time archive write-back repair job (#121).
+pub fn list_locally_archived_for_repair(
+    db: &Database,
+    account_id: &str,
+) -> Result<Vec<(String, String)>> {
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.provider_thread_id
+             FROM threads t
+             WHERE t.account_id = ?1
+               AND t.is_archived = 1
+               AND t.is_trashed = 0
+               AND COALESCE(t.category_id, '') != ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM op_queue q
+                   WHERE q.thread_id = t.id
+                     AND q.status IN ('pending', 'in_flight')
+                     AND q.op_kind = 'unarchive'
+               )
+             ORDER BY t.last_message_at DESC",
+        )?;
+        let rows = stmt.query_map(
+            params![account_id, hearth_core::types::SPAM_CATEGORY_ID],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     })
 }

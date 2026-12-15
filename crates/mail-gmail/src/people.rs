@@ -225,6 +225,7 @@ async fn authed_people_get(
             bearer_token: Some(&tokens.access_token),
             content_type: None,
             body: None,
+            retry_attempt: None,
         },
     )
     .await?;
@@ -252,6 +253,7 @@ async fn authed_people_get(
                 bearer_token: Some(&tokens.access_token),
                 content_type: None,
                 body: None,
+                retry_attempt: None,
             },
         )
         .await?;

@@ -17,6 +17,7 @@ import {
   type MenuAction,
   type Message,
   type NetworkLogEntry,
+  type OpQueueItem,
   type PrivacyBadge,
   type SenderBundlePref,
   type SenderRule,
@@ -60,7 +61,11 @@ import {
   ALL_ACCOUNT_ID,
   DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
+  classifySyncError,
+  computeRetryAtMs,
   defaultInboxApi,
+  isSyncErrorKind,
+  type AccountSyncIssue,
   type InboxTheme,
 } from "./ui/inbox";
 import {
@@ -185,6 +190,7 @@ function MainApp() {
 
   const [view, setView] = useState<AppView>(() => initialView(tauri));
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("accounts");
+  const [settingsReconnectAccountId, setSettingsReconnectAccountId] = useState<string | null>(null);
   const [settingsOpenSeq, setSettingsOpenSeq] = useState(0);
   const openSettings = useCallback((tab: SettingsTabId) => {
     setSettingsInitialTab(tab);
@@ -328,8 +334,11 @@ function MainApp() {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [dataIncomplete, setDataIncomplete] = useState(tauri);
-  const [syncFailures, setSyncFailures] = useState<Record<string, boolean>>({});
+  const [syncFailures, setSyncFailures] = useState<Record<string, AccountSyncIssue>>({});
   const [syncProgress, setSyncProgress] = useState<Record<string, { phase: string; processed: number; total?: number | null }>>({});
+  const [unresolvedOps, setUnresolvedOps] = useState<OpQueueItem[]>([]);
+  const [reconnectingAccountId, setReconnectingAccountId] = useState<string | null>(null);
+  const [hearthOAuthAvailable, setHearthOAuthAvailable] = useState<boolean>(true);
   const [isClassifying, setIsClassifying] = useState(false);
   const [classifyNotice, setClassifyNotice] = useState<string | null>(null);
   const [classifyError, setClassifyError] = useState<string | null>(null);
@@ -563,11 +572,66 @@ function MainApp() {
         setAccounts(accts.value);
         const latest = accts.value.map((account) => account.last_sync_at).filter((value): value is string => Boolean(value)).sort().pop();
         if (latest) setLastSyncedAt(latest);
+        const deadTokens: Record<string, AccountSyncIssue> = {};
+        for (const account of accts.value) {
+          if (account.reconnect_required) {
+            deadTokens[account.id] = {
+              kind: "auth_dead_token",
+              message: account.reconnect_reason ?? null,
+              provider: account.provider,
+              reconnectRequired: true,
+            };
+          }
+        }
+        if (Object.keys(deadTokens).length > 0) {
+          setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+        }
       }
       if (cats.status === "fulfilled") setCategories(cats.value);
       setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
       setIsLoadingList(false);
     });
+
+    void Promise.resolve(hearthApi.listUnresolvedOps?.())
+      .then((ops) => {
+        if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+      })
+      .catch(() => {});
+    void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
+      .then((status) => {
+        if (active && status && typeof status.hearth_oauth_available === "boolean") {
+          setHearthOAuthAvailable(status.hearth_oauth_available);
+        }
+      })
+      .catch(() => {});
+    void Promise.resolve(hearthApi.getConnectionsHealth?.())
+      .then((health) => {
+        if (!active || !health) return;
+        if (typeof health.gmail_client?.hearth_oauth_available === "boolean") {
+          setHearthOAuthAvailable(health.gmail_client.hearth_oauth_available);
+        }
+        const deadTokens: Record<string, AccountSyncIssue> = {};
+        for (const acctHealth of health.accounts ?? []) {
+          const isDeadToken =
+            Boolean(acctHealth.reconnect_required) ||
+            acctHealth.token === "reconnect_required" ||
+            (acctHealth.provider === "gmail" &&
+              (acctHealth.token === "expired" || acctHealth.token === "missing")) ||
+            (acctHealth.provider === "imap" && acctHealth.token === "missing");
+          if (isDeadToken) {
+            deadTokens[acctHealth.account_id] = {
+              kind: "auth_dead_token",
+              message: acctHealth.reconnect_reason ?? acctHealth.detail ?? null,
+              provider: acctHealth.provider,
+              reconnectRequired: true,
+            };
+          }
+        }
+        if (Object.keys(deadTokens).length > 0) {
+          setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+        }
+      })
+      .catch(() => {});
 
     void configRequest.then((cfg) => {
       if (active) { setConfig(cfg); setConfigReady(true); }
@@ -630,15 +694,130 @@ function MainApp() {
       listenHearthEvent(HEARTH_EVENTS.SYNC_PROGRESS, (payload) => {
         if (!active) return;
         const next = { ...syncProgressRef.current };
-        if (payload.done) delete next[payload.account_id];
-        else next[payload.account_id] = { phase: payload.phase, processed: payload.processed, total: payload.total };
+        const isRateLimitedPhase =
+          payload.phase === "rate_limited" || payload.error_kind === "rate_limited";
+        if (payload.done || isRateLimitedPhase) {
+          delete next[payload.account_id];
+        } else {
+          next[payload.account_id] = {
+            phase: payload.phase,
+            processed: payload.processed,
+            total: payload.total,
+          };
+        }
         syncProgressRef.current = next;
         setSyncProgress(next);
         if (!manualSync.current) setIsSyncing(Object.keys(next).length > 0);
-        if (payload.done) {
+        if (isRateLimitedPhase) {
+          const retryAtMs = computeRetryAtMs(payload.retry_at, payload.retry_after_secs);
+          setSyncFailures((prev) => ({
+            ...prev,
+            [payload.account_id]: {
+              kind: "rate_limited",
+              retryAfterSecs: payload.retry_after_secs ?? null,
+              retryAtMs,
+              message: payload.error ?? null,
+            },
+          }));
+        } else if (payload.done) {
           const failed = payload.phase === "failed";
-          setSyncFailures((prev) => ({ ...prev, [payload.account_id]: failed }));
-          if (!failed && !manualSync.current) void refreshInboxData();
+          if (failed) {
+            const classified = payload.error_kind && isSyncErrorKind(payload.error_kind)
+              ? {
+                  kind: payload.error_kind,
+                  retryAfterSecs: payload.retry_after_secs ?? null,
+                  message: payload.error ?? "",
+                }
+              : payload.error
+                ? classifySyncError(payload.error)
+                : { kind: "other" as const, retryAfterSecs: payload.retry_after_secs ?? null, message: "" };
+            const retryAtMs = computeRetryAtMs(
+              payload.retry_at,
+              payload.retry_after_secs ?? classified.retryAfterSecs,
+            );
+            setSyncFailures((prev) => ({
+              ...prev,
+              [payload.account_id]: {
+                kind: classified.kind,
+                retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
+                retryAtMs,
+                message: classified.message || null,
+                reconnectRequired: classified.kind === "auth_dead_token",
+              },
+            }));
+          } else {
+            setSyncFailures((prev) => {
+              if (!(payload.account_id in prev)) return prev;
+              const copy = { ...prev };
+              delete copy[payload.account_id];
+              return copy;
+            });
+            if (!manualSync.current) {
+              void refreshInboxData();
+              void Promise.resolve(hearthApi.listUnresolvedOps?.())
+                .then((ops) => {
+                  if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.OP_STATUS, (payload) => {
+        if (!active) return;
+        const nowIso = new Date().toISOString();
+        if (payload.status === "succeeded" || payload.status === "undone") {
+          setUnresolvedOps((prev) => prev.filter((item) => item.op_id !== payload.op_id));
+          if (payload.reverted && Boolean(payload.error || payload.error_kind)) {
+            setSentNotice({ message: "Couldn't sync action — reverted to previous state" });
+            void refreshInboxData();
+          }
+          return;
+        }
+
+        const resolvedErrorKind =
+          payload.error_kind && isSyncErrorKind(payload.error_kind)
+            ? payload.error_kind
+            : payload.error
+              ? classifySyncError(payload.error).kind
+              : null;
+
+        if (payload.status === "failed" || resolvedErrorKind) {
+          const computedAvailableAt =
+            payload.retry_at ??
+            (typeof payload.retry_after_secs === "number" && payload.retry_after_secs > 0
+              ? new Date(Date.now() + Math.ceil(payload.retry_after_secs) * 1000).toISOString()
+              : null);
+          setUnresolvedOps((prev) => {
+            const existing = prev.find((item) => item.op_id === payload.op_id);
+            const nextItem: OpQueueItem = {
+              op_id: payload.op_id,
+              account_id: payload.account_id,
+              thread_id: payload.thread_id,
+              kind: payload.kind ?? existing?.kind ?? "archive",
+              status: payload.status,
+              attempts: (existing?.attempts ?? 0) + 1,
+              error: payload.error ?? existing?.error ?? null,
+              error_kind: resolvedErrorKind ?? existing?.error_kind ?? null,
+              retry_after_secs: payload.retry_after_secs ?? existing?.retry_after_secs ?? null,
+              available_at: computedAvailableAt ?? existing?.available_at ?? nowIso,
+              updated_at: nowIso,
+            };
+            return [nextItem, ...prev.filter((item) => item.op_id !== payload.op_id)];
+          });
+          if (resolvedErrorKind === "auth_dead_token") {
+            setSyncFailures((prev) => ({
+              ...prev,
+              [payload.account_id]: {
+                kind: "auth_dead_token",
+                message: payload.error ?? null,
+                reconnectRequired: true,
+              },
+            }));
+          }
         }
       }),
     );
@@ -677,10 +856,28 @@ function MainApp() {
     register(
       listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, (payload) => {
         if (!active) return;
-        setSyncFailures((prev) => ({
-          ...prev,
-          [payload.account_id]: payload.reconnect_required,
-        }));
+        setSyncFailures((prev) => {
+          const next = { ...prev };
+          if (payload.reconnect_required) {
+            next[payload.account_id] = {
+              kind: "auth_dead_token",
+              message: payload.reason ?? null,
+              provider: payload.provider,
+              reconnectRequired: true,
+            };
+          } else {
+            delete next[payload.account_id];
+          }
+          return next;
+        });
+        if (!payload.reconnect_required) {
+          setReconnectingAccountId((curr) => (curr === payload.account_id ? null : curr));
+          void Promise.resolve(hearthApi.listUnresolvedOps?.())
+            .then((ops) => {
+              if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+            })
+            .catch(() => {});
+        }
         void refreshInboxData();
       }),
     );
@@ -700,17 +897,45 @@ function MainApp() {
 
     register(
       listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
-        if (!active || payload.status !== "connected" || !payload.account) return;
+        if (!active) return;
+        setReconnectingAccountId(null);
+        if (payload.status !== "connected" || !payload.account) {
+          if (payload.status === "failed" && payload.error) {
+            setSentNotice({ message: `Reconnect failed: ${payload.error}` });
+          }
+          return;
+        }
         const accountId = payload.account.id;
         setDemoInbox(false);
+        setSyncFailures((prev) => {
+          if (!(accountId in prev)) return prev;
+          const next = { ...prev };
+          delete next[accountId];
+          return next;
+        });
         void refreshInboxData()
           .then(() => hearthApi.triggerSync(accountId))
           .then(() => {
-            setSyncFailures((prev) => ({ ...prev, [accountId]: false }));
+            setSyncFailures((prev) => {
+              if (!(accountId in prev)) return prev;
+              const next = { ...prev };
+              delete next[accountId];
+              return next;
+            });
             return refreshInboxData();
           })
-          .catch(() => {
-            setSyncFailures((prev) => ({ ...prev, [accountId]: true }));
+          .catch((err) => {
+            const classified = classifySyncError(err);
+            setSyncFailures((prev) => ({
+              ...prev,
+              [accountId]: {
+                kind: classified.kind,
+                retryAfterSecs: classified.retryAfterSecs,
+                retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs),
+                message: classified.message || null,
+                reconnectRequired: classified.kind === "auth_dead_token",
+              },
+            }));
             const next = { ...syncProgressRef.current };
             delete next[accountId];
             syncProgressRef.current = next;
@@ -814,7 +1039,21 @@ function MainApp() {
         const results = await Promise.allSettled(targets.map((id) => hearthApi.triggerSync(id)));
         setSyncFailures((prev) => {
           const next = { ...prev };
-          results.forEach((result, index) => { next[targets[index]] = result.status === "rejected"; });
+          results.forEach((result, index) => {
+            const targetId = targets[index];
+            if (result.status === "rejected") {
+              const classified = classifySyncError(result.reason);
+              next[targetId] = {
+                kind: classified.kind,
+                retryAfterSecs: classified.retryAfterSecs,
+                retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs),
+                message: classified.message || null,
+                reconnectRequired: classified.kind === "auth_dead_token",
+              };
+            } else {
+              delete next[targetId];
+            }
+          });
           return next;
         });
         const successes = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
@@ -1165,6 +1404,74 @@ function MainApp() {
     ],
   );
 
+  const handleReconnectAccount = useCallback(
+    async (account: Account) => {
+      if (showDemoData) return;
+      if (account.provider === "imap") {
+        setSettingsInitialTab("accounts");
+        setSettingsReconnectAccountId(account.id);
+        setView("settings");
+        return;
+      }
+      if (account.provider === "gmail") {
+        setReconnectingAccountId(account.id);
+        try {
+          const start = await hearthApi.startOAuthLogin(
+            "gmail",
+            hearthOAuthAvailable ? "hearth" : undefined,
+            account.id,
+          );
+          await hearthApi.openExternalUrl(start.authorize_url);
+        } catch (err) {
+          setReconnectingAccountId(null);
+          const msg = err instanceof Error ? err.message : String(err);
+          setSentNotice({ message: `Could not start Google sign-in: ${msg}` });
+        }
+      }
+    },
+    [showDemoData, hearthOAuthAvailable],
+  );
+
+  const handleRetryFailedOps = useCallback(
+    async (accountId?: string, opIds?: string[]) => {
+      if (showDemoData) return;
+      try {
+        await hearthApi.retryFailedOps(accountId ?? null, opIds ?? null);
+        setUnresolvedOps((prev) =>
+          prev.map((item) => {
+            const matches =
+              (!accountId || item.account_id === accountId) &&
+              (!opIds || opIds.includes(item.op_id));
+            return matches && item.status === "failed"
+              ? { ...item, status: "pending", error_kind: null, error: null }
+              : item;
+          }),
+        );
+        const latestOps = await Promise.resolve(hearthApi.listUnresolvedOps?.()).catch(() => null);
+        if (Array.isArray(latestOps)) setUnresolvedOps(latestOps);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSentNotice({ message: `Retry failed: ${msg}` });
+      }
+    },
+    [showDemoData],
+  );
+
+  const handleUndoFailedOp = useCallback(
+    async (op: OpQueueItem) => {
+      if (showDemoData) return;
+      try {
+        await hearthApi.undoOp(op.op_id);
+        setUnresolvedOps((prev) => prev.filter((item) => item.op_id !== op.op_id));
+        await refreshInboxData();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSentNotice({ message: `Could not revert change: ${msg}` });
+      }
+    },
+    [showDemoData, refreshInboxData],
+  );
+
   const secondaryView = view === "onboarding" ? (
       <FirstRunWizard
         config={config}
@@ -1194,6 +1501,7 @@ function MainApp() {
       <SettingsPanel
         key={settingsOpenSeq}
         initialTab={settingsInitialTab}
+        initialReconnectAccountId={settingsReconnectAccountId}
         config={config}
         accounts={shownAccounts}
         accountTabSources={shownAccountTabSources}
@@ -1203,7 +1511,10 @@ function MainApp() {
         onSave={handleSaveConfig}
         onTestClassifierConnection={handleTestClassifierConnection}
         onExportData={handleExportData}
-        onClose={() => setView("inbox")}
+        onClose={() => {
+          setSettingsReconnectAccountId(null);
+          setView("inbox");
+        }}
         onAccountsChanged={() => void refreshInboxData()}
         onRerunSetup={handleRerunSetup}
         updateStatus={effectiveUpdateStatus}
@@ -1250,6 +1561,11 @@ function MainApp() {
         syncIncomplete={!showDemoData && shownAccounts.some((account) => !account.last_sync_at)}
         syncFailures={showDemoData ? {} : syncFailures}
         syncProgress={showDemoData ? {} : syncProgress}
+        unresolvedOps={showDemoData ? [] : unresolvedOps}
+        reconnectingAccountId={showDemoData ? null : reconnectingAccountId}
+        onReconnectAccount={(account) => void handleReconnectAccount(account)}
+        onRetryFailedOps={(accountId, opIds) => void handleRetryFailedOps(accountId, opIds)}
+        onUndoFailedOp={(op) => void handleUndoFailedOp(op)}
         hasOlderThreads={!showDemoData && hasOlderThreads}
         loadingOlderThreads={loadingOlderThreads}
         olderThreadsError={olderThreadsError}

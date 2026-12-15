@@ -111,6 +111,9 @@ pub(crate) fn record_command(sink: &dyn NetworkLogSink, rec: CommandLogRecord<'_
         duration_ms: rec.duration_ms,
         user_approved: true,
         error: rec.error,
+        throttled: false,
+        retry_attempt: None,
+        repair_count: None,
         created_at: Utc::now(),
     });
 }

@@ -3,7 +3,12 @@ use std::collections::HashSet;
 use hearth_core::{Account, HearthError, NetworkLogPurpose, Result};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
-use crate::{GmailProvider, mime::{GmailMessagePart, GmailMessageResource}, crypto::base64_decode_lenient};
+use crate::{
+    crypto::base64_decode_lenient,
+    mime::{GmailMessagePart, GmailMessageResource},
+    quota::{cost, QuotaPriority},
+    GmailProvider,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentInfo {
@@ -96,16 +101,42 @@ impl GmailProvider {
     async fn attachment_message(&self, account: &Account, message_id: &str) -> Result<GmailMessageResource> {
         let mut url = self.endpoint_url(&format!("/gmail/v1/users/me/messages/{}", safe_id(message_id)?))?;
         url.query_pairs_mut().append_pair("format", "full");
-        let response = self.authed_request(account, NetworkLogPurpose::MailSync, Method::GET, url.as_str(), None, None).await?;
-        if !(200..300).contains(&response.status) { return Err(self.api_error(response.status, &response.body)); }
+        let response = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSync,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+                cost::MESSAGES_GET,
+                QuotaPriority::Interactive,
+            )
+            .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(self.api_error(response.status, &response.body, response.retry_after_secs));
+        }
         serde_json::from_slice(&response.body).map_err(|e| HearthError::Serialization(format!("invalid Gmail message response: {e}")))
     }
 
     async fn fetch_attachment_bytes(&self, account: &Account, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         let id = safe_id(attachment_id)?;
         let url = self.endpoint_url(&format!("/gmail/v1/users/me/messages/{}/attachments/{id}", safe_id(message_id)?))?;
-        let response = self.authed_request(account, NetworkLogPurpose::MailSync, Method::GET, url.as_str(), None, None).await?;
-        if !(200..300).contains(&response.status) { return Err(self.api_error(response.status, &response.body)); }
+        let response = self
+            .authed_request(
+                account,
+                NetworkLogPurpose::MailSync,
+                Method::GET,
+                url.as_str(),
+                None,
+                None,
+                cost::ATTACHMENTS_GET,
+                QuotaPriority::Interactive,
+            )
+            .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(self.api_error(response.status, &response.body, response.retry_after_secs));
+        }
         #[derive(Deserialize)] struct Data { data: String }
         let data: Data = serde_json::from_slice(&response.body).map_err(|e| HearthError::Serialization(format!("invalid Gmail attachment response: {e}")))?;
         base64_decode_lenient(&data.data)
