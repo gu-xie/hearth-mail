@@ -11,12 +11,20 @@ use hearth_core::{
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{ClassifyError, ClassifyResult};
 use crate::http::{with_call_context, ClassifyCallContext};
 use crate::network_log::{DatabaseNetworkLogSink, NetworkLogSink};
 use crate::providers::build_provider;
+use crate::rule_config::{
+    category_id_for_slug, ALL_CATEGORIES, CAT_NOTIFICATIONS,
+};
+use crate::rules::{
+    apply_bulk_guard, build_model_input, evaluate_rules_with_options, ClassificationSource,
+    RuleEvalOptions, RuleInput, SenderRuleSpec,
+};
 
 /// Context passed to `CloudFallbackApprover` when falling back from a non-cloud
 /// active profile to a cloud fallback profile.
@@ -83,6 +91,29 @@ where
     async fn approve_cloud_fallback(&self, prompt: &CloudFallbackPrompt) -> bool {
         (self.func)(prompt)
     }
+}
+
+/// Full pipeline result from [`ClassifierRouter::classify_with_rules`].
+///
+/// Deterministic rule/guard decisions return before any HTTP provider call (zero `network_log`
+/// entries). Undecided messages reach the AI model with sender domain + bulk flag, are verified
+/// by the Bulk Guard, and fall back to `notifications` (never `Other`/NULL) when local-only or
+/// below `min_confidence`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadClassificationResult {
+    /// Canonical assigned category slug (always one of the 9 active categories).
+    pub category: String,
+    /// Canonical database category ID (`cat-<slug>`).
+    pub category_id: String,
+    /// How the decision was made (`gmail_spam`, `sender_rule`, `allowlist`, `rule`, `bulk_guard`, `model`, `fallback`).
+    pub source: ClassificationSource,
+    pub confidence: f64,
+    pub provider_id: String,
+    pub matched_rule_id: Option<String>,
+    pub reason: String,
+    pub called_model: bool,
+    pub leaves_device: bool,
+    pub model_outcome: Option<ClassificationOutcome>,
 }
 
 /// Result of classifying a `DecisionRequest` through `ClassifierRouter`.
@@ -280,6 +311,134 @@ impl ClassifierRouter {
 
     pub fn privacy_badge_for_profile(&self, profile_id: &str) -> ClassifyResult<PrivacyBadge> {
         self.get_profile(profile_id).map(|p| p.badge.clone())
+    }
+
+    /// Runs the complete classification pipeline for a thread:
+    /// 1. Deterministic pre-model rules (Gmail Spam -> user correction -> relay allowlist ->
+    ///    Security -> Shipping -> Receipts -> Social -> Trading alerts -> Newsletters/Promotions/Notifications).
+    ///    Rule-decided threads return immediately with ZERO network calls and ZERO `network_log` entries.
+    /// 2. Privacy-safe model call (Subject, Sender-Domain ONLY, Bulk flag, User-Replied flag,
+    ///    up to 1,200 body chars) for undecided human/ambiguous threads.
+    /// 3. Bulk Guard enforcement (non-allowlisted bulk/no-reply can NEVER land in `needs-reply`).
+    /// 4. Local-only / `Off` / low-confidence fallback to `notifications` (never `Other`/NULL).
+    pub async fn classify_with_rules(
+        &self,
+        input: &RuleInput,
+        sender_rules: &[SenderRuleSpec],
+        options: RuleEvalOptions,
+        labels: Vec<String>,
+        context: Option<Value>,
+    ) -> ClassifyResult<ThreadClassificationResult> {
+        if let Some(decision) = evaluate_rules_with_options(input, sender_rules, options) {
+            let provider_id = match decision.source {
+                ClassificationSource::GmailSpam => "gmail-spam",
+                _ => "rules",
+            };
+            return Ok(ThreadClassificationResult {
+                category: decision.category,
+                category_id: decision.category_id,
+                source: decision.source,
+                confidence: 1.0,
+                provider_id: provider_id.to_string(),
+                matched_rule_id: decision.matched_rule_id,
+                reason: decision.reason,
+                called_model: false,
+                leaves_device: false,
+                model_outcome: None,
+            });
+        }
+
+        let active_id = self.config.classifier.active.clone();
+        let active_profile = self.get_profile(&active_id)?;
+
+        // In `Off` mode or when `local_only_mode` blocks all configured profiles,
+        // fall back cleanly to `notifications` without making any network request.
+        if active_profile.kind == ClassifierProfileKind::Off {
+            return Ok(notifications_fallback(
+                "off",
+                "fallback:provider_off",
+                false,
+                false,
+                None,
+            ));
+        }
+        if self.config.privacy.local_only_mode && active_profile.badge.is_cloud {
+            return Ok(notifications_fallback(
+                "local-only",
+                "fallback:local_only_mode",
+                false,
+                false,
+                None,
+            ));
+        }
+
+        let resolved_labels = if labels.is_empty() {
+            ALL_CATEGORIES.iter().map(|s| (*s).to_string()).collect()
+        } else {
+            labels
+        };
+
+        let req = DecisionRequest {
+            request_id: Uuid::new_v4().to_string(),
+            task: DecisionTaskKind::Choice,
+            question: "Which split-inbox category best matches this thread? Use 'needs-reply' ONLY when a real person is directly waiting on a reply (never for bulk/automated mail, calendar 'Accepted:' replies, or brief thank-you notes). Use 'spam' only for unsolicited bulk junk, phishing, scams, or spoofed senders.".to_string(),
+            input_text: build_model_input(input),
+            labels: resolved_labels,
+            context,
+        };
+
+        let outcome = match self.classify(req).await {
+            Ok(outcome) => outcome,
+            Err(ClassifyError::LocalOnlyModeBlocked { .. }) => {
+                return Ok(notifications_fallback(
+                    "local-only",
+                    "fallback:local_only_mode",
+                    false,
+                    false,
+                    None,
+                ));
+            }
+            Err(err) => return Err(err),
+        };
+
+        let leaves_device = outcome.response.leaves_device;
+        let provider_id = outcome.response.provider_id.clone();
+        let confidence = outcome.response.confidence;
+
+        let Some(proposed_label) = outcome.assigned_category.clone() else {
+            return Ok(notifications_fallback(
+                &provider_id,
+                "fallback:below_min_confidence",
+                true,
+                leaves_device,
+                Some(outcome),
+            ));
+        };
+
+        // Allowlist matches already returned above, so any bulk message reaching the model
+        // is non-allowlisted and MUST NOT land in `needs-reply`.
+        let (final_slug, remapped_by_guard) = apply_bulk_guard(input, &proposed_label, false);
+        let (source, reason) = if remapped_by_guard {
+            (
+                ClassificationSource::BulkGuard,
+                "bulk_guard:remapped_needs_reply".to_string(),
+            )
+        } else {
+            (ClassificationSource::Model, "model".to_string())
+        };
+
+        Ok(ThreadClassificationResult {
+            category_id: category_id_for_slug(&final_slug),
+            category: final_slug,
+            source,
+            confidence,
+            provider_id,
+            matched_rule_id: None,
+            reason,
+            called_model: true,
+            leaves_device,
+            model_outcome: Some(outcome),
+        })
     }
 
     /// Classifies a `DecisionRequest` using `classifier.active` and `classifier.fallback`,
@@ -695,20 +854,37 @@ impl ClassifierRouter {
     }
 }
 
+fn notifications_fallback(
+    provider_id: &str,
+    reason: &str,
+    called_model: bool,
+    leaves_device: bool,
+    model_outcome: Option<ClassificationOutcome>,
+) -> ThreadClassificationResult {
+    ThreadClassificationResult {
+        category: CAT_NOTIFICATIONS.to_string(),
+        category_id: category_id_for_slug(CAT_NOTIFICATIONS),
+        source: ClassificationSource::Fallback,
+        confidence: model_outcome
+            .as_ref()
+            .map(|o| o.response.confidence)
+            .unwrap_or(0.0),
+        provider_id: provider_id.to_string(),
+        matched_rule_id: None,
+        reason: reason.to_string(),
+        called_model,
+        leaves_device,
+        model_outcome,
+    }
+}
+
 fn synthetic_connection_test_request() -> DecisionRequest {
     DecisionRequest {
         request_id: format!("healthcheck-{}", Uuid::new_v4()),
         task: DecisionTaskKind::Choice,
         question: "Which inbox category fits this synthetic connection check?".to_string(),
-        input_text: "From: billing@example.invalid\nSubject: Synthetic Invoice #1001".to_string(),
-        labels: vec![
-            "important".to_string(),
-            "needs-reply".to_string(),
-            "newsletters".to_string(),
-            "receipts".to_string(),
-            "notifications".to_string(),
-            "spam".to_string(),
-        ],
+        input_text: "Subject: Synthetic Invoice #1001\nSender-Domain: example.invalid\nBulk: true\nUser-Replied: false\n\nSynthetic invoice receipt.".to_string(),
+        labels: ALL_CATEGORIES.iter().map(|s| (*s).to_string()).collect(),
         context: None,
     }
 }

@@ -4,9 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hearth_classify::{
-    privacy_badge_for_url, ClassificationOutcome, ClassifierRouter, ClassifyError,
-    CloudFallbackPrompt, CompareReport, FnCloudFallbackApprover, InMemoryCompareTelemetrySink,
-    JevCompatibleProvider, JevProvider, LogprobProvider, OffProvider, DEFAULT_JEV_SYSTEMONE_PATH,
+    apply_bulk_guard, label_criterion_description, privacy_badge_for_url, ClassificationOutcome,
+    ClassificationSource, ClassifierRouter, ClassifyError, CloudFallbackPrompt, CompareReport,
+    FnCloudFallbackApprover, InMemoryCompareTelemetrySink, JevCompatibleProvider, JevProvider,
+    LogprobProvider, OffProvider, RuleEvalOptions, RuleInput, SenderRuleSpec, ALL_CATEGORIES,
+    CAT_NEEDS_REPLY, CAT_NEWSLETTERS, CAT_NOTIFICATIONS, CAT_PROMOTIONS, CAT_RECEIPTS,
+    CAT_SECURITY, CAT_SHIPPING, CAT_SOCIAL, CAT_SPAM, DEFAULT_JEV_SYSTEMONE_PATH,
 };
 use hearth_core::{
     AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
@@ -1169,4 +1172,401 @@ async fn spam_label_gets_explicit_definition_in_jev_and_openai_prompts() {
     assert!(sys_msg.contains("spam"));
     assert!(usr_msg.contains("Category definitions:"));
     assert!(usr_msg.contains("phishing"));
+}
+
+#[tokio::test]
+async fn rule_decided_threads_make_zero_http_calls_and_create_zero_network_logs() {
+    let server = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "needs-reply", "confidence": 0.99 }))
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let db = Database::open_in_memory().unwrap();
+    let cfg = base_config(
+        "local",
+        vec![],
+        vec![(
+            "local",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(server.base_url()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        )],
+    );
+    let router = ClassifierRouter::from_database(cfg, secrets, db.clone()).unwrap();
+
+    let correction = SenderRuleSpec {
+        id: "corr-1".to_string(),
+        account_id: Some("acc-1".to_string()),
+        sender_key: "custom@vendor.example".to_string(),
+        subject_pattern: None,
+        category_id: "cat-receipts".to_string(),
+        source: "correction".to_string(),
+    };
+
+    let cases: Vec<(RuleInput, &str, ClassificationSource)> = vec![
+        (
+            RuleInput {
+                from_address: "promo@spammer.invalid".to_string(),
+                subject: "Claim prize".to_string(),
+                label_ids: vec!["SPAM".to_string()],
+                ..RuleInput::default()
+            },
+            CAT_SPAM,
+            ClassificationSource::GmailSpam,
+        ),
+        (
+            RuleInput {
+                account_id: Some("acc-1".to_string()),
+                from_address: "custom@vendor.example".to_string(),
+                subject: "Hello there".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_RECEIPTS,
+            ClassificationSource::SenderRule,
+        ),
+        (
+            RuleInput {
+                from_address: "no-reply@swappa.com".to_string(),
+                subject: "New comment on your Swappa listing #42".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_NEEDS_REPLY,
+            ClassificationSource::Allowlist,
+        ),
+        (
+            RuleInput {
+                from_address: "dse@docusign.net".to_string(),
+                subject: "Please DocuSign: Consulting Agreement".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_NEEDS_REPLY,
+            ClassificationSource::Allowlist,
+        ),
+        (
+            RuleInput {
+                from_address: "dse@docusign.net".to_string(),
+                subject: "Completed: Please DocuSign: Consulting Agreement".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_NOTIFICATIONS,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "no-reply@accounts.google.com".to_string(),
+                subject: "Security alert: New sign-in".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_SECURITY,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "USPSInformeddelivery@informeddelivery.usps.com".to_string(),
+                subject: "Your Daily Digest — USPS Informed Delivery".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_SHIPPING,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "noreply@robinhood.com".to_string(),
+                subject: "Your limit order to buy AAPL was executed".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_NOTIFICATIONS,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "noreply@robinhood.com".to_string(),
+                subject: "Your Robinhood Gold Card statement is ready".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_RECEIPTS,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "messages-noreply@linkedin.com".to_string(),
+                subject: "Jordan messaged you on LinkedIn".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_SOCIAL,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "editors-noreply@linkedin.com".to_string(),
+                subject: "LinkedIn News: Daily Rundown".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_NEWSLETTERS,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "deals@shop.example".to_string(),
+                subject: "Flash sale: 40% off everything!".to_string(),
+                label_ids: vec!["CATEGORY_PROMOTIONS".to_string()],
+                ..RuleInput::default()
+            },
+            CAT_PROMOTIONS,
+            ClassificationSource::Rule,
+        ),
+        (
+            RuleInput {
+                from_address: "alex@colleague.example".to_string(),
+                subject: "Accepted: Weekly Sync @ Tue 2pm".to_string(),
+                ..RuleInput::default()
+            },
+            CAT_NOTIFICATIONS,
+            ClassificationSource::Rule,
+        ),
+    ];
+
+    for (input, expected_cat, expected_src) in cases {
+        let res = router
+            .classify_with_rules(
+                &input,
+                std::slice::from_ref(&correction),
+                RuleEvalOptions::default(),
+                vec![],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.category, expected_cat);
+        assert_eq!(res.source, expected_src);
+        assert!(!res.called_model);
+        assert!(!res.leaves_device);
+    }
+
+    assert!(
+        server.requests().is_empty(),
+        "deterministic rules must never contact the HTTP provider"
+    );
+    assert!(
+        db.list_network_log(50).unwrap().is_empty(),
+        "rule-decided threads must create ZERO network_log entries"
+    );
+}
+
+#[tokio::test]
+async fn model_receives_domain_only_bulk_flag_and_updated_9_category_criteria() {
+    let server = MockServer::start(|_| {
+        MockResponseSpec::json(
+            200,
+            json!({
+                "model": "jev-1.13.0",
+                "answers": {
+                    "category": {
+                        "type": "choice",
+                        "choice": "needs-reply",
+                        "probabilities": { "needs-reply": 0.93, "notifications": 0.07 },
+                        "confidence": 0.93
+                    }
+                }
+            }),
+        )
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.jev", "synthetic-tok").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let cfg = base_config(
+        "jev",
+        vec![],
+        vec![(
+            "jev",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Jev,
+                base_url: Some(server.base_url()),
+                model: Some("jev-latest".to_string()),
+                keychain_item: Some("hearth.jev".to_string()),
+            },
+        )],
+    );
+    let router = ClassifierRouter::from_database(cfg, secrets, db).unwrap();
+
+    let human_input = RuleInput {
+        from_address: "Pat Private <pat.private@partner.example>".to_string(),
+        subject: "Thursday lunch?".to_string(),
+        body_excerpt: "Are you free at noon Thursday?".to_string(),
+        has_user_sent_message: true,
+        ..RuleInput::default()
+    };
+
+    let res = router
+        .classify_with_rules(&human_input, &[], RuleEvalOptions::default(), vec![], None)
+        .await
+        .unwrap();
+    assert_eq!(res.category, CAT_NEEDS_REPLY);
+    assert_eq!(res.source, ClassificationSource::Model);
+    assert!(res.called_model);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    let body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let state_text = body["state"].as_str().unwrap();
+    assert!(state_text.contains("Sender-Domain: partner.example"));
+    assert!(state_text.contains("Bulk: false"));
+    assert!(state_text.contains("User-Replied: true"));
+    assert!(!state_text.contains("pat.private"));
+    assert!(!state_text.contains("Pat Private"));
+
+    let criteria = body["questions"]["category"]["criteria"].as_object().unwrap();
+    for slug in ALL_CATEGORIES {
+        assert!(criteria.contains_key(slug), "missing criterion for {slug}");
+    }
+    let newsletters_desc = criteria["newsletters"].as_str().unwrap();
+    assert!(
+        !newsletters_desc.to_ascii_lowercase().contains("and legitimate promotional mail"),
+        "Newsletters criterion must NOT include promotional mail"
+    );
+    let needs_reply_desc = label_criterion_description("needs-reply", None);
+    assert!(needs_reply_desc.contains("Accepted:"));
+    assert!(needs_reply_desc.contains("thank-you"));
+}
+
+#[tokio::test]
+async fn local_only_and_low_confidence_fall_back_to_notifications_not_other() {
+    let server = MockServer::start(|_| {
+        MockResponseSpec::json(200, json!({ "label": "needs-reply", "confidence": 0.41 }))
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets.set_secret("hearth.jev", "synthetic-tok").unwrap();
+    let db = Database::open_in_memory().unwrap();
+
+    // 1. Low confidence falls back to `notifications` (not None / Other).
+    let cfg = base_config(
+        "local",
+        vec![],
+        vec![(
+            "local",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(server.base_url()),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        )],
+    );
+    let router = ClassifierRouter::from_database(cfg, secrets.clone(), db.clone()).unwrap();
+    let human = RuleInput {
+        from_address: "sam@friend.example".to_string(),
+        subject: "Checking in".to_string(),
+        body_excerpt: "Hope your week is going well.".to_string(),
+        ..RuleInput::default()
+    };
+    let low_res = router
+        .classify_with_rules(&human, &[], RuleEvalOptions::default(), vec![], None)
+        .await
+        .unwrap();
+    assert_eq!(low_res.category, CAT_NOTIFICATIONS);
+    assert_eq!(low_res.category_id, "cat-notifications");
+    assert_eq!(low_res.source, ClassificationSource::Fallback);
+
+    // 2. Local-only mode with cloud profile blocks network and falls back to `notifications`.
+    let cloud_url = format!("http://api.jev.test:{}", server.addr.port());
+    let mut local_only_cfg = base_config(
+        "jev",
+        vec![],
+        vec![(
+            "jev",
+            ClassifierProfile {
+                kind: ClassifierProfileKind::Jev,
+                base_url: Some(cloud_url),
+                model: Some("jev-latest".to_string()),
+                keychain_item: Some("hearth.jev".to_string()),
+            },
+        )],
+    );
+    local_only_cfg.privacy.local_only_mode = true;
+    let db2 = Database::open_in_memory().unwrap();
+    let router_lo = ClassifierRouter::from_database(local_only_cfg, secrets, db2.clone())
+        .unwrap()
+        .with_http_builder(client_with_cloud_alias("api.jev.test", server.addr))
+        .unwrap();
+    let lo_res = router_lo
+        .classify_with_rules(&human, &[], RuleEvalOptions::default(), vec![], None)
+        .await
+        .unwrap();
+    assert_eq!(lo_res.category, CAT_NOTIFICATIONS);
+    assert_eq!(lo_res.source, ClassificationSource::Fallback);
+    assert!(!lo_res.called_model);
+    assert!(db2.list_network_log(10).unwrap().is_empty());
+
+    // 3. Bulk Guard directly remaps model `needs-reply` for bulk/no-reply.
+    let mut sneaky_bulk = RuleInput {
+        from_address: "hello@brand.example".to_string(),
+        subject: "Quick question for you?".to_string(),
+        ..RuleInput::default()
+    };
+    sneaky_bulk
+        .headers
+        .insert("List-Unsubscribe".to_string(), "<https://brand.example/u>".to_string());
+    let (guarded, remapped) = apply_bulk_guard(&sneaky_bulk, CAT_NEEDS_REPLY, false);
+    assert!(remapped);
+    assert_eq!(guarded, CAT_PROMOTIONS);
+}
+
+#[test]
+fn eval_db_loader_reads_sqlite_readonly_and_prints_zero_content() {
+    let unique = uuid::Uuid::new_v4();
+    let tmp_dir = std::env::temp_dir().join(format!("hearth-eval-test-{unique}"));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("test.sqlite");
+    let labels_path = tmp_dir.join("labels.jsonl");
+
+    let db = Database::open_file(&db_path).unwrap();
+    db.with_connection(|conn| {
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES ('acc-1', 'gmail', 'owner@synthetic.invalid', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, last_message_at, message_count, created_at, updated_at)
+             VALUES ('t-1', 'acc-1', 'pt-1', 'Secret Synthetic Subject 99', 'Secret body snippet', '2026-12-15T00:00:00Z', 1, '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, snippet, body_text, sent_at, headers_json, created_at)
+             VALUES ('m-1', 't-1', 'acc-1', 'pm-1', '{\"email\":\"billing@shop.example\"}', 'Your receipt #99', 'Thanks for buying', 'Receipt total $20', '2026-12-15T00:00:00Z', '{\"Precedence\":\"bulk\"}', '2026-12-15T00:00:00Z')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    std::fs::write(
+        &labels_path,
+        "{\"thread_id\":\"t-1\",\"category\":\"receipts\"}\n",
+    )
+    .unwrap();
+
+    let (cases, rules) = hearth_classify::eval::load_eval_cases_from_db(&db_path, &labels_path).unwrap();
+    assert_eq!(cases.len(), 1);
+    assert!(rules.is_empty());
+
+    let report =
+        hearth_classify::eval::evaluate_current_pipeline(&cases, &rules, RuleEvalOptions::default());
+    assert_eq!(report.total, 1);
+    assert_eq!(report.correct, 1);
+
+    let output = hearth_classify::eval::format_eval_output(&report, None, None);
+    assert!(!output.contains("Secret Synthetic Subject"));
+    assert!(!output.contains("billing@shop.example"));
+    assert!(!output.contains("Receipt total"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
