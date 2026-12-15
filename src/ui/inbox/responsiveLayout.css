@@ -61,6 +61,7 @@
   border-color: var(--border-strong);
 }
 .reader-wrapper { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.reader-wrapper:focus, .reader-wrapper:focus-visible { outline: none; box-shadow: none; }
 .reader-wrapper .reader-pane { height: auto; }
 .app-shell[data-narrow][data-reading] .reader-wrapper .reader-pane {
   animation: readerSlideOpen var(--dur-enter) var(--ease-out) both;

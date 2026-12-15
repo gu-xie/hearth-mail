@@ -70,6 +70,14 @@ const BASE_STYLE = `
     overflow-wrap: anywhere;
     word-break: normal;
   }
+  html[data-hearth-frame],
+  html[data-hearth-frame] > body {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow-x: auto;
+    overflow-y: hidden !important;
+  }
   img { max-width: 100%; height: auto; }
   img[data-hearth-src] { display: none; }
   table { max-width: 100%; }
@@ -109,6 +117,8 @@ export function prepareEmailHtml(
         node.setAttribute("data-hearth-src", src);
         node.removeAttribute("src");
         blockedRemoteImages += 1;
+      } else if ((src || (allowRemoteImages && srcset)) && !node.hasAttribute("decoding")) {
+        node.setAttribute("decoding", "async");
       }
     }
     // SVG `<image href|xlink:href>` is another image source.
@@ -174,7 +184,7 @@ export function prepareEmailHtml(
   const bodyHtml = body ? body.innerHTML : doc.innerHTML;
 
   const document =
-    "<!doctype html><html><head><meta charset=\"utf-8\">" +
+    '<!doctype html><html data-hearth-frame="1"><head><meta charset="utf-8">' +
     `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(contentSecurityPolicy(allowRemoteImages))}">` +
     // CSP does not cover DNS prefetch of link hostnames, which could signal an open.
     '<meta http-equiv="x-dns-prefetch-control" content="off">' +

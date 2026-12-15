@@ -100,13 +100,23 @@ export function ThreadContextMenu({
     }
     return () => {
       const focused = document.activeElement;
-      if (
-        previousFocus.current?.isConnected &&
-        (focused === document.body || el.contains(focused))
-      ) {
-        previousFocus.current.focus({ preventScroll: true });
-      }
+      const prev = previousFocus.current;
       previousFocus.current = null;
+      if (
+        prev &&
+        prev !== document.body &&
+        prev.isConnected &&
+        !prev.closest("[inert], .is-exiting, [hidden]") &&
+        (!focused || focused === document.body || el.contains(focused))
+      ) {
+        prev.focus({ preventScroll: true });
+      }
+      if (
+        document.activeElement instanceof HTMLElement &&
+        el.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
     };
   }, [thread.id, x, y]);
 

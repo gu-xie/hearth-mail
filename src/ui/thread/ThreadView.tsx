@@ -288,7 +288,7 @@ export function ThreadView({
       ) {
         return;
       }
-      if (messages.length === 0) return;
+      if (messages.length <= 1) return;
 
       const targetEl = event.target as HTMLElement | null;
       const card = targetEl?.closest?.<HTMLElement>("[data-message-id]");
@@ -297,6 +297,7 @@ export function ThreadView({
       if (currentIndex === -1) return;
 
       const isOnHead = Boolean(targetEl?.closest?.(".msg-head"));
+      if (messages.length <= 1 || !isOnHead) return;
 
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -306,13 +307,13 @@ export function ThreadView({
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
         event.stopPropagation();
-        const prevIndex = isOnHead ? Math.max(currentIndex - 1, 0) : currentIndex;
+        const prevIndex = Math.max(currentIndex - 1, 0);
         focusMessageHeader(prevIndex);
-      } else if (isOnHead && event.key === "Home") {
+      } else if (event.key === "Home") {
         event.preventDefault();
         event.stopPropagation();
         focusMessageHeader(0);
-      } else if (isOnHead && event.key === "End") {
+      } else if (event.key === "End") {
         event.preventDefault();
         event.stopPropagation();
         focusMessageHeader(messages.length - 1);
@@ -717,7 +718,11 @@ export function ThreadView({
             <div className="reader-messages" onKeyDown={handleMessageListKeyDown}>
               {messages.map((message, index) => {
                 const isExpanded = expandedIds.has(message.id);
-                const safeBody = renderSafeEmailBody(message);
+                const useHtmlBody = hasRenderableHtml(message.body_html);
+                const safeBody =
+                  !useHtmlBody || (!isExpanded && !message.snippet)
+                    ? renderSafeEmailBody(message)
+                    : "";
                 const toList = message.to_addrs.map(formatEmailAddress).join(", ");
                 const ccList = message.cc_addrs.map(formatEmailAddress).join(", ");
 
@@ -795,7 +800,7 @@ export function ThreadView({
                             )}
                           </div>
                         )}
-                        {hasRenderableHtml(message.body_html) ? (
+                        {useHtmlBody && message.body_html ? (
                           <HtmlEmailBody
                             html={message.body_html}
                             loadRemoteImagesByDefault={loadRemoteImagesByDefault}

@@ -5,6 +5,7 @@ import type { Account, Category, Thread } from "../../contracts";
 import { formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
+import { clearTriageMotion } from "./triageMotion";
 import "./navigationMotion.css";
 import "./mailArrivals.css";
 import "./ambientMotion.css";
@@ -31,6 +32,7 @@ export interface VirtualizedThreadListProps {
   selectedThreadId: string | null;
   selectedThreadIds?: ReadonlySet<string>;
   activeCategoryName: string;
+  listViewKey?: string;
   showAccountChips?: boolean;
   showCategoryPills?: boolean;
   dense?: boolean;
@@ -137,6 +139,7 @@ export function VirtualizedThreadList({
   selectedThreadId,
   selectedThreadIds,
   activeCategoryName,
+  listViewKey,
   showAccountChips = true,
   showCategoryPills = true,
   dense = false,
@@ -186,24 +189,27 @@ export function VirtualizedThreadList({
   }, [context, threads, isLoading]);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
-  const previousList = useRef<{ threads: Thread[]; category: string; selected: string | null; rowHeight: number } | null>(null);
+  const resolvedViewKey = listViewKey ?? activeCategoryName;
+  const rowHeight = dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
+  const prevViewKeyRef = useRef(resolvedViewKey);
+  const viewChanged = prevViewKeyRef.current !== resolvedViewKey;
+  const previousList = useRef<{ threads: Thread[]; viewKey: string; selected: string | null; rowHeight: number } | null>(null);
   const pendingIds = useRef(new Set<string>());
   const returnAnchor = useRef<{ id: string; offset: number } | null>(null);
   const pointerDown = useRef(false);
   const pointerThread = useRef<string | null>(null);
   const keyboardUntil = useRef(0);
   const lastLoadRequestKeyRef = useRef<string | null>(null);
+  const lastScrolledSelection = useRef<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [canReturn, setCanReturn] = useState(false);
-  const previousEmptyState = useRef<{ count: number; category: string; loading: boolean } | null>(null);
+  const previousEmptyState = useRef<{ count: number; viewKey: string; loading: boolean } | null>(null);
   const celebrateZero = inboxEmpty && threads.length === 0 && !!previousEmptyState.current &&
     previousEmptyState.current.count > 0 && !previousEmptyState.current.loading &&
-    previousEmptyState.current.category === activeCategoryName;
+    previousEmptyState.current.viewKey === resolvedViewKey;
   useLayoutEffect(() => {
-    previousEmptyState.current = { count: threads.length, category: activeCategoryName, loading: isLoading };
+    previousEmptyState.current = { count: threads.length, viewKey: resolvedViewKey, loading: isLoading };
   });
-
-  const rowHeight = dense ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
 
   useEffect(() => {
     const down = (event: PointerEvent) => {
@@ -213,7 +219,10 @@ export function VirtualizedThreadList({
     };
     const up = () => { pointerDown.current = false; pointerThread.current = null; };
     const key = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === "j" || event.key.toLowerCase() === "k") keyboardUntil.current = Date.now() + 500;
+      const lower = event.key.toLowerCase();
+      if (lower === "j" || lower === "k" || event.key === "ArrowDown" || event.key === "ArrowUp") {
+        keyboardUntil.current = Date.now() + 500;
+      }
     };
     window.addEventListener("pointerdown", down);
     window.addEventListener("pointerup", up);
@@ -229,12 +238,28 @@ export function VirtualizedThreadList({
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (prevViewKeyRef.current === resolvedViewKey) return;
+    prevViewKeyRef.current = resolvedViewKey;
+    const list = containerRef.current;
+    if (list) {
+      list.scrollTop = 0;
+    }
+    setScrollTop(0);
+    lastScrolledSelection.current = null;
+    pendingIds.current.clear();
+    returnAnchor.current = null;
+    setPendingCount(0);
+    setCanReturn(false);
+    clearTriageMotion(list);
+  }, [resolvedViewKey]);
+
   // Preserve the visible row's pixel position before the browser paints a sync.
   useLayoutEffect(() => {
     const list = containerRef.current;
     const previous = previousList.current;
-    previousList.current = { threads, category: activeCategoryName, selected: selectedThreadId, rowHeight };
-    if (!list || !previous || previous.category !== activeCategoryName || isLoading) {
+    previousList.current = { threads, viewKey: resolvedViewKey, selected: selectedThreadId, rowHeight };
+    if (!list || !previous || previous.viewKey !== resolvedViewKey || isLoading) {
       pendingIds.current.clear();
       returnAnchor.current = null;
       setPendingCount(0);
@@ -263,7 +288,16 @@ export function VirtualizedThreadList({
     setScrollTop(list.scrollTop);
     for (const thread of newAbove) pendingIds.current.add(thread.id);
     setPendingCount(pendingIds.current.size);
-  }, [threads, arrivals, selectedThreadId, activeCategoryName, rowHeight, viewportHeight, isLoading]);
+  }, [threads, arrivals, selectedThreadId, resolvedViewKey, rowHeight, viewportHeight, isLoading]);
+
+  useLayoutEffect(() => {
+    const list = containerRef.current;
+    const max = Math.max(0, threads.length * rowHeight - (list?.clientHeight || viewportHeight));
+    if (list && list.scrollTop > max) {
+      list.scrollTop = max;
+    }
+    setScrollTop((prev) => (prev > max ? max : prev));
+  }, [threads.length, rowHeight, viewportHeight]);
 
   // Play once on mounted rows only. Scrolling, switching splits and recycling
   // virtual rows must not replay an old delivery.
@@ -319,12 +353,13 @@ export function VirtualizedThreadList({
     return threads.findIndex((t) => t.id === selectedThreadId);
   }, [threads, selectedThreadId]);
 
+  const hasThreads = threads.length > 0;
   useLayoutEffect(() => {
     const marker = markerRef.current;
     if (marker) {
       marker.style.height = `${rowHeight}px`;
     }
-  }, [rowHeight, isLoading]);
+  }, [rowHeight, isLoading, hasThreads]);
 
   useLayoutEffect(() => {
     const marker = markerRef.current;
@@ -349,7 +384,6 @@ export function VirtualizedThreadList({
     previousSelection.current = { index: selectedIndex, threads, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
   }, [selectedIndex, threads, rowHeight, scrollTop, viewportHeight, isLoading]);
 
-  const lastScrolledSelection = useRef<string | null>(null);
   useEffect(() => {
     const el = containerRef.current;
     if (!el || selectedIndex < 0) {
@@ -372,16 +406,21 @@ export function VirtualizedThreadList({
     }
   }, [selectedIndex, selectedThreadId, rowHeight, viewportHeight]);
 
+  const maxScrollTop = Math.max(0, threads.length * rowHeight - viewportHeight);
+  const effectiveScrollTop = viewChanged
+    ? 0
+    : Math.min(Math.max(0, scrollTop), maxScrollTop);
+
   const virtualWindow = useMemo(
     () =>
       computeVirtualWindow({
         totalCount: threads.length,
-        scrollTop,
+        scrollTop: effectiveScrollTop,
         viewportHeight,
         itemHeight: rowHeight,
         overscan: DEFAULT_OVERSCAN,
       }),
-    [threads.length, scrollTop, viewportHeight, rowHeight],
+    [threads.length, effectiveScrollTop, viewportHeight, rowHeight],
   );
 
   const visibleSlice = useMemo(
@@ -733,6 +772,7 @@ export function VirtualizedThreadList({
                     {effectiveShowAccountChips && acctMeta && (
                       <span
                         className="acct-tag"
+                        title={acctMeta.account.email}
                         style={{ borderLeft: `2px solid ${acctMeta.color}` }}
                       >
                         {(acctMeta.account.display_name ?? acctMeta.account.email).split(" ")[0]}

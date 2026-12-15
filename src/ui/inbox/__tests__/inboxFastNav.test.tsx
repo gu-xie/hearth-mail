@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Operation, Thread } from "../../../contracts";
 import { SplitInboxView } from "../SplitInboxView";
+import { animateUndo } from "../triageMotion";
 import { decodeHtmlEntities } from "../VirtualizedThreadList";
 import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "../inboxState";
 
@@ -848,9 +849,20 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(container.querySelector('[data-thread-id="t-inbox"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-spam"]')).toBeNull();
 
-    // Dedicated Spam sidebar row shows muted count 1 and switches to Spam folder
+    // Dedicated Spam sidebar row sits directly inside nav[aria-label="Inbox categories"] before Accounts (no bottom .sidebar-spam-section)
+    expect(container.querySelector(".sidebar-spam-section")).toBeNull();
+    const categoriesNav = container.querySelector<HTMLElement>('nav[aria-label="Inbox categories"]')!;
     const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
     expect(spamNav).not.toBeNull();
+    expect(categoriesNav.contains(spamNav)).toBe(true);
+    expect(spamNav.previousElementSibling?.id).toBe("inbox-category-list");
+    const accountsHeading = Array.from(container.querySelectorAll(".nav-label")).find(
+      (el) => el.textContent?.trim() === "Accounts",
+    )!;
+    expect(accountsHeading).toBeDefined();
+    expect(
+      Boolean(spamNav.compareDocumentPosition(accountsHeading) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
     expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("1");
 
     await act(async () => {
@@ -895,5 +907,321 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     );
     expect(container.querySelector('[data-thread-id="t-inbox"]')).toBeNull();
     expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("2");
+  });
+
+  it("shows per-account Spam folders with isolated counts/threads and shows per-account email chips in unified Spam when display_name is null", async () => {
+    const nullDisplayAccounts: Account[] = [
+      {
+        id: "acc-personal",
+        provider: "gmail",
+        email: "guxie04@gmail.com",
+        display_name: null,
+        created_at: "2026-12-14T09:00:00Z",
+        updated_at: "2026-12-14T09:00:00Z",
+      },
+      {
+        id: "acc-work",
+        provider: "gmail",
+        email: "znender@gmail.com",
+        display_name: null,
+        created_at: "2026-12-14T09:00:00Z",
+        updated_at: "2026-12-14T09:00:00Z",
+      },
+    ];
+    const threads: Thread[] = [
+      makeThread(0, {
+        id: "inb-p",
+        account_id: "acc-personal",
+        category_id: "important",
+        subject: "Personal Inbox",
+      }),
+      makeThread(1, {
+        id: "inb-w",
+        account_id: "acc-work",
+        category_id: "important",
+        subject: "Work Inbox",
+      }),
+      makeThread(2, {
+        id: "spam-p1",
+        account_id: "acc-personal",
+        category_id: "cat-spam",
+        label_ids: ["SPAM"],
+        subject: "Personal Spam 1",
+      }),
+      makeThread(3, {
+        id: "spam-p2",
+        account_id: "acc-personal",
+        category_id: "cat-spam",
+        label_ids: ["SPAM"],
+        subject: "Personal Spam 2",
+      }),
+      makeThread(4, {
+        id: "spam-w1",
+        account_id: "acc-work",
+        category_id: "cat-spam",
+        label_ids: ["SPAM"],
+        subject: "Work Spam 1",
+      }),
+    ];
+    const onFolderChange = vi.fn();
+
+    // First verify named accounts have per-account Spam folders inside each expanded account folder list
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          key="named-accounts-spam"
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+          onFolderChange={onFolderChange}
+        />,
+      );
+    });
+
+    const togglePersonal = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Personal Gmail folders"]',
+    )!;
+    const toggleWork = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Work Outlook folders"]',
+    )!;
+    await act(async () => {
+      togglePersonal.click();
+      toggleWork.click();
+    });
+
+    const personalSpamFolder = container.querySelector<HTMLButtonElement>(
+      '[data-testid="account-folder-acc-personal-spam"]',
+    )!;
+    const workSpamFolder = container.querySelector<HTMLButtonElement>(
+      '[data-testid="account-folder-acc-work-spam"]',
+    )!;
+    expect(personalSpamFolder).not.toBeNull();
+    expect(workSpamFolder).not.toBeNull();
+    expect(personalSpamFolder.querySelector(".count-pill")?.textContent).toBe("2");
+    expect(workSpamFolder.querySelector(".count-pill")?.textContent).toBe("1");
+
+    await act(async () => {
+      personalSpamFolder.click();
+    });
+    expect(onFolderChange).toHaveBeenLastCalledWith("spam", "acc-personal");
+    expect(container.querySelector('[data-thread-id="spam-p1"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="spam-p2"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="spam-w1"]')).toBeNull();
+
+    await act(async () => {
+      workSpamFolder.click();
+    });
+    expect(onFolderChange).toHaveBeenLastCalledWith("spam", "acc-work");
+    expect(container.querySelector('[data-thread-id="spam-w1"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="spam-p1"]')).toBeNull();
+
+    // Now mount accounts with display_name: null and verify unified Spam renders .acct-tag email chips just like Inbox rows
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          key="null-display-name-spam"
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={nullDisplayAccounts}
+          initialCategoryId="all"
+          onFolderChange={onFolderChange}
+        />,
+      );
+    });
+
+    const inboxChips = Array.from(container.querySelectorAll(".acct-tag")).map(
+      (el) => el.textContent,
+    );
+    expect(inboxChips).toEqual(["guxie04@gmail.com", "znender@gmail.com"]);
+
+    const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
+    expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("3");
+
+    await act(async () => {
+      spamNav.click();
+    });
+    expect(onFolderChange).toHaveBeenLastCalledWith("spam", "all");
+    expect(container.querySelector('[data-thread-id="spam-p1"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="spam-p2"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-id="spam-w1"]')).not.toBeNull();
+
+    const spamChips = Array.from(container.querySelectorAll(".acct-tag")).map(
+      (el) => el.textContent,
+    );
+    expect(spamChips).toEqual([
+      "guxie04@gmail.com",
+      "guxie04@gmail.com",
+      "znender@gmail.com",
+    ]);
+  });
+});
+
+describe("List scroll and triage motion reset across category, account, and folder switches (Fix 5)", () => {
+  it("resets scrollTop, virtual-window translateY(0px), and clears triage motion artifacts on category, account, and folder switches", async () => {
+    const importantThreads = Array.from({ length: 40 }, (_, i) =>
+      makeThread(i, {
+        id: `imp-${String(i).padStart(2, "0")}`,
+        account_id: i % 2 === 0 ? "acc-personal" : "acc-work",
+        category_id: "important",
+        subject: `Important ${i}`,
+      }),
+    );
+    const otherThreads = Array.from({ length: 3 }, (_, i) =>
+      makeThread(50 + i, {
+        id: `oth-${i}`,
+        account_id: "acc-personal",
+        category_id: null,
+        subject: `Other ${i}`,
+      }),
+    );
+    const archivedThreads = Array.from({ length: 4 }, (_, i) =>
+      makeThread(70 + i, {
+        id: `arch-${i}`,
+        account_id: "acc-personal",
+        category_id: "important",
+        is_archived: true,
+        subject: `Archived ${i}`,
+      }),
+    );
+    const allThreads = [...importantThreads, ...otherThreads, ...archivedThreads];
+    const api: InboxApiAdapter = {
+      enqueueOp: vi.fn(async (req) => makeOp(req.thread_id, req.kind, 1)),
+      undoOp: vi.fn(async () => makeOp("imp-00", "unarchive", 2)),
+    };
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={allThreads}
+          accounts={ACCOUNTS}
+          initialCategoryId="important"
+          api={api}
+        />,
+      );
+    });
+
+    const getListEl = () =>
+      container.querySelector<HTMLElement>('[data-testid="virtualized-thread-list"]')!;
+    const getVirtualWindow = () =>
+      container.querySelector<HTMLElement>(".virtual-window")!;
+    const getFirstRenderedThreadId = () =>
+      container
+        .querySelector<HTMLElement>(".virtual-window .thread-row")
+        ?.getAttribute("data-thread-id");
+
+    const seedTriageArtifacts = () => {
+      const ghostClip = document.createElement("div");
+      ghostClip.className = "triage-ghost-clip";
+      document.body.appendChild(ghostClip);
+      const row = container.querySelector<HTMLElement>(".virtual-window .thread-row");
+      if (row) {
+        row.classList.add("triage-shift");
+        row.style.setProperty("--triage-offset", "76px");
+      }
+    };
+
+    const assertZeroedAtTop = (expectedFirstId: string) => {
+      expect(getListEl().scrollTop).toBe(0);
+      expect(getVirtualWindow().style.transform).toBe("translateY(0px)");
+      expect(getFirstRenderedThreadId()).toBe(expectedFirstId);
+      expect(container.querySelector(".triage-shift")).toBeNull();
+      expect(document.body.querySelector(".triage-ghost-clip")).toBeNull();
+      for (const row of container.querySelectorAll<HTMLElement>("[data-thread-id]")) {
+        expect(row.style.getPropertyValue("--triage-offset")).toBe("");
+      }
+    };
+
+    // 1. Scroll down in Important (40 threads) -> non-zero translateY, then switch to Other (__other__)
+    const list1 = getListEl();
+    Object.defineProperty(list1, "clientHeight", { value: 600, configurable: true });
+    list1.scrollTop = 1200;
+    await act(async () => {
+      list1.dispatchEvent(new Event("scroll"));
+    });
+    expect(getVirtualWindow().style.transform).not.toBe("translateY(0px)");
+    expect(getVirtualWindow().style.transform).toMatch(/^translateY\([1-9]\d*px\)$/);
+
+    seedTriageArtifacts();
+
+    const otherBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".nav-category-item"),
+    ).find((btn) => btn.textContent?.includes("Other"))!;
+    expect(otherBtn).toBeDefined();
+    await act(async () => {
+      otherBtn.click();
+    });
+    expect(container.querySelector(".list-title")?.textContent).toBe("Other");
+    assertZeroedAtTop("oth-0");
+
+    // 2. Switch back to Important, scroll down again, then switch Account (Ctrl+1 -> Personal Gmail)
+    const importantBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".nav-category-item"),
+    ).find((btn) => btn.textContent?.includes("Important"))!;
+    await act(async () => {
+      importantBtn.click();
+    });
+    const list2 = getListEl();
+    Object.defineProperty(list2, "clientHeight", { value: 600, configurable: true });
+    list2.scrollTop = 1200;
+    await act(async () => {
+      list2.dispatchEvent(new Event("scroll"));
+    });
+    expect(getVirtualWindow().style.transform).toMatch(/^translateY\([1-9]\d*px\)$/);
+
+    seedTriageArtifacts();
+
+    await press("1", { ctrlKey: true });
+    assertZeroedAtTop("imp-00");
+
+    // 3. Scroll down inside Personal Gmail Important (20 threads), then switch Folder -> Archived
+    const list3 = getListEl();
+    Object.defineProperty(list3, "clientHeight", { value: 600, configurable: true });
+    list3.scrollTop = 760;
+    await act(async () => {
+      list3.dispatchEvent(new Event("scroll"));
+    });
+    expect(getVirtualWindow().style.transform).toMatch(/^translateY\([1-9]\d*px\)$/);
+
+    seedTriageArtifacts();
+
+    const togglePersonal = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle Personal Gmail folders"]',
+    )!;
+    await act(async () => {
+      togglePersonal.click();
+    });
+    const personalArchivedBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="account-folder-acc-personal-archived"]',
+    )!;
+    await act(async () => {
+      personalArchivedBtn.click();
+    });
+    expect(container.querySelector(".list-title")?.textContent).toBe("Archived");
+    assertZeroedAtTop("arch-0");
+
+    // 4. animateUndo schedules an rAF; switching views cancels the pending undo frame via clearTriageMotion
+    const queuedFrames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      queuedFrames.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      queuedFrames.delete(id);
+    });
+
+    await act(async () => {
+      animateUndo("imp-00");
+    });
+    expect(queuedFrames.size).toBe(1);
+
+    await act(async () => {
+      importantBtn.click();
+    });
+    expect(queuedFrames.size).toBe(0);
+    expect(container.querySelector(".triage-return")).toBeNull();
   });
 });

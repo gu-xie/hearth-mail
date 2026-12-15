@@ -84,13 +84,15 @@ export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
     const focused = document.activeElement;
     const prev = previousFocus.current;
     previousFocus.current = null;
-    if (
+    const focusInOverlay = Boolean(focused && overlayRef.current?.contains(focused));
+    const prevUsable = Boolean(
       prev &&
-      prev !== document.body &&
-      prev.isConnected &&
-      (focused === document.body || overlayRef.current?.contains(focused))
-    ) {
-      prev.focus();
+        prev !== document.body &&
+        prev.isConnected &&
+        !prev.closest("[inert], .is-exiting, [hidden]"),
+    );
+    if (prevUsable && (!focused || focused === document.body || focusInOverlay)) {
+      prev!.focus({ preventScroll: true });
     }
     if (
       document.activeElement instanceof HTMLElement &&
@@ -137,6 +139,7 @@ export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!open) return;
       if (event.key === "Escape" || event.key === "?") {
         event.preventDefault();
         event.stopPropagation();

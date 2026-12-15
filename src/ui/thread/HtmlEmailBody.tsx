@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hearthApi } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { prepareEmailHtml } from "./htmlEmail";
@@ -12,6 +12,111 @@ export interface HtmlEmailBodyProps {
 }
 
 const MIN_HEIGHT = 48;
+const LOADING_MIN_HEIGHT = 180;
+const NATIVE_CLIPBOARD_FIND_KEYS = new Set(["c", "a", "x", "v", "z", "f"]);
+
+function isIframeEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as HTMLElement;
+  const tag = typeof el.tagName === "string" ? el.tagName.toLowerCase() : "";
+  if (tag === "input" || tag === "textarea" || tag === "select") {
+    return true;
+  }
+  if (el.isContentEditable) return true;
+  if (typeof el.getAttribute === "function") {
+    const ce = el.getAttribute("contenteditable");
+    if (ce === "" || ce === "true" || ce === "plaintext-only") {
+      return true;
+    }
+  }
+  if (typeof el.closest === "function") {
+    try {
+      if (
+        el.closest(
+          'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid selector in non-DOM mocks.
+    }
+  }
+  return false;
+}
+
+function shouldForwardIframeKeyDown(event: KeyboardEvent, doc: Document): boolean {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+    return false;
+  }
+  if (isIframeEditableTarget(event.target) || isIframeEditableTarget(doc.activeElement)) {
+    return false;
+  }
+  if ((event.metaKey || event.ctrlKey) && NATIVE_CLIPBOARD_FIND_KEYS.has(event.key.toLowerCase())) {
+    return false;
+  }
+  if (
+    event.shiftKey &&
+    (event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** Measures an email document's content height so the frame expands fully and shrinks cleanly. */
+export function measureEmailDocumentHeight(doc: Document, frameClientHeight = 0): number {
+  const body = doc.body;
+  let bodyHeight = 0;
+
+  if (body) {
+    bodyHeight = Math.max(body.scrollHeight || 0, body.offsetHeight || 0);
+    if (typeof body.getBoundingClientRect === "function") {
+      const bodyRect = body.getBoundingClientRect();
+      const getStyle =
+        doc.defaultView?.getComputedStyle?.bind(doc.defaultView) ??
+        (typeof getComputedStyle === "function" ? getComputedStyle : null);
+      let bodyPaddingBottom = 0;
+      if (getStyle) {
+        try {
+          const parsed = Number.parseFloat(getStyle(body).paddingBottom || "0");
+          if (Number.isFinite(parsed)) bodyPaddingBottom = parsed;
+        } catch {
+          // Ignore synthetic or cross-realm documents without computed styles.
+        }
+      }
+
+      for (let i = 0; i < body.children.length; i += 1) {
+        const child = body.children[i];
+        if (typeof child.getBoundingClientRect !== "function") continue;
+        const rect = child.getBoundingClientRect();
+        if (
+          rect.width === 0 &&
+          rect.height === 0 &&
+          rect.top === 0 &&
+          rect.bottom === 0
+        ) {
+          continue;
+        }
+        const bottom = rect.bottom - bodyRect.top + bodyPaddingBottom;
+        if (Number.isFinite(bottom) && bottom > bodyHeight) {
+          bodyHeight = bottom;
+        }
+      }
+    }
+  }
+
+  const rootScroll = doc.documentElement?.scrollHeight ?? 0;
+  const effectiveRoot =
+    bodyHeight === 0 || frameClientHeight === 0 || rootScroll > frameClientHeight + 1
+      ? rootScroll
+      : 0;
+
+  return Math.max(MIN_HEIGHT, Math.ceil(Math.max(bodyHeight, effectiveRoot)));
+}
 
 export type LinkClick =
   /** Not on a link: leave the click alone. */
@@ -61,25 +166,90 @@ export function HtmlEmailBody({
     () => prepareEmailHtml(html, { allowRemoteImages }),
     [html, allowRemoteImages],
   );
+  const canvasRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(MIN_HEIGHT);
+  const [height, setHeight] = useState(LOADING_MIN_HEIGHT);
+  const [measured, setMeasured] = useState(false);
+  const attachedDocRef = useRef<Document | null>(null);
+  const attachedPreparedRef = useRef<string | null>(null);
+  const staleDocRef = useRef<Document | null>(null);
+  const latestPreparedRef = useRef(prepared.document);
+  latestPreparedRef.current = prepared.document;
+  const currentHeightRef = useRef(LOADING_MIN_HEIGHT);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const settleRef = useRef<(() => void) | null>(null);
   const openLinkRef = useRef(openLink);
   openLinkRef.current = openLink;
 
-  const handleLoad = useCallback(() => {
+  const attachToDocument = useCallback((doc: Document, fromLoadEvent: boolean, preparedDoc: string) => {
     cleanupRef.current?.();
     cleanupRef.current = null;
+
     const frame = frameRef.current;
-    const doc = frame?.contentDocument;
-    if (!frame || !doc) return;
+    if (!frame) return;
+
+    attachedDocRef.current = doc;
+    attachedPreparedRef.current = preparedDoc;
+    staleDocRef.current = null;
+    let disposed = false;
+    let rafId: number | null = null;
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+    let hasMarkedMeasured = false;
+    const trackedImgs = new Set<HTMLImageElement>();
 
     const measure = () => {
-      const root = doc.documentElement;
-      const next = Math.max(MIN_HEIGHT, root?.scrollHeight ?? 0, doc.body?.scrollHeight ?? 0);
-      setHeight((prev) => (Math.abs(prev - next) > 1 ? next : prev));
+      if (disposed) return;
+      const currentFrame = frameRef.current;
+      if (!currentFrame || currentFrame.contentDocument !== doc) return;
+      const next = measureEmailDocumentHeight(doc, currentFrame.clientHeight);
+      if (Math.abs(currentHeightRef.current - next) > 1) {
+        currentHeightRef.current = next;
+        setHeight(next);
+      }
     };
-    measure();
+
+    const scheduleMeasure = () => {
+      if (disposed || rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
+    const markMeasured = () => {
+      if (disposed || hasMarkedMeasured) return;
+      hasMarkedMeasured = true;
+      if (safetyTimer !== null) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+      setMeasured(true);
+    };
+
+    const bindImages = () => {
+      if (disposed || !doc.images) return;
+      for (let i = 0; i < doc.images.length; i += 1) {
+        const img = doc.images[i];
+        if (!img || trackedImgs.has(img)) continue;
+        trackedImgs.add(img);
+        img.addEventListener("load", scheduleMeasure);
+        img.addEventListener("error", scheduleMeasure);
+      }
+    };
+
+    const ensureSafetyTimer = () => {
+      if (disposed || hasMarkedMeasured || safetyTimer !== null) return;
+      if (!doc.body || (doc.body.childNodes.length === 0 && doc.readyState === "loading")) {
+        return;
+      }
+      safetyTimer = setTimeout(() => {
+        safetyTimer = null;
+        if (disposed) return;
+        bindImages();
+        measure();
+        markMeasured();
+      }, 120);
+    };
 
     const activate = (event: Event) => {
       const click = linkTargetForClick(event.target as Element | null);
@@ -93,35 +263,229 @@ export function HtmlEmailBody({
         openLinkRef.current(click.url);
       }
     };
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Enter") activate(event);
+      if (event.key === "Enter") {
+        activate(event);
+      }
+      if (!shouldForwardIframeKeyDown(event, doc)) {
+        return;
+      }
+      const hostTarget = frame.ownerDocument.body ?? frame.ownerDocument;
+      const HostKeyboardEvent =
+        (frame.ownerDocument.defaultView as (Window & typeof globalThis) | null)?.KeyboardEvent ??
+        KeyboardEvent;
+      const forwarded = new HostKeyboardEvent("keydown", {
+        key: event.key,
+        code: event.code,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        bubbles: true,
+        cancelable: true,
+      });
+      const notCanceled = hostTarget.dispatchEvent(forwarded);
+      if (!notCanceled || forwarded.defaultPrevented) {
+        event.preventDefault();
+      }
     };
+
+    const onDomContentLoaded = () => {
+      bindImages();
+      measure();
+      scheduleMeasure();
+      markMeasured();
+    };
+
     doc.addEventListener("click", activate);
     doc.addEventListener("keydown", onKeyDown);
+    doc.addEventListener("DOMContentLoaded", onDomContentLoaded);
+    doc.addEventListener("load", scheduleMeasure, true);
+    doc.addEventListener("error", scheduleMeasure, true);
+    bindImages();
 
-    // Images and web fonts reflow the message after load; keep the frame sized to fit.
-    const RO = (frame.ownerDocument.defaultView as (Window & typeof globalThis) | null)
-      ?.ResizeObserver;
-    const observer = RO && doc.body ? new RO(measure) : null;
-    if (observer && doc.body) observer.observe(doc.body);
-    const imgs = [...doc.images];
-    imgs.forEach((img) => {
-      img.addEventListener("load", measure);
-      img.addEventListener("error", measure);
-    });
+    // Images, fonts, DOM edits, and pane resizes reflow the message; keep the frame sized to fit.
+    const parentWindow = frame.ownerDocument.defaultView as (Window & typeof globalThis) | null;
+    const DocResizeObserver =
+      (doc.defaultView as (Window & typeof globalThis) | null)?.ResizeObserver ??
+      parentWindow?.ResizeObserver ??
+      globalThis.ResizeObserver;
+    const docResizeObserver =
+      typeof DocResizeObserver === "function" ? new DocResizeObserver(scheduleMeasure) : null;
+    if (docResizeObserver) {
+      if (doc.body) docResizeObserver.observe(doc.body);
+      if (doc.documentElement) docResizeObserver.observe(doc.documentElement);
+    }
+
+    const ParentResizeObserver = parentWindow?.ResizeObserver ?? globalThis.ResizeObserver;
+    const containerEl = canvasRef.current;
+    const containerResizeObserver =
+      typeof ParentResizeObserver === "function" && containerEl
+        ? new ParentResizeObserver(scheduleMeasure)
+        : null;
+    if (containerResizeObserver && containerEl) {
+      containerResizeObserver.observe(containerEl);
+    }
+
+    const MutationObs =
+      (doc.defaultView as (Window & typeof globalThis) | null)?.MutationObserver ??
+      parentWindow?.MutationObserver ??
+      globalThis.MutationObserver;
+    const mutationTarget = doc.body ?? doc.documentElement;
+    const mutationObserver =
+      typeof MutationObs === "function" && mutationTarget
+        ? new MutationObs(() => {
+            bindImages();
+            ensureSafetyTimer();
+            scheduleMeasure();
+          })
+        : null;
+    if (mutationObserver && mutationTarget) {
+      mutationObserver.observe(mutationTarget, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
+    }
+
+    doc.fonts?.ready?.then(
+      () => {
+        if (!disposed) scheduleMeasure();
+      },
+      () => {},
+    );
+
+    settleRef.current = () => {
+      bindImages();
+      markMeasured();
+      measure();
+    };
 
     cleanupRef.current = () => {
+      disposed = true;
+      settleRef.current = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (safetyTimer !== null) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
       doc.removeEventListener("click", activate);
       doc.removeEventListener("keydown", onKeyDown);
-      observer?.disconnect();
-      imgs.forEach((img) => {
-        img.removeEventListener("load", measure);
-        img.removeEventListener("error", measure);
+      doc.removeEventListener("DOMContentLoaded", onDomContentLoaded);
+      doc.removeEventListener("load", scheduleMeasure, true);
+      doc.removeEventListener("error", scheduleMeasure, true);
+      trackedImgs.forEach((img) => {
+        img.removeEventListener("load", scheduleMeasure);
+        img.removeEventListener("error", scheduleMeasure);
       });
+      trackedImgs.clear();
+      docResizeObserver?.disconnect();
+      containerResizeObserver?.disconnect();
+      mutationObserver?.disconnect();
     };
+
+    measure();
+    scheduleMeasure();
+    if (fromLoadEvent || doc.readyState !== "loading") {
+      markMeasured();
+    } else {
+      ensureSafetyTimer();
+    }
   }, []);
 
-  useEffect(() => () => cleanupRef.current?.(), []);
+  useLayoutEffect(() => {
+    const preparedDoc = prepared.document;
+    const frameDoc = frameRef.current?.contentDocument ?? null;
+    const alreadyAttachedToCurrent =
+      attachedPreparedRef.current === preparedDoc &&
+      attachedDocRef.current !== null &&
+      attachedDocRef.current === frameDoc &&
+      cleanupRef.current !== null;
+
+    if (!alreadyAttachedToCurrent) {
+      if (attachedPreparedRef.current !== null && attachedPreparedRef.current !== preparedDoc) {
+        staleDocRef.current = attachedDocRef.current ?? staleDocRef.current;
+      }
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      attachedDocRef.current = null;
+      attachedPreparedRef.current = null;
+
+      if (
+        frameDoc &&
+        frameDoc !== staleDocRef.current &&
+        frameDoc.body &&
+        frameDoc.documentElement?.hasAttribute("data-hearth-frame")
+      ) {
+        attachToDocument(frameDoc, false, preparedDoc);
+      } else {
+        setMeasured(false);
+        currentHeightRef.current = LOADING_MIN_HEIGHT;
+        setHeight(LOADING_MIN_HEIGHT);
+      }
+    }
+
+    let cancelled = false;
+    let pollRafId: number | null = null;
+
+    const pollForDocument = () => {
+      if (cancelled || attachedDocRef.current) return;
+      const frame = frameRef.current;
+      const doc = frame?.contentDocument ?? null;
+      if (
+        doc &&
+        doc !== staleDocRef.current &&
+        doc.body &&
+        doc.documentElement?.hasAttribute("data-hearth-frame")
+      ) {
+        attachToDocument(doc, false, preparedDoc);
+        return;
+      }
+      pollRafId = requestAnimationFrame(pollForDocument);
+    };
+
+    if (!attachedDocRef.current) {
+      pollRafId = requestAnimationFrame(pollForDocument);
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollRafId !== null) {
+        cancelAnimationFrame(pollRafId);
+      }
+      // Only tear down listeners belonging to this preparedDoc so fast load events aren't clobbered.
+      if (attachedPreparedRef.current === preparedDoc) {
+        staleDocRef.current =
+          latestPreparedRef.current !== preparedDoc ? attachedDocRef.current : null;
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+        attachedDocRef.current = null;
+        attachedPreparedRef.current = null;
+      }
+    };
+  }, [prepared.document, attachToDocument]);
+
+  const handleLoad = useCallback(() => {
+    const frame = frameRef.current;
+    const doc = frame?.contentDocument;
+    if (!frame || !doc) return;
+    const expectedPrepared = latestPreparedRef.current;
+    if (
+      doc !== attachedDocRef.current ||
+      attachedPreparedRef.current !== expectedPrepared ||
+      cleanupRef.current === null
+    ) {
+      attachToDocument(doc, true, expectedPrepared);
+      return;
+    }
+    settleRef.current?.();
+  }, [attachToDocument]);
 
   return (
     <div className="msg-html">
@@ -138,11 +502,28 @@ export function HtmlEmailBody({
           </button>
         </div>
       )}
-      <div className="msg-html-canvas">
+      <div
+        ref={canvasRef}
+        className={`msg-html-canvas${measured ? "" : " is-loading"}`}
+      >
+        {!measured && (
+          <div
+            className="msg-html-skeleton"
+            data-testid="html-email-skeleton"
+            aria-hidden="true"
+          >
+            <div className="msg-html-skeleton-line hearth-skeleton-bar w-40" />
+            <div className="msg-html-skeleton-line hearth-skeleton-bar w-90" />
+            <div className="msg-html-skeleton-line hearth-skeleton-bar w-75" />
+            <div className="msg-html-skeleton-line hearth-skeleton-bar w-90" />
+            <div className="msg-html-skeleton-line hearth-skeleton-bar w-40" />
+          </div>
+        )}
         <iframe
           ref={frameRef}
-          className="msg-html-frame"
+          className={`msg-html-frame${measured ? "" : " is-measuring"}`}
           title="Email content"
+          scrolling="no"
           // allow-scripts only so WebKit delivers clicks to the listeners attached above; the
           // document's CSP (`default-src 'none'`) and the sanitizer keep sender script out.
           sandbox="allow-same-origin allow-scripts"

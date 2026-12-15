@@ -11,6 +11,14 @@
   height: 100%;
 }
 
+.reader-pane:focus,
+.reader-pane:focus-visible,
+.reader-scroll:focus,
+.reader-scroll:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 /* Unified 44px reader toolbar */
 .reader-toolbar {
   box-sizing: border-box;
@@ -516,6 +524,8 @@
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .msg-actions {
@@ -558,6 +568,15 @@
   color: var(--text-muted);
 }
 
+.reader-empty,
+.msg-head,
+.msg-actions,
+.reader-preview-notice,
+.msg-images-banner {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* Framed HTML email canvas (sandboxed iframe; see HtmlEmailBody.tsx) */
 .msg-html {
   display: flex;
@@ -567,6 +586,7 @@
 }
 
 .msg-html-canvas {
+  position: relative;
   background: var(--email-canvas);
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -574,9 +594,45 @@
   overflow: hidden;
 }
 
+.msg-html-canvas.is-loading {
+  min-height: 180px;
+}
+
 [data-theme="light"] .msg-html-canvas {
   border-color: transparent;
   padding: var(--space-1) 0;
+}
+
+.msg-html-skeleton {
+  --skeleton-base: var(--email-skeleton-base);
+  --skeleton-sheen: var(--email-skeleton-sheen);
+  position: absolute;
+  inset: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  pointer-events: none;
+}
+
+[data-theme="light"] .msg-html-skeleton {
+  inset: var(--space-1) 0;
+}
+
+.msg-html-skeleton-line {
+  height: 12px;
+  border-radius: var(--radius-xs);
+}
+
+.msg-html-skeleton-line.w-40 {
+  width: 40%;
+}
+
+.msg-html-skeleton-line.w-75 {
+  width: 75%;
+}
+
+.msg-html-skeleton-line.w-90 {
+  width: 90%;
 }
 
 .msg-html-frame {
@@ -585,6 +641,12 @@
   border: 0;
   background: var(--email-canvas);
   color-scheme: light;
+  overflow: hidden;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.msg-html-frame.is-measuring {
+  opacity: 0;
 }
 
 .msg-images-banner {
@@ -607,6 +669,7 @@
   .message-card,
   .msg-chevron,
   .msg-content,
+  .msg-html-frame,
   .reader-empty {
     animation: none;
     transition: none;

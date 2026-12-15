@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+// @ts-expect-error Vitest executes in Node; tsconfig omits @types/node.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HtmlEmailBody, linkTargetForClick } from "../HtmlEmailBody";
+import { HtmlEmailBody, linkTargetForClick, measureEmailDocumentHeight } from "../HtmlEmailBody";
 import { hasRenderableHtml, prepareEmailHtml } from "../htmlEmail";
 
 const NEWSLETTER = `<!doctype html><html><head>
@@ -119,7 +121,134 @@ describe("prepareEmailHtml", () => {
     expect(hasRenderableHtml("plain text only")).toBe(false);
     expect(hasRenderableHtml(null)).toBe(false);
   });
+
+  it("wraps with data-hearth-frame, overrides height/overflow-y in BASE_STYLE with exact style count, and sets decoding=async only on allowed images", () => {
+    const blocked = prepareEmailHtml(
+      '<style>.a{height:100vh}</style><img id="remote" src="https://cdn.example.com/a.png"><img id="inline" src="data:image/png;base64,iVBORw0KGgo=">',
+      { allowRemoteImages: false },
+    );
+    expect(blocked.document).toContain('<html data-hearth-frame="1">');
+    expect(blocked.document).toContain("height: auto !important;");
+    expect(blocked.document).toContain("overflow-y: hidden !important;");
+    expect(blocked.document.match(/<style>/g)?.length).toBe(2);
+    expect(blocked.document.match(/<\/style>/g)?.length).toBe(2);
+
+    const blockedParsed = new DOMParser().parseFromString(blocked.document, "text/html");
+    const blockedRemoteImg = blockedParsed.getElementById("remote")!;
+    const blockedInlineImg = blockedParsed.getElementById("inline")!;
+    expect(blockedRemoteImg.hasAttribute("src")).toBe(false);
+    expect(blockedRemoteImg.getAttribute("data-hearth-src")).toBe("https://cdn.example.com/a.png");
+    expect(blockedRemoteImg.hasAttribute("decoding")).toBe(false);
+    expect(blockedInlineImg.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(blockedInlineImg.getAttribute("decoding")).toBe("async");
+
+    const allowed = prepareEmailHtml(
+      '<img id="remote" src="https://cdn.example.com/a.png"><img id="inline" src="data:image/png;base64,iVBORw0KGgo=">',
+      { allowRemoteImages: true },
+    );
+    expect(allowed.document.match(/<style>/g)?.length).toBe(1);
+    expect(allowed.document.match(/<\/style>/g)?.length).toBe(1);
+    const allowedParsed = new DOMParser().parseFromString(allowed.document, "text/html");
+    expect(allowedParsed.getElementById("remote")?.getAttribute("decoding")).toBe("async");
+    expect(allowedParsed.getElementById("inline")?.getAttribute("decoding")).toBe("async");
+  });
 });
+
+function createControlledRaf() {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const id = nextId++;
+    callbacks.set(id, cb);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    callbacks.delete(id);
+  });
+  const flushFrame = async () => {
+    const batch = [...callbacks.entries()];
+    callbacks.clear();
+    await act(async () => {
+      for (const [, cb] of batch) {
+        cb(performance.now());
+      }
+    });
+  };
+  return { flushFrame };
+}
+
+class MockResizeObserver {
+  static instances: MockResizeObserver[] = [];
+  observed = new Set<Element>();
+  private readonly cb: ResizeObserverCallback;
+  constructor(cb: ResizeObserverCallback) {
+    this.cb = cb;
+    MockResizeObserver.instances.push(this);
+  }
+  observe(el: Element) {
+    this.observed.add(el);
+  }
+  unobserve(el: Element) {
+    this.observed.delete(el);
+  }
+  disconnect() {
+    this.observed.clear();
+  }
+  trigger() {
+    this.cb([], this as unknown as ResizeObserver);
+  }
+}
+
+function createIframeDoc(opts: {
+  initialBodyHeight: number;
+  initialRootHeight?: number;
+  readyState?: DocumentReadyState;
+  bodyHtml?: string;
+}) {
+  const doc = document.implementation.createHTMLDocument("");
+  doc.documentElement.setAttribute("data-hearth-frame", "1");
+  doc.body.innerHTML = opts.bodyHtml ?? "<p>Email body</p>";
+  let bodyHeight = opts.initialBodyHeight;
+  let rootHeight = opts.initialRootHeight ?? opts.initialBodyHeight;
+  let readyState: DocumentReadyState = opts.readyState ?? "interactive";
+  let resolveFonts!: () => void;
+  const fontsReady = new Promise<void>((resolve) => {
+    resolveFonts = resolve;
+  });
+
+  Object.defineProperty(doc, "readyState", {
+    get: () => readyState,
+    configurable: true,
+  });
+  Object.defineProperty(doc.body, "scrollHeight", {
+    get: () => bodyHeight,
+    configurable: true,
+  });
+  Object.defineProperty(doc.body, "offsetHeight", {
+    get: () => bodyHeight,
+    configurable: true,
+  });
+  Object.defineProperty(doc.documentElement, "scrollHeight", {
+    get: () => rootHeight,
+    configurable: true,
+  });
+  Object.defineProperty(doc, "fonts", {
+    value: { ready: fontsReady },
+    configurable: true,
+  });
+
+  return {
+    doc,
+    setHeights(nextBody: number, nextRoot = nextBody) {
+      bodyHeight = nextBody;
+      rootHeight = nextRoot;
+    },
+    setReadyState(next: DocumentReadyState) {
+      readyState = next;
+    },
+    resolveFonts,
+  };
+}
 
 describe("HtmlEmailBody", () => {
   let root: Root | null = null;
@@ -127,6 +256,9 @@ describe("HtmlEmailBody", () => {
     act(() => root?.unmount());
     root = null;
     document.body.innerHTML = "";
+    MockResizeObserver.instances = [];
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("loads remote images automatically by default while keeping HTML sanitization intact", async () => {
@@ -226,6 +358,402 @@ describe("HtmlEmailBody", () => {
     });
     expect(frame.getAttribute("srcdoc")).toContain('src="https://cdn.example.com/hero.png"');
     expect(document.querySelector(".msg-images-banner")).toBeNull();
+  });
+
+  it("renders skeleton, loading canvas, min-height/height 180, and scrolling=no before iframe loads", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    createControlledRaf();
+    vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockReturnValue(null);
+    const threadCss = readFileSync("src/ui/thread/thread.css", "utf8");
+    expect(threadCss).toMatch(/\.msg-html-canvas\.is-loading\s*\{[^}]*min-height:\s*180px;/);
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(<HtmlEmailBody html="<p>Hello</p>" openLink={() => {}} />);
+    });
+
+    const canvas = document.querySelector<HTMLElement>(".msg-html-canvas.is-loading");
+    expect(canvas).not.toBeNull();
+    expect(document.querySelector('[data-testid="html-email-skeleton"]')).not.toBeNull();
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    expect(frame.getAttribute("scrolling")).toBe("no");
+    expect(frame.style.height).toBe("180px");
+    expect(frame.classList.contains("is-measuring")).toBe(true);
+  });
+
+  it("measures early when contentDocument reaches readyState interactive via rAF polling and re-measures on img load/error, ResizeObserver, MutationObserver, and fonts.ready", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const { flushFrame } = createControlledRaf();
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    let currentDoc: Document | null = null;
+    vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockImplementation(
+      () => currentDoc,
+    );
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(<HtmlEmailBody html='<p>Newsletter</p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">' openLink={() => {}} />);
+    });
+
+    const canvas = document.querySelector<HTMLElement>(".msg-html-canvas")!;
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    let clientHeight = 180;
+    Object.defineProperty(frame, "clientHeight", {
+      get: () => clientHeight,
+      configurable: true,
+    });
+
+    // Polling frame before contentDocument exists keeps skeleton visible
+    await flushFrame();
+    expect(document.querySelector('[data-testid="html-email-skeleton"]')).not.toBeNull();
+
+    // Mock contentDocument in readyState "interactive" BEFORE iframe.load fires
+    const mockDoc = createIframeDoc({
+      initialBodyHeight: 420,
+      readyState: "interactive",
+      bodyHtml: '<p>Newsletter</p><img id="hero" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">',
+    });
+    currentDoc = mockDoc.doc;
+
+    await flushFrame();
+    expect(document.querySelector('[data-testid="html-email-skeleton"]')).toBeNull();
+    expect(canvas.classList.contains("is-loading")).toBe(false);
+    expect(frame.classList.contains("is-measuring")).toBe(false);
+    expect(frame.style.height).toBe("420px");
+    clientHeight = 420;
+
+    // Image load reflow -> full height updates
+    const img = mockDoc.doc.getElementById("hero") as HTMLImageElement;
+    mockDoc.setHeights(560);
+    await act(async () => {
+      img.dispatchEvent(new Event("load"));
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("560px");
+    clientHeight = 560;
+
+    // Image error reflow -> full height updates
+    mockDoc.setHeights(510);
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("510px");
+    clientHeight = 510;
+
+    // ResizeObserver callbacks: both iframe body/root observer and parent .msg-html-canvas observer
+    const docResizeObs = MockResizeObserver.instances.find(
+      (obs) => obs.observed.has(mockDoc.doc.body) && obs.observed.has(mockDoc.doc.documentElement),
+    );
+    const canvasResizeObs = MockResizeObserver.instances.find((obs) =>
+      obs.observed.has(canvas),
+    );
+    expect(docResizeObs).toBeDefined();
+    expect(canvasResizeObs).toBeDefined();
+
+    mockDoc.setHeights(610);
+    await act(async () => {
+      docResizeObs!.trigger();
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("610px");
+    clientHeight = 610;
+
+    mockDoc.setHeights(640);
+    await act(async () => {
+      canvasResizeObs!.trigger();
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("640px");
+    clientHeight = 640;
+
+    // MutationObserver DOM additions inside the frame
+    mockDoc.setHeights(725);
+    await act(async () => {
+      const added = mockDoc.doc.createElement("div");
+      added.textContent = "Expanded thread section";
+      mockDoc.doc.body.appendChild(added);
+      await Promise.resolve();
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("725px");
+    clientHeight = 725;
+
+    // doc.fonts.ready resolution
+    mockDoc.setHeights(780);
+    await act(async () => {
+      mockDoc.resolveFonts();
+      await Promise.resolve();
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("780px");
+  });
+
+  it("shrinks cleanly below 180px when documentElement.scrollHeight reflects taller frame.clientHeight and clamps at >= 48px", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const { flushFrame } = createControlledRaf();
+    let currentDoc: Document | null = null;
+    vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockImplementation(
+      () => currentDoc,
+    );
+
+    const shortDoc = createIframeDoc({
+      initialBodyHeight: 72,
+      initialRootHeight: 180,
+      readyState: "complete",
+      bodyHtml: "<p>One line</p>",
+    });
+    expect(measureEmailDocumentHeight(shortDoc.doc, 180)).toBe(72);
+
+    const tinyDoc = createIframeDoc({
+      initialBodyHeight: 18,
+      initialRootHeight: 180,
+      readyState: "complete",
+      bodyHtml: "<p>Hi</p>",
+    });
+    expect(measureEmailDocumentHeight(tinyDoc.doc, 180)).toBe(48);
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(<HtmlEmailBody html="<p>One line</p>" openLink={() => {}} />);
+    });
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    Object.defineProperty(frame, "clientHeight", {
+      value: 180,
+      configurable: true,
+    });
+    currentDoc = shortDoc.doc;
+
+    await flushFrame();
+    expect(frame.style.height).toBe("72px");
+
+    shortDoc.setHeights(12, 180);
+    await act(async () => {
+      frame.dispatchEvent(new Event("load"));
+    });
+    expect(frame.style.height).toBe("48px");
+  });
+
+  it("forwards Arrow keys and Space from iframe contentDocument to host document while keeping Cmd+C, Cmd+A, and Enter on links inside the iframe", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const { flushFrame } = createControlledRaf();
+    const openLink = vi.fn();
+    let currentDoc: Document | null = null;
+    vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockImplementation(
+      () => currentDoc,
+    );
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+    await act(async () => {
+      root!.render(
+        <HtmlEmailBody
+          html='<p>Hello <a id="ext" href="https://example.com/article">Read</a></p>'
+          openLink={openLink}
+        />,
+      );
+    });
+
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    const mockDoc = createIframeDoc({
+      initialBodyHeight: 300,
+      readyState: "interactive",
+      bodyHtml: '<p>Hello <a id="ext" data-hearth-href="https://example.com/article" role="link" tabindex="0">Read</a></p>',
+    });
+    Object.defineProperty(frame, "clientHeight", {
+      value: 300,
+      configurable: true,
+    });
+    currentDoc = mockDoc.doc;
+
+    await flushFrame();
+
+    const forwarded: Array<{ key: string; metaKey: boolean; ctrlKey: boolean }> = [];
+    const onHostKeyDown = (event: KeyboardEvent) => {
+      forwarded.push({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey });
+      event.preventDefault();
+    };
+    document.addEventListener("keydown", onHostKeyDown);
+
+    try {
+      for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", " "]) {
+        const evt = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        await act(async () => {
+          mockDoc.doc.body.dispatchEvent(evt);
+        });
+        expect(evt.defaultPrevented, key).toBe(true);
+      }
+      expect(forwarded.map((item) => item.key)).toEqual([
+        "ArrowDown",
+        "ArrowUp",
+        "ArrowLeft",
+        "ArrowRight",
+        " ",
+      ]);
+
+      forwarded.length = 0;
+
+      // Shift+ArrowUp and Shift+ArrowDown (even with collapsed selection) stay inside the iframe for text selection
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        const shiftArrow = new KeyboardEvent("keydown", {
+          key,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        await act(async () => {
+          mockDoc.doc.body.dispatchEvent(shiftArrow);
+        });
+        expect(shiftArrow.defaultPrevented, `Shift+${key}`).toBe(false);
+      }
+      expect(forwarded).toEqual([]);
+
+      // Cmd+C and Cmd+A remain inside the iframe
+      const cmdC = new KeyboardEvent("keydown", {
+        key: "c",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      const cmdA = new KeyboardEvent("keydown", {
+        key: "a",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        mockDoc.doc.body.dispatchEvent(cmdC);
+        mockDoc.doc.body.dispatchEvent(cmdA);
+      });
+      expect(forwarded).toEqual([]);
+      expect(cmdC.defaultPrevented).toBe(false);
+      expect(cmdA.defaultPrevented).toBe(false);
+
+      // Enter on a link activates openLink inside the iframe without forwarding
+      const link = mockDoc.doc.getElementById("ext")!;
+      const enterOnLink = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        link.dispatchEvent(enterOnLink);
+      });
+      expect(openLink).toHaveBeenCalledTimes(1);
+      expect(openLink).toHaveBeenCalledWith("https://example.com/article");
+      expect(forwarded).toEqual([]);
+      expect(enterOnLink.defaultPrevented).toBe(true);
+    } finally {
+      document.removeEventListener("keydown", onHostKeyDown);
+    }
+  });
+
+  it("stays measured with live observers when load fires during commit or on rapid html swap", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const { flushFrame } = createControlledRaf();
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+    const docA = createIframeDoc({
+      initialBodyHeight: 410,
+      readyState: "complete",
+      bodyHtml: "<p>Email A</p>",
+    });
+    const docB = createIframeDoc({
+      initialBodyHeight: 620,
+      readyState: "complete",
+      bodyHtml: "<p>Email B</p>",
+    });
+
+    let currentDoc: Document | null = docA.doc;
+    let swapStage = 0;
+    vi.spyOn(HTMLIFrameElement.prototype, "contentDocument", "get").mockImplementation(
+      () => currentDoc,
+    );
+
+    let commitLoadFired = false;
+    const onSwapCommitLoad = (frameEl: HTMLIFrameElement) => {
+      if (swapStage <= 0 || commitLoadFired) return;
+      commitLoadFired = true;
+      currentDoc = docB.doc;
+      // Dispatch synchronous commit-time load before useLayoutEffect cleanup/setup runs
+      frameEl.dispatchEvent(new Event("load"));
+    };
+
+    const origSetAttribute = HTMLIFrameElement.prototype.setAttribute;
+    vi.spyOn(HTMLIFrameElement.prototype, "setAttribute").mockImplementation(function (
+      this: HTMLIFrameElement,
+      name: string,
+      value: string,
+    ) {
+      origSetAttribute.call(this, name, value);
+      if (name.toLowerCase() === "srcdoc") {
+        onSwapCommitLoad(this);
+      }
+    });
+    const srcdocDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+    if (srcdocDesc?.set) {
+      const origSrcdocSet = srcdocDesc.set;
+      vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(function (
+        this: HTMLIFrameElement,
+        value: string,
+      ) {
+        origSrcdocSet.call(this, value);
+        onSwapCommitLoad(this);
+      });
+    }
+
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+
+    // Initial render when contentDocument is already ready on commit
+    await act(async () => {
+      root!.render(<HtmlEmailBody html="<p>Email A</p>" openLink={() => {}} />);
+    });
+
+    const canvas = document.querySelector<HTMLElement>(".msg-html-canvas")!;
+    const frame = document.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    expect(document.querySelector('[data-testid="html-email-skeleton"]')).toBeNull();
+    expect(canvas.classList.contains("is-loading")).toBe(false);
+    expect(frame.classList.contains("is-measuring")).toBe(false);
+    expect(frame.style.height).toBe("410px");
+
+    // Simulate synchronous load on Email A before flushing frames, and ensure observer stays active
+    await act(async () => {
+      frame.dispatchEvent(new Event("load"));
+    });
+    docA.setHeights(490);
+    const obsA = MockResizeObserver.instances.find((obs) => obs.observed.has(docA.doc.body));
+    expect(obsA).toBeDefined();
+    await act(async () => {
+      obsA!.trigger();
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("490px");
+
+    // Fast swap A -> B where B's srcdoc triggers handleLoad during commit before effects run
+    swapStage = 1;
+    await act(async () => {
+      root!.render(<HtmlEmailBody html="<p>Email B</p>" openLink={() => {}} />);
+    });
+
+    expect(commitLoadFired).toBe(true);
+    expect(document.querySelector('[data-testid="html-email-skeleton"]')).toBeNull();
+    expect(canvas.classList.contains("is-loading")).toBe(false);
+    expect(frame.classList.contains("is-measuring")).toBe(false);
+    expect(frame.style.height).toBe("620px");
+
+    // Observers for Email B must remain alive (not torn down by A's cleanup)
+    const obsB = MockResizeObserver.instances.find((obs) => obs.observed.has(docB.doc.body));
+    expect(obsB).toBeDefined();
+    docB.setHeights(710);
+    await act(async () => {
+      obsB!.trigger();
+    });
+    await flushFrame();
+    expect(frame.style.height).toBe("710px");
   });
 });
 

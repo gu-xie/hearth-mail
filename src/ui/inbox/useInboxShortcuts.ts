@@ -52,6 +52,16 @@ interface ElementLike {
   closest?: (selector: string) => unknown;
 }
 
+function isInertOrExitingTarget(el: ElementLike): boolean {
+  if (typeof el.closest !== "function") return false;
+  try {
+    return Boolean(el.closest("[inert], .is-exiting"));
+  } catch {
+    // Ignore invalid selector in non-DOM mocks
+    return false;
+  }
+}
+
 /**
  * Returns true when focus/target is an editable field where inbox
  * triage keystrokes must be ignored.
@@ -61,15 +71,7 @@ export function isEditableEventTarget(
 ): boolean {
   if (!target || typeof target !== "object") return false;
   const el = target as ElementLike;
-  if (typeof el.closest === "function") {
-    try {
-      if (el.closest("[inert], .is-exiting")) {
-        return false;
-      }
-    } catch {
-      // Ignore invalid selector in non-DOM mocks
-    }
-  }
+  if (isInertOrExitingTarget(el)) return false;
   const tag = (el.tagName ?? "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") {
     return true;
@@ -100,15 +102,7 @@ export function isModalOrPopoverTarget(
 ): boolean {
   if (!target || typeof target !== "object") return false;
   const el = target as ElementLike;
-  if (typeof el.closest === "function") {
-    try {
-      if (el.closest("[inert], .is-exiting")) {
-        return false;
-      }
-    } catch {
-      // Ignore invalid selector in non-DOM mocks
-    }
-  }
+  if (isInertOrExitingTarget(el)) return false;
   const role = (el.getAttribute?.("role") ?? "").toLowerCase();
   if (role === "dialog" || role === "alertdialog" || role === "menu") {
     return true;
@@ -141,6 +135,7 @@ export function isInteractiveSpaceTarget(
 ): boolean {
   if (!target || typeof target !== "object") return false;
   const el = target as ElementLike;
+  if (isInertOrExitingTarget(el)) return false;
   const tag = (el.tagName ?? "").toLowerCase();
   if (tag === "button" || tag === "a" || tag === "summary") {
     return true;
