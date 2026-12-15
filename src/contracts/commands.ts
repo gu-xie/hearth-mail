@@ -60,6 +60,7 @@ import type {
 
 export const HEARTH_COMMANDS = {
   OPEN_POPOUT: "open_popout",
+  OPEN_MAIN_SETTINGS: "open_main_settings",
   LIST_ACCOUNTS: "list_accounts",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
@@ -141,6 +142,9 @@ export const HEARTH_COMMANDS = {
 } as const;
 
 export const hearthApi = {
+  openMainSettings: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_MAIN_SETTINGS),
+
   listAccounts: (): Promise<Account[]> =>
     invoke(HEARTH_COMMANDS.LIST_ACCOUNTS),
 

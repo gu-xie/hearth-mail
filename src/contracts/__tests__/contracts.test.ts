@@ -69,6 +69,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(commandValues).toContain("check_send_intent");
     expect(commandValues).toContain("list_pending_send_intents");
     expect(commandValues).toContain("open_popout");
+    expect(commandValues).toContain("open_main_settings");
 
     const eventValues = Object.values(HEARTH_EVENTS);
     expect(new Set(eventValues).size).toBe(eventValues.length);

@@ -118,6 +118,7 @@ const ZOOM_STORAGE_KEY = "hearth.zoomFactor";
 const ZOOM_MIN = 0.75;
 const ZOOM_MAX = 1.5;
 const ZOOM_STEP = 0.1;
+const SETTINGS_SHORTCUT_DEDUPE_MS = 500;
 
 function clampZoomFactor(value: number): number {
   if (!Number.isFinite(value)) return 1;
@@ -196,7 +197,16 @@ function MainApp() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("accounts");
   const [settingsReconnectAccountId, setSettingsReconnectAccountId] = useState<string | null>(null);
   const [settingsOpenSeq, setSettingsOpenSeq] = useState(0);
+  const lastSettingsFallbackAtRef = useRef<number | null>(null);
+  const lastSettingsMenuEventAtRef = useRef<number | null>(null);
   const openSettings = useCallback((tab: SettingsTabId) => {
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      !document.activeElement.closest(".hearth-settings-root")
+    ) {
+      document.activeElement.blur();
+    }
     setSettingsInitialTab(tab);
     setSettingsOpenSeq((seq) => seq + 1);
     setView("settings");
@@ -988,6 +998,13 @@ function MainApp() {
       .listen<MenuAction>(HEARTH_EVENTS.MENU, ({ payload: action }) => {
         if (!active) return;
         if (action === "settings") {
+          const now = Date.now();
+          const lastFallbackAt = lastSettingsFallbackAtRef.current;
+          if (lastFallbackAt !== null && now - lastFallbackAt < SETTINGS_SHORTCUT_DEDUPE_MS) {
+            lastSettingsFallbackAtRef.current = null;
+            return;
+          }
+          lastSettingsMenuEventAtRef.current = now;
           openSettings("accounts");
         } else if (action === "check_updates") {
           openSettings("updates");
@@ -1088,22 +1105,33 @@ function MainApp() {
     [showDemoData, accounts, refreshInboxData],
   );
 
-  // Global Cmd+, opens Settings and Cmd+R triggers sync. Cmd+, and Cmd+=/-/0 zoom are handled here
-  // only in the browser: inside Tauri the native app/Help/View menu accelerators own them (emitting
-  // hearth://menu and hearth://zoom), so handling them in the webview too would trigger twice per
-  // keypress. Inside Tauri we also suppress Cmd+, in capture phase so inbox shortcuts on document
-  // cannot fire a second Settings open if the keydown reaches the webview. Ctrl+0 stays All Accounts.
+  // Global Cmd+, opens Settings and Cmd+R triggers sync. Inside Tauri, the native menu still
+  // advertises CmdOrCtrl+, (emitting hearth://menu), and the capture-phase listener below acts as
+  // a fallback when the keydown lands in the webview instead of activating the native menu item.
+  // Both paths dedupe against each other within SETTINGS_SHORTCUT_DEDUPE_MS so one keypress mounts
+  // Settings once, while keeping preventDefault() in capture phase so useInboxShortcuts cannot
+  // open a second time. Zoom shortcuts remain native-menu-owned in Tauri. Ctrl+0 stays All Accounts.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const blockNativeSettingsShortcut = (e: KeyboardEvent) => {
-      if (tauri && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
+    const handleTauriSettingsShortcut = (e: KeyboardEvent) => {
+      if (tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
+        if (e.repeat) return;
+        const now = Date.now();
+        const lastMenuAt = lastSettingsMenuEventAtRef.current;
+        if (lastMenuAt !== null && now - lastMenuAt < SETTINGS_SHORTCUT_DEDUPE_MS) {
+          lastSettingsMenuEventAtRef.current = null;
+          return;
+        }
+        lastSettingsFallbackAtRef.current = now;
+        openSettings("accounts");
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (!tauri && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
+      if (!tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
+        if (e.repeat) return;
         openSettings("accounts");
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
@@ -1120,12 +1148,12 @@ function MainApp() {
       }
     };
     if (tauri) {
-      window.addEventListener("keydown", blockNativeSettingsShortcut, true);
+      window.addEventListener("keydown", handleTauriSettingsShortcut, true);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {
       if (tauri) {
-        window.removeEventListener("keydown", blockNativeSettingsShortcut, true);
+        window.removeEventListener("keydown", handleTauriSettingsShortcut, true);
       }
       window.removeEventListener("keydown", onKeyDown);
     };

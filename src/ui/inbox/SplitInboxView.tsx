@@ -402,7 +402,7 @@ export function SplitInboxView({
   const effectiveBundlePrefs = senderBundlePrefs ?? localBundlePrefs;
   const movePickerOpen = movePickerTargets !== null;
   useEffect(() => {
-    if (!searchOpen) return;
+    if (!searchOpen || !shortcutsEnabled) return;
     const back = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (readerRef.current?.contains(document.activeElement)) {
@@ -417,7 +417,7 @@ export function SplitInboxView({
     };
     document.addEventListener("keydown", back);
     return () => document.removeEventListener("keydown", back);
-  }, [searchOpen, narrow, reading, setReading]);
+  }, [searchOpen, shortcutsEnabled, narrow, reading, setReading]);
   useEffect(() => {
     if (!shortcutsEnabled || nativeWindow) return;
     const onKeyDown = (event: KeyboardEvent) => {
