@@ -168,9 +168,11 @@ export function ThreadContextMenu({
   // Reset submenu when menu reopens for a different thread or position
   useLayoutEffect(() => {
     clearSubmenuCloseTimer();
-    submenuOpenRef.current = false;
     focusSubmenuOnOpenRef.current = false;
-    setSubmenuOpen(false);
+    if (submenuOpenRef.current) {
+      submenuOpenRef.current = false;
+      setSubmenuOpen(false);
+    }
   }, [thread.id, x, y, clearSubmenuCloseTimer]);
 
   useLayoutEffect(() => {
@@ -183,7 +185,12 @@ export function ThreadContextMenu({
     const top = Math.min(Math.max(VIEWPORT_MARGIN, y), maxTop);
     const originX = left < x ? "right" : "left";
     const originY = top < y ? "bottom" : "top";
-    setPosition({ left, top, origin: `${originY} ${originX}` });
+    const origin = `${originY} ${originX}`;
+    setPosition((prev) =>
+      prev.left === left && prev.top === top && prev.origin === origin
+        ? prev
+        : { left, top, origin },
+    );
   }, [x, y, targetCount, selectedCount, hasSpamAction, hasMoveSubmenu]);
 
   useLayoutEffect(() => {
@@ -225,7 +232,12 @@ export function ThreadContextMenu({
     const originX = side === "left" ? "right" : "left";
     const originY = top < preferredTop ? "bottom" : "top";
 
-    setSubmenuPos({ left, top, origin: `${originY} ${originX}`, side });
+    const origin = `${originY} ${originX}`;
+    setSubmenuPos((prev) =>
+      prev.left === left && prev.top === top && prev.origin === origin && prev.side === side
+        ? prev
+        : { left, top, origin, side },
+    );
 
     if (focusSubmenuOnOpenRef.current) {
       focusSubmenuOnOpenRef.current = false;
