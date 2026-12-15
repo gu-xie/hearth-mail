@@ -353,9 +353,24 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         .db
         .set_metadata(hearth_core::METADATA_NEEDS_V4_RECLASSIFY, "1")
         .map_err(|e| e.to_string())?;
-    let _ = run_v4_reclassify_if_needed(&state, sink.as_ref()).await?;
+    let v4_res = run_v4_reclassify_if_needed(&state, sink.as_ref()).await?;
+    let v4_failed = v4_res.as_ref().map(|r| r.failed).unwrap_or(0);
+    if v4_failed > 0 {
+        // When default 'local' model endpoint isn't running (CLI smoke test), partial abort MUST keep the flag set.
+        if !state.db.needs_v4_reclassify().map_err(|e| e.to_string())? {
+            return Err("expected v4 reclassify flag to remain set after partial model failure".to_string());
+        }
+        // Now verify 'off' (local-only deterministic rules) completes cleanly with 0 failures and clears the flag.
+        let prev_cfg = state.read_config()?;
+        let mut off_cfg = prev_cfg.clone();
+        off_cfg.classifier.active = "off".to_string();
+        let _ = state.update_config(off_cfg)?;
+        let retry_res = run_v4_reclassify_if_needed(&state, sink.as_ref()).await;
+        let _ = state.update_config(prev_cfg);
+        retry_res?;
+    }
     if state.db.needs_v4_reclassify().map_err(|e| e.to_string())? {
-        return Err("expected v4 reclassify flag to clear after reclassification".to_string());
+        return Err("expected v4 reclassify flag to clear after full reclassification".to_string());
     }
     let after_reclass = get_thread_with_state(&state, "thr-demo-3".to_string()).await?;
     if after_reclass.thread.category_id.as_deref() != Some("cat-notifications")
