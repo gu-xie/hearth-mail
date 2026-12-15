@@ -146,6 +146,7 @@ export function AiSettings({
       </div>
 
       <div
+        key={activeSubtab}
         role="tabpanel"
         id={activeMeta.panelId}
         aria-labelledby={activeMeta.tabId}

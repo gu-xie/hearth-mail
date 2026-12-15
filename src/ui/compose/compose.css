@@ -536,9 +536,21 @@
   pointer-events: auto;
   cursor: pointer;
   overflow-y: auto;
+  animation: hearthGhostReveal var(--dur-travel) var(--ease-out) both;
   transition: background var(--dur-fast) var(--ease-snappy),
     opacity var(--dur-fast) var(--ease-snappy),
     color var(--dur-fast) var(--ease-snappy);
+}
+
+@keyframes hearthGhostReveal {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 0.74;
+    transform: translateY(0);
+  }
 }
 
 .ghost-editor-text:hover {
@@ -588,6 +600,7 @@
   font-size: var(--text-sm);
   line-height: var(--leading-tight);
   color: var(--text-secondary);
+  animation: hearthPopoverIn var(--dur-travel) var(--ease-spring) both;
 }
 
 .ghost-hint-sep {
@@ -676,6 +689,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .ai-draft-status-bar.is-sent {
@@ -719,6 +733,7 @@
   color: var(--red);
   font-size: var(--text-md);
   font-weight: 500;
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 /* Send Safety Recovery Banner */
@@ -731,6 +746,7 @@
   flex-direction: column;
   gap: var(--space-2);
   font-size: var(--text-md);
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .send-safety-banner.is-failed {
@@ -785,13 +801,17 @@
   position: fixed;
   inset: 0;
   background: var(--overlay-scrim);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding-top: 8vh;
   z-index: 60;
+  animation: hearthBackdropIn var(--dur-enter) var(--ease-out) both;
+}
+
+.hearth-compose-root.overlay.is-exiting {
+  pointer-events: none;
+  animation: hearthBackdropOut var(--dur-exit) var(--ease-in) both;
 }
 
 .compose-modal {
@@ -803,16 +823,32 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--specular-top), var(--shadow-window);
   border: var(--hairline) solid var(--border-strong);
-  animation: hearthPopIn var(--dur-fast) var(--ease-snappy);
+  will-change: transform, opacity;
+  animation: hearthPopIn var(--dur-enter) var(--ease-spring) both;
+}
+
+.hearth-compose-root.overlay.is-exiting .compose-modal {
+  animation: hearthPopOut var(--dur-exit) var(--ease-in) both;
 }
 
 /* A paused WebKit animation must leave the editor readable. */
 @keyframes hearthPopIn {
   from {
-    transform: scale(0.985) translateY(-4px);
+    transform: scale(0.98) translateY(8px);
   }
   to {
     transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes hearthPopOut {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.985) translateY(6px);
   }
 }
 
@@ -1117,12 +1153,37 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ai-draft-card,
+  .hearth-compose-root.overlay,
+  .hearth-compose-root.overlay.is-exiting,
   .compose-modal,
+  .hearth-compose-root.overlay.is-exiting .compose-modal {
+    animation-duration: 1ms;
+    animation-name: hearthBackdropIn;
+  }
+  .hearth-compose-root.overlay.is-exiting,
+  .hearth-compose-root.overlay.is-exiting .compose-modal {
+    animation-name: hearthBackdropOut;
+  }
+  .ai-draft-card,
   .ai-draft-confirm,
   .ai-draft-preview-card,
   .ai-draft-suggestion-card,
-  .ghost-editor-loading {
+  .ai-draft-status-bar,
+  .ai-draft-error,
+  .send-safety-banner,
+  .ghost-editor-loading,
+  .ghost-editor-text,
+  .ghost-hint-pill {
     animation: none;
+  }
+  .btn-triage,
+  .btn-popout,
+  .btn-icon,
+  .btn-send-explicit,
+  .tone-pill,
+  .form-row,
+  .ghost-editor-text,
+  .ghost-dismiss-btn {
+    transition: none;
   }
 }

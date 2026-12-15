@@ -26,6 +26,20 @@
   letter-spacing: var(--tracking-ui);
   line-height: var(--leading-tight);
   -webkit-font-smoothing: antialiased;
+  will-change: transform, opacity;
+  animation: hearthUpdatePillIn var(--dur-toast) var(--ease-spring) both;
+  transition: border-color var(--dur-fast) var(--ease-snappy);
+}
+
+@keyframes hearthUpdatePillIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .hearth-update-pill.is-error {
@@ -119,6 +133,16 @@
   right: 0;
   bottom: 0;
   height: 2px;
+  overflow: hidden;
+}
+
+.hearth-update-pill-progress::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
   background: linear-gradient(
     90deg,
     transparent 0%,
@@ -126,7 +150,7 @@
     var(--accent-text) 55%,
     transparent 100%
   );
-  background-size: 200% 100%;
+  will-change: transform;
   animation: hearthUpdateSweep 1.3s var(--ease-snappy) infinite;
 }
 
@@ -138,18 +162,20 @@
 
 @keyframes hearthUpdateSweep {
   from {
-    background-position: 100% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -100% 0;
+    transform: translateX(260%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hearth-update-pill,
   .hearth-update-pill.is-installing .hearth-update-pill-dot,
-  .hearth-update-pill-progress {
+  .hearth-update-pill-progress::after {
     animation: none;
   }
+  .hearth-update-pill,
   .hearth-update-pill-action {
     transition: none;
   }

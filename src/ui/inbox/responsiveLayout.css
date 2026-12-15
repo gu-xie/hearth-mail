@@ -1,7 +1,5 @@
 /* Pane widths are stored separately from the current viewport's adaptive mode. */
-.sidebar, .list-pane { transition: width var(--dur-mid) var(--ease-snappy); }
-.app-shell[data-resizing] .sidebar,
-.app-shell[data-resizing] .list-pane { transition: none; }
+/* Keep structural pane widths instant to avoid full-tree reflow & container-query thrash. */
 .app-shell[data-resizing] { cursor: col-resize; user-select: none; -webkit-user-select: none; }
 .app-shell[data-sidebar="rail"] { --rail-width: 52px; }
 .app-shell[data-sidebar="rail"] .sidebar { width: var(--rail-width); }
@@ -64,6 +62,19 @@
 }
 .reader-wrapper { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .reader-wrapper .reader-pane { height: auto; }
+.app-shell[data-narrow][data-reading] .reader-wrapper .reader-pane {
+  animation: readerSlideOpen var(--dur-enter) var(--ease-out) both;
+}
+@keyframes readerSlideOpen {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
 .list-pane[hidden], .reader-wrapper[hidden] { display: none; }
 .app-shell[data-list-hidden]:not([data-narrow]) .list-pane { width: 0; overflow: hidden; border: 0; pointer-events: none; }
 .app-shell[data-sidebar="rail"] .list-topbar { padding-left: max(var(--space-3), calc(var(--titlebar-inset) - var(--rail-width))); }
@@ -80,7 +91,9 @@
   .compose-modal { max-height: 96vh; }
   .ai-draft-controls, .ai-draft-footer, .ai-draft-banner { flex-wrap: wrap; }
 }
-@media (prefers-reduced-motion: reduce) { .sidebar, .list-pane { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-narrow][data-reading] .reader-wrapper .reader-pane { animation: none; }
+}
 
 /* Reader panes can be much narrower than the window after resizing or zooming. */
 .reader-wrapper { container-type: inline-size; }

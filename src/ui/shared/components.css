@@ -185,8 +185,7 @@
   font-family: inherit;
   font-size: var(--text-base);
   line-height: var(--leading-normal);
-  transition: border-color var(--dur-fast) var(--ease-snappy),
-    box-shadow var(--dur-fast) var(--ease-snappy);
+  transition: border-color var(--dur-fast) var(--ease-snappy);
 }
 
 .hearth-input::placeholder {
@@ -205,4 +204,98 @@
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: var(--leading-tight);
+}
+
+/* Shared GPU-composited motion primitives (transform / opacity only) */
+@keyframes hearthBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes hearthBackdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes hearthPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hearthPopoverOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+@keyframes hearthSheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hearthSheetOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+@keyframes hearthSubtleReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hearthSheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.hearth-skeleton-bar {
+  position: relative;
+  overflow: hidden;
+  background: var(--skeleton-base);
+}
+
+.hearth-skeleton-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--skeleton-sheen);
+  transform: translateX(-100%);
+  animation: hearthSheen 1.4s var(--ease-out) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hearth-skeleton-bar::after {
+    animation: none;
+    display: none;
+  }
 }

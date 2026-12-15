@@ -2,7 +2,12 @@
   align-items: center;
   padding: var(--space-6);
   z-index: 70;
-  animation: palette-backdrop-in var(--dur-context, 200ms) ease-out both;
+  animation: hearthBackdropIn var(--dur-enter, 180ms) var(--ease-out) both;
+}
+
+.shortcuts-hud-overlay.is-exiting {
+  pointer-events: none;
+  animation: hearthBackdropOut var(--dur-exit, 120ms) var(--ease-in) both;
 }
 
 .shortcuts-hud {
@@ -14,7 +19,12 @@
   flex-direction: column;
   overflow: hidden;
   outline: none;
-  animation: popIn var(--dur-fast) var(--ease-snappy);
+  will-change: transform, opacity;
+  animation: hearthPopoverIn var(--dur-enter, 180ms) var(--ease-spring) both;
+}
+
+.shortcuts-hud-overlay.is-exiting .shortcuts-hud {
+  animation: hearthPopoverOut var(--dur-exit, 120ms) var(--ease-in) both;
 }
 
 .shortcuts-hud-header {
@@ -91,7 +101,11 @@
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
+  animation: hearthSubtleReveal var(--dur-enter) var(--ease-out) both;
 }
+.shortcuts-hud-section:nth-child(2) { animation-delay: 25ms; }
+.shortcuts-hud-section:nth-child(3) { animation-delay: 50ms; }
+.shortcuts-hud-section:nth-child(4) { animation-delay: 75ms; }
 
 .shortcuts-hud-group-title {
   margin: 0;
@@ -111,7 +125,14 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-0-5) 0;
+  padding: var(--space-0-5) var(--space-1-5);
+  margin: 0 calc(-1 * var(--space-1-5));
+  border-radius: var(--radius-xs);
+  transition: background var(--dur-fast) var(--ease-snappy);
+}
+
+.shortcuts-hud-row:hover {
+  background: var(--bg-surface-hover);
 }
 
 .shortcuts-hud-label {
@@ -138,7 +159,17 @@
 
 @media (prefers-reduced-motion: reduce) {
   .shortcuts-hud-overlay,
-  .shortcuts-hud {
+  .shortcuts-hud-overlay.is-exiting,
+  .shortcuts-hud,
+  .shortcuts-hud-overlay.is-exiting .shortcuts-hud {
+    animation-duration: 1ms;
+    animation-name: hearthBackdropIn;
+  }
+  .shortcuts-hud-overlay.is-exiting,
+  .shortcuts-hud-overlay.is-exiting .shortcuts-hud {
+    animation-name: hearthBackdropOut;
+  }
+  .shortcuts-hud-section {
     animation: none;
   }
 }

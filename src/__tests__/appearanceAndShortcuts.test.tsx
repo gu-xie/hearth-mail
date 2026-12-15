@@ -87,8 +87,15 @@ it("defaults to system theme, persists L toggle without data-palette, and wires 
 
     // / opens Mail Search and Escape closes it
     await press("/");
-    expect(host.querySelector(".mail-search")).not.toBeNull();
+    expect(host.querySelector(".mail-search-backdrop.is-open")).not.toBeNull();
     await press("Escape");
+    expect(host.querySelector(".mail-search-backdrop.is-open")).toBeNull();
+    const exitingSearch = host.querySelector<HTMLElement>(".mail-search-backdrop");
+    if (exitingSearch) {
+      await act(async () => {
+        exitingSearch.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+    }
     expect(host.querySelector(".mail-search")).toBeNull();
 
     // Cmd+K opens Command Palette and Escape closes it
@@ -106,8 +113,15 @@ it("defaults to system theme, persists L toggle without data-palette, and wires 
 
     // ? opens Shortcuts HUD and Escape closes it
     await press("?", { shiftKey: true });
-    expect(host.querySelector(".shortcuts-hud")).not.toBeNull();
+    expect(host.querySelector(".shortcuts-hud-overlay.is-open")).not.toBeNull();
     await press("Escape");
+    expect(host.querySelector(".shortcuts-hud-overlay.is-open")).toBeNull();
+    const exitingHud = host.querySelector<HTMLElement>(".shortcuts-hud-overlay");
+    if (exitingHud) {
+      await act(async () => {
+        exitingHud.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+    }
     expect(host.querySelector(".shortcuts-hud")).toBeNull();
 
     // A opens Reply All mode; F opens Forward mode

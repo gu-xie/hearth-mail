@@ -34,7 +34,7 @@
   box-shadow: var(--specular-top);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .tone-pill, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item):active:not(:disabled) {
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .tone-pill, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item, .attachment-card-main, .attachment-icon-btn, .attachment-lightbox-close, .attachment-fallback-link, .ghost-dismiss-btn, .hearth-filter-btn, .hearth-netlog-refresh, .hearth-net-raw-summary, .popout-undo-btn, .popout-alert-dismiss, .mail-search-pill, .mail-search-clear, .mail-search-close, .move-picker-item, .hearth-settings-tab, .hearth-ai-tab, .hearth-topbar-back, .mail-arrival-controls button):active:not(:disabled) {
   filter: brightness(0.9);
   transform: none;
 }
@@ -84,16 +84,30 @@
 .thread-row.thread-row.selected::before { width: 3px; }
 .thread-row.thread-row .row-time { display: inline; }
 .thread-row.thread-row .row-actions-hover {
-  display: none;
+  display: flex;
   position: absolute;
   right: 0;
   bottom: 0;
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   background: linear-gradient(to right, transparent, var(--bg-surface-hover) 25%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(4px);
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility var(--dur-fast) var(--ease-out);
 }
 .thread-row.thread-row:hover .row-actions-hover,
-.thread-row.thread-row:focus-within .row-actions-hover { display: flex; }
-.thread-row.thread-row.selected .row-actions-hover {
+.thread-row.thread-row:focus-within .row-actions-hover {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+.thread-row.thread-row.selected .row-actions-hover,
+.thread-row.thread-row.multi-selected .row-actions-hover {
   background: linear-gradient(to right, transparent, var(--bg-surface-active) 25%);
 }
 

@@ -586,7 +586,19 @@ export function SplitInboxView({
       const localId = requestedId ?? triageId();
       triageChannelRef.current?.postMessage({ type: "started", id: localId } satisfies TriageMessage);
 
-      if (kind === "archive" || kind === "trash" || kind === "mark_spam" || kind === "unmark_spam") {
+      const removesFromCurrentView =
+        kind === "archive" ||
+        kind === "trash" ||
+        kind === "mark_spam" ||
+        kind === "unmark_spam" ||
+        kind === "snooze" ||
+        (kind === "unarchive" && state.folder === "archived") ||
+        (kind === "unstar" && state.folder === "starred") ||
+        (kind === "move_category" &&
+          state.folder === "inbox" &&
+          state.categoryId !== ALL_CATEGORY_ID &&
+          payload?.category_id !== state.categoryId);
+      if (removesFromCurrentView) {
         animateArchive(thread.id);
       }
       const entry: UndoEntry = { localId, opId: null, threadId: thread.id, accountId: thread.account_id, kind, previousThread: thread, label: formatOpToastLabel(kind, thread), payload };
@@ -615,7 +627,7 @@ export function SplitInboxView({
         triageChannelRef.current?.postMessage({ type: "settled", id: localId, threadId: thread.id } satisfies TriageMessage);
       });
     },
-    [operations, resolvedCategories],
+    [operations, resolvedCategories, state.folder, state.categoryId],
   );
 
   const handleArchive = useCallback(
@@ -732,7 +744,16 @@ export function SplitInboxView({
     }
     triageChannelRef.current?.postMessage({ type: "removed", id: top.localId } satisfies TriageMessage);
     dispatch({ type: "APPLY_UNDO", localId: top.localId });
-    if (top.kind === "archive" || top.kind === "trash" || top.kind === "mark_spam" || top.kind === "unmark_spam") {
+    if (
+      top.kind === "archive" ||
+      top.kind === "trash" ||
+      top.kind === "mark_spam" ||
+      top.kind === "unmark_spam" ||
+      top.kind === "snooze" ||
+      top.kind === "unarchive" ||
+      top.kind === "unstar" ||
+      top.kind === "move_category"
+    ) {
       animateUndo(top.threadId);
     }
     void operations.undo(top.localId).then((result) => {
@@ -1575,7 +1596,7 @@ export function SplitInboxView({
   ).length;
   const activeSyncCount =
     activeSyncProgressCount > 0 ? activeSyncProgressCount : isSyncing ? 1 : 0;
-  const showSyncFeedback = dataIncomplete || hasScopedSyncFailure;
+  const showSyncFeedback = (!isLoadingList && dataIncomplete) || hasScopedSyncFailure;
   const syncClassifying = Object.values(syncProgress).some(
     (progress) => progress.phase === "classifying",
   );
@@ -1797,8 +1818,14 @@ export function SplitInboxView({
                     type="button"
                     className="nav-inbox-btn"
                     onClick={() => {
-                      handleSwitchAccount(ALL_ACCOUNT_ID);
-                      toggleAccountExpanded(ALL_ACCOUNT_ID);
+                      if (state.accountId === ALL_ACCOUNT_ID && state.folder === "inbox") {
+                        toggleAccountExpanded(ALL_ACCOUNT_ID);
+                      } else {
+                        handleSwitchAccount(ALL_ACCOUNT_ID);
+                        setExpandedAccounts((prev) =>
+                          prev[ALL_ACCOUNT_ID] ? prev : { ...prev, [ALL_ACCOUNT_ID]: true },
+                        );
+                      }
                     }}
                     title="All Accounts (⌃0)"
                   >
@@ -1889,8 +1916,14 @@ export function SplitInboxView({
                     type="button"
                     className="nav-inbox-btn"
                     onClick={() => {
-                      handleSwitchAccount(account.id);
-                      toggleAccountExpanded(account.id);
+                      if (state.accountId === account.id && state.folder === "inbox") {
+                        toggleAccountExpanded(account.id);
+                      } else {
+                        handleSwitchAccount(account.id);
+                        setExpandedAccounts((prev) =>
+                          prev[account.id] ? prev : { ...prev, [account.id]: true },
+                        );
+                      }
                     }}
                     title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
                   >
@@ -2174,7 +2207,7 @@ export function SplitInboxView({
           )}
 
           {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
-          {searchOpen && <MailSearch onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />}
+          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">

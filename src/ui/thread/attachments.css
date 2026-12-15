@@ -563,9 +563,55 @@
   }
 }
 
+.attachment-loading-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.attachment-skeleton {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2) var(--space-2-5);
+  pointer-events: none;
+}
+
+.attachment-skeleton-chip {
+  width: 34px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  flex-shrink: 0;
+}
+
+.attachment-skeleton-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.attachment-skeleton-line {
+  display: block;
+  height: 10px;
+  width: 78%;
+  border-radius: var(--radius-xs);
+}
+
+.attachment-skeleton-line.short {
+  width: 44%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .attachment-lightbox-backdrop,
-  .attachment-lightbox {
+  .attachment-lightbox,
+  .attachment-item,
+  .attachment-card-main,
+  .attachment-icon-btn,
+  .attachment-fallback-link,
+  .attachment-lightbox-close {
     animation: none;
+    transition: none;
   }
 }

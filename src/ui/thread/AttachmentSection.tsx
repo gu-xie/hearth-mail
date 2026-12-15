@@ -776,7 +776,25 @@ export function AttachmentSection({
       )}
 
       {listState.status === "loading" && (
-        <p className="attachment-status">Loading attachments…</p>
+        <div className="attachment-loading-wrap" aria-busy="true">
+          <p className="attachment-status">Loading attachments…</p>
+          <div className="attachment-list" aria-hidden="true">
+            <div className="attachment-item attachment-skeleton">
+              <span className="attachment-skeleton-chip hearth-skeleton-bar" />
+              <div className="attachment-skeleton-lines">
+                <span className="attachment-skeleton-line hearth-skeleton-bar" />
+                <span className="attachment-skeleton-line short hearth-skeleton-bar" />
+              </div>
+            </div>
+            <div className="attachment-item attachment-skeleton">
+              <span className="attachment-skeleton-chip hearth-skeleton-bar" />
+              <div className="attachment-skeleton-lines">
+                <span className="attachment-skeleton-line hearth-skeleton-bar" />
+                <span className="attachment-skeleton-line short hearth-skeleton-bar" />
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {listState.status === "error" && (

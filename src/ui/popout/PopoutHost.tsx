@@ -545,6 +545,26 @@ export function PopoutHost({
             )}
           </div>
         )
+      ) : !thread && error ? (
+        <div className="popout-state" role="status" aria-live="polite">
+          <span className="popout-state-icon" aria-hidden="true">
+            <Icon name="warning" size={20} />
+          </span>
+          <p className="popout-state-title">Unable to load conversation</p>
+          <p className="popout-state-detail">
+            The conversation could not be loaded right now.
+          </p>
+          <button
+            type="button"
+            className="hearth-btn-ghost"
+            onClick={() => {
+              setError(null);
+              refresh();
+            }}
+          >
+            Retry
+          </button>
+        </div>
       ) : (
         <ThreadView
           thread={thread}

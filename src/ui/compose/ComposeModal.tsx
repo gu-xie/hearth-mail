@@ -1,6 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { hearthApi } from "../../contracts/commands";
 import type {
   Account,
@@ -148,6 +148,43 @@ export function ComposeModal({
     }
   }, [localDraft.pendingSend, isSending, sent]);
 
+  const [present, setPresent] = useState(isOpen);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+
+  const restoreFocus = () => {
+    const focused = document.activeElement;
+    if (
+      previousFocus.current?.isConnected &&
+      (focused === document.body || overlayRef.current?.contains(focused))
+    ) {
+      previousFocus.current.focus();
+    }
+    previousFocus.current = null;
+  };
+
+  useLayoutEffect(() => {
+    if (isOpen && !wasOpen.current) {
+      previousFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setPresent(true);
+    } else if (!isOpen && wasOpen.current) {
+      restoreFocus();
+    }
+    wasOpen.current = isOpen;
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen || !present) return;
+    const timer = window.setTimeout(() => setPresent(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, present]);
+
+  useEffect(() => () => {
+    if (wasOpen.current) restoreFocus();
+  }, []);
+
   useDraftClose(closeRef, isSending || isDiscarding, localDraft);
   useEffect(() => {
     if (isOpen) {
@@ -162,9 +199,9 @@ export function ComposeModal({
       setAwaitingConfirm(false);
     }
     return () => { requestVersion.current++; };
-  }, [isOpen, localDraft.ready]);
+  }, [isOpen, present, localDraft.ready]);
 
-  if (!isOpen) {
+  if (!isOpen && !present) {
     return null;
   }
 
@@ -448,9 +485,17 @@ export function ComposeModal({
 
   return (
     <div
-      className="hearth-compose-root overlay"
+      ref={overlayRef}
+      className={`hearth-compose-root overlay ${isOpen ? "is-open" : "is-exiting"}`}
+      aria-hidden={!isOpen || undefined}
+      inert={!isOpen || undefined}
+      onAnimationEnd={(e) => {
+        if (!isOpen && e.target === e.currentTarget) {
+          setPresent(false);
+        }
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (isOpen && e.target === e.currentTarget) {
           handleClose();
         }
       }}

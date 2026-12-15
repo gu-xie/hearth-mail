@@ -10,6 +10,7 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: var(--leading-tight);
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .sync-feedback-error {
@@ -53,6 +54,7 @@
   font-size: var(--text-sm);
   line-height: var(--leading-tight);
   flex-shrink: 0;
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .classify-feedback-status {
@@ -99,4 +101,11 @@
   font-weight: 550;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-feedback,
+  .classify-feedback {
+    animation: none;
+  }
 }

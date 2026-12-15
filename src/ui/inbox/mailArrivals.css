@@ -21,12 +21,31 @@
 
 .mail-arrival-controls button {
   white-space: nowrap;
-  border: 1px solid var(--border-hairline);
+  border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-pill);
   padding: var(--space-1) var(--space-3);
-  background: var(--bg-surface);
+  background: var(--bg-glass);
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
+  box-shadow: var(--specular-top), var(--shadow-popover);
   color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 550;
   cursor: pointer;
+  animation: hearthPopoverIn var(--dur-enter) var(--ease-spring) both;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy);
+}
+
+.mail-arrival-controls button:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-specular);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mail-arrival-controls button {
+    animation: none;
+  }
 }
 
 .mail-arrival-announcement {

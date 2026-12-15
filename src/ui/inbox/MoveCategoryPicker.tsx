@@ -25,9 +25,17 @@ export function MoveCategoryPicker({
     [categories],
   );
   const [activeIndex, setActiveIndex] = useState(0);
+  const [present, setPresent] = useState(open && targetThreads.length > 0);
+  const [renderedThreads, setRenderedThreads] = useState<Thread[]>(targetThreads);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
+
+  const isOpen = open && targetThreads.length > 0;
+  if (isOpen && targetThreads !== renderedThreads) {
+    setRenderedThreads(targetThreads);
+  }
 
   const restoreFocus = () => {
     const focused = document.activeElement;
@@ -41,7 +49,7 @@ export function MoveCategoryPicker({
   };
 
   useLayoutEffect(() => {
-    if (open && !wasOpen.current) {
+    if (isOpen && !wasOpen.current) {
       previousFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const single = targetThreads.length === 1 ? targetThreads[0] : null;
@@ -51,12 +59,25 @@ export function MoveCategoryPicker({
           )
         : -1;
       setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
+      setPresent(true);
       dialogRef.current?.focus({ preventScroll: true });
-    } else if (!open && wasOpen.current) {
+    } else if (!isOpen && wasOpen.current) {
       restoreFocus();
     }
-    wasOpen.current = open;
-  }, [open, assignable, targetThreads]);
+    wasOpen.current = isOpen;
+  }, [isOpen, assignable, targetThreads]);
+
+  useLayoutEffect(() => {
+    if (isOpen && present) {
+      dialogRef.current?.focus({ preventScroll: true });
+    }
+  }, [isOpen, present]);
+
+  useEffect(() => {
+    if (isOpen || !present) return;
+    const timer = window.setTimeout(() => setPresent(false), 220);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, present]);
 
   useEffect(
     () => () => {
@@ -72,7 +93,12 @@ export function MoveCategoryPicker({
   }, [assignable.length]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
+    itemRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [isOpen, activeIndex]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -82,15 +108,18 @@ export function MoveCategoryPicker({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
+  }, [isOpen, onClose]);
 
-  if (!open || targetThreads.length === 0) return null;
+  if (!isOpen && !present) return null;
+
+  const activeThreads = isOpen ? targetThreads : renderedThreads;
+  if (activeThreads.length === 0) return null;
 
   const commitCategory = (cat: Category | undefined) => {
-    if (!cat) return;
+    if (!cat || !isOpen) return;
     restoreFocus();
     onClose();
-    onMove(targetThreads, cat.id);
+    onMove(activeThreads, cat.id);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -132,17 +161,24 @@ export function MoveCategoryPicker({
     }
   };
 
-  const isBulk = targetThreads.length > 1;
-  const singleThread = !isBulk ? targetThreads[0] : null;
+  const isBulk = activeThreads.length > 1;
+  const singleThread = !isBulk ? activeThreads[0] : null;
   const heading = isBulk
-    ? `Move ${targetThreads.length} conversations`
+    ? `Move ${activeThreads.length} conversations`
     : "Move to Category";
 
   return (
     <div
-      className="overlay open move-picker-overlay"
+      className={`overlay open move-picker-overlay ${isOpen ? "is-open" : "is-exiting"}`}
+      aria-hidden={!isOpen || undefined}
+      inert={!isOpen || undefined}
+      onAnimationEnd={(event) => {
+        if (!isOpen && event.target === event.currentTarget) {
+          setPresent(false);
+        }
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (isOpen && event.target === event.currentTarget) onClose();
       }}
     >
       <div
@@ -182,6 +218,7 @@ export function MoveCategoryPicker({
               return (
                 <button
                   key={cat.id}
+                  ref={(el) => { itemRefs.current[idx] = el; }}
                   type="button"
                   role="option"
                   tabIndex={-1}

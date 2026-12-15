@@ -321,6 +321,13 @@ export function VirtualizedThreadList({
 
   useLayoutEffect(() => {
     const marker = markerRef.current;
+    if (marker) {
+      marker.style.height = `${rowHeight}px`;
+    }
+  }, [rowHeight, isLoading]);
+
+  useLayoutEffect(() => {
+    const marker = markerRef.current;
     const list = containerRef.current;
     if (!marker || !list) {
       previousSelection.current = null;
@@ -338,7 +345,6 @@ export function VirtualizedThreadList({
     });
     marker.style.transition = animate ? "" : "none";
     marker.style.transform = `translateY(${Math.max(0, selectedIndex) * rowHeight}px)`;
-    marker.style.height = `${rowHeight}px`;
     marker.style.visibility = selectedIndex < 0 ? "hidden" : "visible";
     previousSelection.current = { index: selectedIndex, threads, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
   }, [selectedIndex, threads, rowHeight, scrollTop, viewportHeight, isLoading]);
@@ -411,11 +417,11 @@ export function VirtualizedThreadList({
   if (isLoading) {
     return (
       <div className="thread-list" aria-busy="true" data-testid="thread-list-skeleton">
-        {Array.from({ length: 6 }).map((_, idx) => (
-          <div key={idx} className="thread-row-skeleton">
-            <div className="skeleton-bar w-40" />
-            <div className="skeleton-bar w-75" />
-            <div className="skeleton-bar w-90" />
+        {Array.from({ length: 7 }).map((_, idx) => (
+          <div key={idx} className={`thread-row-skeleton${dense ? " dense" : ""}`}>
+            <div className="skeleton-bar hearth-skeleton-bar w-40" />
+            <div className="skeleton-bar hearth-skeleton-bar w-75" />
+            {!dense && <div className="skeleton-bar hearth-skeleton-bar w-90" />}
           </div>
         ))}
       </div>

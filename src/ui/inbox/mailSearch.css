@@ -4,9 +4,12 @@
   z-index: 90;
   padding: 0 var(--space-4);
   background: var(--overlay-scrim);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  animation: mail-search-backdrop-in var(--dur-context, 200ms) var(--ease-out) both;
+  animation: mail-search-backdrop-in var(--dur-enter, 180ms) var(--ease-out) both;
+}
+
+.mail-search-backdrop.is-exiting {
+  pointer-events: none;
+  animation: mail-search-backdrop-out var(--dur-exit, 120ms) var(--ease-in) both;
 }
 
 .mail-search {
@@ -18,11 +21,16 @@
   overflow: hidden;
   border-radius: calc(var(--radius-lg) + var(--space-0-5));
   background: var(--bg-glass);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: var(--glass-backdrop);
+  -webkit-backdrop-filter: var(--glass-backdrop);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--specular-top), var(--shadow-window);
-  animation: mail-search-card-in var(--dur-mid, 120ms) var(--ease-snappy) both;
+  will-change: transform, opacity;
+  animation: mail-search-card-in var(--dur-enter, 180ms) var(--ease-spring) both;
+}
+
+.mail-search-backdrop.is-exiting .mail-search {
+  animation: mail-search-card-out var(--dur-exit, 120ms) var(--ease-in) both;
 }
 
 @keyframes mail-search-backdrop-in {
@@ -34,14 +42,34 @@
   }
 }
 
+@keyframes mail-search-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes mail-search-card-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.985);
+    transform: translateY(-6px) scale(0.975);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mail-search-card-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
   }
 }
 
@@ -230,11 +258,72 @@
 }
 
 .mail-search-results {
+  position: relative;
   flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.mail-search-results.is-refreshing > .mail-search-row {
+  opacity: 0.72;
+}
+
+.mail-search-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  background: var(--bg-surface-active);
+  box-shadow: inset 3px 0 0 var(--accent);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+  transition: transform var(--dur-travel) var(--ease-out);
+}
+
+.mail-search-results.is-repeating .mail-search-indicator {
+  transition: none;
+}
+
+.mail-search-skeletons {
+  display: flex;
+  flex-direction: column;
+}
+
+.mail-search-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+}
+
+.mail-search-skeleton-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-round);
+  flex-shrink: 0;
+}
+
+.mail-search-skeleton-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.mail-search-skeleton-line {
+  display: block;
+  height: 10px;
+  width: 68%;
+  border-radius: var(--radius-xs);
+}
+
+.mail-search-skeleton-line.short {
+  width: 42%;
 }
 
 .mail-search-status-row {
@@ -269,10 +358,12 @@
   text-align: center;
   font-size: var(--text-md);
   color: var(--text-muted);
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .mail-search-results > .mail-search-row {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: var(--space-2-5);
@@ -286,27 +377,20 @@
   font-family: inherit;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background var(--dur-fast) var(--ease-snappy);
+  transition: background var(--dur-fast) var(--ease-snappy),
+    opacity var(--dur-fast) var(--ease-out);
 }
 
 .mail-search-results > .mail-search-row:hover {
   background: var(--bg-surface-hover);
 }
 
-.mail-search-results > .mail-search-row.is-active,
-.mail-search-results > .mail-search-row[aria-pressed="true"] {
-  background: var(--bg-surface-active);
+.mail-search-results > .mail-search-row.is-active {
+  background: transparent;
 }
 
-.mail-search-results > .mail-search-row.is-active::before,
-.mail-search-results > .mail-search-row[aria-pressed="true"]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: var(--accent);
+.mail-search-results > .mail-search-row[aria-pressed="true"]:not(.is-active) {
+  background: var(--bg-surface-active);
 }
 
 .mail-search-avatar {
@@ -495,4 +579,24 @@
   font-weight: 600;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mail-search-backdrop,
+  .mail-search-backdrop.is-exiting,
+  .mail-search,
+  .mail-search-backdrop.is-exiting .mail-search {
+    animation-duration: 1ms;
+    animation-name: mail-search-backdrop-in;
+  }
+  .mail-search-backdrop.is-exiting,
+  .mail-search-backdrop.is-exiting .mail-search {
+    animation-name: mail-search-backdrop-out;
+  }
+  .mail-search-indicator,
+  .mail-search-results,
+  .mail-search-empty {
+    animation: none;
+    transition: none;
+  }
 }

@@ -434,6 +434,7 @@
 
 .hearth-dest-card:hover {
   border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
 }
 
 .hearth-dest-card-head {
@@ -543,6 +544,10 @@
   color: var(--text-muted);
 }
 
+.hearth-net-raw-summary-hint .hearth-icon {
+  transition: transform var(--dur-travel) var(--ease-spring);
+}
+
 .hearth-net-raw-disclosure[open] .hearth-net-raw-summary-hint .hearth-icon {
   transform: rotate(180deg);
 }
@@ -550,6 +555,10 @@
 .hearth-net-raw-body {
   padding: var(--space-3) var(--space-4) var(--space-4);
   border-top: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-net-raw-disclosure[open] > .hearth-net-raw-body {
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
 }
 
 .hearth-net-table-wrap {
@@ -700,12 +709,18 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hearth-net-raw-disclosure[open] > .hearth-net-raw-body {
+    animation: none;
+  }
   .hearth-filter-btn,
   .hearth-netlog-refresh,
+  .hearth-netlog-select,
+  .hearth-netlog-search,
   .hearth-net-table td,
   .hearth-dist-seg,
   .hearth-dest-card,
-  .hearth-net-raw-summary {
+  .hearth-net-raw-summary,
+  .hearth-net-raw-summary-hint .hearth-icon {
     transition: none;
   }
 }

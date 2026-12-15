@@ -196,6 +196,14 @@ describe("Zero-mouse keyboard triage workflow", () => {
     await press("4", {}, picker!);
     expect(api.enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: "t-1", kind: "move_category", payload_json: { category_id: "receipts" } }));
     expect(api.enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: "t-2", kind: "move_category", payload_json: { category_id: "receipts" } }));
+    expect(document.querySelector(".move-picker-overlay.is-open")).toBeNull();
+    const exitingPicker = document.querySelector<HTMLElement>(".move-picker-overlay");
+    if (exitingPicker) {
+      expect(exitingPicker.hasAttribute("inert")).toBe(true);
+      await act(async () => {
+        exitingPicker.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+    }
     expect(document.querySelector('[role="dialog"][aria-label="Move to Category"]')).toBeNull();
 
     // 5. # trashes focused thread (t-3) optimistically, Z restores it
@@ -222,14 +230,30 @@ describe("Zero-mouse keyboard triage workflow", () => {
     expect(vi.mocked(api.enqueueOp).mock.calls.length).toBe(enqueueCallsBefore);
 
     await press("?", { shiftKey: true });
+    expect(document.querySelector(".shortcuts-hud-overlay.is-open")).toBeNull();
+    const exitingHud = document.querySelector<HTMLElement>(".shortcuts-hud-overlay");
+    if (exitingHud) {
+      expect(exitingHud.hasAttribute("inert")).toBe(true);
+      await act(async () => {
+        exitingHud.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+    }
     expect(document.querySelector('[role="dialog"][aria-label="Keyboard Shortcuts"]')).toBeNull();
 
     // 7. / opens Mail Search (not Command Palette), Esc closes Mail Search, Cmd+K opens Command Palette
     await press("/");
-    expect(document.querySelector(".mail-search")).not.toBeNull();
+    expect(document.querySelector(".mail-search-backdrop.is-open")).not.toBeNull();
     expect(document.querySelector('[role="dialog"][aria-label="Command Palette"]')).toBeNull();
     const searchInput = document.querySelector<HTMLInputElement>(".mail-search-main-input")!;
     await press("Escape", {}, searchInput);
+    expect(document.querySelector(".mail-search-backdrop.is-open")).toBeNull();
+    const exitingSearch = document.querySelector<HTMLElement>(".mail-search-backdrop");
+    if (exitingSearch) {
+      expect(exitingSearch.hasAttribute("inert")).toBe(true);
+      await act(async () => {
+        exitingSearch.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+    }
     expect(document.querySelector(".mail-search")).toBeNull();
 
     await press("k", { metaKey: true });

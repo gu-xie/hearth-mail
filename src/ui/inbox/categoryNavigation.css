@@ -4,6 +4,14 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   background: var(--bg-surface-active);
+  border-bottom: var(--hairline) solid var(--border-hairline);
   color: var(--text-primary);
   font-size: var(--text-md);
+  animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .classification-move {
+    animation: none;
+  }
 }

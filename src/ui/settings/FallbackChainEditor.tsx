@@ -28,6 +28,7 @@ export function FallbackChainEditor({
   onChange,
 }: FallbackChainEditorProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const addableProfiles = availableProfiles.filter(
     (p) => !fallback.includes(p.id),
   );
@@ -61,17 +62,27 @@ export function FallbackChainEditor({
             return (
               <div
                 key={profileId}
-                className="hearth-chain-item"
+                className={`hearth-chain-item${dragIndex === idx ? " is-dragging" : ""}${dragOverIndex === idx && dragIndex !== idx ? " is-drag-over" : ""}`}
                 draggable
                 onDragStart={() => setDragIndex(idx)}
-                onDragOver={(e) => e.preventDefault()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragOverIndex !== idx) setDragOverIndex(idx);
+                }}
+                onDragLeave={() => {
+                  if (dragOverIndex === idx) setDragOverIndex(null);
+                }}
                 onDrop={() => {
                   if (dragIndex !== null && dragIndex !== idx) {
                     onChange(reorderFallbackList(fallback, dragIndex, idx));
                   }
                   setDragIndex(null);
+                  setDragOverIndex(null);
                 }}
-                onDragEnd={() => setDragIndex(null)}
+                onDragEnd={() => {
+                  setDragIndex(null);
+                  setDragOverIndex(null);
+                }}
               >
                 <div className="hearth-chain-item-info">
                   <span className="hearth-mono hearth-tabular hearth-chain-rank">

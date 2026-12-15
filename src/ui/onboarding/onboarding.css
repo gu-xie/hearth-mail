@@ -106,8 +106,7 @@
   text-align: center;
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease-snappy),
-    background var(--dur-fast) var(--ease-snappy),
-    box-shadow var(--dur-fast) var(--ease-snappy);
+    background var(--dur-fast) var(--ease-snappy);
 }
 
 .hearth-dropzone:hover:not(:disabled),
@@ -116,6 +115,10 @@
   border-color: var(--accent);
   background: var(--accent-soft);
   box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+}
+
+.hearth-dropzone.over .hearth-dropzone-icon {
+  transform: scale(1.06);
 }
 
 .hearth-dropzone.busy {
@@ -134,7 +137,8 @@
   box-shadow: var(--specular-top);
   color: var(--accent-text);
   transition: background var(--dur-fast) var(--ease-snappy),
-    border-color var(--dur-fast) var(--ease-snappy);
+    border-color var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-travel) var(--ease-spring);
 }
 
 .hearth-dropzone:hover:not(:disabled) .hearth-dropzone-icon,
@@ -406,15 +410,26 @@
 }
 
 .hearth-step-connector {
+  position: relative;
   flex: 1;
   height: 1px;
   min-width: 8px;
   background: var(--border-hairline);
-  transition: background var(--dur-mid) var(--ease-out);
+  overflow: hidden;
 }
 
-.hearth-step-connector.active {
+.hearth-step-connector::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: var(--accent);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform var(--dur-enter) var(--ease-out);
+}
+
+.hearth-step-connector.active::after {
+  transform: scaleX(1);
 }
 
 .hearth-step-pill {
@@ -989,6 +1004,18 @@ button.hearth-step-pill:hover:not(:disabled) {
   letter-spacing: var(--tracking-ui);
   line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
+  animation: hearthDemoBannerIn var(--dur-enter) var(--ease-out) both;
+}
+
+@keyframes hearthDemoBannerIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .hearth-demo-banner-dot {
@@ -1285,12 +1312,14 @@ button.hearth-step-pill:hover:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hearth-preflight-row.pending .hearth-preflight-dot {
+  .hearth-preflight-row.pending .hearth-preflight-dot,
+  .hearth-demo-banner {
     animation: none;
   }
   .hearth-dropzone,
   .hearth-dropzone-icon,
   .hearth-step-connector,
+  .hearth-step-connector::after,
   .hearth-wizard-option-card,
   .hearth-ai-server-row,
   .hearth-demo-banner-action,
