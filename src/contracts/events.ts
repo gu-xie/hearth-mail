@@ -20,6 +20,7 @@ export const HEARTH_EVENTS = {
   ZOOM: "hearth://zoom",
   UPDATE_STATUS: "hearth://update-status",
   OAUTH_COMPLETE: "hearth://oauth-complete",
+  ACCOUNT_AUTH_CHANGED: "hearth://account-auth-changed",
   ATTACHMENT_PROGRESS: "attachment-progress",
 } as const;
 
@@ -66,6 +67,14 @@ export interface OAuthCompleteEvent {
   error?: string | null;
 }
 
+export interface AccountAuthChangedEvent {
+  account_id: string;
+  provider: MailProviderKind;
+  reconnect_required: boolean;
+  reason?: string | null;
+  updated_at: string;
+}
+
 export interface AttachmentProgressEvent {
   request_id: string;
   phase: AttachmentDownloadPhase;
@@ -83,6 +92,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.ZOOM]: ZoomAction;
   [HEARTH_EVENTS.UPDATE_STATUS]: UpdateCheckResult;
   [HEARTH_EVENTS.OAUTH_COMPLETE]: OAuthCompleteEvent;
+  [HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED]: AccountAuthChangedEvent;
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
 }
 

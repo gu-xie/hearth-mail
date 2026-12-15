@@ -1,12 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::NaiveTime;
-use hearth_core::NotificationsConfig;
-use tokio::sync::mpsc;
+use chrono::{NaiveTime, Utc};
+use hearth_core::{
+    imap_password_secret_key, HearthError, MailProviderKind, NotificationsConfig,
+};
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::commands::{trigger_sync_with_sink, HearthEventSink};
+use crate::commands::{handle_imap_auth_failure, trigger_sync_with_sink, HearthEventSink};
 use crate::state::AppState;
 
 pub const FOCUSED_SYNC_INTERVAL: Duration = Duration::from_secs(10);
@@ -21,6 +24,8 @@ pub enum SyncTrigger {
     Account(String),
     All,
     WindowFocused(bool),
+    RefreshImapWatchers,
+    StopImapWatcher(String),
 }
 
 #[derive(Clone)]
@@ -30,18 +35,43 @@ pub struct SyncScheduler {
 
 impl SyncScheduler {
     pub fn spawn(state: AppState, sink: Arc<dyn HearthEventSink>) -> Self {
-        let (tx, mut rx) = mpsc::channel::<SyncTrigger>(32);
+        let (tx, mut rx) = mpsc::channel::<SyncTrigger>(64);
+        let scheduler_tx = tx.clone();
 
         tauri::async_runtime::spawn(async move {
             let mut focused = true;
             let mut next_tick = Instant::now() + FOCUSED_SYNC_INTERVAL;
+            let mut idle_watchers: HashMap<String, watch::Sender<bool>> = HashMap::new();
+            let (idle_notify_tx, mut idle_notify_rx) = mpsc::channel::<String>(32);
+
+            if !state.demo_mode {
+                reconcile_imap_watchers(
+                    &state,
+                    &sink,
+                    &mut idle_watchers,
+                    &idle_notify_tx,
+                    &scheduler_tx,
+                );
+            }
 
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep_until(next_tick) => {
                         run_sync_for_all(&state, Arc::clone(&sink)).await;
+                        if !state.demo_mode {
+                            reconcile_imap_watchers(
+                                &state,
+                                &sink,
+                                &mut idle_watchers,
+                                &idle_notify_tx,
+                                &scheduler_tx,
+                            );
+                        }
                         let interval = interval_for_focus(focused);
                         next_tick = Instant::now() + interval;
+                    }
+                    Some(account_id) = idle_notify_rx.recv() => {
+                        let _ = trigger_sync_with_sink(&state, Arc::clone(&sink), account_id).await;
                     }
                     msg = rx.recv() => {
                         let Some(trigger) = msg else {
@@ -62,9 +92,29 @@ impl SyncScheduler {
                                     next_tick = candidate;
                                 }
                             }
+                            SyncTrigger::RefreshImapWatchers => {
+                                if !state.demo_mode {
+                                    reconcile_imap_watchers(
+                                        &state,
+                                        &sink,
+                                        &mut idle_watchers,
+                                        &idle_notify_tx,
+                                        &scheduler_tx,
+                                    );
+                                }
+                            }
+                            SyncTrigger::StopImapWatcher(account_id) => {
+                                if let Some(cancel_tx) = idle_watchers.remove(&account_id) {
+                                    let _ = cancel_tx.send(true);
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            for (_, cancel_tx) in idle_watchers {
+                let _ = cancel_tx.send(true);
             }
         });
 
@@ -88,9 +138,102 @@ pub fn interval_for_focus(focused: bool) -> Duration {
     }
 }
 
+/// Returns `true` when an IMAP account should not be polled or IDLE-watched because its app
+/// password was rejected/revoked or its 10-minute auth circuit breaker is tripped (AC 11).
+pub fn should_skip_imap_background_sync(state: &AppState, account_id: &str) -> bool {
+    if state.demo_mode {
+        return false;
+    }
+    let Ok(Some(cfg)) = state.db.get_imap_account_config(account_id) else {
+        return true;
+    };
+    if cfg.reconnect_required {
+        return true;
+    }
+    let window_secs = state.imap_provider.config().auth_failure_window.as_secs() as i64;
+    let max_failures = state.imap_provider.config().max_failed_auths_per_window;
+    if state
+        .db
+        .imap_auth_attempts_in_window(account_id, Utc::now(), window_secs)
+        .unwrap_or(0)
+        >= max_failures
+    {
+        return true;
+    }
+    !state
+        .secrets
+        .get_secret(&imap_password_secret_key(account_id))
+        .ok()
+        .flatten()
+        .is_some_and(|pw| !pw.trim().is_empty())
+}
+
+fn reconcile_imap_watchers(
+    state: &AppState,
+    sink: &Arc<dyn HearthEventSink>,
+    idle_watchers: &mut HashMap<String, watch::Sender<bool>>,
+    idle_notify_tx: &mpsc::Sender<String>,
+    scheduler_tx: &mpsc::Sender<SyncTrigger>,
+) {
+    let Ok(accounts) = state.db.list_accounts() else {
+        return;
+    };
+    let mut active_imap_accounts = Vec::new();
+    let mut desired_ids = HashSet::new();
+    for account in accounts {
+        if account.provider == MailProviderKind::Imap
+            && !should_skip_imap_background_sync(state, &account.id)
+        {
+            desired_ids.insert(account.id.clone());
+            active_imap_accounts.push(account);
+        }
+    }
+
+    let stale_ids: Vec<String> = idle_watchers
+        .keys()
+        .filter(|id| !desired_ids.contains(*id))
+        .cloned()
+        .collect();
+    for id in stale_ids {
+        if let Some(cancel_tx) = idle_watchers.remove(&id) {
+            let _ = cancel_tx.send(true);
+        }
+    }
+
+    for account in active_imap_accounts {
+        if idle_watchers.contains_key(&account.id) {
+            continue;
+        }
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        idle_watchers.insert(account.id.clone(), cancel_tx);
+
+        let bg_state = state.clone();
+        let bg_sink = Arc::clone(sink);
+        let notify_tx = idle_notify_tx.clone();
+        let sched_tx = scheduler_tx.clone();
+        let account_id = account.id.clone();
+
+        tauri::async_runtime::spawn(async move {
+            let res = bg_state
+                .imap_provider
+                .watch_idle(&account, notify_tx, cancel_rx)
+                .await;
+            if let Err(HearthError::AuthRequired { message, .. }) = res {
+                handle_imap_auth_failure(&bg_state, bg_sink.as_ref(), &account_id, &message);
+            }
+            let _ = sched_tx.try_send(SyncTrigger::StopImapWatcher(account_id));
+        });
+    }
+}
+
 async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
     if let Ok(accounts) = state.db.list_accounts() {
         for account in accounts {
+            if account.provider == MailProviderKind::Imap
+                && should_skip_imap_background_sync(state, &account.id)
+            {
+                continue;
+            }
             let _ = trigger_sync_with_sink(state, Arc::clone(&sink), account.id).await;
         }
     }

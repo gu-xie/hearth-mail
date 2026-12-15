@@ -17,6 +17,7 @@ async-trait.workspace = true
 hearth-core = { path = "../crates/core" }
 hearth-ops = { path = "../crates/core/ops" }
 hearth-mail-gmail = { path = "../crates/mail-gmail" }
+hearth-mail-imap = { path = "../crates/mail-imap" }
 hearth-mail-outlook = { path = "../crates/mail-outlook" }
 hearth-classify = { path = "../crates/classify" }
 hearth-draft = { path = "../crates/draft" }

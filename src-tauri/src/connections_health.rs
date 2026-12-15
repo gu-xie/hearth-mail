@@ -3,10 +3,13 @@
 //! endpoints with their privacy badges. Building it makes no network calls; the UI runs the live
 //! AI check separately (`check_classifier_health`) when the user asks.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Duration, Utc};
 use hearth_core::{
-    classifier_profile_privacy_badge, draft_profile_privacy_badge, Account, AppConfig,
-    MailProviderKind, PrivacyBadge, SecretStore,
+    classifier_profile_privacy_badge, draft_profile_privacy_badge, imap_password_secret_key,
+    Account, AppConfig, ImapAccountConfig, ImapPreset, MailProviderKind, PrivacyBadge,
+    SecretStore,
 };
 use hearth_mail_gmail::oauth::load_tokens;
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientStatus};
@@ -31,6 +34,8 @@ pub enum TokenHealth {
     Refreshable,
     /// Expired with no refresh token: sign in again.
     Expired,
+    /// Stored IMAP app password was rejected or revoked: reconnect with a new app password.
+    ReconnectRequired,
     /// No tokens in Keychain: sign in again.
     Missing,
     /// Synthetic demo account (`HEARTH_DEMO_MODE`).
@@ -61,6 +66,16 @@ pub struct AccountHealth {
     pub needs_attention: bool,
     /// One short sentence for the UI.
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imap_preset: Option<ImapPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imap_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp_host: Option<String>,
+    #[serde(default)]
+    pub reconnect_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,28 +120,55 @@ pub fn token_health(
     demo_mode: bool,
     now: DateTime<Utc>,
 ) -> (TokenHealth, Option<DateTime<Utc>>) {
+    token_health_with_imap(secrets, account, None, demo_mode, now)
+}
+
+pub fn token_health_with_imap(
+    secrets: &dyn SecretStore,
+    account: &Account,
+    imap_cfg: Option<&ImapAccountConfig>,
+    demo_mode: bool,
+    now: DateTime<Utc>,
+) -> (TokenHealth, Option<DateTime<Utc>>) {
     if demo_mode {
         return (TokenHealth::Demo, None);
     }
-    if account.provider != MailProviderKind::Gmail {
-        return (TokenHealth::Unsupported, None);
+    match account.provider {
+        MailProviderKind::Outlook => (TokenHealth::Unsupported, None),
+        MailProviderKind::Imap => {
+            if imap_cfg.is_some_and(|c| c.reconnect_required) {
+                return (TokenHealth::ReconnectRequired, None);
+            }
+            let has_pw = secrets
+                .get_secret(&imap_password_secret_key(&account.id))
+                .ok()
+                .flatten()
+                .is_some_and(|v| !v.trim().is_empty());
+            if has_pw {
+                (TokenHealth::Valid, None)
+            } else {
+                (TokenHealth::Missing, None)
+            }
+        }
+        MailProviderKind::Gmail => {
+            if !secrets
+                .has_secret(&token_secret_key(&account.id))
+                .unwrap_or(false)
+            {
+                return (TokenHealth::Missing, None);
+            }
+            let Ok(tokens) = load_tokens(secrets, &account.id) else {
+                return (TokenHealth::Missing, None);
+            };
+            let expired = tokens.expires_at.is_some_and(|at| at <= now);
+            let health = match (expired, tokens.refresh_token.is_some()) {
+                (false, _) => TokenHealth::Valid,
+                (true, true) => TokenHealth::Refreshable,
+                (true, false) => TokenHealth::Expired,
+            };
+            (health, tokens.expires_at)
+        }
     }
-    if !secrets
-        .has_secret(&token_secret_key(&account.id))
-        .unwrap_or(false)
-    {
-        return (TokenHealth::Missing, None);
-    }
-    let Ok(tokens) = load_tokens(secrets, &account.id) else {
-        return (TokenHealth::Missing, None);
-    };
-    let expired = tokens.expires_at.is_some_and(|at| at <= now);
-    let health = match (expired, tokens.refresh_token.is_some()) {
-        (false, _) => TokenHealth::Valid,
-        (true, true) => TokenHealth::Refreshable,
-        (true, false) => TokenHealth::Expired,
-    };
-    (health, tokens.expires_at)
 }
 
 pub fn sync_health(last_sync_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> SyncHealth {
@@ -143,13 +185,42 @@ pub fn account_health(
     demo_mode: bool,
     now: DateTime<Utc>,
 ) -> AccountHealth {
-    let (token, token_expires_at) = token_health(secrets, account, demo_mode, now);
+    account_health_with_imap(secrets, account, None, demo_mode, now)
+}
+
+pub fn account_health_with_imap(
+    secrets: &dyn SecretStore,
+    account: &Account,
+    imap_cfg: Option<&ImapAccountConfig>,
+    demo_mode: bool,
+    now: DateTime<Utc>,
+) -> AccountHealth {
+    let (token, token_expires_at) =
+        token_health_with_imap(secrets, account, imap_cfg, demo_mode, now);
     let sync = sync_health(account.last_sync_at, now);
     let address_unknown =
         account.email.trim().is_empty() || account.email == LEGACY_PLACEHOLDER_EMAIL;
-    let token_bad = matches!(token, TokenHealth::Missing | TokenHealth::Expired);
+    let token_bad = matches!(
+        token,
+        TokenHealth::Missing | TokenHealth::Expired | TokenHealth::ReconnectRequired
+    );
+    let reconnect_required = !demo_mode
+        && account.provider == MailProviderKind::Imap
+        && matches!(token, TokenHealth::ReconnectRequired | TokenHealth::Missing);
+    let reconnect_reason = if reconnect_required {
+        imap_cfg.and_then(|c| c.reconnect_reason.clone())
+    } else {
+        None
+    };
     let detail = if address_unknown {
         "Saved without its Gmail address, so a new sign-in can't update it. Disconnect it and connect Gmail again.".to_string()
+    } else if account.provider == MailProviderKind::Imap && token == TokenHealth::ReconnectRequired
+    {
+        reconnect_reason.clone().unwrap_or_else(|| {
+            "App password was rejected or revoked. Reconnect with a new app password.".to_string()
+        })
+    } else if account.provider == MailProviderKind::Imap && token == TokenHealth::Missing {
+        "No app password found in Keychain. Reconnect with a new app password.".to_string()
     } else if token_bad {
         "Signed out: the Keychain has no usable token. Connect Gmail again with this address."
             .to_string()
@@ -171,6 +242,11 @@ pub fn account_health(
         address_unknown,
         needs_attention: address_unknown || token_bad,
         detail,
+        imap_preset: imap_cfg.map(|c| c.preset),
+        imap_host: imap_cfg.map(|c| c.imap_host.clone()),
+        smtp_host: imap_cfg.map(|c| c.smtp_host.clone()),
+        reconnect_required,
+        reconnect_reason,
     }
 }
 
@@ -293,12 +369,27 @@ pub fn build_connections_health(
     now: DateTime<Utc>,
 ) -> Result<ConnectionsHealth, String> {
     let config = state.read_config()?;
+    let imap_configs: HashMap<String, ImapAccountConfig> = state
+        .db
+        .list_imap_account_configs()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|cfg| (cfg.account_id.clone(), cfg))
+        .collect();
     let accounts = state
         .db
         .list_accounts()
         .map_err(|e| e.to_string())?
         .iter()
-        .map(|a| account_health(state.secrets.as_ref(), a, state.demo_mode, now))
+        .map(|a| {
+            account_health_with_imap(
+                state.secrets.as_ref(),
+                a,
+                imap_configs.get(&a.id),
+                state.demo_mode,
+                now,
+            )
+        })
         .collect();
     Ok(ConnectionsHealth {
         accounts,
@@ -511,6 +602,76 @@ mod tests {
         assert_eq!(health.accounts[0].token, TokenHealth::Valid);
         assert!(!health.demo_mode);
         assert_eq!(health.classifier.unwrap().profile_id, "local");
+        assert!(state.db.list_network_log(10).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reports_imap_account_health_valid_missing_and_reconnect_required() {
+        let dir = std::env::temp_dir().join(format!("hearth-imap-health-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+
+        let imap_acc = Account {
+            id: "acc-imap-1".to_string(),
+            provider: MailProviderKind::Imap,
+            email: "sam@synthetic.example".to_string(),
+            display_name: Some("Sam".to_string()),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: Some(now() - Duration::minutes(1)),
+            created_at: now(),
+            updated_at: now(),
+        };
+        crate::storage::upsert_account(&state.db, &imap_acc).unwrap();
+        let cfg = ImapAccountConfig {
+            account_id: "acc-imap-1".to_string(),
+            preset: ImapPreset::Fastmail,
+            imap_host: "imap.fastmail.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: hearth_core::ImapTlsMode::Tls,
+            smtp_host: "smtp.fastmail.com".to_string(),
+            smtp_port: 465,
+            smtp_tls_mode: hearth_core::ImapTlsMode::Tls,
+            username: "sam@synthetic.example".to_string(),
+            reconnect_required: false,
+            reconnect_reason: None,
+            failed_auth_timestamps: vec![],
+            updated_at: now(),
+        };
+        state.db.upsert_imap_account_config(&cfg).unwrap();
+
+        // Missing password in Keychain -> TokenHealth::Missing + reconnect_required.
+        let missing = build_connections_health(&state, now()).unwrap();
+        assert_eq!(missing.accounts[0].token, TokenHealth::Missing);
+        assert!(missing.accounts[0].reconnect_required);
+        assert!(missing.accounts[0].needs_attention);
+        assert_eq!(missing.accounts[0].imap_preset, Some(ImapPreset::Fastmail));
+        assert_eq!(missing.accounts[0].imap_host.as_deref(), Some("imap.fastmail.com"));
+
+        // Password stored -> TokenHealth::Valid, healthy.
+        secrets
+            .set_secret(&imap_password_secret_key("acc-imap-1"), "synthetic-app-pw")
+            .unwrap();
+        let valid = build_connections_health(&state, now()).unwrap();
+        assert_eq!(valid.accounts[0].token, TokenHealth::Valid);
+        assert!(!valid.accounts[0].reconnect_required);
+        assert!(!valid.accounts[0].needs_attention);
+
+        // Auth failure recorded -> TokenHealth::ReconnectRequired + needs_attention.
+        state
+            .db
+            .mark_imap_auth_failure("acc-imap-1", "App password revoked", now())
+            .unwrap();
+        let revoked = build_connections_health(&state, now()).unwrap();
+        assert_eq!(revoked.accounts[0].token, TokenHealth::ReconnectRequired);
+        assert!(revoked.accounts[0].reconnect_required);
+        assert!(revoked.accounts[0].needs_attention);
+        assert_eq!(
+            revoked.accounts[0].reconnect_reason.as_deref(),
+            Some("App password revoked")
+        );
+
         assert!(state.db.list_network_log(10).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

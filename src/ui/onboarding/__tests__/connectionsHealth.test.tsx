@@ -43,6 +43,11 @@ function accountHealth(overrides: Partial<AccountHealth>): AccountHealth {
     address_unknown: false,
     needs_attention: false,
     detail: "Connected and syncing.",
+    imap_preset: null,
+    imap_host: null,
+    smtp_host: null,
+    reconnect_required: false,
+    reconnect_reason: null,
     ...overrides,
   };
 }

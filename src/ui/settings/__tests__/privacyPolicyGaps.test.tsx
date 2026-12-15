@@ -44,6 +44,7 @@ function sampleHealth(): ConnectionsHealth {
         address_unknown: false,
         needs_attention: false,
         detail: "Connected and syncing.",
+        reconnect_required: false,
       },
     ],
     gmail_client: { ...EMPTY_GMAIL_CLIENT_STATUS, configured: true, source: "keychain" },

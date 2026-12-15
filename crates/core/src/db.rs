@@ -2,18 +2,19 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::error::{HearthError, Result};
 use crate::types::{
     matches_sender_key, matches_subject_pattern, normalize_sender_key, Account, Category,
-    EmailAddress, MailProviderKind, NetworkLogEntry, NetworkLogPurpose, SenderBundlePref,
-    SenderRule, SenderRuleSource, SiblingThreadSnapshot, Thread, UpsertSenderRule,
-    UpsertSenderRuleOutcome, CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_SPAM,
-    CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_SENDER_RULE, IMPORTANT_CATEGORY_ID,
-    NOTIFICATIONS_CATEGORY_ID, SPAM_CATEGORY_ID,
+    EmailAddress, ImapAccountConfig, ImapPreset, ImapTlsMode, MailProviderKind, NetworkLogEntry,
+    NetworkLogPurpose, SenderBundlePref, SenderRule, SenderRuleSource, SiblingThreadSnapshot,
+    Thread, UpsertSenderRule, UpsertSenderRuleOutcome, CLASSIFICATION_SOURCE_FALLBACK,
+    CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
+    CLASSIFICATION_SOURCE_SENDER_RULE, IMPORTANT_CATEGORY_ID, NOTIFICATIONS_CATEGORY_ID,
+    SPAM_CATEGORY_ID,
 };
 
 /// `app_metadata` key indicating a one-time post-migration v4 inbox reclassification is pending.
@@ -196,6 +197,49 @@ pub const MIGRATIONS: &[Migration] = &[
             updated_at TEXT NOT NULL
         );",
     },
+    Migration {
+        version: 5,
+        name: "0005_imap_accounts",
+        sql: "CREATE TABLE accounts_new (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL CHECK (provider IN ('gmail', 'outlook', 'imap')),
+            email TEXT NOT NULL UNIQUE,
+            display_name TEXT,
+            avatar_url TEXT,
+            sync_cursor TEXT,
+            last_sync_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO accounts_new (
+            id, provider, email, display_name, avatar_url, sync_cursor,
+            last_sync_at, created_at, updated_at
+        )
+        SELECT
+            id, provider, email, display_name, avatar_url, sync_cursor,
+            last_sync_at, created_at, updated_at
+        FROM accounts;
+
+        DROP TABLE accounts;
+        ALTER TABLE accounts_new RENAME TO accounts;
+
+        CREATE TABLE IF NOT EXISTS imap_accounts (
+            account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            preset TEXT NOT NULL CHECK (preset IN ('gmail', 'google_workspace', 'icloud', 'fastmail', 'yahoo', 'other')),
+            imap_host TEXT NOT NULL,
+            imap_port INTEGER NOT NULL CHECK (imap_port BETWEEN 1 AND 65535),
+            imap_tls_mode TEXT NOT NULL CHECK (imap_tls_mode IN ('tls', 'starttls')),
+            smtp_host TEXT NOT NULL,
+            smtp_port INTEGER NOT NULL CHECK (smtp_port BETWEEN 1 AND 65535),
+            smtp_tls_mode TEXT NOT NULL CHECK (smtp_tls_mode IN ('tls', 'starttls')),
+            username TEXT NOT NULL,
+            reconnect_required INTEGER NOT NULL DEFAULT 0 CHECK (reconnect_required IN (0, 1)),
+            reconnect_reason TEXT,
+            failed_auth_timestamps_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        );",
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -266,16 +310,40 @@ impl Database {
                 .optional()?;
 
             if already_applied.is_none() {
-                let tx = conn.transaction()?;
-                tx.execute_batch(migration.sql)?;
-                if migration.version == 4 {
-                    run_v4_data_migration(&tx)?;
+                let rebuilds_fk_parent = migration.version == 5;
+                if rebuilds_fk_parent {
+                    conn.pragma_update(None, "foreign_keys", "OFF")?;
                 }
-                tx.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    params![migration.version, migration.name, Utc::now().to_rfc3339()],
-                )?;
-                tx.commit()?;
+                let step_res: Result<()> = (|| {
+                    let tx = conn.transaction()?;
+                    tx.execute_batch(migration.sql)?;
+                    if migration.version == 4 {
+                        run_v4_data_migration(&tx)?;
+                    }
+                    tx.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                        params![migration.version, migration.name, Utc::now().to_rfc3339()],
+                    )?;
+                    tx.commit()?;
+                    Ok(())
+                })();
+                if rebuilds_fk_parent {
+                    let _ = conn.pragma_update(None, "foreign_keys", "ON");
+                }
+                step_res?;
+                if rebuilds_fk_parent {
+                    let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
+                    let fk_violations: Vec<String> = fk_stmt
+                        .query_map([], |row| row.get::<_, String>(0))?
+                        .filter_map(std::result::Result::ok)
+                        .collect();
+                    if !fk_violations.is_empty() {
+                        return Err(HearthError::Config(format!(
+                            "foreign key check failed after migration {}: {fk_violations:?}",
+                            migration.name
+                        )));
+                    }
+                }
             }
         }
         Ok(())
@@ -366,39 +434,191 @@ impl Database {
              FROM accounts
              ORDER BY created_at ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let provider_str: String = row.get(1)?;
-            let provider = match provider_str.as_str() {
-                "gmail" => MailProviderKind::Gmail,
-                "outlook" => MailProviderKind::Outlook,
-                other => {
-                    return Err(rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Text,
-                        format!("unknown provider '{other}'").into(),
-                    ))
-                }
-            };
-            let last_sync_at: Option<String> = row.get(6)?;
-            let created_at: String = row.get(7)?;
-            let updated_at: String = row.get(8)?;
-            Ok(Account {
-                id: row.get(0)?,
-                provider,
-                email: row.get(2)?,
-                display_name: row.get(3)?,
-                avatar_url: row.get(4)?,
-                sync_cursor: row.get(5)?,
-                last_sync_at: last_sync_at.as_deref().map(parse_rfc3339).transpose()?,
-                created_at: parse_rfc3339(&created_at)?,
-                updated_at: parse_rfc3339(&updated_at)?,
-            })
-        })?;
+        let rows = stmt.query_map([], map_account_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn get_account(&self, account_id: &str) -> Result<Option<Account>> {
+        self.with_connection(|conn| {
+            conn.query_row(
+                "SELECT id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, created_at, updated_at
+                 FROM accounts
+                 WHERE id = ?1",
+                params![account_id],
+                map_account_row,
+            )
+            .optional()
+            .map_err(HearthError::from)
+        })
+    }
+
+    /// Inserts or updates non-secret IMAP/SMTP settings for an account in `imap_accounts`.
+    ///
+    /// HARD RULE #2: Never stores passwords; only non-secret host/port/TLS/username/reconnect state.
+    pub fn upsert_imap_account_config(&self, cfg: &ImapAccountConfig) -> Result<()> {
+        let failed_json = serde_json::to_string(&cfg.failed_auth_timestamps)
+            .map_err(|e| HearthError::Serialization(e.to_string()))?;
+        self.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO imap_accounts (
+                    account_id, preset, imap_host, imap_port, imap_tls_mode,
+                    smtp_host, smtp_port, smtp_tls_mode, username,
+                    reconnect_required, reconnect_reason, failed_auth_timestamps_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(account_id) DO UPDATE SET
+                    preset = excluded.preset,
+                    imap_host = excluded.imap_host,
+                    imap_port = excluded.imap_port,
+                    imap_tls_mode = excluded.imap_tls_mode,
+                    smtp_host = excluded.smtp_host,
+                    smtp_port = excluded.smtp_port,
+                    smtp_tls_mode = excluded.smtp_tls_mode,
+                    username = excluded.username,
+                    reconnect_required = excluded.reconnect_required,
+                    reconnect_reason = excluded.reconnect_reason,
+                    failed_auth_timestamps_json = excluded.failed_auth_timestamps_json,
+                    updated_at = excluded.updated_at",
+                params![
+                    cfg.account_id,
+                    cfg.preset.as_str(),
+                    cfg.imap_host,
+                    i64::from(cfg.imap_port),
+                    cfg.imap_tls_mode.as_str(),
+                    cfg.smtp_host,
+                    i64::from(cfg.smtp_port),
+                    cfg.smtp_tls_mode.as_str(),
+                    cfg.username,
+                    if cfg.reconnect_required { 1 } else { 0 },
+                    cfg.reconnect_reason,
+                    failed_json,
+                    cfg.updated_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_imap_account_config(&self, account_id: &str) -> Result<Option<ImapAccountConfig>> {
+        self.with_connection(|conn| get_imap_account_config_conn(conn, account_id))
+    }
+
+    pub fn list_imap_account_configs(&self) -> Result<Vec<ImapAccountConfig>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT account_id, preset, imap_host, imap_port, imap_tls_mode,
+                        smtp_host, smtp_port, smtp_tls_mode, username,
+                        reconnect_required, reconnect_reason, failed_auth_timestamps_json, updated_at
+                 FROM imap_accounts
+                 ORDER BY account_id ASC",
+            )?;
+            let rows = stmt.query_map([], map_imap_account_config_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn delete_imap_account_config(&self, account_id: &str) -> Result<()> {
+        self.with_connection(|conn| {
+            conn.execute(
+                "DELETE FROM imap_accounts WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Records a failed IMAP/SMTP auth attempt for `account_id`, prunes timestamps older than
+    /// 10 minutes, and marks `reconnect_required = true` so sync/IDLE pause immediately (AC 11).
+    pub fn mark_imap_auth_failure(
+        &self,
+        account_id: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ImapAccountConfig> {
+        let cutoff = now - ChronoDuration::minutes(10);
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut cfg = get_imap_account_config_conn(&tx, account_id)?.ok_or_else(|| {
+                HearthError::NotFound(format!("imap account config '{account_id}' not found"))
+            })?;
+            cfg.failed_auth_timestamps.retain(|ts| *ts >= cutoff);
+            cfg.failed_auth_timestamps.push(now);
+            cfg.reconnect_required = true;
+            cfg.reconnect_reason = Some(reason.trim().to_string()).filter(|s| !s.is_empty());
+            cfg.updated_at = now;
+            let failed_json = serde_json::to_string(&cfg.failed_auth_timestamps)
+                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+            tx.execute(
+                "UPDATE imap_accounts
+                 SET reconnect_required = 1,
+                     reconnect_reason = ?2,
+                     failed_auth_timestamps_json = ?3,
+                     updated_at = ?4
+                 WHERE account_id = ?1",
+                params![
+                    account_id,
+                    cfg.reconnect_reason,
+                    failed_json,
+                    cfg.updated_at.to_rfc3339(),
+                ],
+            )?;
+            tx.commit()?;
+            Ok(cfg)
+        })
+    }
+
+    /// Clears `reconnect_required` and resets auth failure tracking after a successful Reconnect.
+    pub fn clear_imap_reconnect_required(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ImapAccountConfig>> {
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let Some(mut cfg) = get_imap_account_config_conn(&tx, account_id)? else {
+                return Ok(None);
+            };
+            cfg.reconnect_required = false;
+            cfg.reconnect_reason = None;
+            cfg.failed_auth_timestamps.clear();
+            cfg.updated_at = now;
+            tx.execute(
+                "UPDATE imap_accounts
+                 SET reconnect_required = 0,
+                     reconnect_reason = NULL,
+                     failed_auth_timestamps_json = '[]',
+                     updated_at = ?2
+                 WHERE account_id = ?1",
+                params![account_id, now.to_rfc3339()],
+            )?;
+            tx.commit()?;
+            Ok(Some(cfg))
+        })
+    }
+
+    /// Counts recorded failed IMAP auth attempts within the last `window_secs` seconds.
+    pub fn imap_auth_attempts_in_window(
+        &self,
+        account_id: &str,
+        now: DateTime<Utc>,
+        window_secs: i64,
+    ) -> Result<usize> {
+        let cutoff = now - ChronoDuration::seconds(window_secs.max(0));
+        let Some(cfg) = self.get_imap_account_config(account_id)? else {
+            return Ok(0);
+        };
+        Ok(cfg
+            .failed_auth_timestamps
+            .iter()
+            .filter(|ts| **ts >= cutoff)
+            .count())
     }
 
     pub fn list_threads(
@@ -1465,6 +1685,106 @@ fn run_v4_data_migration(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn map_account_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
+    let provider_str: String = row.get(1)?;
+    let provider = MailProviderKind::parse(&provider_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            format!("unknown provider '{provider_str}'").into(),
+        )
+    })?;
+    let last_sync_at: Option<String> = row.get(6)?;
+    let created_at: String = row.get(7)?;
+    let updated_at: String = row.get(8)?;
+    Ok(Account {
+        id: row.get(0)?,
+        provider,
+        email: row.get(2)?,
+        display_name: row.get(3)?,
+        avatar_url: row.get(4)?,
+        sync_cursor: row.get(5)?,
+        last_sync_at: last_sync_at.as_deref().map(parse_rfc3339).transpose()?,
+        created_at: parse_rfc3339(&created_at)?,
+        updated_at: parse_rfc3339(&updated_at)?,
+    })
+}
+
+fn get_imap_account_config_conn(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<Option<ImapAccountConfig>> {
+    conn.query_row(
+        "SELECT account_id, preset, imap_host, imap_port, imap_tls_mode,
+                smtp_host, smtp_port, smtp_tls_mode, username,
+                reconnect_required, reconnect_reason, failed_auth_timestamps_json, updated_at
+         FROM imap_accounts
+         WHERE account_id = ?1",
+        params![account_id],
+        map_imap_account_config_row,
+    )
+    .optional()
+    .map_err(HearthError::from)
+}
+
+fn map_imap_account_config_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ImapAccountConfig> {
+    let preset_str: String = row.get(1)?;
+    let preset = ImapPreset::parse(&preset_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            format!("unknown imap preset '{preset_str}'").into(),
+        )
+    })?;
+    let imap_port_i64: i64 = row.get(3)?;
+    let imap_port = u16::try_from(imap_port_i64).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Integer, Box::new(e))
+    })?;
+    let imap_tls_str: String = row.get(4)?;
+    let imap_tls_mode = ImapTlsMode::parse(&imap_tls_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            format!("unknown imap_tls_mode '{imap_tls_str}'").into(),
+        )
+    })?;
+    let smtp_port_i64: i64 = row.get(6)?;
+    let smtp_port = u16::try_from(smtp_port_i64).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Integer, Box::new(e))
+    })?;
+    let smtp_tls_str: String = row.get(7)?;
+    let smtp_tls_mode = ImapTlsMode::parse(&smtp_tls_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            7,
+            rusqlite::types::Type::Text,
+            format!("unknown smtp_tls_mode '{smtp_tls_str}'").into(),
+        )
+    })?;
+    let failed_json: String = row.get(11)?;
+    let failed_auth_timestamps: Vec<DateTime<Utc>> =
+        serde_json::from_str(&failed_json).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+    let updated_at_str: String = row.get(12)?;
+    Ok(ImapAccountConfig {
+        account_id: row.get(0)?,
+        preset,
+        imap_host: row.get(2)?,
+        imap_port,
+        imap_tls_mode,
+        smtp_host: row.get(5)?,
+        smtp_port,
+        smtp_tls_mode,
+        username: row.get(8)?,
+        reconnect_required: row.get::<_, i64>(9)? != 0,
+        reconnect_reason: row.get(10)?,
+        failed_auth_timestamps,
+        updated_at: parse_rfc3339(&updated_at_str)?,
+    })
+}
+
 fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Error> {
     DateTime::parse_from_rfc3339(value)
         .map(|dt| dt.with_timezone(&Utc))
@@ -1544,7 +1864,7 @@ mod tests {
     #[test]
     fn runs_initial_migration_and_creates_all_required_tables() {
         let db = Database::open_in_memory().expect("open in-memory db");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
         assert!(!db.needs_v4_reclassify().unwrap());
 
         let tables = db.table_names().unwrap();
@@ -1552,6 +1872,7 @@ mod tests {
             "accounts",
             "app_metadata",
             "categories",
+            "imap_accounts",
             "labels",
             "message_labels",
             "messages",
@@ -1575,7 +1896,7 @@ mod tests {
     fn migration_is_idempotent_and_seeds_default_categories() {
         let db = Database::open_in_memory().expect("open in-memory db");
         db.run_migrations().expect("re-run migrations idempotently");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
 
         let categories = db.list_categories().unwrap();
         let slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();
@@ -2001,9 +2322,9 @@ mod tests {
         )
         .unwrap();
 
-        // Upgrade v3 -> v4 via Database::init
-        let db = Database::init(conn, false).expect("upgrade v3 -> v4 cleanly");
-        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4]);
+        // Upgrade v3 -> v5 via Database::init
+        let db = Database::init(conn, false).expect("upgrade v3 -> v5 cleanly");
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
         assert!(db.needs_v4_reclassify().unwrap());
 
         let read_thread = |id: &str| -> (Option<String>, Option<String>, Option<String>, bool) {
@@ -2215,5 +2536,153 @@ mod tests {
         assert_eq!(added.display_name.as_deref(), Some("Broker Alerts"));
         assert!(added.enabled);
         assert_eq!(db.list_sender_bundle_prefs().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn migration_v5_preserves_existing_gmail_accounts_and_enforces_imap_schema() {
+        // Construct a populated v4 database with existing Gmail OAuth account + threads/messages/labels/ops.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        let now = "2026-12-15T12:00:00Z";
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 4) {
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(m.sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![m.version, m.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, display_name, sync_cursor, created_at, updated_at)
+             VALUES ('acc-oauth-1', 'gmail', 'alex@example.test', 'Alex', 'hist-42', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, account_id, provider_thread_id, subject, last_message_at, created_at, updated_at)
+             VALUES ('thr-1', 'acc-oauth-1', '18f0a0b0c0d0e0f0', 'Existing OAuth thread', ?1, ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (id, thread_id, account_id, provider_message_id, from_json, subject, sent_at, created_at)
+             VALUES ('msg-1', 'thr-1', 'acc-oauth-1', 'gmsg-1', '{\"email\":\"sender@example.test\"}', 'Existing OAuth thread', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO op_queue (id, account_id, thread_id, op_kind, status, available_at, created_at, updated_at)
+             VALUES ('op-1', 'acc-oauth-1', 'thr-1', 'archive', 'pending', ?1, ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // Upgrade v4 -> v5.
+        let db = Database::init(conn, false).expect("upgrade v4 -> v5 cleanly");
+        assert_eq!(db.applied_migration_versions().unwrap(), vec![1, 2, 3, 4, 5]);
+
+        // Existing Gmail OAuth account and child rows survive intact.
+        let oauth = db.get_account("acc-oauth-1").unwrap().expect("oauth account survives");
+        assert_eq!(oauth.provider, MailProviderKind::Gmail);
+        assert_eq!(oauth.sync_cursor.as_deref(), Some("hist-42"));
+        assert_eq!(db.list_threads(Some("acc-oauth-1"), None, 10).unwrap().len(), 1);
+
+        // New 'imap' provider is accepted; invalid providers are rejected.
+        db.with_connection(|c| {
+            c.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-imap-1', 'imap', 'imap@example.test', ?1, ?1)",
+                params![now],
+            )?;
+            let bad_provider = c.execute(
+                "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                 VALUES ('acc-pop3', 'pop3', 'pop3@example.test', ?1, ?1)",
+                params![now],
+            );
+            assert!(bad_provider.is_err(), "non-allowed provider must fail CHECK");
+
+            // Plaintext TLS mode must be rejected by DB CHECK constraint.
+            let bad_tls = c.execute(
+                "INSERT INTO imap_accounts (
+                    account_id, preset, imap_host, imap_port, imap_tls_mode,
+                    smtp_host, smtp_port, smtp_tls_mode, username, updated_at
+                 ) VALUES ('acc-imap-1', 'other', 'imap.example.test', 143, 'none',
+                    'smtp.example.test', 25, 'none', 'imap@example.test', ?1)",
+                params![now],
+            );
+            assert!(bad_tls.is_err(), "plaintext tls mode must fail CHECK");
+            Ok(())
+        })
+        .unwrap();
+
+        // ImapAccountConfig CRUD & auth failure circuit breaker tracking.
+        let t0: DateTime<Utc> = "2026-12-15T12:00:00Z".parse().unwrap();
+        let cfg = ImapAccountConfig {
+            account_id: "acc-imap-1".to_string(),
+            preset: ImapPreset::Gmail,
+            imap_host: "imap.gmail.com".to_string(),
+            imap_port: 993,
+            imap_tls_mode: ImapTlsMode::Tls,
+            smtp_host: "smtp.gmail.com".to_string(),
+            smtp_port: 465,
+            smtp_tls_mode: ImapTlsMode::Tls,
+            username: "imap@example.test".to_string(),
+            reconnect_required: false,
+            reconnect_reason: None,
+            failed_auth_timestamps: vec![],
+            updated_at: t0,
+        };
+        db.upsert_imap_account_config(&cfg).unwrap();
+        assert_eq!(db.get_imap_account_config("acc-imap-1").unwrap(), Some(cfg));
+
+        let after_fail1 = db
+            .mark_imap_auth_failure("acc-imap-1", "Invalid credentials", t0)
+            .unwrap();
+        assert!(after_fail1.reconnect_required);
+        assert_eq!(after_fail1.reconnect_reason.as_deref(), Some("Invalid credentials"));
+        assert_eq!(after_fail1.failed_auth_timestamps.len(), 1);
+        assert_eq!(
+            db.imap_auth_attempts_in_window("acc-imap-1", t0 + ChronoDuration::minutes(5), 600)
+                .unwrap(),
+            1
+        );
+
+        // Failures older than 10 minutes are pruned on next failure.
+        let t_later = t0 + ChronoDuration::minutes(11);
+        let after_fail2 = db
+            .mark_imap_auth_failure("acc-imap-1", "Revoked app password", t_later)
+            .unwrap();
+        assert_eq!(after_fail2.failed_auth_timestamps.len(), 1);
+        assert_eq!(after_fail2.failed_auth_timestamps[0], t_later);
+
+        // Reconnect clears flag and timestamps.
+        let cleared = db
+            .clear_imap_reconnect_required("acc-imap-1", t_later + ChronoDuration::seconds(5))
+            .unwrap()
+            .unwrap();
+        assert!(!cleared.reconnect_required);
+        assert_eq!(cleared.reconnect_reason, None);
+        assert!(cleared.failed_auth_timestamps.is_empty());
+
+        // Deleting account cascades cleanly to imap_accounts and threads/messages/op_queue.
+        db.with_connection(|c| {
+            c.execute("DELETE FROM accounts WHERE id = 'acc-imap-1'", [])?;
+            c.execute("DELETE FROM accounts WHERE id = 'acc-oauth-1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(db.get_imap_account_config("acc-imap-1").unwrap().is_none());
+        assert!(db.list_threads(None, None, 10).unwrap().is_empty());
     }
 }

@@ -15,6 +15,7 @@ use hearth_mail_gmail::{
     env_oauth_client, network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
     GmailProvider,
 };
+use hearth_mail_imap::{ImapConfig, ImapProvider};
 use hearth_mail_outlook::OutlookProvider;
 use hearth_ops::{OpEngine, OpEventSink};
 
@@ -162,6 +163,7 @@ pub struct AppState {
     pub demo_mode: bool,
     pub fake_provider: Arc<FakeMailProvider>,
     pub gmail_provider: Arc<GmailProvider>,
+    pub imap_provider: Arc<ImapProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
@@ -200,6 +202,11 @@ impl AppState {
             Arc::clone(&secrets),
             Arc::new(GmailDbNetworkLogSink::new(db.clone())),
         ));
+        let imap_provider = Arc::new(ImapProvider::with_dependencies(
+            ImapConfig::default(),
+            db.clone(),
+            Arc::clone(&secrets),
+        ));
         let fake_provider = Arc::new(FakeMailProvider::new());
         let outlook_provider = Arc::new(OutlookProvider::new());
 
@@ -211,6 +218,7 @@ impl AppState {
             demo_mode,
             fake_provider,
             gmail_provider,
+            imap_provider,
             outlook_provider,
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -276,6 +284,7 @@ impl AppState {
         }
         match kind {
             MailProviderKind::Gmail => Arc::clone(&self.gmail_provider) as Arc<dyn MailProvider>,
+            MailProviderKind::Imap => Arc::clone(&self.imap_provider) as Arc<dyn MailProvider>,
             MailProviderKind::Outlook => {
                 Arc::clone(&self.outlook_provider) as Arc<dyn MailProvider>
             }

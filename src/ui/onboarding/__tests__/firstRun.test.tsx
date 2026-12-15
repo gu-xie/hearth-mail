@@ -81,11 +81,11 @@ describe("first-run wizard: when to show it", () => {
     });
   });
 
-  it("normalizes legacy initialStep='mail' and 'ai' with client status awareness", () => {
-    expect(normalizeFirstRunStep()).toBe("oauth");
-    expect(normalizeFirstRunStep("mail")).toBe("oauth");
-    expect(normalizeFirstRunStep("mail", EMPTY_GMAIL_CLIENT_STATUS)).toBe("oauth");
-    expect(normalizeFirstRunStep("mail", configuredClientStatus)).toBe("gmail");
+  it("normalizes initialStep with no-setup IMAP mail picker as default", () => {
+    expect(normalizeFirstRunStep()).toBe("mail");
+    expect(normalizeFirstRunStep("mail")).toBe("mail");
+    expect(normalizeFirstRunStep("mail", EMPTY_GMAIL_CLIENT_STATUS)).toBe("mail");
+    expect(normalizeFirstRunStep("mail", configuredClientStatus)).toBe("mail");
     expect(normalizeFirstRunStep("oauth", configuredClientStatus)).toBe("oauth");
     expect(normalizeFirstRunStep("gmail")).toBe("gmail");
     expect(normalizeFirstRunStep("ai")).toBe("classifier");
@@ -379,15 +379,19 @@ describe("first-run wizard: rendering", () => {
       />,
     );
 
-  it("starts on Step 1 (Google OAuth) with collapsed checklist, 5-step stepper, and no Connect Gmail button", () => {
+  it("starts on Step 1 (Mail account provider picker) with 4-step stepper and 0 Cloud Console steps", () => {
     const html = render();
-    expect(html).toContain("Set up Google OAuth");
+    expect(html).toContain("Connect your mail");
     expect(html).toContain("hearth-emblem");
-    expect(html).toContain("client_secret_….json");
-    expect(html).toContain("Show the Google Cloud checklist (about 5 minutes)");
-    expect(html).not.toContain("hearth-checklist-steps");
-    expect(html).not.toContain("Connect Gmail");
-    expect(html).toMatch(/disabled="">Continue to Gmail sign-in/);
+    expect(html).toContain("Gmail");
+    expect(html).toContain("Google Workspace");
+    expect(html).toContain("iCloud");
+    expect(html).toContain("Fastmail");
+    expect(html).toContain("Yahoo");
+    expect(html).toContain("Other IMAP");
+    expect(html).toContain("Use Google sign-in (Advanced)");
+    expect(html).not.toContain("client_secret_….json");
+    expect(html).not.toContain("Google Cloud checklist");
     expect(html).toContain("Skip mail for now");
     expect(html).toContain("Explore demo inbox");
     expect(html).toContain("Explore the demo inbox");
@@ -396,17 +400,27 @@ describe("first-run wizard: rendering", () => {
     expect(html).toContain('aria-current="step"');
     expect(html).not.toContain("data-palette=");
 
-    // Step order: Google OAuth -> Sign in -> Classifier -> Intelligence -> Ready
-    const oauthPos = html.indexOf(">Google OAuth<");
-    const signInPos = html.indexOf(">Sign in<");
+    // Default step order: Mail account -> Classifier -> Intelligence -> Ready
+    const mailPos = html.indexOf(">Mail account<");
     const classifierPos = html.indexOf(">Classifier<");
     const intelPos = html.indexOf(">Intelligence<");
     const readyPos = html.indexOf(">Ready<");
-    expect(oauthPos).toBeGreaterThan(-1);
-    expect(signInPos).toBeGreaterThan(oauthPos);
-    expect(classifierPos).toBeGreaterThan(signInPos);
+    expect(mailPos).toBeGreaterThan(-1);
+    expect(classifierPos).toBeGreaterThan(mailPos);
     expect(intelPos).toBeGreaterThan(classifierPos);
     expect(readyPos).toBeGreaterThan(intelPos);
+  });
+
+  it("renders Advanced Google OAuth step with collapsed checklist and Workspace Internal guidance when entered", () => {
+    const html = render({ initialStep: "oauth" });
+    expect(html).toContain("Set up Google OAuth");
+    expect(html).toContain("client_secret_….json");
+    expect(html).toContain("Show the Google Cloud checklist (about 5 minutes)");
+    expect(html).toContain("Bring-your-own Internal client");
+    expect(html).not.toContain("hearth-checklist-steps");
+    expect(html).not.toContain("Connect Gmail");
+    expect(html).toMatch(/disabled="">Continue to Gmail sign-in/);
+    expect(html).toContain("Back to providers");
   });
 
   it("shows green ready state on Step 1 (oauth) when client is configured", () => {
@@ -446,13 +460,13 @@ describe("first-run wizard: rendering", () => {
     expect(html).not.toMatch(/disabled="">Continue to Classifier/);
   });
 
-  it("supports backwards-compatible initialStep='mail' by starting on Sign in when client is configured", () => {
+  it("starts on Mail account provider picker for initialStep='mail' even if an OAuth client exists", () => {
     const html = render({
       initialStep: "mail",
       initialClientStatus: configuredClientStatus,
     });
-    expect(html).toContain("Sign in to Gmail");
-    expect(html).toContain("Connect Gmail");
+    expect(html).toContain("Connect your mail");
+    expect(html).toContain("Use Google sign-in (Advanced)");
   });
 
   it("renders AI Classifier with Local first, never preselects or labels Jev Cloud Recommended, and states Hearth hosts no classifier", () => {
@@ -739,7 +753,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
     expect(onFinish).toHaveBeenCalledTimes(1);
   });
 
-  it("jumps from Step 1 (oauth) to Step 3 (classifier) on Skip mail for now and returns to oauth on Back", async () => {
+  it("jumps from Step 1 (mail) to Classifier on Skip mail for now and returns to mail on Back", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="app"></div>';
     root = createRoot(document.getElementById("app")!);
@@ -777,7 +791,7 @@ describe("first-run wizard: interactive 5-step flow", () => {
       backBtn.click();
     });
 
-    expect(document.querySelector("h1")?.textContent).toContain("Set up Google OAuth");
+    expect(document.querySelector("h1")?.textContent).toContain("Connect your mail");
     expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("back");
   });
 
