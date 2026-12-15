@@ -1,79 +1,115 @@
-# Hearth Mail — Design Tokens & UI Spec (Direction A: **Obsidian Precision**)
+# Hearth Mail — Design System & Tokens Spec
 
-Canonical UI specification for Phase 1 frontend agents (`src/ui/inbox`, `src/ui/thread`, `src/ui/settings`, `src/ui/privacy`, `src/ui/compose`), derived from the approved prototype [`design/prototypes/direction-a.html`](prototypes/direction-a.html).
+Canonical visual identity and token specification for Hearth Mail (`src/ui/shared/tokens.css`, `src/ui/shared/components.css`, `src/ui/shared/interactions.css`).
+
+Hearth Mail ships **one uncompromising signature visual identity** across two equal-first-class appearances — no palette picker and zero legacy `[data-palette]` overrides:
+
+- **Dark Mode — Smoked Glass & Cast Iron** (`:root, [data-theme="dark"]`): Deep neutral-warm cast-iron surfaces with zero blue-slate cast, translucent smoked-glass sidebar & overlays, crisp 1px top-edge specular highlights, obsidian-warm elevation shadows, and a **burnished ember/copper** focal accent reserved strictly for active focus and primary intent.
+- **Light Mode — Warm Stone & Frosted Paper** (`[data-theme="light"]`): Warm travertine & alabaster paper surfaces with zero sterile blue-grey cast, frosted-paper sidebar & overlays, warm umber hairline borders, subtle paper elevation, and a deep **burnished terracotta/copper** focal accent.
+
+Theme follows macOS system appearance by default (`theme = "system"` in `config.toml`), resolved onto `[data-theme="dark"]` or `[data-theme="light"]` on `<html>` / root shell, with instant manual override.
 
 ---
 
-## 1. CSS Custom Properties (Dark Default + Light Theme)
+## 1. Surface, Specular & Color Tokens
 
-Set `[data-theme="dark"]` (default) or `[data-theme="light"]` on `<html>` (mirroring `config.toml` `[layout].theme`, toggleable with `L`).
+Defined in [`src/ui/shared/tokens.css`](../src/ui/shared/tokens.css). Every text/surface pair, soft privacy badge, button CTA, `<kbd>` chip, and disabled state is enforced by `scripts/__tests__/contrast.test.ts` at **WCAG AA (`>= 4.5:1` text, `>= 3.0:1` UI controls)**.
 
-The [shared stylesheet](../src/ui/shared/tokens.css) defines the runtime palette, spacing, typography, borders, shadows, and focus ring. Feature styles reference those tokens. The 4px spacing scale includes a 2px half step for tight controls. Use `Icon` for interface symbols and `KeyboardHint` for keycaps.
-
-### Strict `PrivacyBadge` Semantic Mapping
-| `PrivacyScope` | Badge Class | Colors | Copy |
+### Surfaces & Glass
+| Token | Dark (Smoked Glass & Cast Iron) | Light (Warm Stone & Frosted Paper) | Role |
 |---|---|---|---|
-| `on_this_mac` | `.badge-mac` | `--green` on `--green-soft` | `Stays on this Mac` |
-| `on_your_network` | `.badge-lan` | `--blue` on `--blue-soft` | `Stays on your network` |
-| `external_host` | `.badge-cloud` | `--amber` on `--amber-soft` | `Sends email text to <host>` |
+| `--bg-canvas` | `#0b0a09` | `#efede8` | App backdrop / window canvas |
+| `--bg-sidebar` | `rgba(19, 17, 15, 0.84)` | `rgba(244, 241, 236, 0.86)` | Translucent sidebar (`backdrop-filter: blur(var(--glass-blur))`) |
+| `--bg-list` | `#11100e` | `#faf8f5` | Thread list & secondary chrome |
+| `--bg-reader` | `#151311` | `#ffffff` | Primary reading canvas |
+| `--bg-surface` | `#1b1815` | `#f4f1ec` | Message cards, toolbar controls, sections |
+| `--bg-surface-hover` | `#231f1b` | `#ebe6de` | Tactile hover surface |
+| `--bg-surface-active` | `rgba(208, 96, 46, 0.18)` | `#f2dfd2` | Active selected row / active pill surface |
+| `--bg-elevated` | `#1e1b18` | `#ffffff` | Popovers, modals, command palette |
+| `--bg-input` | `#0e0d0b` | `#ffffff` | Recessed text inputs & selects |
+| `--bg-glass` | `rgba(24, 21, 18, 0.8)` | `rgba(250, 248, 245, 0.86)` | Smoked glass / frosted paper floating overlays (Shortcuts HUD, pickers) |
+| `--email-canvas` | `#ffffff` | `#ffffff` | Sandboxed HTML email document canvas |
+
+### Specular Hairlines & Borders
+| Token | Dark | Light | Role |
+|---|---|---|---|
+| `--specular-top` | `inset 0 1px 0 rgba(255, 245, 235, 0.075)` | `inset 0 1px 0 rgba(255, 255, 255, 0.85)` | 1px top-edge light catch on elevated panels & primary buttons |
+| `--border-specular` | `rgba(255, 245, 235, 0.11)` | `rgba(255, 255, 255, 0.92)` | Top bevel stroke on forged primary controls |
+| `--border-hairline` | `rgba(255, 244, 232, 0.08)` | `rgba(38, 30, 22, 0.085)` | Pane dividers, row separators, subtle card borders |
+| `--border-strong` | `rgba(255, 244, 232, 0.16)` | `rgba(38, 30, 22, 0.17)` | Inputs, active borders, popover framing |
+
+### Ink, Focal Accent & Explicit Send CTA
+| Token | Dark | Light | Role |
+|---|---|---|---|
+| `--text-primary` | `#f4efe8` | `#1c1916` | Headlines, senders, primary reading copy |
+| `--text-secondary` | `#b8afa5` | `#4c453d` | Navigation labels, button labels, metadata |
+| `--text-muted` | `#9c9287` | `#5f564c` | Snippets, timestamps, section captions |
+| `--text-faint` | `#70685f` | `#877d72` | Decorative separators & structural hints |
+| `--fg-disabled` / `--bg-disabled` | `#9e948a` / `#2d2824` | `#5a5248` / `#e3ded6` | Accessible disabled buttons (`>= 4.5:1`) |
+| `--accent` / `--accent-hover` | `#c04f1f` / `#ab4419` | `#b34416` / `#983811` | Primary intent CTA (`Compose`), active selection bar, focus halo |
+| `--accent-text` / `--accent-soft` | `#f29863` / `rgba(208, 96, 46, 0.16)` | `#983811` / `rgba(179, 68, 22, 0.11)` | Active text counters, active nav tint, subtle ember accents |
+| `--text-on-accent` | `#fffaf5` | `#ffffff` | Ink on filled `--accent` controls |
+| `--send-bg` / `--send-hover` / `--send-fg` | `#147555` / `#106347` / `#f7fffb` | `#0d6949` / `#0a573c` / `#ffffff` | Explicit human-confirmed Send CTA (distinct from focal copper) |
+
+### Strict `PrivacyBadge` & Status Color Contract
+Privacy badges appear at **moments of action** (AI classification chip in Thread Reader, AI draft/compose destination pill, and Settings -> What Left My Mac) rather than cluttering idle inbox chrome.
+
+| `PrivacyScope` / Status | Badge Class | Dark (`fg` / `soft`) | Light (`fg` / `soft`) | Copy |
+|---|---|---|---|---|
+| `on_this_mac` | `.badge-mac` | `--green` (`#4ade9a`) on `--green-soft` | `--green` (`#0d6949`) on `--green-soft` | `Stays on this Mac` |
+| `on_your_network` | `.badge-lan` | `--blue` (`#64bcf2`) on `--blue-soft` | `--blue` (`#125c8c`) on `--blue-soft` | `Stays on your network` |
+| `external_host` | `.badge-cloud` | `--amber` (`#f2af46`) on `--amber-soft` | `--amber` (`#854803`) on `--amber-soft` | `Sends email text to <host>` |
+| Destructive / Error | — | `--red` (`#f98896`) on `--red-soft` | `--red` (`#b01c37`) on `--red-soft` | Trash / error states |
 
 ---
 
-## 2. Typography & Spacing Scale
+## 2. Typography (100% Offline macOS Native)
 
-- **Base body:** `13px` (`--font-sans`), `line-height: 1.45`, `-webkit-font-smoothing: antialiased`.
-- **Tabular numbers:** Always apply `font-variant-numeric: tabular-nums` on unread counts, timestamps, latencies (`ms`), confidence percentages, and byte counts.
-- **Section headers (sidebar / table):** `10px`–`10.5px`, `font-weight: 600`, `letter-spacing: 0.04em`–`0.06em`, `text-transform: uppercase`, `--text-muted`.
-- **Thread list row:** `12.5px` sender (`600` unread / `500` read), `12.5px` subject (`500`), `11.5px` snippet (`--text-muted`), `11px` time.
-- **Thread reader headline:** `17px`, `font-weight: 600`, `letter-spacing: -0.02em`, `line-height: 1.3`.
-- **Message body:** `13px`, `line-height: 1.58`.
-- **Settings page H1:** `18px`, `font-weight: 650`, `letter-spacing: -0.02em`.
-- **Monospace metadata:** `11px`–`12px` (`--font-mono`) for email addresses, URLs, endpoints, request/response badges, and `<kbd>` chips (`10px`, `18px` height, `4px` radius).
-- **Spacing rhythm:** `4px / 6px / 8px / 10px / 12px / 16px / 20px / 24px`.
+Zero external webfont requests — Hearth Mail uses native Apple SF optical families and system monospace:
 
----
+- `--font-display`: `"SF Pro Display", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`
+- `--font-sans`: `"SF Pro Text", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`
+- `--font-mono`: `"SF Mono", ui-monospace, Menlo, Monaco, monospace`
 
-## 3. Layout Geometry & Surface Hierarchy
-
-### Main Inbox View (3-Pane Pro Mail)
-1. **Left Translucent macOS Sidebar (`width: 224px`, `flex-shrink: 0`)**
-   - `backdrop-filter: blur(24px)`, `border-right: 1px solid var(--border-hairline)`.
-   - Top titlebar (`height: 44px`): macOS window traffic lights + Hearth Mail mark.
-   - Top action row: Primary `Compose (C)` button (`height: 30px`, `--accent`) + `30x30` theme toggle (`L`).
-   - Scrollable nav focused strictly on mail triage:
-     - **Inbox:** `All Split Categories` + total unread badge.
-     - **Split Inbox:** `Important`, `Needs Reply`, `Newsletters`, `Receipts`, `Notifications` with per-category color dot and thread counts.
-     - **Accounts:** `All Accounts` (unified) + per-account items (`Personal Gmail`, `Work Gmail`, `Outlook`) with unread counters.
-     - **Shortcuts:** Compact cheat sheet (`J/K`, `E/Z`, `R`, `1–5`, `⌘K`, `⌘,`).
-   - **Footer:** Single dedicated **Settings (`⌘,`)** button (`height: 32px`). *AI & Privacy / Network Log are NOT placed in the main inbox sidebar.*
-2. **Thread List Pane (`width: 410px`, `flex-shrink: 0`)**
-   - Topbar (`height: 44px`): active account title, thread count pill, `Command (⌘K)` trigger.
-   - Split Inbox tab strip (`padding: 6px 8px`): `1 Important`, `2 Needs Reply`, `3 Newsletters`, `4 Receipts`, `5 Notifications`, `0 All`.
-   - Thread rows (`padding: 9px 12px 9px 14px`, `1px solid var(--border-hairline)` divider): unread dot, sender, star, hover quick actions (`E` archive, `★` star) replacing timestamp on hover/select, subject + `[count]`, snippet + account chip, and `2.5px` left `--accent` selection bar.
-3. **Thread Reader Pane (`flex: 1`, `min-width: 0`)**
-   - Toolbar (`height: 44px`): `Reply (R)`, `Archive (E)`, `Star (S)`, `Unread (U)` + account badge.
-   - Scrollable thread canvas (`padding: 20px 26px 28px`): subject header, AI category + confidence pill (`receipts · 94% · strix`), privacy scope badge, stacked `.message-card` items (`padding: 15px 18px`, `--radius-md`), and inline **Review-Only AI Draft Card** when replying.
-
-### Dedicated Settings Panel (`view === "settings"`, opened via `Settings` button or `⌘,`)
-- **Topbar (`height: 44px`):** `← Back to Inbox (ESC)`, `Settings` title, `Command (⌘K)` trigger.
-- **Two-column Settings Shell (`.settings-shell`):**
-  - **Left Sub-Navigation (`width: 220px`, `padding: 16px 10px`):**
-    1. `classification` — **AI Classification** (active profile badge; profiles list with strict `PrivacyBadge`, drag/arrow-reorderable fallback chain, `ask_before_cloud_fallback` & `local_only_mode` toggles, `Test Connection` latency + sample `DecisionResponse`)
-    2. `drafting` — **AI Drafting** (active drafting profile, default `DraftTone` selector, explicit `Manual Send Only` policy notice)
-    3. `notifications` — **Notifications** (enable toggle, per-category alerts for `important` & `needs-reply`, quiet hours `22:00–08:00`)
-    4. `layout` — **Layout & Shortcuts** (theme, density `comfortable`/`compact`, split inbox toggle, full `shortcut_map = "hearth"` reference)
-    5. `privacy` — **What Left My Mac** (loopback/LAN/cloud summary stat tiles, scope filter pills, live `network_log` audit table)
-  - **Right Content Area (`.settings-content`, `max-width: 820px`):** Renders the active tab's `.section-card` groups mirroring `config.toml` 1:1.
+### Optical Tracking & Scale
+- `--tracking-display`: `-0.025em` (page titles, thread subject headline `17px–22px`)
+- `--tracking-heading`: `-0.018em` (pane headers, section headings `14px–16px`)
+- `--tracking-ui`: `-0.006em` (default UI body `12px–13px`)
+- `--tracking-caps`: `0.06em` (uppercase `10px` nav & table section labels)
+- **Type scale:** `--text-xs` (`10px`), `--text-sm` (`11px`), `--text-md` (`12px`), `--text-base` (`13px`), `--text-lg` (`14px`), `--text-xl` (`16px`), `--text-2xl` (`18px`), `--text-3xl` (`22px`).
+- **Line heights:** `--leading-none` (`1`), `--leading-tight` (`1.3`), `--leading-normal` (`1.45`), `--leading-relaxed` (`1.58`).
+- **Tabular numerals:** Apply `.tabular` / `.tabular-nums` (`font-variant-numeric: tabular-nums`) on all unread counts, timestamps, latencies (`ms`), confidence percentages, and byte counts.
 
 ---
 
-## 4. Animation Timing & Keyboard Feel
+## 3. Spacing & Unified 44px Chrome Rhythm
 
-See the [HEA-13 motion principles and UX audit](UX_AUDIT.md) for proposed timing, interruption, reduced motion and verification across surfaces.
+- **Spacing scale:** `--space-0-5` (`2px`), `--space-1` (`4px`), `--space-1-5` (`6px`), `--space-2` (`8px`), `--space-2-5` (`10px`), `--space-3` (`12px`), `--space-4` (`16px`), `--space-5` (`20px`), `--space-6` (`24px`), `--space-7` (`28px`), `--space-8` (`32px`), `--space-9` (`36px`), `--space-12` (`48px`).
+- **Unified Topbar Rhythm (`--topbar-height: 44px`):** Every top chrome bar across Sidebar titlebar, Thread List topbar, Thread Reader toolbar, Settings topbar, Onboarding header, and Popout windows locks to `var(--topbar-height)` (`44px`) with `--titlebar-inset` (`88px`) clearance for macOS overlay traffic lights so horizontal hairlines align cleanly edge-to-edge.
+- **Radii:** `--radius-xs` (`4px`), `--radius-sm` (`6px`), `--radius-md` (`8px`), `--radius-lg` (`12px`), `--radius-pill` (`999px`), `--radius-round` (`50%`).
 
-- **Current runtime timing**
-  - Hover / focus / switch states: `--dur-fast` (`90ms`) with `--ease-snappy` (`cubic-bezier(0.2, 0.8, 0.2, 1)`).
-  - Draft card reveal / modal pop-in / undo toast slide: `--dur-mid` (`120ms`) with `--ease-snappy`.
-- **Optimistic Triage & Undo:** Pressing `E` removes the thread immediately from the active list, advances selection to the adjacent thread, and displays a bottom-center `.toast` (`Undo Z`).
-- **Key Guarding:** Single-key shortcuts (`J/K/E/Z/S/U/R/C/L/1-5/0/ /`) are suppressed whenever focus is inside `<input>`, `<textarea>`, or `<select>`; `Esc`, `Cmd+K`, `Cmd+,`, and `Cmd+Enter` (explicit send) work globally.
-- **Hard Rule #1 UI Enforcement:** Both Reply AI Draft Cards and Compose Modals display an amber `REVIEW ONLY` / `Manual Send Only` indicator and require an explicit click on **Send** (or `Cmd+Enter`) to dispatch `user_confirmed_send: true`.
+---
+
+## 4. Shared Primitives & Components
+
+All UI symbols must use [`Icon`](../src/ui/shared/Icon.tsx), brand marks use [`HearthEmblem`](../src/ui/shared/HearthEmblem.tsx), and keycap chips use [`KeyboardHint`](../src/ui/shared/KeyboardHint.tsx) (enforced by `scripts/__tests__/design-tokens.test.ts`).
+
+### Shared CSS Utilities (`src/ui/shared/components.css`)
+- **Typography:** `.tabular`, `.tabular-nums`, `.type-display`, `.type-heading`, `.type-caps`, `.type-mono`
+- **Surfaces & Chrome:** `.topbar-shell`, `.surface-specular`, `.surface-glass` (smoked glass / frosted paper overlay with `--glass-blur`, `--border-strong`, `--specular-top`, and `--shadow-popover`)
+- **Controls:** `.hearth-btn-primary`, `.hearth-btn-ghost`, `.hearth-input`, `.hearth-chip`, `.kbd`, `.kbd-subtle`, `.hearth-icon`, `.hearth-icon-label`, `.hearth-emblem`
+
+### `Icon` Names (`src/ui/shared/Icon.tsx`)
+Exports `IconName` and supports `size?: 14 | 16 | 20`:
+- Navigation & chrome: `inbox`, `sidebar`, `paneList`, `popout`, `settings`, `search`, `sync`, `back`, `forward`, `chevronDown`, `chevronRight`, `close`, `check`
+- Theme & brand: `sun`, `moon`, `sparkle`, `star`
+- Zero-mouse triage & mail actions: `mail`, `reply`, `replyAll`, `forwardMail`, `archive`, `trash`, `folderMove`, `send`, `paperclip`, `checkSquare`, `square`, `keyboard`, `help`
+- Privacy & status: `lock`, `server`, `shield`, `warning`
+
+---
+
+## 5. Micro-Interactions, Keyboard Feel & Hard Rule #1
+
+- **Timing:** Hover, focus, and state switches use `--dur-fast` (`90ms`) with `--ease-snappy`; panels, toasts, and draft reveals use `--dur-mid` (`120ms`). All animations collapse to `0.01ms` under `@media (prefers-reduced-motion: reduce)`.
+- **Focus & Tactile Press:** Every interactive element uses `:focus-visible` with `var(--focus-ring)` (never `outline: none` without replacement) and unified `filter: brightness(0.9)` press feedback without layout-shifting scale transforms.
+- **Explicit Send Only (Hard Rule #1):** Compose and inline AI Reply Draft surfaces show a clear `REVIEW ONLY` / `Manual Send Only` indicator and style the explicit human-confirmed Send button with `--send-bg` / `--send-fg` (emerald, visually separated from burnished copper navigation accents).

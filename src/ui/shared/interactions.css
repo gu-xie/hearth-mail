@@ -6,7 +6,7 @@
 
 :root :is(input, select, textarea):focus-visible {
   outline: 1px solid transparent;
-  border-color: var(--border-strong);
+  border-color: var(--accent-outline);
   box-shadow: var(--focus-ring);
 }
 
@@ -25,10 +25,16 @@
 }
 :root .ai-draft-card:focus-within {
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-card), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: var(--specular-top), var(--shadow-card), 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .split-tab, .mini-act, .hearth-btn, .tone-pill, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item):active:not(:disabled) {
+/* Forged top-edge specular polish on primary interactive buttons */
+:root .btn-compose {
+  border-color: var(--border-specular);
+  box-shadow: var(--specular-top);
+}
+
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .split-tab, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .tone-pill, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item):active:not(:disabled) {
   filter: brightness(0.9);
   transform: none;
 }
@@ -37,21 +43,28 @@
   background: var(--bg-surface-hover);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .tone-pill, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .tone-pill, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
   opacity: 1;
   color: var(--fg-disabled);
   background: var(--bg-disabled);
   border-color: var(--border-strong);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
 .btn-send-explicit.btn-send-explicit {
   background: var(--send-bg);
   color: var(--send-fg);
+  border-color: var(--border-specular);
+  box-shadow: var(--specular-top);
+}
+.btn-send-explicit.btn-send-explicit:hover:not(:disabled) {
+  background: var(--send-hover);
 }
 .btn-send-explicit.btn-send-explicit:disabled {
   background: var(--bg-disabled);
   color: var(--fg-disabled);
+  box-shadow: none;
 }
 .btn-send-explicit.btn-send-explicit .kbd {
   color: var(--send-fg);
@@ -60,10 +73,12 @@
   color: var(--fg-disabled);
 }
 .btn-triage.primary .kbd,
-.btn-compose .kbd {
+.btn-compose .kbd,
+.hearth-btn-primary .kbd {
   color: inherit;
-  background: color-mix(in srgb, currentColor 20%, transparent);
-  border-color: transparent;
+  background: var(--kbd-raised-bg);
+  border-color: var(--kbd-raised-border);
+  box-shadow: none;
 }
 
 .thread-row.thread-row.selected::before { width: 3px; }
