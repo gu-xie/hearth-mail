@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://hearthmail.app">Website</a> ·
   <a href="https://github.com/gu-xie/hearth-mail/releases/latest">Download Latest</a> ·
   <a href="#features">Features</a> ·
   <a href="#quick-start--configuration">Quick Start</a> ·
@@ -29,6 +30,8 @@
 ---
 
 Hearth Mail is a native macOS desktop email client built with Tauri 2, Rust, SQLite, and React/TypeScript. It syncs directly with Gmail, stores your mail locally, lets you run AI inbox sorting and reply drafting on your Mac, on your local network, or in the cloud—and logs every outbound network request in real time.
+
+Project site, Privacy Policy, and Terms of Use: [hearthmail.app](https://hearthmail.app).
 
 ## Contents
 
@@ -246,6 +249,7 @@ For architecture details, SQLite schema, Rust traits, IPC commands, and full `co
 | [`src-tauri/`](src-tauri) | Tauri 2 macOS app, IPC commands, sync scheduler, updater, LAN AI discovery, and attachments |
 | [`crates/`](crates) | Rust workspace crates: SQLite core, offline ops queue, Gmail sync, AI classification, and AI drafting |
 | [`public/`](public) | Static web assets |
+| [`site/`](site) | Public website for [hearthmail.app](https://hearthmail.app) (homepage, privacy policy, terms), deployed via GitHub Pages |
 | [`scripts/`](scripts) | Release automation scripts and tests |
 | [`design/`](design) | Design tokens and UI prototypes |
 | [`.github/workflows/`](.github/workflows) | CI and release GitHub Actions workflows |
