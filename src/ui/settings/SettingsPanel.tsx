@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { hasOpenModalLayer } from "../shared/modalLayerStack";
 import {
   useCallback,
   useEffect,
@@ -395,7 +396,7 @@ export function SettingsPanel({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || hasOpenModalLayer()) return;
 
       if (e.key === "Escape") {
         onClose?.();
