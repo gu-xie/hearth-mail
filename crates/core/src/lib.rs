@@ -5,6 +5,7 @@ pub mod error;
 pub mod outbox;
 pub mod privacy;
 pub mod secrets;
+pub mod snippet;
 pub mod traits;
 pub mod types;
 
@@ -20,6 +21,7 @@ pub use db::{
     delete_sender_rule_conn, extract_primary_sender_for_thread_conn,
     refile_inbox_threads_for_sender_rule_conn, resolve_visible_category_id_conn,
     restore_sender_rule_conn, upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY,
+    METADATA_SNIPPET_CLEANUP_V1,
 };
 pub use error::{HearthError, Result};
 pub use outbox::{
@@ -32,6 +34,10 @@ pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
 pub use secrets::{
     imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
     KeychainSecretStore,
+};
+pub use snippet::{
+    build_snippet, decode_html_entities, extract_visible_text_from_html, sanitize_snippet_text,
+    strip_css_blocks, MAX_SNIPPET_CHARS,
 };
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{
