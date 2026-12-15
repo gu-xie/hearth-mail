@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Icon } from "../shared/Icon";
+import { MODAL_LAYER_PRIORITY, useModalLayer } from "../shared/modalLayerStack";
 import {
   ReleaseNotes,
   useReleaseNotes,
@@ -31,9 +32,10 @@ export function WhatsNewSheet({
 }: WhatsNewSheetProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const isOpen = open && Boolean(toVersion);
 
   const { loading, result: notesResult } = useReleaseNotes({
-    enabled: open && Boolean(toVersion),
+    enabled: isOpen,
     fromVersion,
     toVersion,
     localOnly,
@@ -41,7 +43,7 @@ export function WhatsNewSheet({
   });
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogRef.current?.focus({ preventScroll: true });
@@ -52,28 +54,23 @@ export function WhatsNewSheet({
         prev.focus({ preventScroll: true });
       }
     };
-  }, [open]);
+  }, [isOpen]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose]);
+  useModalLayer({
+    open: isOpen,
+    name: "whats-new-sheet",
+    priority: MODAL_LAYER_PRIORITY.SHEET,
+    onEscape: onClose,
+  });
 
-  if (!open || !toVersion) return null;
+  if (!isOpen) return null;
 
   const titleId = "hearth-whats-new-sheet-title";
 
   return (
     <div
       className="hearth-update-sheet-overlay"
+      data-modal-layer="whats-new-sheet"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

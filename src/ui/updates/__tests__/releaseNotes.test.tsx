@@ -926,25 +926,34 @@ describe("App integration: one-time What's new after update, never in pop-out or
       updatesTab!.click();
     });
 
-    const releaseNotesBtn = [...document.querySelectorAll("button")].find(
+    const releaseNotesBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent === "Release notes",
     );
     expect(releaseNotesBtn).toBeTruthy();
+    releaseNotesBtn!.focus();
     await act(async () => {
       releaseNotesBtn!.click();
     });
 
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "What's new in v0.11.18",
-    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain("What's new in v0.11.18");
+    expect(dialog?.closest("[hidden]")).toBeNull();
+    expect(document.activeElement).toBe(dialog);
     expect(stub.getReleaseNotesSpy).toHaveBeenCalledWith(null, "0.11.18");
 
-    // Pressing Escape closes only the What's new sheet and leaves Settings open.
+    // Pressing Escape closes only the What's new sheet, restores focus, and leaves Settings open.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+    expect(document.activeElement).toBe(releaseNotesBtn);
+
+    // Second Escape closes Settings.
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector(".hearth-settings-root")).toBeNull();
   });
 
   it("UpdateSheet Install and restart in App uses the exact same installUpdate + relaunchApp path as UpdatePill", async () => {
