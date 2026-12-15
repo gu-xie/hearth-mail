@@ -7,7 +7,18 @@ import { ComposeModal } from "../ComposeModal";
 import { ReplyDraftCard } from "../ReplyDraftCard";
 import { localDraftId, readLocalDraft } from "../localDraftStore";
 import { loadOrCreateIdempotencyKey } from "../sendSafety";
-import type { DraftRequest, DraftResponse, Message, PrivacyBadge, SendResult } from "../../../contracts/types";
+import {
+  dispatchKey,
+  editField,
+  focusEditor,
+  getEditorHtml,
+  getEditorSelection,
+  getEditorText,
+  getToolbarButton,
+  isEditorEnabled,
+  setEditorSelection,
+} from "./editorTestUtils";
+import type { DraftRequest, DraftResponse, Message, PrivacyBadge, SendMessageRequest, SendResult } from "../../../contracts/types";
 
 const response: DraftResponse = { request_id: "r", provider_id: "local", model: "model", body_text: "AI text", latency_ms: 1, leaves_device: false };
 let container: HTMLDivElement;
@@ -18,9 +29,8 @@ function button(label: string) {
   return found;
 }
 async function click(label: string) { await act(async () => button(label).click()); }
-async function edit(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")!.set!;
-  await act(async () => { setter.call(element, value); element.dispatchEvent(new Event("input", { bubbles: true })); });
+async function edit(element: HTMLElement, value: string) {
+  await editField(element, value);
 }
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,7 +44,7 @@ describe("compose interactions", () => {
     const generate = vi.fn(() => new Promise<DraftResponse>((r) => { resolve = r; }));
     const send = vi.fn(async () => undefined);
     await act(async () => root.render(<ComposeModal isOpen accounts={[]} initialAccountId="account" initialTo="sam@example.com" initialSubject="Hello" initialBody="Original" onGenerateDraft={generate} onSend={send} />));
-    const editor = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    const editor = container.querySelector<HTMLElement>("#compose-body")!;
     expect(document.activeElement).toBe(editor);
     await click("Draft with AI");
     expect(container.textContent).toContain("Recipients: sam@example.com");
@@ -45,14 +55,14 @@ describe("compose interactions", () => {
     expect(container.textContent).toContain("Generating draft");
     await edit(editor, "Edited during request");
     await act(async () => resolve(response));
-    expect(editor.value).toBe("Edited during request");
+    expect(getEditorText(editor)).toBe("Edited during request");
     expect(container.textContent).toContain("AI text");
     expect(send).not.toHaveBeenCalled();
     await click("Replace");
-    expect(editor.value).toBe("AI text");
+    expect(getEditorText(editor)).toBe("AI text");
     await click("Send");
     expect(send).toHaveBeenCalledTimes(1);
-    expect(editor.value).toBe("");
+    expect(getEditorText(editor)).toBe("");
     expect(container.textContent).toContain("Sent");
   });
 
@@ -66,11 +76,11 @@ describe("compose interactions", () => {
     await act(async () => root.render(view(true)));
     await act(async () => resolve(response));
     expect(container.textContent).not.toContain("AI text");
-    const editor = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    const editor = container.querySelector<HTMLElement>("#compose-body")!;
     await edit(editor, "New text");
     await click("Draft with AI"); await click("Generate draft");
     expect(container.textContent).toContain("Offline");
-    expect(editor.value).toBe("New text");
+    expect(getEditorText(editor)).toBe("New text");
   });
 
   it("blocks duplicate sends while pending and preserves failed content", async () => {
@@ -83,7 +93,7 @@ describe("compose interactions", () => {
     expect(send).toHaveBeenCalledTimes(1);
     await act(async () => reject(new Error("Offline")));
     expect(container.textContent).toContain("Check Sent before retrying");
-    expect(container.querySelector<HTMLTextAreaElement>("#compose-body")!.value).toBe("Keep");
+    expect(getEditorText(container.querySelector<HTMLElement>("#compose-body")!)).toBe("Keep");
   });
 
   it("closes from the To field with Escape without sending", async () => {
@@ -99,12 +109,12 @@ describe("compose interactions", () => {
   it("focuses reply and Escape preserves it for resume", async () => {
     const send = vi.fn();
     await act(async () => root.render(<ReplyDraftCard accountId="a" threadId="t" subject="Topic" to={[{email:"x@example.com"}]} initialBody="Draft" onSend={send} />));
-    const editor = container.querySelector("textarea")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     expect(document.activeElement).toBe(editor);
-    expect(editor.selectionStart).toBe(5);
+    expect(getEditorSelection(editor).start).toBe(5);
     await act(async () => editor.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true})));
     await click("Resume reply");
-    expect(container.querySelector("textarea")!.value).toBe("Draft");
+    expect(getEditorText(container.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("Draft");
     expect(send).not.toHaveBeenCalled();
   });
   it("uses the active account and sends the edited envelope", async () => {
@@ -126,7 +136,7 @@ describe("compose interactions", () => {
     await act(async () => { removeExisting.click(); });
     await edit(container.querySelector<HTMLInputElement>("#reply-To")!, "new@example.com");
     await edit(container.querySelector<HTMLInputElement>("#reply-Cc")!, "copy@example.com");
-    await act(async () => container.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true})));
+    await act(async () => container.querySelector<HTMLElement>(".ai-draft-editor")!.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true})));
     await act(async () => { root.unmount(); root = createRoot(container); root.render(view(saved)); });
     const restoredToField = container.querySelector<HTMLInputElement>("#reply-To")!.closest<HTMLElement>(".recipient-field")!;
     expect(restoredToField.dataset.recipientValue).toBe("new@example.com");
@@ -167,7 +177,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][1]).toBe(initialKey);
     expect(container.textContent).toContain("HTTP 400: Invalid recipient");
-    expect(container.querySelector<HTMLTextAreaElement>("#compose-body")!.value).toBe("Body text");
+    expect(getEditorText(container.querySelector<HTMLElement>("#compose-body")!)).toBe("Body text");
     expect(await readLocalDraft(draftId)).toBeDefined();
     expect(onSent).not.toHaveBeenCalled();
 
@@ -214,7 +224,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     await settle();
     expect(send).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Check Sent before retrying");
-    expect(container.querySelector<HTMLTextAreaElement>("#compose-body")!.value).toBe("Important message");
+    expect(getEditorText(container.querySelector<HTMLElement>("#compose-body")!)).toBe("Important message");
     // Send button stays disabled while send outcome is unknown.
     expect(button("Send").disabled).toBe(true);
 
@@ -314,7 +324,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(popoutBtn?.getAttribute("title")).toBe("Open in New Window");
     expect(popoutBtn?.getAttribute("aria-label")).toBe("Pop out reply draft into new window");
 
-    await edit(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!, "Hand off reply text");
+    await edit(container.querySelector<HTMLElement>(".ai-draft-editor")!, "Hand off reply text");
     await act(async () => { popoutBtn!.click(); });
     await settle();
 
@@ -362,8 +372,8 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
 
     expect(generate).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".ghost-editor-loading")?.textContent).toContain("Drafting context-aware reply…");
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    expect(editor.disabled).toBe(false);
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    expect(isEditorEnabled(editor)).toBe(true);
 
     await act(async () => resolveFirst({
       ...response,
@@ -376,8 +386,8 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("accept");
     expect(container.querySelector(".ghost-hint-pill")?.textContent).toContain("Esc");
     expect(container.querySelector(".ghost-accept-btn")?.textContent).toContain("accept");
-    expect(editor.value).toBe("");
-    expect(editor.placeholder).toBe("");
+    expect(getEditorText(editor)).toBe("");
+    expect(editor.querySelector(".is-editor-empty")).toBeNull();
     expect(send).not.toHaveBeenCalled();
 
     // Switching via actionSeq to replyAll while still empty triggers once for replyAll
@@ -391,17 +401,15 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Copying everyone — Tuesday at 10am works.");
 
     // Tab accepts ghost text into bodyText with caret at end and persists locally without sending
-    editor.focus();
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    });
+    await focusEditor(editor);
+    await dispatchKey(editor, { key: "Tab" });
     await settle();
 
-    expect(editor.value).toBe("Copying everyone — Tuesday at 10am works.");
+    expect(getEditorText(editor)).toBe("Copying everyone — Tuesday at 10am works.");
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(container.querySelector(".ghost-hint-pill")).toBeNull();
     expect(document.activeElement).toBe(editor);
-    expect(editor.selectionStart).toBe(editor.value.length);
+    expect(getEditorSelection(editor).start).toBe("Copying everyone — Tuesday at 10am works.".length);
     expect(send).not.toHaveBeenCalled();
     expect(await readLocalDraft<{ body: string }>(draftId)).toMatchObject({
       body: "Copying everyone — Tuesday at 10am works.",
@@ -430,11 +438,11 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
       />,
     ));
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await edit(editor, "My own words");
     await act(async () => resolvePending({ ...response, body_text: "Stale ghost draft" }));
 
-    expect(editor.value).toBe("My own words");
+    expect(getEditorText(editor)).toBe("My own words");
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
 
     // Now test typing after ghost draft has arrived
@@ -453,9 +461,9 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     await settle();
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Suggested ghost");
 
-    const editor2 = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
+    const editor2 = container.querySelector<HTMLElement>(".ai-draft-editor")!;
     await edit(editor2, "User typed");
-    expect(editor2.value).toBe("User typed");
+    expect(getEditorText(editor2)).toBe("User typed");
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
   });
 
@@ -484,18 +492,14 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     await settle();
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Ghost suggestion");
 
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await dispatchKey(editor, { key: "Escape" });
 
     expect(container.querySelector(".ghost-editor-text")).toBeNull();
     expect(container.querySelector(".ai-draft-editor")).not.toBeNull();
     expect(onCollapse).not.toHaveBeenCalled();
 
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await dispatchKey(editor, { key: "Escape" });
     expect(onCollapse).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Resume reply");
   });
@@ -536,12 +540,10 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Cloud ghost draft");
 
     // Tab accepts the Cloud ghost suggestion without sending
-    const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
-    editor.focus();
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    });
-    expect(editor.value).toBe("Cloud ghost draft");
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await focusEditor(editor);
+    await dispatchKey(editor, { key: "Tab" });
+    expect(getEditorText(editor)).toBe("Cloud ghost draft");
     expect(send).not.toHaveBeenCalled();
 
     // Respects autoDraftOnReply={false} as the off switch while keeping manual Draft with AI intact
@@ -574,7 +576,7 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(send).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Cloud manual draft");
     await click("Replace");
-    expect(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!.value).toBe("Cloud manual draft");
+    expect(getEditorText(container.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("Cloud manual draft");
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -729,30 +731,265 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ai-draft-preview-card")).toBeNull();
 
     // First Cmd+Enter arms confirmation without sending
-    const editor = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
-    });
+    const editor = container.querySelector<HTMLElement>("#compose-body")!;
+    await dispatchKey(editor, { key: "Enter", metaKey: true });
     expect(send).not.toHaveBeenCalled();
     expect(container.querySelector(".ai-draft-confirm")?.textContent).toContain("Confirm sending this message?");
 
     // Escape cancels confirmation without closing or sending
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
+    await dispatchKey(editor, { key: "Escape" });
     expect(container.querySelector(".ai-draft-confirm")).toBeNull();
     expect(send).not.toHaveBeenCalled();
 
     // Second 2-step Cmd+Enter sends explicitly
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
-    });
+    await dispatchKey(editor, { key: "Enter", metaKey: true });
     expect(container.querySelector(".ai-draft-confirm")).not.toBeNull();
-    await act(async () => {
-      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
-    });
+    await dispatchKey(editor, { key: "Enter", metaKey: true });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ user_confirmed_send: true }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ user_confirmed_send: true, body_html: null }));
+  });
+
+  it("sends plain-text only (body_html: null) for unformatted compose and multipart HTML + derived plain text for formatted compose", async () => {
+    const sentRequests: SendMessageRequest[] = [];
+    const send = vi.fn(async (req: SendMessageRequest) => {
+      sentRequests.push(req);
+    });
+
+    // 1. Unformatted message -> body_html MUST be null
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen
+          accounts={[]}
+          initialAccountId="acc-work"
+          initialTo="sam@example.com"
+          initialSubject="Plain update"
+          initialBody="Just plain text here."
+          onSend={send}
+        />,
+      ),
+    );
+    expect(container.querySelector("textarea")).toBeNull();
+    await click("Send");
+    expect(sentRequests).toHaveLength(1);
+    expect(sentRequests[0].body_text).toBe("Just plain text here.");
+    expect(sentRequests[0].body_html).toBeNull();
+
+    // 2. Formatted message (bold + bullet list + link) -> sanitized body_html + derived body_text
+    await act(async () => {
+      root.unmount();
+      root = createRoot(container);
+    });
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen
+          accounts={[]}
+          initialAccountId="acc-work"
+          initialTo="sam@example.com"
+          initialSubject="Rich update"
+          initialBody="Important link"
+          onSend={send}
+        />,
+      ),
+    );
+    const editor = container.querySelector<HTMLElement>("#compose-body")!;
+    await setEditorSelection(editor, 0, "Important".length);
+    await act(async () => {
+      getToolbarButton(container, "bold").click();
+    });
+    await setEditorSelection(editor, "Important ".length, "Important link".length);
+    await act(async () => {
+      getToolbarButton(container, "link").click();
+    });
+    const urlInput = container.querySelector<HTMLInputElement>('input[aria-label="Link URL"]')!;
+    await editField(urlInput, "https://example.com/docs");
+    await click("Apply");
+    await act(async () => {
+      getToolbarButton(container, "bulletList").click();
+    });
+
+    await click("Send");
+    expect(sentRequests).toHaveLength(2);
+    expect(sentRequests[1].body_text).toBe("- Important link <https://example.com/docs>");
+    expect(sentRequests[1].body_html).toContain("<strong>Important</strong>");
+    expect(sentRequests[1].body_html).toContain('href="https://example.com/docs"');
+    expect(sentRequests[1].body_html).toContain('rel="noopener noreferrer"');
+    expect(sentRequests[1].body_html).toContain("<ul>");
+    expect(sentRequests[1].body_html).not.toContain("style=");
+    expect(sentRequests[1].body_html).not.toContain("class=");
+  });
+
+  it("preserves sanitized HTML in a non-editable block when forwarding HTML originals, keeps plain-text forwards plain, and keeps replies unquoted", async () => {
+    const sentRequests: SendMessageRequest[] = [];
+    const send = vi.fn(async (req: SendMessageRequest) => {
+      sentRequests.push(req);
+    });
+    const htmlMessage: Message = {
+      id: "m-html-fwd",
+      thread_id: "thr-html-fwd",
+      account_id: "acc-local",
+      provider_message_id: "pm-html-fwd",
+      from_addr: { name: "Sam", email: "sam@example.com" },
+      to_addrs: [{ email: "alex@example.com" }],
+      cc_addrs: [],
+      bcc_addrs: [],
+      subject: "Quarterly Report",
+      snippet: "Report highlights",
+      body_text: "Report highlights",
+      body_html:
+        '<p style="color:red">See <strong>Q4</strong> <a href="https://example.com/q4" onclick="evil()">deck</a></p><script>alert(1)</script><img src="https://tracker.example.com/p.gif" />',
+      sent_at: "2026-12-14T10:00:00Z",
+      is_unread: false,
+      is_draft: false,
+      has_attachments: false,
+      headers_json: null,
+      label_ids: [],
+      created_at: "2026-12-14T10:00:00Z",
+    };
+
+    // 1. Reply stays UNQUOTED
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          accountId="acc-local"
+          threadId="thr-html-fwd"
+          subject="Quarterly Report"
+          to={[{ name: "Sam", email: "sam@example.com" }]}
+          initialMode="reply"
+          message={htmlMessage}
+          autoDraftOnReply={false}
+          onSend={send}
+        />,
+      ),
+    );
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.querySelector(".quoted-forward-block")).toBeNull();
+
+    // 2. HTML forward renders non-editable sanitized quoted block under unchanged marker and sends body_html
+    await act(async () => {
+      root.unmount();
+      root = createRoot(container);
+    });
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          accountId="acc-local"
+          threadId="thr-html-fwd"
+          subject="Quarterly Report"
+          to={[{ email: "dana@example.com" }]}
+          initialMode="forward"
+          message={htmlMessage}
+          autoDraftOnReply={false}
+          onSend={send}
+        />,
+      ),
+    );
+    const quotedBlock = container.querySelector<HTMLElement>(".quoted-forward-block")!;
+    expect(quotedBlock).not.toBeNull();
+    expect(quotedBlock.getAttribute("contenteditable")).toBe("false");
+    expect(quotedBlock.textContent).toContain("---------- Forwarded message ----------");
+    expect(quotedBlock.innerHTML).toContain("<strong>Q4</strong>");
+    expect(quotedBlock.innerHTML).not.toContain("<script");
+    expect(quotedBlock.innerHTML).not.toContain("<img");
+    expect(quotedBlock.innerHTML).not.toContain("onclick");
+
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    await edit(editor, "FYI Dana,");
+    await click("Send");
+    expect(sentRequests).toHaveLength(1);
+    expect(sentRequests[0].body_text).toContain("FYI Dana,");
+    expect(sentRequests[0].body_text).toContain("---------- Forwarded message ----------");
+    expect(sentRequests[0].body_text).toContain("deck <https://example.com/q4>");
+    expect(sentRequests[0].body_html).toContain("FYI Dana,");
+    expect(sentRequests[0].body_html).toContain("---------- Forwarded message ----------");
+    expect(sentRequests[0].body_html).toContain("<strong>Q4</strong>");
+    expect(sentRequests[0].body_html).toContain('rel="noopener noreferrer"');
+    expect(sentRequests[0].body_html).not.toContain("<script");
+    expect(sentRequests[0].body_html).not.toContain("<img");
+    expect(sentRequests[0].body_html).not.toContain("style=");
+
+    // 3. Plain-text forward stays plain text (body_html: null)
+    const plainMessage: Message = {
+      ...htmlMessage,
+      id: "m-plain-fwd",
+      body_html: null,
+      body_text: "Plain original body",
+    };
+    await act(async () => {
+      root.unmount();
+      root = createRoot(container);
+    });
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          accountId="acc-local"
+          threadId="thr-plain-fwd"
+          subject="Quarterly Report"
+          to={[{ email: "dana@example.com" }]}
+          initialMode="forward"
+          message={plainMessage}
+          autoDraftOnReply={false}
+          onSend={send}
+        />,
+      ),
+    );
+    expect(container.querySelector(".quoted-forward-block")).toBeNull();
+    await click("Send");
+    expect(sentRequests).toHaveLength(2);
+    expect(sentRequests[1].body_text).toContain("---------- Forwarded message ----------");
+    expect(sentRequests[1].body_text).toContain("Plain original body");
+    expect(sentRequests[1].body_html).toBeNull();
+  });
+
+  it("supports AI Insert/Replace undoable via Cmd+Z and 2-step Cmd+Enter confirm in ReplyDraftCard", async () => {
+    const generate = vi.fn(async () => ({
+      ...response,
+      body_text: "Inserted AI paragraph.",
+    }));
+    const send = vi.fn(async () => undefined);
+
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          accountId="acc-work"
+          threadId="thr-ai-undo"
+          subject="Undo Check"
+          to={[{ email: "sam@example.com" }]}
+          initialBody="Hello "
+          autoDraftOnReply={false}
+          onGenerateDraft={generate}
+          onSend={send}
+        />,
+      ),
+    );
+    const editor = container.querySelector<HTMLElement>(".ai-draft-editor")!;
+    expect(getEditorText(editor)).toBe("Hello ");
+
+    // AI Insert adds at caret and reverses in one Cmd+Z step
+    await click("Draft with AI");
+    await click("Generate draft");
+    await click("Insert");
+    expect(getEditorText(editor)).toBe("Hello Inserted AI paragraph.");
+    await dispatchKey(editor, { key: "z", metaKey: true });
+    expect(getEditorText(editor)).toBe("Hello ");
+
+    // AI Replace replaces body and reverses in one Cmd+Z step
+    await click("Draft with AI");
+    await click("Generate draft");
+    await click("Replace");
+    expect(getEditorText(editor)).toBe("Inserted AI paragraph.");
+    await dispatchKey(editor, { key: "z", metaKey: true });
+    expect(getEditorText(editor)).toBe("Hello ");
+
+    // 2-step Cmd+Enter send confirmation works inside ReplyDraftCard rich text editor
+    await dispatchKey(editor, { key: "Enter", metaKey: true });
+    expect(send).not.toHaveBeenCalled();
+    expect(container.querySelector(".ai-draft-confirm")).not.toBeNull();
+    await dispatchKey(editor, { key: "Enter", metaKey: true });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ user_confirmed_send: true, body_html: null }));
+    expect(getEditorHtml(editor)).toBe("");
   });
 
 });

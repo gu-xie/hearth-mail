@@ -25,6 +25,29 @@ import {
   sliceTypedPrefix,
 } from "./ghostAutocomplete";
 
+export interface ComposeBodySelection {
+  start: number;
+  end: number;
+}
+
+export interface ComposeBodyAdapter {
+  focus: (caretPos?: number | "start" | "end") => void;
+  scrollIntoView?: (options?: ScrollIntoViewOptions) => void;
+  isFocused: () => boolean;
+  getSelection: () => ComposeBodySelection | null;
+  setSelectionRange: (start: number, end?: number) => void;
+  getPlainText: () => string;
+  getHtml: () => string;
+  getEditorElement?: () => HTMLElement | null;
+  insertPlainText: (text: string) => void;
+  replaceWithPlainText: (text: string) => void;
+  setContentFromHtml: (html: string) => void;
+  setContentFromPlainText: (text: string) => void;
+  undo?: () => boolean;
+  redo?: () => boolean;
+  openLinkEditor?: () => void;
+}
+
 export interface UseGhostAutocompleteOptions {
   /** Enables empty-note initial ghost generation (`true` for ReplyDraftCard, `false` for ComposeModal). */
   enableInitialGhost: boolean;
@@ -62,11 +85,17 @@ export interface UseGhostAutocompleteOptions {
   /** Allows ComposeModal to suggest from subject when body is empty and user focuses body after editing subject. */
   allowContinuationOnEmptyNoteWithSubject?: boolean;
 
-  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  editorRef?: RefObject<ComposeBodyAdapter | null>;
+  /** @deprecated Use `editorRef` instead. Retained as fallback for legacy tests. */
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
 
   onGenerateDraft: (req: DraftRequest) => Promise<DraftResponse>;
   onCancelDraftRequest?: (requestId: string) => Promise<void>;
-  onAcceptGhost: (nextFullBody: string, nextCaretPos: number) => void;
+  onAcceptGhost: (
+    nextFullBody: string,
+    nextCaretPos: number,
+    acceptedText: string,
+  ) => void;
 }
 
 export interface UseGhostAutocompleteResult {
@@ -80,7 +109,9 @@ export interface UseGhostAutocompleteResult {
     selectionStart: number | null,
     selectionEnd: number | null,
   ) => void;
-  handleTextareaKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  handleEditorKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+  /** @deprecated Alias of `handleEditorKeyDown`. */
+  handleTextareaKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   handleSelectionChange: () => void;
   handleFocus: () => void;
   handleBlur: () => void;
@@ -125,6 +156,7 @@ export function useGhostAutocomplete(
     selfAddress,
     category = null,
     allowContinuationOnEmptyNoteWithSubject = false,
+    editorRef,
     textareaRef,
     onGenerateDraft,
     onCancelDraftRequest,
@@ -214,26 +246,46 @@ export function useGhostAutocomplete(
   const onAcceptGhostRef = useRef(onAcceptGhost);
   onAcceptGhostRef.current = onAcceptGhost;
 
-  const isTextareaFocused = useCallback(
-    (editor: HTMLTextAreaElement | null): boolean => {
-      if (!editor) return false;
-      if (typeof document !== "undefined") {
-        return document.activeElement === editor;
-      }
-      return isFocusedRef.current;
-    },
-    [],
-  );
+  const isEditorFocused = useCallback((): boolean => {
+    const adapter = editorRef?.current;
+    if (adapter) {
+      return adapter.isFocused();
+    }
+    const textarea = textareaRef?.current ?? null;
+    if (!textarea) return false;
+    if (typeof document !== "undefined") {
+      return document.activeElement === textarea;
+    }
+    return isFocusedRef.current;
+  }, [editorRef, textareaRef]);
+
+  const getEditorSelection = useCallback((): ComposeBodySelection | null => {
+    const adapter = editorRef?.current;
+    if (adapter) {
+      return adapter.getSelection();
+    }
+    const textarea = textareaRef?.current ?? null;
+    if (!textarea) return null;
+    if (textarea.selectionStart === null || textarea.selectionEnd === null) {
+      return null;
+    }
+    return {
+      start: textarea.selectionStart,
+      end: textarea.selectionEnd,
+    };
+  }, [editorRef, textareaRef]);
 
   const isCaretAtEnd = useCallback(
-    (editor: HTMLTextAreaElement | null, noteLength: number): boolean =>
-      isCaretAtEndOfNote({
-        isFocused: isTextareaFocused(editor),
-        selectionStart: editor?.selectionStart ?? null,
-        selectionEnd: editor?.selectionEnd ?? null,
+    (noteLength: number): boolean => {
+      const sel = getEditorSelection();
+      return isCaretAtEndOfNote({
+        isFocused: isEditorFocused(),
+        selectionStart: sel?.start ?? null,
+        selectionEnd: sel?.end ?? null,
         noteLength,
-      }),
-    [isTextareaFocused],
+      });
+    },
+    [getEditorSelection, isEditorFocused],
   );
 
   const computeCurrentInitialSig = useCallback(
@@ -320,7 +372,7 @@ export function useGhostAutocomplete(
       } else {
         if (isComposingRef.current) return;
         if (noteRef.current !== targetNote) return;
-        if (!isCaretAtEnd(textareaRef.current, targetNote.length)) return;
+        if (!isCaretAtEnd(targetNote.length)) return;
         const hasContextToContinue =
           targetNote.trim().length > 0 ||
           (allowEmptyWithSubjectRef.current &&
@@ -410,7 +462,7 @@ export function useGhostAutocomplete(
             if (noteRef.current.trim().length > 0) return;
           } else {
             if (noteRef.current !== targetNote) return;
-            if (!isCaretAtEnd(textareaRef.current, targetNote.length)) return;
+            if (!isCaretAtEnd(targetNote.length)) return;
           }
           const suggested = resp?.body_text ?? "";
           if (suggested.trim().length > 0) {
@@ -444,7 +496,6 @@ export function useGhostAutocomplete(
       isCaretAtEnd,
       setAutoDraftingState,
       setGhostState,
-      textareaRef,
     ],
   );
 
@@ -617,7 +668,7 @@ export function useGhostAutocomplete(
     const nextCaretPos = nextNote.length;
     cancelAll(true);
     noteRef.current = nextNote;
-    onAcceptGhostRef.current(nextFullBody, nextCaretPos);
+    onAcceptGhostRef.current(nextFullBody, nextCaretPos, accepted);
     return true;
   }, [cancelAll]);
 
@@ -645,8 +696,7 @@ export function useGhostAutocomplete(
         return;
       }
 
-      const editor = textareaRef.current;
-      const focused = isTextareaFocused(editor);
+      const focused = isEditorFocused();
       const atEnd = isCaretAtEndOfNote({
         isFocused: focused,
         selectionStart,
@@ -694,11 +744,10 @@ export function useGhostAutocomplete(
       cancelAll,
       cancelInFlightBackendRequest,
       clearTimers,
-      isTextareaFocused,
+      isEditorFocused,
       scheduleContinuation,
       setAutoDraftingState,
       setGhostState,
-      textareaRef,
     ],
   );
 
@@ -717,9 +766,8 @@ export function useGhostAutocomplete(
       noteRef.current = nextNote;
       dismissedInitialSigRef.current = null;
       subjectEditedPendingRef.current = false;
-      const editor = textareaRef.current;
       const atEnd = isCaretAtEndOfNote({
-        isFocused: isTextareaFocused(editor),
+        isFocused: isEditorFocused(),
         selectionStart,
         selectionEnd,
         noteLength: nextNote.length,
@@ -730,15 +778,14 @@ export function useGhostAutocomplete(
       }
       scheduleContinuation(nextNote);
     },
-    [cancelAll, isTextareaFocused, scheduleContinuation, textareaRef],
+    [cancelAll, isEditorFocused, scheduleContinuation],
   );
 
   const isComposing = useCallback(() => isComposingRef.current, []);
 
   const handleSelectionChange = useCallback(() => {
-    const editor = textareaRef.current;
-    if (!editor) return;
-    if (!isCaretAtEnd(editor, noteRef.current.length)) {
+    if (!editorRef?.current && !textareaRef?.current) return;
+    if (!isCaretAtEnd(noteRef.current.length)) {
       if (
         ghostTextRef.current !== null ||
         isAutoDraftingRef.current ||
@@ -748,23 +795,22 @@ export function useGhostAutocomplete(
         cancelAll(true);
       }
     }
-  }, [cancelAll, isCaretAtEnd, textareaRef]);
+  }, [cancelAll, editorRef, isCaretAtEnd, textareaRef]);
 
   const handleFocus = useCallback(() => {
     isFocusedRef.current = true;
-    const editor = textareaRef.current;
     if (
       !isComposingRef.current &&
       allowEmptyWithSubjectRef.current &&
       subjectEditedPendingRef.current &&
-      isCaretAtEnd(editor, noteRef.current.length) &&
+      isCaretAtEnd(noteRef.current.length) &&
       (noteRef.current.trim().length > 0 ||
         subjectRef.current.trim().length > 0)
     ) {
       subjectEditedPendingRef.current = false;
       scheduleContinuation(noteRef.current);
     }
-  }, [isCaretAtEnd, scheduleContinuation, textareaRef]);
+  }, [isCaretAtEnd, scheduleContinuation]);
 
   const handleBlur = useCallback(() => {
     isFocusedRef.current = false;
@@ -796,21 +842,20 @@ export function useGhostAutocomplete(
     if (ghostTextRef.current !== null || isAutoDraftingRef.current) {
       cancelAll(true);
     }
-    const editor = textareaRef.current;
     if (
       !isComposingRef.current &&
-      editor &&
-      isCaretAtEnd(editor, noteRef.current.length) &&
+      (editorRef?.current || textareaRef?.current) &&
+      isCaretAtEnd(noteRef.current.length) &&
       (noteRef.current.trim().length > 0 ||
         subjectRef.current.trim().length > 0)
     ) {
       subjectEditedPendingRef.current = false;
       scheduleContinuation(noteRef.current);
     }
-  }, [cancelAll, isCaretAtEnd, scheduleContinuation, textareaRef]);
+  }, [cancelAll, editorRef, isCaretAtEnd, scheduleContinuation, textareaRef]);
 
-  const handleTextareaKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleEditorKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
       if (event.nativeEvent.isComposing || isComposingRef.current) {
         return;
       }
@@ -821,7 +866,7 @@ export function useGhostAutocomplete(
         !event.ctrlKey &&
         !event.altKey
       ) {
-        if (ghostTextRef.current && isTextareaFocused(event.currentTarget)) {
+        if (ghostTextRef.current && isEditorFocused()) {
           event.preventDefault();
           event.stopPropagation();
           acceptGhost();
@@ -838,7 +883,7 @@ export function useGhostAutocomplete(
         return;
       }
     },
-    [acceptGhost, dismissGhost, isTextareaFocused],
+    [acceptGhost, dismissGhost, isEditorFocused],
   );
 
   const cancelGhost = useCallback(() => {
@@ -851,7 +896,8 @@ export function useGhostAutocomplete(
     activeGhostKind,
     isActive: ghostText !== null || isAutoDrafting,
     handleBodyChange,
-    handleTextareaKeyDown,
+    handleEditorKeyDown,
+    handleTextareaKeyDown: handleEditorKeyDown,
     handleSelectionChange,
     handleFocus,
     handleBlur,
