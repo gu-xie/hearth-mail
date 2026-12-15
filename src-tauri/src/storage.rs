@@ -1,11 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use hearth_classify::RuleInput;
 use hearth_core::{
     Account, Database, EmailAddress, FetchedThread, HearthError, LabelKind, MailProviderKind,
-    Message, NetworkLogEntry, NetworkLogPurpose, Result, Thread,
+    Message, NetworkLogEntry, NetworkLogPurpose, Result, Thread, CLASSIFICATION_SOURCE_GMAIL_SPAM,
+    CLASSIFICATION_SOURCE_MANUAL,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn upsert_account(db: &Database, account: &Account) -> Result<()> {
     let provider_str = match account.provider {
@@ -91,15 +93,7 @@ pub fn update_account_sync(
 }
 
 pub fn resolve_category_id(db: &Database, slug_or_id: &str) -> Result<Option<String>> {
-    let trimmed = slug_or_id.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let categories = db.list_categories()?;
-    Ok(categories
-        .into_iter()
-        .find(|c| c.id == trimmed || c.slug == trimmed)
-        .map(|c| c.id))
+    db.resolve_category_id(slug_or_id)
 }
 
 pub fn upsert_fetched_threads(
@@ -138,7 +132,7 @@ pub fn upsert_fetched_threads(
                 Some(hearth_core::types::SPAM_CATEGORY_ID.to_string())
             } else if let Some(cat_ref) = t.category_id.as_deref() {
                 tx.query_row(
-                    "SELECT id FROM categories WHERE id = ?1 OR slug = ?1",
+                    "SELECT id FROM categories WHERE (id = ?1 OR slug = ?1) AND is_hidden = 0",
                     params![cat_ref],
                     |row| row.get::<_, String>(0),
                 )
@@ -150,6 +144,19 @@ pub fn upsert_fetched_threads(
                 false
             } else {
                 t.is_archived
+            };
+            let effective_ai_provider_id = if has_gmail_spam && !t.is_trashed {
+                t.ai_provider_id
+                    .as_deref()
+                    .or(Some("gmail-spam"))
+                    .map(ToString::to_string)
+            } else {
+                t.ai_provider_id.clone()
+            };
+            let effective_classification_source = if has_gmail_spam && !t.is_trashed {
+                Some(CLASSIFICATION_SOURCE_GMAIL_SPAM.to_string())
+            } else {
+                t.classification_source.clone()
             };
             let clear_gmail_spam_on_inbox: i64 = if !has_gmail_spam && has_gmail_inbox { 1 } else { 0 };
 
@@ -165,8 +172,8 @@ pub fn upsert_fetched_threads(
                     id, account_id, provider_thread_id, subject, snippet, participants_json,
                     category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
                     last_message_at, message_count, ai_confidence, ai_provider_id,
-                    created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                    classification_source, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                  ON CONFLICT(id) DO UPDATE SET
                     subject = excluded.subject,
                     snippet = excluded.snippet,
@@ -175,7 +182,7 @@ pub fn upsert_fetched_threads(
                         WHEN excluded.category_id = 'cat-spam' THEN 'cat-spam'
                         WHEN threads.category_id = 'cat-spam'
                              AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id = 'gmail-spam')
-                             AND ?19 = 1 THEN excluded.category_id
+                             AND ?20 = 1 THEN excluded.category_id
                         ELSE COALESCE(threads.category_id, excluded.category_id)
                     END,
                     is_unread = excluded.is_unread,
@@ -187,10 +194,18 @@ pub fn upsert_fetched_threads(
                     message_count = excluded.message_count,
                     ai_confidence = COALESCE(threads.ai_confidence, excluded.ai_confidence),
                     ai_provider_id = CASE
+                        WHEN excluded.category_id = 'cat-spam' THEN COALESCE(excluded.ai_provider_id, 'gmail-spam')
                         WHEN threads.category_id = 'cat-spam'
                              AND threads.ai_provider_id = 'gmail-spam'
-                             AND ?19 = 1 THEN excluded.ai_provider_id
+                             AND ?20 = 1 THEN excluded.ai_provider_id
                         ELSE COALESCE(threads.ai_provider_id, excluded.ai_provider_id)
+                    END,
+                    classification_source = CASE
+                        WHEN excluded.category_id = 'cat-spam' THEN COALESCE(excluded.classification_source, 'gmail_spam')
+                        WHEN threads.category_id = 'cat-spam'
+                             AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id = 'gmail-spam' OR threads.classification_source = 'gmail_spam')
+                             AND ?20 = 1 THEN excluded.classification_source
+                        ELSE COALESCE(threads.classification_source, excluded.classification_source)
                     END,
                     updated_at = excluded.updated_at",
                 params![
@@ -209,7 +224,8 @@ pub fn upsert_fetched_threads(
                     last_message_at,
                     t.message_count as i64,
                     t.ai_confidence,
-                    t.ai_provider_id,
+                    effective_ai_provider_id,
+                    effective_classification_source,
                     created_at,
                     updated_at,
                     clear_gmail_spam_on_inbox,
@@ -372,7 +388,8 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
             .query_row(
                 "SELECT id, account_id, provider_thread_id, subject, snippet, participants_json,
                         category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
-                        last_message_at, message_count, ai_confidence, ai_provider_id, created_at, updated_at
+                        last_message_at, message_count, ai_confidence, ai_provider_id,
+                        classification_source, created_at, updated_at
                  FROM threads
                  WHERE id = ?1",
                 params![thread_id],
@@ -388,8 +405,8 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
                         })?;
                     let snoozed_until: Option<String> = row.get(11)?;
                     let last_message_at: String = row.get(12)?;
-                    let created_at: String = row.get(16)?;
-                    let updated_at: String = row.get(17)?;
+                    let created_at: String = row.get(17)?;
+                    let updated_at: String = row.get(18)?;
                     Ok(Thread {
                         id: row.get(0)?,
                         account_id: row.get(1)?,
@@ -408,6 +425,7 @@ pub fn get_fetched_thread(db: &Database, thread_id: &str) -> Result<FetchedThrea
                         label_ids: Vec::new(),
                         ai_confidence: row.get(14)?,
                         ai_provider_id: row.get(15)?,
+                        classification_source: row.get(16)?,
                         created_at: parse_rfc3339(&created_at)?,
                         updated_at: parse_rfc3339(&updated_at)?,
                     })
@@ -557,12 +575,44 @@ pub fn list_spam_provider_thread_ids(db: &Database, account_id: &str) -> Result<
     })
 }
 
+pub fn get_thread_account_id(db: &Database, thread_id: &str) -> Result<Option<String>> {
+    db.with_connection(|conn| {
+        conn.query_row(
+            "SELECT account_id FROM threads WHERE id = ?1",
+            params![thread_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(HearthError::from)
+    })
+}
+
 pub fn update_thread_classification(
     db: &Database,
     thread_id: &str,
     category_slug_or_id: Option<&str>,
     confidence: f64,
     provider_id: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    update_thread_classification_with_source(
+        db,
+        thread_id,
+        category_slug_or_id,
+        confidence,
+        provider_id,
+        None,
+        false,
+    )
+}
+
+pub fn update_thread_classification_with_source(
+    db: &Database,
+    thread_id: &str,
+    category_slug_or_id: Option<&str>,
+    confidence: f64,
+    provider_id: &str,
+    classification_source: Option<&str>,
+    respect_manual: bool,
 ) -> Result<Option<(String, Option<String>)>> {
     let resolved_cat = match category_slug_or_id {
         Some(raw) => resolve_category_id(db, raw)?,
@@ -573,43 +623,32 @@ pub fn update_thread_classification(
     } else {
         provider_id
     };
-    let is_spam = resolved_cat.as_deref() == Some(hearth_core::types::SPAM_CATEGORY_ID);
-    let now = Utc::now().to_rfc3339();
-    db.with_connection(|conn| {
-        let account_id: Option<String> = conn
-            .query_row(
-                "SELECT account_id FROM threads WHERE id = ?1",
-                params![thread_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(account_id) = account_id else {
-            return Ok(None);
-        };
-        if is_spam {
-            conn.execute(
-                "UPDATE threads
-                 SET category_id = ?2,
-                     is_archived = 0,
-                     ai_confidence = ?3,
-                     ai_provider_id = ?4,
-                     updated_at = ?5
-                 WHERE id = ?1",
-                params![thread_id, resolved_cat, confidence, effective_provider_id, now],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE threads
-                 SET category_id = ?2,
-                     ai_confidence = ?3,
-                     ai_provider_id = ?4,
-                     updated_at = ?5
-                 WHERE id = ?1",
-                params![thread_id, resolved_cat, confidence, effective_provider_id, now],
-            )?;
-        }
-        Ok(Some((account_id, resolved_cat)))
-    })
+
+    let existing: Option<(String, Option<String>)> = db.with_connection(|conn| {
+        conn.query_row(
+            "SELECT account_id, classification_source FROM threads WHERE id = ?1",
+            params![thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(HearthError::from)
+    })?;
+    let Some((account_id, existing_source)) = existing else {
+        return Ok(None);
+    };
+    if respect_manual && existing_source.as_deref() == Some(CLASSIFICATION_SOURCE_MANUAL) {
+        return Ok(None);
+    }
+
+    db.update_thread_classification_with_source(
+        thread_id,
+        resolved_cat.as_deref(),
+        Some(confidence),
+        Some(effective_provider_id),
+        classification_source,
+    )?;
+
+    Ok(Some((account_id, resolved_cat)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -618,6 +657,74 @@ pub struct ThreadClassificationCandidate {
     pub account_id: String,
     pub subject: String,
     pub body_excerpt: String,
+    pub from_address: String,
+    pub headers: HashMap<String, String>,
+    pub label_ids: Vec<String>,
+    pub has_user_sent_message: bool,
+}
+
+impl ThreadClassificationCandidate {
+    pub fn to_rule_input(&self) -> RuleInput {
+        RuleInput {
+            account_id: Some(self.account_id.clone()),
+            from_address: self.from_address.clone(),
+            subject: self.subject.clone(),
+            body_excerpt: self.body_excerpt.clone(),
+            headers: self.headers.clone(),
+            label_ids: self.label_ids.clone(),
+            has_user_sent_message: self.has_user_sent_message,
+        }
+    }
+}
+
+pub fn load_thread_rule_input(
+    db: &Database,
+    thread_id: &str,
+    subject_override: Option<&str>,
+    body_override: Option<&str>,
+) -> Result<Option<(String, RuleInput)>> {
+    db.with_connection(|conn| {
+        let thread_row: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT t.account_id, t.subject, t.snippet, t.participants_json,
+                        LOWER(COALESCE(a.email, ''))
+                 FROM threads t
+                 LEFT JOIN accounts a ON a.id = t.account_id
+                 WHERE t.id = ?1",
+                params![thread_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account_id, subject, snippet, participants_json, account_email)) = thread_row
+        else {
+            return Ok(None);
+        };
+
+        let mut candidate = build_classification_candidate_conn(
+            conn,
+            thread_id.to_string(),
+            account_id.clone(),
+            subject,
+            snippet,
+            &participants_json,
+            &account_email,
+        )?;
+        if let Some(subj) = subject_override.map(str::trim).filter(|s| !s.is_empty()) {
+            candidate.subject = subj.to_string();
+        }
+        if let Some(body) = body_override.map(str::trim).filter(|s| !s.is_empty()) {
+            candidate.body_excerpt = truncate_chars(body, 1200);
+        }
+        Ok(Some((account_id, candidate.to_rule_input())))
+    })
 }
 
 pub fn list_threads_for_classification(
@@ -627,8 +734,8 @@ pub fn list_threads_for_classification(
     reclassify_all: bool,
     limit: usize,
 ) -> Result<Vec<ThreadClassificationCandidate>> {
-    // When `!reclassify_all`, NEVER re-evaluate threads already stamped with `ai_provider_id`
-    // (including threads evaluated and left in Other with `category_id IS NULL`).
+    // NEVER select or overwrite manually categorized threads (`classification_source = 'manual'`).
+    // When `!reclassify_all`, skip threads already categorized or stamped with `ai_provider_id`.
     let _ = only_unevaluated;
     let category_filter = if reclassify_all {
         ""
@@ -641,23 +748,14 @@ pub fn list_threads_for_classification(
             t.id,
             t.account_id,
             t.subject,
-            COALESCE(
-                NULLIF(TRIM(m.body_text), ''),
-                NULLIF(TRIM(m.snippet), ''),
-                NULLIF(TRIM(t.snippet), ''),
-                ''
-            ) AS raw_text,
-            COALESCE(m.body_html, '') AS raw_html
+            t.snippet,
+            t.participants_json,
+            LOWER(COALESCE(a.email, '')) AS account_email
          FROM threads t
-         LEFT JOIN messages m ON m.id = (
-            SELECT m2.id
-            FROM messages m2
-            WHERE m2.thread_id = t.id
-            ORDER BY m2.sent_at DESC, m2.rowid DESC
-            LIMIT 1
-         )
+         LEFT JOIN accounts a ON a.id = t.account_id
          WHERE t.is_trashed = 0
            AND t.is_archived = 0
+           AND COALESCE(t.classification_source, '') != 'manual'
            AND COALESCE(t.category_id, '') != 'cat-spam'
            AND NOT EXISTS (
                SELECT 1
@@ -674,31 +772,226 @@ pub fn list_threads_for_classification(
 
     let limit_i64 = limit.min(i64::MAX as usize) as i64;
     db.with_connection(|conn| {
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![account_id, limit_i64], |row| {
-            let thread_id: String = row.get(0)?;
-            let account_id: String = row.get(1)?;
-            let subject: String = row.get(2)?;
-            let raw_text: String = row.get(3)?;
-            let raw_html: String = row.get(4)?;
-            let source = if raw_text.trim().is_empty() && !raw_html.trim().is_empty() {
-                strip_html_tags(&raw_html)
-            } else {
-                raw_text
-            };
-            Ok(ThreadClassificationCandidate {
-                thread_id,
-                account_id,
+        let base_rows: Vec<(String, String, String, String, String, String)> = {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![account_id, limit_i64], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })?;
+            let mut collected = Vec::new();
+            for row in rows {
+                collected.push(row?);
+            }
+            collected
+        };
+
+        let mut out = Vec::with_capacity(base_rows.len());
+        for (tid, acc_id, subject, snippet, participants_json, account_email) in base_rows {
+            out.push(build_classification_candidate_conn(
+                conn,
+                tid,
+                acc_id,
                 subject,
-                body_excerpt: truncate_chars(&source, 1200),
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+                snippet,
+                &participants_json,
+                &account_email,
+            )?);
         }
         Ok(out)
     })
+}
+
+fn build_classification_candidate_conn(
+    conn: &Connection,
+    thread_id: String,
+    account_id: String,
+    thread_subject: String,
+    thread_snippet: String,
+    participants_json: &str,
+    account_email_lower: &str,
+) -> Result<ThreadClassificationCandidate> {
+    let label_ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT l.provider_label_id
+             FROM thread_labels tl
+             JOIN labels l ON l.id = tl.label_id
+             WHERE tl.thread_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![thread_id], |row| row.get::<_, String>(0))?;
+        let mut labels = Vec::new();
+        for row in rows {
+            labels.push(row?);
+        }
+        labels
+    };
+
+    let mut has_user_sent_message = label_ids.iter().any(|l| l.eq_ignore_ascii_case("SENT"));
+
+    struct MsgMeta {
+        from_raw: String,
+        subject: String,
+        snippet: String,
+        body_text: Option<String>,
+        body_html: Option<String>,
+        headers_raw: Option<String>,
+    }
+
+    let messages: Vec<MsgMeta> = {
+        let mut stmt = conn.prepare(
+            "SELECT from_json, subject, snippet, body_text, body_html, headers_json
+             FROM messages
+             WHERE thread_id = ?1
+             ORDER BY sent_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![thread_id], |row| {
+            Ok(MsgMeta {
+                from_raw: row.get(0)?,
+                subject: row.get(1)?,
+                snippet: row.get(2)?,
+                body_text: row.get(3)?,
+                body_html: row.get(4)?,
+                headers_raw: row.get(5)?,
+            })
+        })?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row?);
+        }
+        collected
+    };
+
+    let mut non_self_from: Option<String> = None;
+    let mut non_self_headers: Option<HashMap<String, String>> = None;
+    let mut fallback_from: Option<String> = None;
+    let mut fallback_headers: Option<HashMap<String, String>> = None;
+
+    for msg in &messages {
+        let parsed_email = parse_email_from_json(&msg.from_raw);
+        let parsed_headers = msg
+            .headers_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .map(|val| RuleInput::parse_headers_json(Some(&val)))
+            .unwrap_or_default();
+
+        if let Some(ref email) = parsed_email {
+            if !account_email_lower.is_empty() && email.eq_ignore_ascii_case(account_email_lower) {
+                has_user_sent_message = true;
+            } else if non_self_from.is_none() {
+                non_self_from = Some(email.clone());
+                if !parsed_headers.is_empty() {
+                    non_self_headers = Some(parsed_headers.clone());
+                }
+            }
+            if fallback_from.is_none() {
+                fallback_from = Some(email.clone());
+            }
+        }
+        if fallback_headers.is_none() && !parsed_headers.is_empty() {
+            fallback_headers = Some(parsed_headers);
+        }
+    }
+
+    let from_address = non_self_from
+        .or(fallback_from)
+        .or_else(|| extract_sender_from_participants(participants_json, account_email_lower))
+        .unwrap_or_default();
+
+    let headers = non_self_headers.or(fallback_headers).unwrap_or_default();
+
+    let latest_msg = messages.first();
+    let subject = if !thread_subject.trim().is_empty() {
+        thread_subject
+    } else {
+        latest_msg
+            .map(|m| m.subject.clone())
+            .unwrap_or_default()
+    };
+
+    let raw_text = latest_msg
+        .and_then(|m| {
+            m.body_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .or_else(|| {
+            latest_msg.and_then(|m| {
+                m.body_html
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(strip_html_tags)
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .or_else(|| {
+            latest_msg
+                .map(|m| m.snippet.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            let trimmed = thread_snippet.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        })
+        .unwrap_or_default();
+
+    Ok(ThreadClassificationCandidate {
+        thread_id,
+        account_id,
+        subject,
+        body_excerpt: truncate_chars(&raw_text, 1200),
+        from_address,
+        headers,
+        label_ids,
+        has_user_sent_message,
+    })
+}
+
+fn parse_email_from_json(raw: &str) -> Option<String> {
+    if let Ok(addr) = serde_json::from_str::<EmailAddress>(raw) {
+        let email = addr.email.trim().to_ascii_lowercase();
+        if !email.is_empty() {
+            return Some(email);
+        }
+    }
+    let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    val.get("email")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_sender_from_participants(
+    participants_json: &str,
+    account_email_lower: &str,
+) -> Option<String> {
+    let participants: Vec<EmailAddress> = serde_json::from_str(participants_json).ok()?;
+    let mut fallback: Option<String> = None;
+    for p in participants {
+        let email = p.email.trim().to_ascii_lowercase();
+        if email.is_empty() {
+            continue;
+        }
+        if account_email_lower.is_empty() || !email.eq_ignore_ascii_case(account_email_lower) {
+            return Some(email);
+        }
+        if fallback.is_none() {
+            fallback = Some(email);
+        }
+    }
+    fallback
 }
 
 fn strip_html_tags(input: &str) -> String {

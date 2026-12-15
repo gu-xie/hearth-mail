@@ -225,6 +225,7 @@ pub(crate) fn gmail_thread_to_fetched(
         label_ids: thread_label_ids,
         ai_confidence: None,
         ai_provider_id: None,
+        classification_source: None,
         created_at: now,
         updated_at: now,
     };

@@ -1,22 +1,33 @@
 use std::sync::Arc;
 
-use hearth_core::{DraftRequest, DraftTone, EmailAddress, HearthError, NetworkLogPurpose, OpKind};
+use chrono::Utc;
+use hearth_core::{
+    DraftRequest, DraftTone, EmailAddress, FetchedThread, HearthError, Message, NetworkLogPurpose,
+    OpKind, Thread, CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_SENDER_RULE,
+};
 use hearth_ops::OpEventSink;
 use serde::Serialize;
 
 use crate::commands::{
     classify_thread_with_sink, enqueue_op_with_sink, generate_draft_with_sink,
-    get_thread_with_state, trigger_sync_with_sink, undo_op_with_sink, validate_send_request,
+    get_thread_with_state, list_sender_bundle_prefs_with_state, list_sender_rules_with_state,
+    run_v4_reclassify_if_needed, trigger_sync_with_sink, undo_op_with_sink, validate_send_request,
     ClassifyThreadRequest, EnqueueOpRequest, HearthEventSink, NoopEventSink, SendMessageRequest,
 };
-use crate::fake_provider::DEMO_WORK_ACCOUNT_ID;
+use crate::fake_provider::{DEMO_PERSONAL_ACCOUNT_ID, DEMO_WORK_ACCOUNT_ID};
 use crate::state::AppState;
+use crate::storage;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SmokeTestReport {
     pub status: String,
     pub accounts_synced: usize,
     pub threads_synced: usize,
+    pub visible_categories_count: usize,
+    pub robinhood_demo_alerts_count: usize,
+    pub deterministic_rules_zero_network_verified: bool,
+    pub sender_learning_and_undo_verified: bool,
+    pub manual_move_preserved_on_reclassify: bool,
     pub classified_thread_id: String,
     pub classified_label: Option<String>,
     pub classified_provider: String,
@@ -31,10 +42,47 @@ pub struct SmokeTestReport {
     pub network_log_send_rows: usize,
 }
 
+fn count_classify_network_logs(state: &AppState) -> Result<usize, String> {
+    let entries = state.db.list_network_log(200).map_err(|e| e.to_string())?;
+    Ok(entries
+        .into_iter()
+        .filter(|e| e.purpose == NetworkLogPurpose::Classify)
+        .count())
+}
+
 pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> {
     state
         .seed_demo_if_empty()
         .map_err(|e| format!("failed to seed demo accounts: {e}"))?;
+
+    // 1. Verify exactly 9 visible categories in order (no hidden Important, no Other).
+    let categories = state.db.list_categories().map_err(|e| e.to_string())?;
+    let expected_slugs = [
+        "needs-reply",
+        "receipts",
+        "shipping",
+        "security",
+        "newsletters",
+        "promotions",
+        "social",
+        "notifications",
+        "spam",
+    ];
+    let actual_slugs: Vec<&str> = categories.iter().map(|c| c.slug.as_str()).collect();
+    if actual_slugs != expected_slugs || categories.iter().any(|c| c.is_hidden) {
+        return Err(format!(
+            "expected 9 visible categories {expected_slugs:?}, got {actual_slugs:?}"
+        ));
+    }
+
+    // Verify default Robinhood bundle preference is enabled.
+    let bundle_prefs = list_sender_bundle_prefs_with_state(&state)?;
+    if !bundle_prefs
+        .iter()
+        .any(|p| p.sender_key == "robinhood.com" && p.enabled)
+    {
+        return Err("expected robinhood.com bundle preference enabled by default".to_string());
+    }
 
     let sink: Arc<dyn HearthEventSink> = Arc::new(NoopEventSink);
     let accounts = state.db.list_accounts().map_err(|e| e.to_string())?;
@@ -49,21 +97,78 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         total_threads_synced += sync_res.threads_upserted;
     }
 
-    let threads = state
+    let personal_threads = state
+        .db
+        .list_threads(Some(DEMO_PERSONAL_ACCOUNT_ID), None, 100)
+        .map_err(|e| e.to_string())?;
+    let robinhood_demo_alerts_count = personal_threads
+        .iter()
+        .filter(|t| t.id.starts_with("thr-demo-rh-"))
+        .count();
+    if robinhood_demo_alerts_count < 7 {
+        return Err(format!(
+            "expected at least 7 synthetic Robinhood demo alerts, found {robinhood_demo_alerts_count}"
+        ));
+    }
+
+    let work_threads = state
         .db
         .list_threads(Some(DEMO_WORK_ACCOUNT_ID), None, 50)
         .map_err(|e| e.to_string())?;
-    let target = threads
-        .first()
+    let target = work_threads
+        .iter()
+        .find(|t| t.id == "thr-demo-1")
+        .or_else(|| work_threads.first())
         .cloned()
-        .ok_or_else(|| "no synced threads available for smoke test".to_string())?;
+        .ok_or_else(|| "no synced work threads available for smoke test".to_string())?;
 
     let fetched = get_thread_with_state(&state, target.id.clone()).await?;
     if fetched.messages.is_empty() {
         return Err("expected messages in fetched demo thread".to_string());
     }
 
-    // Classify thread via configured ClassifierRouter (e.g. local mock Jev server).
+    // 2. Verify deterministic rule classification produces ZERO classify network log entries.
+    let classify_logs_before_rules = count_classify_network_logs(&state)?;
+    let rule_checks = [
+        ("thr-demo-shipping-usps", "shipping"),
+        ("thr-demo-security-1", "security"),
+        ("thr-demo-swappa-comment", "needs-reply"),
+        ("thr-demo-swappa-notice", "notifications"),
+        ("thr-demo-esign-req", "needs-reply"),
+        ("thr-demo-esign-done", "notifications"),
+        ("thr-demo-rh-aapl", "notifications"),
+        ("thr-demo-social-reddit", "social"),
+    ];
+    for (tid, expected_label) in rule_checks {
+        let res = classify_thread_with_sink(
+            &state,
+            sink.as_ref(),
+            ClassifyThreadRequest {
+                thread_id: tid.to_string(),
+                subject: String::new(),
+                body_excerpt: String::new(),
+                labels: vec![],
+                profile_id: None,
+            },
+        )
+        .await?;
+        if res.label.as_deref() != Some(expected_label) {
+            return Err(format!(
+                "rule check failed for {tid}: expected '{expected_label}', got {:?}",
+                res.label
+            ));
+        }
+    }
+    let classify_logs_after_rules = count_classify_network_logs(&state)?;
+    if classify_logs_after_rules != classify_logs_before_rules {
+        return Err(format!(
+            "AC #15 violation: deterministic rule classification created {} network_log entries",
+            classify_logs_after_rules - classify_logs_before_rules
+        ));
+    }
+
+    // 3. Classify human thread via configured ClassifierRouter (hits mock Jev server if configured,
+    //    or falls back to notifications when profile is 'off').
     let decision = classify_thread_with_sink(
         &state,
         sink.as_ref(),
@@ -71,25 +176,199 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
             thread_id: target.id.clone(),
             subject: target.subject.clone(),
             body_excerpt: target.snippet.clone(),
-            labels: vec![
-                "important".to_string(),
-                "needs-reply".to_string(),
-                "newsletters".to_string(),
-                "receipts".to_string(),
-                "notifications".to_string(),
-            ],
+            labels: expected_slugs.iter().map(|s| (*s).to_string()).collect(),
             profile_id: None,
         },
     )
     .await?;
 
-    let network_entries = state.db.list_network_log(50).map_err(|e| e.to_string())?;
-    let classify_entries = network_entries
-        .iter()
-        .filter(|e| e.purpose == NetworkLogPurpose::Classify)
-        .count();
+    let classify_entries = count_classify_network_logs(&state)?;
 
-    // Optimistic archive -> drain -> undo -> drain.
+    // 4. Sender learning: manual MoveCategory creates correction rule -> next message from
+    //    same sender classified locally with ZERO model call -> `z` undo reverts thread + rule.
+    let move_op = enqueue_op_with_sink(
+        &state,
+        Arc::clone(&sink),
+        EnqueueOpRequest {
+            account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+            thread_id: "thr-demo-5".to_string(),
+            message_id: None,
+            kind: OpKind::MoveCategory,
+            payload_json: Some(serde_json::json!({
+                "category_id": "cat-receipts",
+                "create_sender_rule": true
+            })),
+        },
+    )?;
+
+    let moved_ci = get_thread_with_state(&state, "thr-demo-5".to_string()).await?;
+    if moved_ci.thread.category_id.as_deref() != Some("cat-receipts")
+        || moved_ci.thread.classification_source.as_deref() != Some(CLASSIFICATION_SOURCE_MANUAL)
+    {
+        return Err("expected MoveCategory to stamp cat-receipts + manual source".to_string());
+    }
+
+    let created_rules = list_sender_rules_with_state(
+        &state,
+        Some("correction".to_string()),
+        Some(DEMO_WORK_ACCOUNT_ID.to_string()),
+    )?;
+    let ci_rule = created_rules
+        .iter()
+        .find(|r| r.sender_key == "ci@northstar-demo.example" && r.category_id == "cat-receipts")
+        .cloned()
+        .ok_or_else(|| "expected sender rule created for ci@northstar-demo.example".to_string())?;
+
+    let now = Utc::now();
+    let followup_id = "thr-smoke-learned-ci".to_string();
+    storage::upsert_fetched_threads(
+        &state.db,
+        &[FetchedThread {
+            thread: Thread {
+                id: followup_id.clone(),
+                account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+                provider_thread_id: "p-smoke-learned-ci".to_string(),
+                subject: "Synthetic follow-up build status".to_string(),
+                snippet: "Next message from learned sender.".to_string(),
+                participants: vec![EmailAddress {
+                    name: Some("Build Runner".to_string()),
+                    email: "ci@northstar-demo.example".to_string(),
+                }],
+                category_id: None,
+                is_unread: true,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["INBOX".to_string()],
+                ai_confidence: None,
+                ai_provider_id: None,
+                classification_source: None,
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![Message {
+                id: "msg-smoke-learned-ci".to_string(),
+                thread_id: followup_id.clone(),
+                account_id: DEMO_WORK_ACCOUNT_ID.to_string(),
+                provider_message_id: "pm-smoke-learned-ci".to_string(),
+                from_addr: EmailAddress {
+                    name: Some("Build Runner".to_string()),
+                    email: "ci@northstar-demo.example".to_string(),
+                },
+                to_addrs: vec![],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: "Synthetic follow-up build status".to_string(),
+                snippet: "Next message from learned sender.".to_string(),
+                body_text: Some("Next message from learned sender.".to_string()),
+                body_html: None,
+                sent_at: now,
+                is_unread: true,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: vec!["INBOX".to_string()],
+                created_at: now,
+            }],
+            labels: vec![],
+        }],
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let classify_logs_before_learned = count_classify_network_logs(&state)?;
+    let learned_decision = classify_thread_with_sink(
+        &state,
+        sink.as_ref(),
+        ClassifyThreadRequest {
+            thread_id: followup_id.clone(),
+            subject: String::new(),
+            body_excerpt: String::new(),
+            labels: vec![],
+            profile_id: None,
+        },
+    )
+    .await?;
+    let classify_logs_after_learned = count_classify_network_logs(&state)?;
+    if learned_decision.label.as_deref() != Some("receipts") {
+        return Err(format!(
+            "expected learned sender rule to classify follow-up as receipts, got {:?}",
+            learned_decision.label
+        ));
+    }
+    if classify_logs_after_learned != classify_logs_before_learned {
+        return Err("expected learned sender rule classification to make 0 model calls".to_string());
+    }
+    let followup_after = get_thread_with_state(&state, followup_id.clone()).await?;
+    if followup_after.thread.classification_source.as_deref()
+        != Some(CLASSIFICATION_SOURCE_SENDER_RULE)
+    {
+        return Err("expected follow-up thread to record sender_rule classification_source".to_string());
+    }
+    let updated_rule = state
+        .db
+        .get_sender_rule(&ci_rule.id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "expected sender rule to exist before undo".to_string())?;
+    if updated_rule.hit_count < 1 {
+        return Err("expected sender rule hit_count to increment".to_string());
+    }
+
+    // Undo (`z`) reverts both thr-demo-5 and deletes the created sender rule.
+    let _undo_move = undo_op_with_sink(&state, Arc::clone(&sink), move_op.id.clone())?;
+    let restored_ci = get_thread_with_state(&state, "thr-demo-5".to_string()).await?;
+    if restored_ci.thread.category_id.as_deref() != Some("cat-notifications") {
+        return Err("expected undo of MoveCategory to restore thr-demo-5 to cat-notifications".to_string());
+    }
+    if state
+        .db
+        .get_sender_rule(&ci_rule.id)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("expected undo of MoveCategory to delete created sender rule".to_string());
+    }
+    // Remove temporary synthetic smoke thread so counts remain clean.
+    let _ = storage::upsert_fetched_threads(&state.db, &[], std::slice::from_ref(&followup_id));
+
+    // 5. Verify v4 reclassification / reclassify_all preserves manually moved threads (AC #10).
+    let manual_op = enqueue_op_with_sink(
+        &state,
+        Arc::clone(&sink),
+        EnqueueOpRequest {
+            account_id: DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+            thread_id: "thr-demo-3".to_string(),
+            message_id: None,
+            kind: OpKind::MoveCategory,
+            payload_json: Some(serde_json::json!({
+                "category_id": "cat-notifications",
+                "create_sender_rule": false
+            })),
+        },
+    )?;
+    state
+        .db
+        .set_metadata(hearth_core::METADATA_NEEDS_V4_RECLASSIFY, "1")
+        .map_err(|e| e.to_string())?;
+    let _ = run_v4_reclassify_if_needed(&state, sink.as_ref()).await?;
+    if state.db.needs_v4_reclassify().map_err(|e| e.to_string())? {
+        return Err("expected v4 reclassify flag to clear after reclassification".to_string());
+    }
+    let after_reclass = get_thread_with_state(&state, "thr-demo-3".to_string()).await?;
+    if after_reclass.thread.category_id.as_deref() != Some("cat-notifications")
+        || after_reclass.thread.classification_source.as_deref()
+            != Some(CLASSIFICATION_SOURCE_MANUAL)
+    {
+        return Err(
+            "AC #10 violation: v4 reclassify overwrote a manually moved thread".to_string(),
+        );
+    }
+    let _ = undo_op_with_sink(&state, Arc::clone(&sink), manual_op.id)?;
+
+    // 6. Optimistic archive -> drain -> undo -> drain.
     let archive_op = enqueue_op_with_sink(
         &state,
         Arc::clone(&sink),
@@ -131,7 +410,7 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         return Err("expected undo to restore thread is_archived = false".to_string());
     }
 
-    // Review-only draft generation (never sends).
+    // 7. Review-only draft generation (never sends).
     let cfg = state.read_config()?;
     let (draft_provider_id, draft_length) = if cfg.drafting.active == "off" {
         match generate_draft_with_sink(
@@ -170,7 +449,7 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         (draft.provider_id, draft.body_text.len())
     };
 
-    // Verify Hard Rule #1: unconfirmed send rejected & zero send records exist.
+    // 8. Verify Hard Rule #1: unconfirmed send rejected & zero send records exist.
     let rejected = validate_send_request(SendMessageRequest {
         account_id: target.account_id.clone(),
         to: vec![EmailAddress {
@@ -187,7 +466,9 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         user_confirmed_send: false,
     });
     if !matches!(rejected, Err(HearthError::ExplicitSendConfirmationRequired)) {
-        return Err("expected ExplicitSendConfirmationRequired for user_confirmed_send=false".to_string());
+        return Err(
+            "expected ExplicitSendConfirmationRequired for user_confirmed_send=false".to_string(),
+        );
     }
 
     let op_queue_send_rows: i64 = state
@@ -219,6 +500,11 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         status: "ok".to_string(),
         accounts_synced: accounts.len(),
         threads_synced: total_threads_synced,
+        visible_categories_count: categories.len(),
+        robinhood_demo_alerts_count,
+        deterministic_rules_zero_network_verified: true,
+        sender_learning_and_undo_verified: true,
+        manual_move_preserved_on_reclassify: true,
         classified_thread_id: target.id,
         classified_label: decision.label,
         classified_provider: decision.provider_id,

@@ -652,6 +652,7 @@ mod extra_tests {
                 label_ids: vec![],
                 ai_confidence: None,
                 ai_provider_id: None,
+                classification_source: None,
                 created_at: now,
                 updated_at: now,
             },
