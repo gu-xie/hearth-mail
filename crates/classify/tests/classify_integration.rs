@@ -226,6 +226,7 @@ fn base_config(active: &str, fallback: Vec<&str>, profiles: Vec<(&str, Classifie
         privacy: PrivacyConfig {
             local_only_mode: false,
             ask_before_cloud_fallback: true,
+            ..PrivacyConfig::default()
         },
         ..AppConfig::default()
     }

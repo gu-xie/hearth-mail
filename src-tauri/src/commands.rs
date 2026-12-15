@@ -89,6 +89,8 @@ pub struct ClassifyBacklogRequest {
     pub limit: Option<u32>,
     pub reclassify_all: Option<bool>,
     pub profile_id: Option<String>,
+    #[serde(default)]
+    pub thread_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +381,7 @@ async fn sync_account(
                     limit: Some(25),
                     reclassify_all: Some(false),
                     profile_id: None,
+                    thread_ids: None,
                 },
                 true,
             )
@@ -751,8 +754,17 @@ pub async fn classify_backlog_with_sink(
         .map(|p| p.kind)
         .unwrap_or(ClassifierProfileKind::Off);
 
+    let requested_thread_ids: Vec<String> = req
+        .thread_ids
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let has_thread_id_filter = !requested_thread_ids.is_empty();
+
     if active_kind == ClassifierProfileKind::Off {
-        if only_unevaluated {
+        if only_unevaluated || has_thread_id_filter {
             return Ok(ClassifyBacklogResult {
                 active_profile,
                 total_candidates: 0,
@@ -785,14 +797,41 @@ pub async fn classify_backlog_with_sink(
     let reclassify_all = req.reclassify_all.unwrap_or(false);
     let limit = req.limit.unwrap_or(50) as usize;
 
-    let candidates = storage::list_threads_for_classification(
-        &state.db,
-        account_filter,
-        only_unevaluated,
-        reclassify_all,
-        limit,
-    )
-    .map_err(err_str)?;
+    let candidates = if has_thread_id_filter {
+        let mut requested_order = std::collections::HashMap::<&str, usize>::new();
+        for (idx, id) in requested_thread_ids.iter().enumerate() {
+            requested_order.entry(id.as_str()).or_insert(idx);
+        }
+        let effective_only_unevaluated = only_unevaluated || !reclassify_all;
+        let mut matched: Vec<_> = storage::list_threads_for_classification(
+            &state.db,
+            account_filter,
+            effective_only_unevaluated,
+            reclassify_all,
+            usize::MAX,
+        )
+        .map_err(err_str)?
+        .into_iter()
+        .filter(|c| requested_order.contains_key(c.thread_id.as_str()))
+        .collect();
+        matched.sort_by_key(|c| {
+            requested_order
+                .get(c.thread_id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        matched.truncate(limit);
+        matched
+    } else {
+        storage::list_threads_for_classification(
+            &state.db,
+            account_filter,
+            only_unevaluated,
+            reclassify_all,
+            limit,
+        )
+        .map_err(err_str)?
+    };
 
     let total_candidates = candidates.len();
     let progress_account_id = account_filter
@@ -987,11 +1026,42 @@ pub async fn check_classifier_health_with_sink(
     Ok(health)
 }
 
+fn resolve_self_address_for_account(state: &AppState, account_id: &str) -> Option<String> {
+    let target_id = account_id.trim();
+    if target_id.is_empty() {
+        return None;
+    }
+    let accounts = state.db.list_accounts().ok()?;
+    let account = accounts.into_iter().find(|a| a.id == target_id)?;
+    let email = account.email.trim();
+    if email.is_empty() || !email.contains('@') {
+        return None;
+    }
+    match account
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(email))
+    {
+        Some(name) => Some(format!("{name} <{email}>")),
+        None => Some(email.to_string()),
+    }
+}
+
 pub async fn generate_draft_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
-    req: DraftRequest,
+    mut req: DraftRequest,
 ) -> Result<DraftResponse, String> {
+    if req
+        .self_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        req.self_address = resolve_self_address_for_account(state, &req.account_id);
+    }
     let router = state.draft_router().map_err(err_str)?;
     let started_at = Utc::now();
     let resp = router.draft(req).await.map_err(err_str)?;
@@ -1847,6 +1917,7 @@ mod tests {
                 limit: Some(25),
                 reclassify_all: Some(false),
                 profile_id: None,
+                thread_ids: None,
             },
             false,
         )
@@ -1904,6 +1975,7 @@ mod tests {
                 limit: Some(25),
                 reclassify_all: Some(false),
                 profile_id: None,
+                thread_ids: None,
             },
             true,
         )
@@ -1920,6 +1992,7 @@ mod tests {
                 limit: Some(25),
                 reclassify_all: Some(true),
                 profile_id: None,
+                thread_ids: None,
             },
             false,
         )
@@ -2016,6 +2089,7 @@ mod tests {
                 limit: Some(25),
                 reclassify_all: Some(false),
                 profile_id: None,
+                thread_ids: None,
             },
             false,
         )
@@ -2070,6 +2144,234 @@ mod tests {
         .expect("auto call with off profile returns empty summary");
         assert_eq!(auto_off.total_candidates, 0);
         assert_eq!(auto_off.active_profile, "off");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn generate_draft_with_sink_passes_mode_recipients_and_resolves_self_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_srv = Arc::clone(&captured_bodies);
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                loop {
+                    let n = match stream.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            for line in headers.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_length {
+                            let body =
+                                String::from_utf8_lossy(&buf[end..end + content_length]).to_string();
+                            captured_srv.lock().unwrap().push(body);
+                            break;
+                        }
+                    }
+                }
+                let resp_body = r#"{"choices":[{"message":{"content":"Sounds good everyone, let's ship Friday."}}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-draft-cmd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.drafting.active = "local".to_string();
+        cfg.drafting.profiles.insert(
+            "local".to_string(),
+            hearth_core::DraftProfile {
+                kind: hearth_core::DraftProfileKind::OpenaiCompatible,
+                base_url: Some(format!("http://{addr}/v1")),
+                model: Some("qwen2.5:7b".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        seed_test_account_and_threads(&state);
+
+        let sink = RecordingEventSink::default();
+        let resp = generate_draft_with_sink(
+            &state,
+            &sink,
+            DraftRequest {
+                request_id: "req-cmd-ra".to_string(),
+                account_id: "acc-1".to_string(),
+                thread_id: Some("thr-uncat-1".to_string()),
+                prompt: String::new(),
+                thread_context: Some("From: alice@example.com\nCan we ship Friday?".to_string()),
+                tone: Some(hearth_core::DraftTone::Concise),
+                reply_mode: hearth_core::DraftReplyMode::ReplyAll,
+                to: vec!["Alice <alice@example.com>".to_string()],
+                cc: vec!["Team <team@example.com>".to_string()],
+                subject: Some("Re: Release".to_string()),
+                self_address: None,
+            },
+        )
+        .await
+        .expect("generate_draft_with_sink succeeds");
+
+        assert_eq!(resp.body_text, "Sounds good everyone, let's ship Friday.");
+
+        let bodies = captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let payload: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+        let system_msg = payload["messages"][0]["content"].as_str().unwrap();
+        let user_msg = payload["messages"][1]["content"].as_str().unwrap();
+        assert!(system_msg.contains("Action: Reply All."));
+        assert!(user_msg.contains("Action: Reply All"));
+        assert!(user_msg.contains("To: Alice <alice@example.com>"));
+        assert!(user_msg.contains("Cc: Team <team@example.com>"));
+        assert!(user_msg.contains("Subject: Re: Release"));
+        // Account "acc-1" from seed_test_account_and_threads resolves self_address automatically.
+        assert!(user_msg.contains("From: "));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn classify_backlog_with_sink_filters_by_thread_ids_and_handles_off_cleanly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp_body = serde_json::json!({
+                    "request_id": "req-filtered",
+                    "provider_id": "mock-jev",
+                    "model": "clef-flash",
+                    "label": "receipts",
+                    "confidence": 0.92,
+                    "scores": [{ "label": "receipts", "probability": 0.92 }],
+                    "latency_ms": 5,
+                    "leaves_device": false
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-backlog-ids-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        seed_test_account_and_threads(&state);
+        let sink = RecordingEventSink::default();
+
+        // Filter to just `thr-uncat-html` plus already-classified `thr-cat-1`:
+        // should classify ONLY `thr-uncat-html`, skipping `thr-cat-1` and ignoring `thr-uncat-1`.
+        let batch = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(10),
+                reclassify_all: Some(false),
+                profile_id: None,
+                thread_ids: Some(vec!["thr-uncat-html".to_string(), "thr-cat-1".to_string()]),
+            },
+            false,
+        )
+        .await
+        .expect("filtered batch succeeds");
+
+        assert_eq!(batch.total_candidates, 1);
+        assert_eq!(batch.classified, 1);
+        assert_eq!(batch.categorized, 1);
+
+        let threads = state.db.list_threads(Some("acc-1"), None, 50).unwrap();
+        let t1 = threads.iter().find(|t| t.id == "thr-uncat-1").unwrap();
+        let t2 = threads.iter().find(|t| t.id == "thr-uncat-html").unwrap();
+        assert!(t1.category_id.is_none(), "thr-uncat-1 was not in thread_ids");
+        assert!(t2.category_id.is_some(), "thr-uncat-html should be classified");
+
+        // Repeating the same thread_ids batch skips the now-classified thread cleanly.
+        let repeat = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                account_id: Some("acc-1".to_string()),
+                limit: Some(10),
+                reclassify_all: Some(false),
+                profile_id: None,
+                thread_ids: Some(vec!["thr-uncat-html".to_string()]),
+            },
+            false,
+        )
+        .await
+        .expect("repeat batch succeeds");
+        assert_eq!(repeat.total_candidates, 0);
+        assert_eq!(repeat.classified, 0);
+
+        // When profile is 'off', thread_ids auto-classify returns 0 classified with no error.
+        let off_batch = classify_backlog_with_sink(
+            &state,
+            &sink,
+            ClassifyBacklogRequest {
+                profile_id: Some("off".to_string()),
+                thread_ids: Some(vec!["thr-uncat-1".to_string()]),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .expect("off profile with thread_ids returns cleanly without error");
+        assert_eq!(off_batch.active_profile, "off");
+        assert_eq!(off_batch.total_candidates, 0);
+        assert_eq!(off_batch.classified, 0);
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

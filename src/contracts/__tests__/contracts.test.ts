@@ -11,6 +11,8 @@ import {
   type ClassifyBacklogResult,
   type DecisionRequest,
   type DecisionResponse,
+  type DraftReplyMode,
+  type DraftRequest,
 } from "../index";
 
 describe("Hearth Mail Phase 0 contracts", () => {
@@ -132,6 +134,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
         fallback: [],
         timeout_ms: 8000,
         ask_before_cloud_fallback: true,
+        auto_draft_on_reply: true,
         profiles: {
           off: { kind: "off" },
         },
@@ -151,6 +154,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       privacy: {
         local_only_mode: false,
         ask_before_cloud_fallback: true,
+        load_remote_images_by_default: true,
       },
       updates: {
         auto_check: true,
@@ -172,6 +176,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
       limit: 50,
       reclassify_all: false,
       profile_id: "jev",
+      thread_ids: ["thr-1", "thr-2"],
     };
     const res: ClassifyBacklogResult = {
       active_profile: "jev",
@@ -183,6 +188,44 @@ describe("Hearth Mail Phase 0 contracts", () => {
       last_error: null,
     };
     expect(req.limit).toBe(50);
+    expect(req.thread_ids).toEqual(["thr-1", "thr-2"]);
     expect(res.classified).toBe(11);
+  });
+
+  it("supports backward-compatible and mode-/recipient-aware DraftRequest contracts", () => {
+    expect(HEARTH_COMMANDS.GENERATE_DRAFT).toBe("generate_draft");
+    expect(typeof hearthApi.generateDraft).toBe("function");
+
+    const legacyReq: DraftRequest = {
+      request_id: "req-legacy",
+      account_id: "acc-1",
+      thread_id: "thr-1",
+      prompt: "Confirm Tuesday",
+      thread_context: "Can we meet Tuesday?",
+      tone: "concise",
+    };
+    expect(legacyReq.reply_mode).toBeUndefined();
+
+    const modes: DraftReplyMode[] = ["reply", "reply_all", "forward"];
+    expect(modes).toEqual(["reply", "reply_all", "forward"]);
+
+    const contextAwareReq: DraftRequest = {
+      request_id: "req-context",
+      account_id: "acc-1",
+      thread_id: "thr-1",
+      prompt: "",
+      thread_context: "From: alice@example.com\nLet's review Q3 numbers.",
+      tone: "concise",
+      reply_mode: "reply_all",
+      to: ["Alice <alice@example.com>", "Bob <bob@example.com>"],
+      cc: ["Finance <finance@example.com>"],
+      subject: "Re: Q3 numbers",
+      self_address: "Me <me@example.com>",
+    };
+    expect(contextAwareReq.reply_mode).toBe("reply_all");
+    expect(contextAwareReq.to).toHaveLength(2);
+    expect(contextAwareReq.cc).toEqual(["Finance <finance@example.com>"]);
+    expect(contextAwareReq.subject).toBe("Re: Q3 numbers");
+    expect(contextAwareReq.self_address).toBe("Me <me@example.com>");
   });
 });

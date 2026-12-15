@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hearth_core::{
-    AppConfig, Database, DraftProfile, DraftProfileKind, DraftProvider, DraftRequest, DraftTone,
-    DraftingConfig, HealthStatus, HearthError, InMemorySecretStore, NetworkLogPurpose,
-    PrivacyBadge, PrivacyConfig, SecretStore,
+    AppConfig, Database, DraftProfile, DraftProfileKind, DraftProvider, DraftReplyMode,
+    DraftRequest, DraftTone, DraftingConfig, HealthStatus, HearthError, InMemorySecretStore,
+    NetworkLogPurpose, PrivacyBadge, PrivacyConfig, SecretStore,
 };
 use hearth_draft::{
     sqlite_network_log_sink, AllowCloudFallbackApprover, CloudFallbackApprover,
@@ -186,6 +186,7 @@ fn sample_draft_request(tone: Option<DraftTone>) -> DraftRequest {
                 .to_string(),
         ),
         tone,
+        ..DraftRequest::default()
     }
 }
 
@@ -436,6 +437,7 @@ async fn router_falls_back_on_http_error_and_timeout_and_logs_both_calls() {
             fallback: vec!["backup".to_string()],
             timeout_ms: 80,
             ask_before_cloud_fallback: true,
+            auto_draft_on_reply: true,
             profiles: BTreeMap::from([
                 (
                     "primary".to_string(),
@@ -505,12 +507,14 @@ async fn router_blocks_cloud_profiles_in_local_only_mode() {
         privacy: PrivacyConfig {
             local_only_mode: true,
             ask_before_cloud_fallback: false,
+            ..PrivacyConfig::default()
         },
         drafting: DraftingConfig {
             active: "cloud".to_string(),
             fallback: vec![],
             timeout_ms: 500,
             ask_before_cloud_fallback: false,
+            auto_draft_on_reply: true,
             profiles: BTreeMap::from([(
                 "cloud".to_string(),
                 DraftProfile {
@@ -542,6 +546,7 @@ async fn router_blocks_cloud_profiles_in_local_only_mode() {
         fallback: vec!["cloud".to_string()],
         timeout_ms: 500,
         ask_before_cloud_fallback: false,
+        auto_draft_on_reply: true,
         profiles: BTreeMap::from([
             (
                 "local".to_string(),
@@ -587,12 +592,14 @@ async fn router_enforces_ask_before_cloud_fallback_guard() {
         privacy: PrivacyConfig {
             local_only_mode: false,
             ask_before_cloud_fallback: true,
+            ..PrivacyConfig::default()
         },
         drafting: DraftingConfig {
             active: "local".to_string(),
             fallback: vec!["cloud".to_string()],
             timeout_ms: 200,
             ask_before_cloud_fallback: true,
+            auto_draft_on_reply: true,
             profiles: BTreeMap::from([
                 (
                     "local".to_string(),
@@ -765,4 +772,126 @@ async fn drafting_logs_redirect_without_contacting_target() {
         assert_eq!(entry.bytes_received, 0);
         assert_eq!(entry.error.as_deref(), Some(message));
     }
+}
+
+#[test]
+fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
+    // 1) Reply mode with single To recipient and sender identity.
+    let reply_req = DraftRequest {
+        request_id: "req-reply".to_string(),
+        account_id: "acc-1".to_string(),
+        thread_id: Some("thr-1".to_string()),
+        prompt: String::new(),
+        thread_context: Some("From: alice@example.com\nCan you send the Q3 deck?".to_string()),
+        tone: Some(DraftTone::Concise),
+        reply_mode: DraftReplyMode::Reply,
+        to: vec!["Alice Chen <alice@example.com>".to_string()],
+        cc: vec![],
+        subject: Some("Re: Q3 deck".to_string()),
+        self_address: Some("Gu Xie <gu@hearth.test>".to_string()),
+    };
+    let reply_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_req);
+    assert_eq!(reply_msgs.len(), 2);
+    assert!(reply_msgs[0].content.contains("Action: Reply."));
+    assert!(reply_msgs[0].content.contains("Gu Xie <gu@hearth.test>"));
+    assert!(reply_msgs[0].content.contains("Do not include a Subject: line"));
+    assert!(reply_msgs[0].content.contains("markdown code fences"));
+    assert!(reply_msgs[1].content.contains("Action: Reply"));
+    assert!(reply_msgs[1].content.contains("From: Gu Xie <gu@hearth.test>"));
+    assert!(reply_msgs[1].content.contains("To: Alice Chen <alice@example.com>"));
+    assert!(reply_msgs[1].content.contains("Subject: Re: Q3 deck"));
+    assert!(reply_msgs[1].content.contains("Thread context:"));
+    assert!(reply_msgs[1].content.contains("Draft a concise, context-aware reply"));
+
+    // 2) Reply All mode with multiple To and Cc recipients.
+    let reply_all_req = DraftRequest {
+        request_id: "req-reply-all".to_string(),
+        account_id: "acc-1".to_string(),
+        thread_id: Some("thr-2".to_string()),
+        prompt: String::new(),
+        thread_context: Some("From: alice@example.com\nLet's align on launch date.".to_string()),
+        tone: Some(DraftTone::Direct),
+        reply_mode: DraftReplyMode::ReplyAll,
+        to: vec![
+            "Alice Chen <alice@example.com>".to_string(),
+            "Bob Park <bob@example.com>".to_string(),
+        ],
+        cc: vec!["Ops Team <ops@example.com>".to_string()],
+        subject: Some("Re: Launch date".to_string()),
+        self_address: Some("gu@hearth.test".to_string()),
+    };
+    let ra_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_all_req);
+    assert!(ra_msgs[0].content.contains("Action: Reply All."));
+    assert!(ra_msgs[0].content.contains("everyone listed in To and Cc"));
+    assert!(ra_msgs[1].content.contains("Action: Reply All"));
+    assert!(ra_msgs[1]
+        .content
+        .contains("To: Alice Chen <alice@example.com>, Bob Park <bob@example.com>"));
+    assert!(ra_msgs[1].content.contains("Cc: Ops Team <ops@example.com>"));
+    assert!(ra_msgs[1].content.contains("group reply addressing everyone in To and Cc"));
+
+    // 3) Forward mode with new recipients AND empty-recipient handling.
+    let forward_req = DraftRequest {
+        request_id: "req-fwd".to_string(),
+        account_id: "acc-1".to_string(),
+        thread_id: Some("thr-3".to_string()),
+        prompt: String::new(),
+        thread_context: Some("From: vendor@example.com\nInvoice #42 attached.".to_string()),
+        tone: Some(DraftTone::Concise),
+        reply_mode: DraftReplyMode::Forward,
+        to: vec!["Finance <finance@company.test>".to_string()],
+        cc: vec!["Manager <mgr@company.test>".to_string()],
+        subject: Some("Fwd: Invoice #42".to_string()),
+        self_address: Some("gu@hearth.test".to_string()),
+    };
+    let fwd_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&forward_req);
+    assert!(fwd_msgs[0].content.contains("Action: Forward."));
+    assert!(fwd_msgs[0]
+        .content
+        .contains("Do NOT repeat or copy the forwarded email verbatim"));
+    assert!(fwd_msgs[1].content.contains("Action: Forward"));
+    assert!(fwd_msgs[1].content.contains("To: Finance <finance@company.test>"));
+    assert!(fwd_msgs[1].content.contains("Cc: Manager <mgr@company.test>"));
+    assert!(fwd_msgs[1].content.contains("Forwarded email context:"));
+    assert!(fwd_msgs[1].content.contains("forwarding introduction note"));
+
+    let forward_no_to = DraftRequest {
+        to: vec![],
+        cc: vec![],
+        ..forward_req
+    };
+    let fwd_no_to_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&forward_no_to);
+    assert!(fwd_no_to_msgs[1].content.contains("To: (not yet specified)"));
+}
+
+#[tokio::test]
+async fn draft_cleans_accidental_markdown_fences_and_subject_header() {
+    let (base_url, _) = spawn_mock_server(vec![
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "content": "```text\nSubject: Re: Project sync\n\nHi Alice,\n\nTuesday at 10am works for me.\n```"
+                }
+            }]
+        })),
+    ])
+    .await;
+
+    let db = Database::open_in_memory().expect("db");
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "local",
+        &base_url,
+        "qwen2.5:7b",
+        None,
+        Duration::from_secs(5),
+        Arc::new(InMemorySecretStore::new()),
+        sqlite_network_log_sink(db),
+    )
+    .expect("provider");
+
+    let resp = provider
+        .draft(sample_draft_request(Some(DraftTone::Concise)))
+        .await
+        .expect("draft succeeds");
+    assert_eq!(resp.body_text, "Hi Alice,\n\nTuesday at 10am works for me.");
 }

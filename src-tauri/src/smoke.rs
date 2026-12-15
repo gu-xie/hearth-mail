@@ -144,6 +144,7 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
                 prompt: "Draft a concise acknowledgment for this synthetic thread.".to_string(),
                 thread_context: Some(target.snippet.clone()),
                 tone: Some(DraftTone::Concise),
+                ..DraftRequest::default()
             },
         )
         .await
@@ -162,6 +163,7 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
                 prompt: "Draft a concise acknowledgment for this synthetic thread.".to_string(),
                 thread_context: Some(target.snippet.clone()),
                 tone: Some(DraftTone::Concise),
+                ..DraftRequest::default()
             },
         )
         .await?;

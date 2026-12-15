@@ -54,6 +54,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     fallback: [],
     timeout_ms: 8000,
     ask_before_cloud_fallback: true,
+    auto_draft_on_reply: true,
     profiles: {
       local: {
         kind: "openai_compatible",
@@ -89,6 +90,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   privacy: {
     local_only_mode: false,
     ask_before_cloud_fallback: true,
+    load_remote_images_by_default: true,
   },
   updates: {
     auto_check: true,
@@ -209,6 +211,7 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       fallback: [...config.drafting.fallback],
       timeout_ms: config.drafting.timeout_ms,
       ask_before_cloud_fallback: config.drafting.ask_before_cloud_fallback,
+      auto_draft_on_reply: config.drafting.auto_draft_on_reply ?? true,
       profiles: draftProfiles,
     },
     notifications: {
@@ -231,6 +234,8 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     privacy: {
       local_only_mode: config.privacy.local_only_mode,
       ask_before_cloud_fallback: config.privacy.ask_before_cloud_fallback,
+      load_remote_images_by_default:
+        config.privacy.load_remote_images_by_default ?? true,
     },
     updates: {
       // Configs from older builds have no [updates] table: default to automatic checks.

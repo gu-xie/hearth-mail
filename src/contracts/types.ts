@@ -215,6 +215,8 @@ export interface ProviderHealth {
 
 export type DraftTone = "concise" | "warm" | "formal" | "direct";
 
+export type DraftReplyMode = "reply" | "reply_all" | "forward";
+
 export interface DraftRequest {
   request_id: string;
   account_id: string;
@@ -222,6 +224,16 @@ export interface DraftRequest {
   prompt: string;
   thread_context?: string | null;
   tone?: DraftTone | null;
+  /** Outgoing compose action (`reply` | `reply_all` | `forward`); defaults to `reply`. */
+  reply_mode?: DraftReplyMode | null;
+  /** Exact outgoing `To` recipients for context-aware greetings and pronouns. */
+  to?: string[] | null;
+  /** Exact outgoing `Cc` recipients for group-aware replies. */
+  cc?: string[] | null;
+  /** Draft subject line (especially useful for forwards or edited subjects). */
+  subject?: string | null;
+  /** User's own account identity (`Name <email>` or `email`) for first-person voice. */
+  self_address?: string | null;
 }
 
 export interface DraftResponse {
@@ -315,6 +327,8 @@ export interface DraftingConfig {
   fallback: string[];
   timeout_ms: number;
   ask_before_cloud_fallback: boolean;
+  /** Automatically run AI drafting when opening Reply, Reply All, or Forward to preview a ghost completion. */
+  auto_draft_on_reply: boolean;
   profiles: Record<string, DraftProfile>;
 }
 
@@ -346,6 +360,8 @@ export interface LayoutConfig {
 export interface PrivacyConfig {
   local_only_mode: boolean;
   ask_before_cloud_fallback: boolean;
+  /** Show remote images in HTML emails by default without a per-message prompt. */
+  load_remote_images_by_default: boolean;
 }
 
 export interface UpdatesConfig {
@@ -514,6 +530,8 @@ export interface ClassifyBacklogRequest {
   limit?: number | null;
   reclassify_all?: boolean | null;
   profile_id?: string | null;
+  /** Optional explicit thread IDs to prioritize/filter (used for viewport auto-classify batches). */
+  thread_ids?: string[] | null;
 }
 
 export interface ClassifyBacklogResult {

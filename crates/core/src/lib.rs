@@ -28,11 +28,11 @@ pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
 pub use secrets::{InMemorySecretStore, KeychainSecretStore};
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{
-    Account, Category, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftRequest,
-    DraftResponse, DraftTone, EmailAddress, FetchedThread, HealthStatus, Label, LabelKind,
-    LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind, OpStatus,
-    Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SyncResult, Thread,
-    UserInitiatedSend,
+    Account, Category, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftReplyMode,
+    DraftRequest, DraftResponse, DraftTone, EmailAddress, FetchedThread, HealthStatus, Label,
+    LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind,
+    OpStatus, Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SyncResult,
+    Thread, UserInitiatedSend,
 };
 
 #[cfg(test)]
@@ -124,5 +124,79 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&resp).unwrap()).unwrap();
         assert_eq!(roundtrip.label.as_deref(), Some("receipts"));
         assert_eq!(roundtrip.scores.len(), 2);
+    }
+
+    #[test]
+    fn draft_request_deserializes_legacy_and_mode_aware_payloads() {
+        // Legacy payload omitting all new mode/recipient fields.
+        let legacy: DraftRequest = serde_json::from_str(
+            r#"{
+                "request_id": "req-legacy",
+                "account_id": "acc-1",
+                "thread_id": "thr-1",
+                "prompt": "Say thanks",
+                "thread_context": "From: a@example.com",
+                "tone": "concise"
+            }"#,
+        )
+        .expect("legacy DraftRequest JSON must deserialize");
+        assert_eq!(legacy.reply_mode, DraftReplyMode::Reply);
+        assert!(legacy.to.is_empty());
+        assert!(legacy.cc.is_empty());
+        assert_eq!(legacy.subject, None);
+        assert_eq!(legacy.self_address, None);
+
+        // Explicit nulls default cleanly.
+        let nulls: DraftRequest = serde_json::from_str(
+            r#"{
+                "request_id": "req-nulls",
+                "account_id": "acc-1",
+                "prompt": "",
+                "reply_mode": null,
+                "to": null,
+                "cc": null,
+                "subject": null,
+                "self_address": null
+            }"#,
+        )
+        .expect("null optional fields must deserialize to defaults");
+        assert_eq!(nulls.reply_mode, DraftReplyMode::Reply);
+        assert!(nulls.to.is_empty());
+        assert!(nulls.cc.is_empty());
+
+        // Accepts both snake_case `reply_all` and camelCase alias `replyAll`, plus `forward`.
+        let reply_all_alias: DraftRequest = serde_json::from_str(
+            r#"{
+                "request_id": "req-ra",
+                "account_id": "acc-1",
+                "prompt": "",
+                "reply_mode": "replyAll",
+                "to": ["Alice <alice@example.com>"],
+                "cc": ["Bob <bob@example.com>"],
+                "subject": "Re: Launch",
+                "self_address": "Me <me@example.com>"
+            }"#,
+        )
+        .expect("replyAll alias must deserialize");
+        assert_eq!(reply_all_alias.reply_mode, DraftReplyMode::ReplyAll);
+        assert_eq!(reply_all_alias.to, vec!["Alice <alice@example.com>"]);
+        assert_eq!(reply_all_alias.cc, vec!["Bob <bob@example.com>"]);
+        assert_eq!(reply_all_alias.subject.as_deref(), Some("Re: Launch"));
+        assert_eq!(
+            reply_all_alias.self_address.as_deref(),
+            Some("Me <me@example.com>")
+        );
+
+        let reply_all_snake: DraftRequest = serde_json::from_str(
+            r#"{"request_id":"r1","account_id":"a1","reply_mode":"reply_all"}"#,
+        )
+        .expect("reply_all snake_case must deserialize");
+        assert_eq!(reply_all_snake.reply_mode, DraftReplyMode::ReplyAll);
+
+        let forward: DraftRequest = serde_json::from_str(
+            r#"{"request_id":"r2","account_id":"a1","reply_mode":"forward"}"#,
+        )
+        .expect("forward must deserialize");
+        assert_eq!(forward.reply_mode, DraftReplyMode::Forward);
     }
 }

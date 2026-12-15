@@ -304,14 +304,56 @@ pub enum DraftTone {
     Direct,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftReplyMode {
+    #[default]
+    Reply,
+    #[serde(alias = "replyAll")]
+    ReplyAll,
+    Forward,
+}
+
+fn deserialize_reply_mode_default<'de, D>(
+    deserializer: D,
+) -> std::result::Result<DraftReplyMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<DraftReplyMode>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_vec_string_default<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftRequest {
     pub request_id: String,
     pub account_id: String,
+    #[serde(default)]
     pub thread_id: Option<String>,
+    #[serde(default)]
     pub prompt: String,
+    #[serde(default)]
     pub thread_context: Option<String>,
+    #[serde(default)]
     pub tone: Option<DraftTone>,
+    #[serde(default, deserialize_with = "deserialize_reply_mode_default")]
+    pub reply_mode: DraftReplyMode,
+    #[serde(default, deserialize_with = "deserialize_vec_string_default")]
+    pub to: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_string_default")]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub self_address: Option<String>,
 }
 
 /// Draft suggestion returned by a `DraftProvider`.

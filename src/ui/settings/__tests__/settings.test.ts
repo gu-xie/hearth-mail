@@ -252,6 +252,7 @@ describe("SettingsPanel SSR smoke tests", () => {
       }),
     );
     expect(draftHtml).toContain("Manual Send Only");
+    expect(draftHtml).toContain("Auto-suggest ghost replies");
     expect(draftHtml).toContain("openai_compatible");
     expect(draftHtml).toContain("qwen2.5:7b");
     expect(draftHtml).toContain("Test connection");
@@ -314,6 +315,8 @@ describe("SettingsPanel SSR smoke tests", () => {
       }),
     );
     expect(privacyHtml).toContain("local_only_mode");
+    expect(privacyHtml).toContain("Load remote images automatically");
+    expect(privacyHtml).toContain("load_remote_images_by_default");
     expect(privacyHtml).toContain("Open What Left My Mac");
 
     const networkHtml = renderToStaticMarkup(
@@ -431,6 +434,42 @@ describe("Appearance theme & backward-compatible config.layout.palette", () => {
     });
     expect(sanitizedOmitted.layout.palette).toBe("indigo");
     expect(validateAppConfig(sanitizedOmitted)).toEqual([]);
+  });
+
+  it("defaults auto_draft_on_reply and load_remote_images_by_default to true and preserves explicit false", () => {
+    expect(DEFAULT_APP_CONFIG.drafting.auto_draft_on_reply).toBe(true);
+    expect(DEFAULT_APP_CONFIG.privacy.load_remote_images_by_default).toBe(true);
+
+    const legacyDrafting = {
+      ...DEFAULT_APP_CONFIG.drafting,
+    } as Partial<AppConfig["drafting"]>;
+    delete legacyDrafting.auto_draft_on_reply;
+    const legacyPrivacy = {
+      ...DEFAULT_APP_CONFIG.privacy,
+    } as Partial<AppConfig["privacy"]>;
+    delete legacyPrivacy.load_remote_images_by_default;
+
+    const hydrated = stripSecretsFromConfig({
+      ...DEFAULT_APP_CONFIG,
+      drafting: legacyDrafting as AppConfig["drafting"],
+      privacy: legacyPrivacy as AppConfig["privacy"],
+    });
+    expect(hydrated.drafting.auto_draft_on_reply).toBe(true);
+    expect(hydrated.privacy.load_remote_images_by_default).toBe(true);
+
+    const explicitFalse = stripSecretsFromConfig({
+      ...DEFAULT_APP_CONFIG,
+      drafting: {
+        ...DEFAULT_APP_CONFIG.drafting,
+        auto_draft_on_reply: false,
+      },
+      privacy: {
+        ...DEFAULT_APP_CONFIG.privacy,
+        load_remote_images_by_default: false,
+      },
+    });
+    expect(explicitFalse.drafting.auto_draft_on_reply).toBe(false);
+    expect(explicitFalse.privacy.load_remote_images_by_default).toBe(false);
   });
 });
 

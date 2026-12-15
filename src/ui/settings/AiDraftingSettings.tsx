@@ -320,6 +320,40 @@ export function AiDraftingSettings({
         <div className="hearth-toggle-row">
           <div>
             <div className="hearth-toggle-title">
+              Auto-suggest ghost replies
+            </div>
+            <div className="hearth-toggle-desc">
+              Automatically run the AI drafting model when opening Reply, Reply
+              All, or Forward to preview a context-aware ghost completion (press
+              Tab or click to apply). Prompt-intensive; turn off to draft on
+              demand.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.drafting.auto_draft_on_reply ?? true}
+            aria-label="Auto-suggest ghost replies"
+            className={`hearth-switch ${
+              (config.drafting.auto_draft_on_reply ?? true) ? "on" : ""
+            }`}
+            onClick={() =>
+              onChange({
+                ...config,
+                drafting: {
+                  ...config.drafting,
+                  auto_draft_on_reply: !(
+                    config.drafting.auto_draft_on_reply ?? true
+                  ),
+                },
+              })
+            }
+          />
+        </div>
+
+        <div className="hearth-toggle-row">
+          <div>
+            <div className="hearth-toggle-title">
               Ask before falling back to cloud
             </div>
             <div className="hearth-toggle-desc">

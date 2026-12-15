@@ -337,6 +337,96 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(statusBox?.textContent).toContain("qwen2.5:7b");
   });
 
+  it("renders and toggles Auto-suggest ghost replies in AiDraftingSettings", () => {
+    const onChange = vi.fn();
+
+    act(() => {
+      root.render(
+        <AiDraftingSettings config={DEFAULT_APP_CONFIG} onChange={onChange} />,
+      );
+    });
+
+    expect(container.textContent).toContain("Auto-suggest ghost replies");
+    expect(container.textContent).toContain(
+      "Prompt-intensive; turn off to draft on demand.",
+    );
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Auto-suggest ghost replies"]',
+    )!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    act(() => {
+      toggle.click();
+    });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const nextConfig = onChange.mock.calls[0][0];
+    expect(nextConfig.drafting.auto_draft_on_reply).toBe(false);
+
+    // Rerender with explicit false value and confirm aria-checked reflects false.
+    act(() => {
+      root.render(
+        <AiDraftingSettings config={nextConfig} onChange={onChange} />,
+      );
+    });
+    const updatedToggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Auto-suggest ghost replies"]',
+    )!;
+    expect(updatedToggle.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("renders and toggles Load remote images automatically in Privacy & Controls", async () => {
+    const onChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SettingsPanel
+          config={DEFAULT_APP_CONFIG}
+          initialTab="privacy_controls"
+          autoSave={false}
+          onConfigChange={onChange}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Load remote images automatically");
+    expect(container.textContent).toContain(
+      "Show remote images in HTML emails by default.",
+    );
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Load remote images automatically"]',
+    )!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    act(() => {
+      toggle.click();
+    });
+
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const nextConfig = onChange.mock.calls[0][0];
+    expect(nextConfig.privacy.load_remote_images_by_default).toBe(false);
+
+    await act(async () => {
+      root.render(
+        <SettingsPanel
+          config={nextConfig}
+          initialTab="privacy_controls"
+          autoSave={false}
+          onConfigChange={onChange}
+        />,
+      );
+    });
+
+    const updatedToggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Load remote images automatically"]',
+    )!;
+    expect(updatedToggle.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("renders SelfAliasesSettings in Accounts tab, saves valid aliases, and rejects invalid addresses", async () => {
     await act(async () => {
       root.render(
