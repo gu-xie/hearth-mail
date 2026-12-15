@@ -26,13 +26,19 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
 
 jobs:
   release-macos:
-    name: Build & Publish macOS Release
+    name: Build & Notarize macOS Release
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, hearth-mail-mac]
+    env:
+      CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
+    outputs:
+      skip: ${{ steps.skip_check.outputs.skip }}
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+      commit_sha: ${{ steps.push_tag.outputs.commit_sha }}
     steps:
       - name: Checkout repository with full tag history
         uses: actions/checkout@v4
@@ -270,19 +276,20 @@ jobs:
           grep -q "accepted" <<<"$SPCTL_DMG" || { echo "::error::Gatekeeper rejected DMG" >&2; exit 1; }
           grep -q "source=Notarized Developer ID" <<<"$SPCTL_DMG" || { echo "::error::Expected source=Notarized Developer ID for DMG" >&2; exit 1; }
 
-          # Checksums over the final, stapled artifacts
+          # Checksums over the final, stapled macOS artifacts (combined with Windows in publish-release)
           (
             cd "$STAGE_DIR"
             shasum -a 256 \
               "$DMG_NAME" \
               "$UPDATER_TGZ" \
               "$UPDATER_TGZ.sig" \
-              > SHA256SUMS.txt
-            cat SHA256SUMS.txt
+              > SHA256SUMS-macos.txt
+            cat SHA256SUMS-macos.txt
           )
           echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Commit version bump, tag release, and push to main
+        id: push_tag
         if: steps.skip_check.outputs.skip != 'true'
         env:
           NEXT_TAG: ${{ steps.bump.outputs.tag }}
@@ -299,45 +306,37 @@ jobs:
             git tag -a "${NEXT_TAG}" -m "Hearth Mail ${NEXT_TAG}"
             git push --atomic origin HEAD:main "refs/tags/${NEXT_TAG}"
           fi
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Create and publish GitHub Release
+      - name: Create draft GitHub Release with macOS assets
         if: steps.skip_check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NEXT_TAG: ${{ steps.bump.outputs.tag }}
-          NEXT_VERSION: ${{ steps.bump.outputs.version }}
           STAGE_DIR: ${{ steps.package.outputs.stage_dir }}
         run: |
           UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"
 
-          # Create as a draft first: releases/latest/download/latest.json must never point at a
-          # release whose updater manifest is not uploaded yet.
+          # Keep as draft until BOTH macOS and Windows jobs succeed; publish-release writes
+          # latest.json and SHA256SUMS.txt once and flips --draft=false --latest.
           gh release create "${NEXT_TAG}" \
             "${STAGE_DIR}/Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg" \
             "${STAGE_DIR}/${UPDATER_TGZ}" \
             "${STAGE_DIR}/${UPDATER_TGZ}.sig" \
-            "${STAGE_DIR}/SHA256SUMS.txt" \
             --title "Hearth Mail ${NEXT_TAG}" \
             --generate-notes \
             --draft
 
-          # tauri-plugin-updater static manifest, using the generated release notes.
-          gh release view "${NEXT_TAG}" --json body --jq .body > "${STAGE_DIR}/release-notes.md"
-          if ! grep -q '[^[:space:]]' "${STAGE_DIR}/release-notes.md"; then
-            echo "::error::Release notes body for ${NEXT_TAG} is empty after --generate-notes; refusing to publish a release with blank notes." >&2
-            exit 1
-          fi
-          node scripts/make-updater-manifest.mjs \
-            --version "${NEXT_VERSION}" \
-            --notes-file "${STAGE_DIR}/release-notes.md" \
-            --platform darwin-aarch64 \
-            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${NEXT_TAG}/${UPDATER_TGZ}" \
-            --sig-file "${STAGE_DIR}/${UPDATER_TGZ}.sig" \
-            --out "${STAGE_DIR}/latest.json"
-          cat "${STAGE_DIR}/latest.json"
-          gh release upload "${NEXT_TAG}" "${STAGE_DIR}/latest.json"
-
-          gh release edit "${NEXT_TAG}" --draft=false --latest
+      - name: Upload macOS release metadata for publish job
+        if: steps.skip_check.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-meta
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            ${{ steps.package.outputs.stage_dir }}/Hearth-Mail-${{ steps.bump.outputs.tag }}-macos-aarch64.app.tar.gz.sig
+            ${{ steps.package.outputs.stage_dir }}/SHA256SUMS-macos.txt
 
       - name: Clean up release staging directory
         if: always() && steps.package.outputs.stage_dir != ''
@@ -352,3 +351,311 @@ jobs:
           fi
           security delete-keychain "${SIGNING_KEYCHAIN_PATH}" || true
           rm -f "${SIGNING_CERT_PATH:-}" "${SIGNING_ORIG_KEYCHAINS_FILE:-}"
+
+  release-windows:
+    name: Build & Sign Windows Release
+    needs: [release-macos]
+    if: needs.release-macos.outputs.skip != 'true'
+    runs-on: windows-latest
+    environment: windows-signing
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - name: Checkout bumped release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-macos.outputs.commit_sha }}
+
+      - name: Verify bumped release version and signing secrets
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.release-macos.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $pkgVersion = (Get-Content -Raw "package.json" | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content -Raw "src-tauri\tauri.conf.json" | ConvertFrom-Json).version
+          if ($pkgVersion -ne $env:EXPECTED_VERSION -or $tauriVersion -ne $env:EXPECTED_VERSION) {
+            throw "Checked-out manifest version mismatch: expected $($env:EXPECTED_VERSION), got package.json=$pkgVersion tauri.conf.json=$tauriVersion"
+          }
+          $missing = @()
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            $missing += "TAURI_SIGNING_PRIVATE_KEY"
+          }
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            $missing += "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+          }
+          if ($missing.Count -gt 0) {
+            throw "Missing required GitHub repository secrets for signed Windows release: $($missing -join ', ')"
+          }
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Tauri CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.13.1
+
+      - name: Install frontend dependencies and check bundle identity
+        run: |
+          node scripts/check-bundle-identity.mjs
+          pnpm install --frozen-lockfile
+
+      - name: Build Windows application binary
+        timeout-minutes: 30
+        env:
+          # Embed the official Hearth Mail Google OAuth client at compile time ONLY in official
+          # releases. Never echo or log these values.
+          HEARTH_GOOGLE_CLIENT_ID: ${{ vars.HEARTH_GOOGLE_CLIENT_ID }}
+          HEARTH_GOOGLE_CLIENT_SECRET: ${{ secrets.HEARTH_GOOGLE_CLIENT_SECRET }}
+        run: cargo tauri build --ci --no-bundle --no-sign
+
+      - name: Verify built Windows application binary exists
+        shell: pwsh
+        run: |
+          $exe = Join-Path "${{ github.workspace }}" "target\release\hearth-mail.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected built Windows app binary at $exe"
+          }
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: 58dc3e9d-8631-4e82-abbd-80390eb1b269
+          tenant-id: ed8aaa96-56a2-47a8-85ef-f8c626df7cac
+          subscription-id: 1967a4fc-1a92-47da-b21b-a8ee7b1d7d8c
+
+      - name: Sign Windows application binary
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: hearthmail-signing
+          certificate-profile-name: hearth-mail-public
+          files: ${{ github.workspace }}\target\release\hearth-mail.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify application binary Authenticode signature before bundling
+        shell: pwsh
+        run: |
+          $exe = Join-Path "${{ github.workspace }}" "target\release\hearth-mail.exe"
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "App binary (pre-bundle): $exe"
+          Write-Host "  Status: $($sig.Status)"
+          Write-Host "  StatusMessage: $($sig.StatusMessage)"
+          Write-Host "  SignerCertificate.Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") {
+            throw "Authenticode signature invalid for app binary ($exe): Status=$($sig.Status) ($($sig.StatusMessage))"
+          }
+          if ($sig.SignerCertificate.Subject -notmatch 'CN="?Gu Yan Xie"?(,|$)') {
+            throw "Unexpected SignerCertificate.Subject for app binary ($exe): $($sig.SignerCertificate.Subject)"
+          }
+
+      - name: Bundle Windows NSIS installer (preserving signed app binary)
+        id: bundle_nsis
+        shell: pwsh
+        env:
+          NEXT_TAG: ${{ needs.release-macos.outputs.tag }}
+        run: |
+          $cfg = Join-Path $env:RUNNER_TEMP "win-nsis-bundle.json"
+          [System.IO.File]::WriteAllText($cfg, '{"bundle":{"createUpdaterArtifacts":false}}')
+          # --no-binary-patching keeps the Authenticode signature on target\release\hearth-mail.exe intact.
+          cargo tauri bundle --ci --bundles nsis --no-binary-patching --no-sign --config $cfg
+          $installers = @(Get-ChildItem -Path "target\release\bundle\nsis" -Filter "*-setup.exe")
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one NSIS setup installer in target\release\bundle\nsis, found $($installers.Count)"
+          }
+          $stageDir = Join-Path $env:RUNNER_TEMP "release-artifacts-$($env:NEXT_TAG)"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          $setupName = "Hearth-Mail-$($env:NEXT_TAG)-windows-x86_64-setup.exe"
+          $setupPath = Join-Path $stageDir $setupName
+          Copy-Item -Path $installers[0].FullName -Destination $setupPath -Force
+          "stage_dir=$stageDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "setup_name=$setupName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "setup_path=$setupPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Sign Windows NSIS installer
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: hearthmail-signing
+          certificate-profile-name: hearth-mail-public
+          files: ${{ steps.bundle_nsis.outputs.setup_path }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Authenticode signatures on app binary and NSIS installer
+        shell: pwsh
+        run: |
+          $targets = @(
+            @{ Label = "App binary"; Path = (Join-Path "${{ github.workspace }}" "target\release\hearth-mail.exe") },
+            @{ Label = "NSIS installer"; Path = "${{ steps.bundle_nsis.outputs.setup_path }}" }
+          )
+          foreach ($target in $targets) {
+            if (-not (Test-Path $target.Path)) {
+              throw "Missing signed file ($($target.Label)): $($target.Path)"
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $target.Path
+            Write-Host "$($target.Label): $($target.Path)"
+            Write-Host "  Status: $($sig.Status)"
+            Write-Host "  StatusMessage: $($sig.StatusMessage)"
+            Write-Host "  SignerCertificate.Subject: $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              throw "Authenticode signature check failed for $($target.Label) ($($target.Path)): Status=$($sig.Status) ($($sig.StatusMessage))"
+            }
+            if ($sig.SignerCertificate.Subject -notmatch 'CN="?Gu Yan Xie"?(,|$)') {
+              throw "Unexpected SignerCertificate.Subject for $($target.Label) ($($target.Path)): $($sig.SignerCertificate.Subject)"
+            }
+          }
+
+      - name: Compute updater signature over final signed NSIS installer and SHA256 checksums
+        shell: pwsh
+        env:
+          NEXT_VERSION: ${{ needs.release-macos.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $setupPath = "${{ steps.bundle_nsis.outputs.setup_path }}"
+          $setupName = "${{ steps.bundle_nsis.outputs.setup_name }}"
+          $stageDir = "${{ steps.bundle_nsis.outputs.stage_dir }}"
+          $sigPath = "$setupPath.sig"
+
+          # Ed25519 updater signature computed over the FINAL Authenticode-signed NSIS installer.
+          cargo tauri signer sign --app-version "$env:NEXT_VERSION" "$setupPath"
+          if (-not (Test-Path $sigPath) -or (Get-Item $sigPath).Length -eq 0) {
+            throw "Missing or empty updater signature: $sigPath"
+          }
+
+          $hashExe = (Get-FileHash -Algorithm SHA256 -Path $setupPath).Hash.ToLowerInvariant()
+          $hashSig = (Get-FileHash -Algorithm SHA256 -Path $sigPath).Hash.ToLowerInvariant()
+          $checksumPath = Join-Path $stageDir "SHA256SUMS-windows.txt"
+          $lines = @(
+            "$hashExe  $setupName",
+            "$hashSig  $setupName.sig"
+          )
+          [System.IO.File]::WriteAllText($checksumPath, (($lines -join "`n") + "`n"))
+          Get-Content $checksumPath
+
+      - name: Upload Windows release assets to draft GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TAG: ${{ needs.release-macos.outputs.tag }}
+        run: |
+          gh release upload "$env:NEXT_TAG" `
+            "${{ steps.bundle_nsis.outputs.setup_path }}" `
+            "${{ steps.bundle_nsis.outputs.setup_path }}.sig" `
+            --clobber
+
+      - name: Upload Windows release metadata for publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-meta
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            ${{ steps.bundle_nsis.outputs.setup_path }}.sig
+            ${{ steps.bundle_nsis.outputs.stage_dir }}\SHA256SUMS-windows.txt
+
+      - name: Clean up Windows release staging directory
+        if: always() && steps.bundle_nsis.outputs.stage_dir != ''
+        shell: pwsh
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "${{ steps.bundle_nsis.outputs.stage_dir }}"
+
+  publish-release:
+    name: Finalize & Publish Multi-Platform Release
+    needs: [release-macos, release-windows]
+    if: needs.release-macos.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout bumped release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-macos.outputs.commit_sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download macOS release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-meta
+          path: ${{ runner.temp }}/release-publish-${{ needs.release-macos.outputs.tag }}
+
+      - name: Download Windows release metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-meta
+          path: ${{ runner.temp }}/release-publish-${{ needs.release-macos.outputs.tag }}
+
+      - name: Generate multi-platform latest.json, SHA256SUMS.txt, and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TAG: ${{ needs.release-macos.outputs.tag }}
+          NEXT_VERSION: ${{ needs.release-macos.outputs.version }}
+          STAGE_DIR: ${{ runner.temp }}/release-publish-${{ needs.release-macos.outputs.tag }}
+        run: |
+          MACOS_DMG="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
+          MACOS_UPDATER_TGZ="Hearth-Mail-${NEXT_TAG}-macos-aarch64.app.tar.gz"
+          WINDOWS_SETUP_EXE="Hearth-Mail-${NEXT_TAG}-windows-x86_64-setup.exe"
+
+          # Combine platform checksums once after both macOS and Windows succeed.
+          cat "${STAGE_DIR}/SHA256SUMS-macos.txt" "${STAGE_DIR}/SHA256SUMS-windows.txt" > "${STAGE_DIR}/SHA256SUMS.txt"
+          for asset in \
+            "${MACOS_DMG}" \
+            "${MACOS_UPDATER_TGZ}" \
+            "${MACOS_UPDATER_TGZ}.sig" \
+            "${WINDOWS_SETUP_EXE}" \
+            "${WINDOWS_SETUP_EXE}.sig"; do
+            grep -Fq "  ${asset}" "${STAGE_DIR}/SHA256SUMS.txt" || {
+              echo "::error::Missing SHA256SUMS.txt entry for ${asset}" >&2
+              exit 1
+            }
+          done
+          cat "${STAGE_DIR}/SHA256SUMS.txt"
+
+          # tauri-plugin-updater static manifest covering both macOS and Windows, using the generated release notes.
+          gh release view "${NEXT_TAG}" --json body --jq .body > "${STAGE_DIR}/release-notes.md"
+          if ! grep -q '[^[:space:]]' "${STAGE_DIR}/release-notes.md"; then
+            echo "::error::Release notes body for ${NEXT_TAG} is empty after --generate-notes; refusing to publish a release with blank notes." >&2
+            exit 1
+          fi
+          node scripts/make-updater-manifest.mjs \
+            --version "${NEXT_VERSION}" \
+            --notes-file "${STAGE_DIR}/release-notes.md" \
+            --platform darwin-aarch64 \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${NEXT_TAG}/${MACOS_UPDATER_TGZ}" \
+            --sig-file "${STAGE_DIR}/${MACOS_UPDATER_TGZ}.sig" \
+            --platform windows-x86_64 \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${NEXT_TAG}/${WINDOWS_SETUP_EXE}" \
+            --sig-file "${STAGE_DIR}/${WINDOWS_SETUP_EXE}.sig" \
+            --out "${STAGE_DIR}/latest.json"
+          cat "${STAGE_DIR}/latest.json"
+
+          gh release upload "${NEXT_TAG}" \
+            "${STAGE_DIR}/SHA256SUMS.txt" \
+            "${STAGE_DIR}/latest.json" \
+            --clobber
+
+          gh release edit "${NEXT_TAG}" --draft=false --latest
