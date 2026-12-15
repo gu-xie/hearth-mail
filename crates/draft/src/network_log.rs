@@ -103,6 +103,9 @@ pub(crate) fn build_draft_network_log_entry(
         duration_ms,
         user_approved,
         error,
+        throttled: false,
+        retry_attempt: None,
+        repair_count: None,
         created_at: Utc::now(),
     }
 }

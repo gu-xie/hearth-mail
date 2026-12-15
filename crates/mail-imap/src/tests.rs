@@ -1388,3 +1388,181 @@ async fn imap_move_category_sends_no_category_label_changes_except_spam() {
     assert!(srv_gen.state.folder_messages("INBOX").is_empty());
     assert_eq!(srv_gen.state.folder_messages("Junk").len(), 1);
 }
+
+/// #121: Gmail IMAP archive works via UID MOVE to `[Gmail]/All Mail`, is idempotent when
+/// re-applied, falls back to `\Deleted`+`EXPUNGE` in `INBOX` when `[Gmail]/All Mail` is hidden,
+/// and supports one-time `repair_archived_threads` without ever deleting/trashing.
+#[tokio::test]
+async fn gmail_imap_archive_idempotency_hidden_all_mail_and_repair() {
+    let srv = spawn_fake_mail_server(FakeServerOptions::gmail(
+        "arch@example.test",
+        "archpass12345678",
+    ))
+    .await;
+
+    let tid1: u64 = 0x18c5_0000_0000_0011;
+    let tid2: u64 = 0x18c5_0000_0000_0022;
+    let tid3: u64 = 0x18c5_0000_0000_0033;
+    srv.state.add_gmail_message(
+        tid1,
+        0x18c5_0000_0000_1011,
+        &["\\Inbox"],
+        &[],
+        b"From: A <a@example.test>\r\nSubject: Archived 1\r\nMessage-ID: <a1@example.test>\r\n\r\nOne\r\n",
+    );
+    srv.state.add_gmail_message(
+        tid2,
+        0x18c5_0000_0000_1022,
+        &["\\Inbox"],
+        &[],
+        b"From: B <b@example.test>\r\nSubject: Archived 2\r\nMessage-ID: <a2@example.test>\r\n\r\nTwo\r\n",
+    );
+    srv.state.add_gmail_message(
+        tid3,
+        0x18c5_0000_0000_1033,
+        &["\\Inbox"],
+        &[],
+        b"From: C <c@example.test>\r\nSubject: Stay Inbox\r\nMessage-ID: <a3@example.test>\r\n\r\nThree\r\n",
+    );
+
+    let (account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-gm-arch",
+        "arch@example.test",
+        ImapPreset::Gmail,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::Tls,
+        "archpass12345678",
+        srv.tls_client.clone(),
+    );
+
+    let hex1 = format!("{tid1:x}");
+    let hex2 = format!("{tid2:x}");
+
+    // Archive tid1 -> leaves INBOX, stays in All Mail, zero Trash.
+    provider
+        .apply_op(&account, &make_op(&account.id, &hex1, OpKind::Archive))
+        .await
+        .unwrap();
+    assert_eq!(srv.state.folder_messages("INBOX").len(), 2);
+    assert_eq!(srv.state.folder_messages("[Gmail]/All Mail").len(), 3);
+    assert!(srv.state.folder_messages("[Gmail]/Trash").is_empty());
+
+    // Re-applying Archive on already-archived tid1 is idempotent (Ok, not NotFound).
+    provider
+        .apply_op(&account, &make_op(&account.id, &hex1, OpKind::Archive))
+        .await
+        .unwrap();
+    assert_eq!(srv.state.folder_messages("INBOX").len(), 2);
+
+    // One-time repair archives tid2 (still in server INBOX), skips already-archived tid1,
+    // and leaves tid3 untouched in INBOX.
+    let locally_archived: std::collections::HashSet<String> =
+        [hex1.clone(), hex2.clone()].into_iter().collect();
+    let repaired = provider
+        .repair_archived_threads(&account, &locally_archived)
+        .await
+        .unwrap();
+    assert_eq!(repaired, 1);
+    assert_eq!(srv.state.folder_messages("INBOX").len(), 1);
+    assert_eq!(
+        srv.state.folder_messages("INBOX")[0].x_gm_thrid,
+        Some(tid3)
+    );
+    assert_eq!(srv.state.folder_messages("[Gmail]/All Mail").len(), 3);
+    assert!(srv.state.folder_messages("[Gmail]/Trash").is_empty());
+
+    // Running repair a second time is a 0-count idempotent no-op.
+    let repaired_again = provider
+        .repair_archived_threads(&account, &locally_archived)
+        .await
+        .unwrap();
+    assert_eq!(repaired_again, 0);
+
+    // Hidden `[Gmail]/All Mail` fallback: removing `[Gmail]/All Mail` from IMAP still archives
+    // tid3 out of INBOX via `\Deleted` + `EXPUNGE`.
+    srv.state
+        .folders
+        .lock()
+        .unwrap()
+        .remove("[Gmail]/All Mail");
+    let hex3 = format!("{tid3:x}");
+    provider
+        .apply_op(&account, &make_op(&account.id, &hex3, OpKind::Archive))
+        .await
+        .unwrap();
+    assert!(srv.state.folder_messages("INBOX").is_empty());
+}
+
+/// #121: Generic IMAP Archive returns an explicit Unsupported error when no Archive/All Mail
+/// folder exists (never silently succeeds), and repair works when Archive exists.
+#[tokio::test]
+async fn generic_imap_archive_fails_explicitly_without_archive_folder_and_repairs_when_present() {
+    let srv = spawn_fake_mail_server(FakeServerOptions::generic(
+        "gen@example.test",
+        "genpass12345678",
+    ))
+    .await;
+
+    let raw1 = b"From: X <x@example.test>\r\nSubject: One\r\nMessage-ID: <g1@example.test>\r\n\r\nBody\r\n";
+    let raw2 = b"From: Y <y@example.test>\r\nSubject: Two\r\nMessage-ID: <g2@example.test>\r\n\r\nBody\r\n";
+    srv.state.add_generic_message("INBOX", &[], raw1);
+    srv.state.add_generic_message("INBOX", &[], raw2);
+
+    let (account, _db, _sec, _logs, provider) = setup_account_and_provider(
+        "acc-gen-1",
+        "gen@example.test",
+        ImapPreset::Fastmail,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::StartTls,
+        "genpass12345678",
+        srv.tls_client.clone(),
+    );
+
+    let synced = provider.sync_detailed(&account).await.unwrap();
+    assert_eq!(synced.fetched_threads.len(), 2);
+    let tid1 = synced
+        .fetched_threads
+        .iter()
+        .find(|t| t.thread.subject == "One")
+        .unwrap()
+        .thread
+        .provider_thread_id
+        .clone();
+
+    // Repair moves only tid1 from INBOX to Archive, leaving tid2 in INBOX.
+    let archived_set: std::collections::HashSet<String> = [tid1.clone()].into_iter().collect();
+    let repaired = provider
+        .repair_archived_threads(&account, &archived_set)
+        .await
+        .unwrap();
+    assert_eq!(repaired, 1);
+    assert_eq!(srv.state.folder_messages("INBOX").len(), 1);
+    assert_eq!(srv.state.folder_messages("Archive").len(), 1);
+
+    // Re-running Archive op on already-archived tid1 is idempotent.
+    provider
+        .apply_op(&account, &make_op(&account.id, &tid1, OpKind::Archive))
+        .await
+        .unwrap();
+
+    // Remove Archive folder -> archiving remaining thread MUST return Unsupported, not Ok(()).
+    srv.state.folders.lock().unwrap().remove("Archive");
+    let tid2 = synced
+        .fetched_threads
+        .iter()
+        .find(|t| t.thread.subject == "Two")
+        .unwrap()
+        .thread
+        .provider_thread_id
+        .clone();
+    let err = provider
+        .apply_op(&account, &make_op(&account.id, &tid2, OpKind::Archive))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, HearthError::Unsupported(_)));
+    assert_eq!(srv.state.folder_messages("INBOX").len(), 1);
+}

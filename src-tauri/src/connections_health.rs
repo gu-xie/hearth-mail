@@ -135,7 +135,7 @@ pub fn token_health_with_imap(
     now: DateTime<Utc>,
 ) -> (TokenHealth, Option<DateTime<Utc>>) {
     let (health, expires_at, _) =
-        token_health_snapshot(secrets, account, imap_cfg, demo_mode, now);
+        token_health_snapshot(secrets, account, imap_cfg, false, demo_mode, now);
     (health, expires_at)
 }
 
@@ -143,6 +143,7 @@ fn token_health_snapshot(
     secrets: &dyn SecretStore,
     account: &Account,
     imap_cfg: Option<&ImapAccountConfig>,
+    account_reconnect_required: bool,
     demo_mode: bool,
     now: DateTime<Utc>,
 ) -> (TokenHealth, Option<DateTime<Utc>>, Option<GmailOAuthClientKind>) {
@@ -167,13 +168,23 @@ fn token_health_snapshot(
             }
         }
         MailProviderKind::Gmail => {
-            if !secrets
+            let has_secret = secrets
                 .has_secret(&token_secret_key(&account.id))
-                .unwrap_or(false)
-            {
-                return (TokenHealth::Missing, None, None);
+                .unwrap_or(false);
+            let loaded = if has_secret {
+                load_tokens(secrets, &account.id).ok()
+            } else {
+                None
+            };
+            let client_kind = loaded.as_ref().map(|t| t.client_kind);
+            if account_reconnect_required {
+                return (
+                    TokenHealth::ReconnectRequired,
+                    loaded.as_ref().and_then(|t| t.expires_at),
+                    client_kind,
+                );
             }
-            let Ok(tokens) = load_tokens(secrets, &account.id) else {
+            let Some(tokens) = loaded else {
                 return (TokenHealth::Missing, None, None);
             };
             let expired = tokens.expires_at.is_some_and(|at| at <= now);
@@ -211,8 +222,26 @@ pub fn account_health_with_imap(
     demo_mode: bool,
     now: DateTime<Utc>,
 ) -> AccountHealth {
-    let (token, token_expires_at, oauth_client_kind) =
-        token_health_snapshot(secrets, account, imap_cfg, demo_mode, now);
+    account_health_with_reconnect(secrets, account, imap_cfg, None, demo_mode, now)
+}
+
+pub fn account_health_with_reconnect(
+    secrets: &dyn SecretStore,
+    account: &Account,
+    imap_cfg: Option<&ImapAccountConfig>,
+    account_reconnect: Option<(bool, Option<String>)>,
+    demo_mode: bool,
+    now: DateTime<Utc>,
+) -> AccountHealth {
+    let (gmail_reconnect_flag, gmail_reconnect_reason) = account_reconnect.unwrap_or((false, None));
+    let (token, token_expires_at, oauth_client_kind) = token_health_snapshot(
+        secrets,
+        account,
+        imap_cfg,
+        gmail_reconnect_flag,
+        demo_mode,
+        now,
+    );
     let sync = sync_health(account.last_sync_at, now);
     let address_unknown =
         account.email.trim().is_empty() || account.email == LEGACY_PLACEHOLDER_EMAIL;
@@ -221,10 +250,25 @@ pub fn account_health_with_imap(
         TokenHealth::Missing | TokenHealth::Expired | TokenHealth::ReconnectRequired
     );
     let reconnect_required = !demo_mode
-        && account.provider == MailProviderKind::Imap
-        && matches!(token, TokenHealth::ReconnectRequired | TokenHealth::Missing);
+        && match account.provider {
+            MailProviderKind::Imap => {
+                matches!(token, TokenHealth::ReconnectRequired | TokenHealth::Missing)
+            }
+            MailProviderKind::Gmail => {
+                gmail_reconnect_flag
+                    || matches!(
+                        token,
+                        TokenHealth::ReconnectRequired | TokenHealth::Expired | TokenHealth::Missing
+                    )
+            }
+            MailProviderKind::Outlook => false,
+        };
     let reconnect_reason = if reconnect_required {
-        imap_cfg.and_then(|c| c.reconnect_reason.clone())
+        match account.provider {
+            MailProviderKind::Imap => imap_cfg.and_then(|c| c.reconnect_reason.clone()),
+            MailProviderKind::Gmail => gmail_reconnect_reason,
+            MailProviderKind::Outlook => None,
+        }
     } else {
         None
     };
@@ -237,6 +281,12 @@ pub fn account_health_with_imap(
         })
     } else if account.provider == MailProviderKind::Imap && token == TokenHealth::Missing {
         "No app password found in Keychain. Reconnect with a new app password.".to_string()
+    } else if account.provider == MailProviderKind::Gmail && token == TokenHealth::ReconnectRequired
+    {
+        reconnect_reason.clone().unwrap_or_else(|| {
+            "Google sign-in expired or was revoked. Reconnect Gmail to resume syncing."
+                .to_string()
+        })
     } else if token_bad {
         "Signed out: the Keychain has no usable token. Connect Gmail again with this address."
             .to_string()
@@ -394,6 +444,12 @@ pub fn build_connections_health(
         .into_iter()
         .map(|cfg| (cfg.account_id.clone(), cfg))
         .collect();
+    let reconnect_states: HashMap<String, (bool, Option<String>)> = state
+        .db
+        .list_account_reconnect_states()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
     let tab_sources = state
         .db
         .list_account_tab_sources()
@@ -404,10 +460,11 @@ pub fn build_connections_health(
         .map_err(|e| e.to_string())?
         .iter()
         .map(|a| {
-            let mut h = account_health_with_imap(
+            let mut h = account_health_with_reconnect(
                 state.secrets.as_ref(),
                 a,
                 imap_configs.get(&a.id),
+                reconnect_states.get(&a.id).cloned(),
                 state.demo_mode,
                 now,
             );
@@ -741,5 +798,44 @@ mod tests {
         assert_eq!(missing.oauth_client_kind, None);
         let missing_json = serde_json::to_string(&missing).unwrap();
         assert!(!missing_json.contains("oauth_client_kind"));
+    }
+
+    #[test]
+    fn reports_gmail_dead_token_reconnect_required_from_account_state() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-gmail-health-{}", uuid::Uuid::new_v4()));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), dir.join("config.toml"));
+        let acc = gmail_account("acc-gmail-dead", "dead@synthetic.example", Some(2));
+        crate::storage::upsert_account(&state.db, &acc).unwrap();
+        save_tokens(secrets.as_ref(), &acc.id, &tokens(30, true)).unwrap();
+
+        let healthy = build_connections_health(&state, now()).unwrap();
+        assert_eq!(healthy.accounts[0].token, TokenHealth::Valid);
+        assert!(!healthy.accounts[0].reconnect_required);
+
+        state
+            .db
+            .mark_account_reconnect_required(&acc.id, "invalid_grant: token revoked", now())
+            .unwrap();
+        let dead = build_connections_health(&state, now()).unwrap();
+        assert_eq!(dead.accounts[0].token, TokenHealth::ReconnectRequired);
+        assert!(dead.accounts[0].reconnect_required);
+        assert!(dead.accounts[0].needs_attention);
+        assert_eq!(
+            dead.accounts[0].reconnect_reason.as_deref(),
+            Some("invalid_grant: token revoked")
+        );
+
+        state
+            .db
+            .clear_account_reconnect_required(&acc.id, now())
+            .unwrap();
+        let cleared = build_connections_health(&state, now()).unwrap();
+        assert_eq!(cleared.accounts[0].token, TokenHealth::Valid);
+        assert!(!cleared.accounts[0].reconnect_required);
+        assert_eq!(cleared.accounts[0].reconnect_reason, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
