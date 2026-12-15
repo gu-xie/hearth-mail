@@ -14,6 +14,12 @@ import {
 } from "./inboxState";
 import "./threadContextMenu.css";
 
+export interface ThreadContextMenuSenderBundle {
+  senderKey: string;
+  displayName: string;
+  enabled: boolean;
+}
+
 export interface ThreadContextMenuProps {
   thread: Thread;
   targetThreads: Thread[];
@@ -21,6 +27,12 @@ export interface ThreadContextMenuProps {
   y: number;
   categories: Category[];
   selectedCount: number;
+  senderBundle?: ThreadContextMenuSenderBundle | null;
+  onToggleSenderBundle?: (
+    senderKey: string,
+    enabled: boolean,
+    displayName?: string | null,
+  ) => void;
   onClose: () => void;
   onReply?: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
@@ -50,6 +62,8 @@ export function ThreadContextMenu({
   y,
   categories,
   selectedCount,
+  senderBundle,
+  onToggleSenderBundle,
   onClose,
   onReply,
   onReplyAll,
@@ -109,7 +123,11 @@ export function ThreadContextMenu({
   const hasUpdatesSubSection = allInUpdates && updatesSubCategories.length > 0;
   const hasMoveSubmenu =
     assignableCategories.length > 0 || hasUpdatesSubSection || Boolean(onOpenMovePicker);
+  const hasBundleToggle = Boolean(
+    senderBundle && senderBundle.senderKey && onToggleSenderBundle,
+  );
   const hasSpamAction = Boolean((allSpam && onUnmarkSpam) || (!allSpam && onMarkSpam));
+  const hasSenderSection = hasBundleToggle || hasSpamAction;
 
   const clearSubmenuCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -191,7 +209,7 @@ export function ThreadContextMenu({
         ? prev
         : { left, top, origin },
     );
-  }, [x, y, targetCount, selectedCount, hasSpamAction, hasMoveSubmenu]);
+  }, [x, y, targetCount, selectedCount, hasBundleToggle, hasSpamAction, hasMoveSubmenu]);
 
   useLayoutEffect(() => {
     if (!submenuOpen) return;
@@ -701,9 +719,35 @@ export function ThreadContextMenu({
           </button>
         )}
 
-        {hasSpamAction && (
+        {hasSenderSection && (
           <>
             <div className="thread-context-divider" role="separator" />
+            {hasBundleToggle && senderBundle && onToggleSenderBundle && (
+              <button
+                type="button"
+                role="menuitem"
+                className="thread-context-item"
+                data-testid={`context-bundle-toggle-${senderBundle.senderKey}`}
+                onMouseEnter={handleTopLevelOtherHover}
+                onClick={() => {
+                  onToggleSenderBundle(
+                    senderBundle.senderKey,
+                    !senderBundle.enabled,
+                    senderBundle.displayName,
+                  );
+                  onClose();
+                }}
+              >
+                <span className="thread-context-item-left">
+                  <Icon name="layers" />
+                  <span className="thread-context-item-label">
+                    {senderBundle.enabled
+                      ? `Stop grouping ${senderBundle.displayName}`
+                      : `Group ${senderBundle.displayName} by day`}
+                  </span>
+                </span>
+              </button>
+            )}
             {allSpam && onUnmarkSpam ? (
               <button
                 type="button"

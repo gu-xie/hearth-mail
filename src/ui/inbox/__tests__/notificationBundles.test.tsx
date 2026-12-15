@@ -341,13 +341,29 @@ describe("Notification bundling UI, keyboard Enter expand/collapse, and per-send
     expect(container.querySelector('[data-thread-id="thr-demo-rh-1"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="thr-demo-rh-8"]')).not.toBeNull();
 
-    // Clicking Bundle on an unbundled Robinhood row re-enables bundling
-    const rebundleBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="row-bundle-toggle-robinhood.com"]',
-    )!;
-    expect(rebundleBtn).not.toBeNull();
+    // Hover bar must not render a row-bundle-toggle-* button; re-bundling lives in the context menu
+    expect(container.querySelector('[data-testid^="row-bundle-toggle-"]')).toBeNull();
+    expect(container.querySelector('.row-actions-hover .btn-bundle-toggle')).toBeNull();
+
+    // Right-clicking an unbundled Robinhood row offers "Group Robinhood by day" and re-enables bundling
+    const rhRow = container.querySelector<HTMLElement>('[data-thread-id="thr-demo-rh-1"]')!;
+    expect(rhRow).not.toBeNull();
     await act(async () => {
-      rebundleBtn.click();
+      rhRow.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 160,
+        }),
+      );
+    });
+    const rebundleMenuItem = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((btn) => btn.textContent?.includes("Group Robinhood by day"));
+    expect(rebundleMenuItem).toBeDefined();
+    await act(async () => {
+      rebundleMenuItem!.click();
     });
     expect(onSetSenderBundleEnabled).toHaveBeenLastCalledWith(
       "robinhood.com",
