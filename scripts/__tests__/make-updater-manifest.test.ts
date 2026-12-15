@@ -81,4 +81,27 @@ describe("make-updater-manifest", () => {
       url: URL_AARCH64,
     });
   });
+
+  it("release.yml populates latest.json notes from the GitHub release body and rejects empty bodies", () => {
+    const workflow = readFileSync(
+      path.resolve(__dirname, "../../.github/workflows/release.yml"),
+      "utf8",
+    );
+    const bodyFetchIdx = workflow.indexOf(
+      'gh release view "${NEXT_TAG}" --json body --jq .body > "${STAGE_DIR}/release-notes.md"',
+    );
+    const emptyCheckIdx = workflow.indexOf(
+      "grep -q '[^[:space:]]' \"${STAGE_DIR}/release-notes.md\"",
+    );
+    const manifestIdx = workflow.indexOf(
+      '--notes-file "${STAGE_DIR}/release-notes.md"',
+    );
+    const publishIdx = workflow.indexOf(
+      'gh release edit "${NEXT_TAG}" --draft=false --latest',
+    );
+    expect(bodyFetchIdx).toBeGreaterThan(-1);
+    expect(emptyCheckIdx).toBeGreaterThan(bodyFetchIdx);
+    expect(manifestIdx).toBeGreaterThan(emptyCheckIdx);
+    expect(publishIdx).toBeGreaterThan(manifestIdx);
+  });
 });

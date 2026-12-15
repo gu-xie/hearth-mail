@@ -89,9 +89,12 @@ import {
 import {
   MoveToApplicationsPill,
   UpdatePill,
+  UpdateSheet,
+  WhatsNewSheet,
   shouldShowUpdatePill,
   useInstallLocation,
   useUpdater,
+  useWhatsNew,
 } from "./ui/updates";
 import { GoogleContactsReconnectBanner } from "./ui/contacts";
 
@@ -297,6 +300,7 @@ function MainApp() {
   }, [loadingOlderThreads, threads]);
   const searchLocalThreads = useCallback((query: ListThreadsRequest) => hearthApi.listThreads(query), []);
   const [configReady, setConfigReady] = useState(!tauri);
+  const [startupOnboardingChecked, setStartupOnboardingChecked] = useState(!tauri);
   const [config, setConfig] = useState<AppConfig>(() => {
     const initial = tauri ? DEFAULT_APP_CONFIG : BROWSER_DEMO_CONFIG;
     if (typeof window === "undefined") return initial;
@@ -393,6 +397,12 @@ function MainApp() {
   }, [classifyNotice]);
   const updater = useUpdater(tauri);
   const installLocation = useInstallLocation(tauri);
+  const [updateSheetOpen, setUpdateSheetOpen] = useState(false);
+  const whatsNew = useWhatsNew({
+    enabled: tauri,
+    ready: configReady && startupOnboardingChecked,
+    isOnboarding: view === "onboarding",
+  });
   const demoUpdateMode = useMemo(() => readDemoUpdateParam(tauri), [tauri]);
   const [demoUpdateInstalling, setDemoUpdateInstalling] = useState(
     () => demoUpdateMode === "installing",
@@ -637,9 +647,14 @@ function MainApp() {
     void configRequest.then((cfg) => {
       if (active) { setConfig(cfg); setConfigReady(true); }
     }).catch(() => {});
-    void Promise.all([accountsRequest, configRequest]).then(([accts, cfg]) => {
-      if (active && shouldShowFirstRun(cfg, accts)) setView("onboarding");
-    }).catch(() => {});
+    void Promise.all([accountsRequest, configRequest])
+      .then(([accts, cfg]) => {
+        if (active && shouldShowFirstRun(cfg, accts)) setView("onboarding");
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setStartupOnboardingChecked(true);
+      });
     void hearthApi.listNetworkLog(200).then((logs) => {
       if (active) setNetworkEntries(logs);
     }).catch(() => {});
@@ -1524,6 +1539,16 @@ function MainApp() {
         updateInstallError={effectiveUpdateError}
         onCheckForUpdates={() => void updater.checkNow()}
         onInstallUpdate={handleInstallUpdate}
+        onOpenReleaseNotes={
+          effectiveUpdateStatus?.current_version || whatsNew.installedVersion
+            ? () =>
+                whatsNew.openForVersion(
+                  effectiveUpdateStatus?.current_version ||
+                    whatsNew.installedVersion ||
+                    "",
+                )
+            : undefined
+        }
         isClassifying={isClassifying}
         lastClassifyResult={lastClassifyResult}
         classifyNotice={classifyNotice}
@@ -1572,7 +1597,13 @@ function MainApp() {
         olderThreadsError={olderThreadsError}
         onLoadOlderThreads={loadOlderThreads}
         searchThreads={showDemoData ? undefined : searchLocalThreads}
-        shortcutsEnabled={view === "inbox" && !composeOpen && !replyTarget}
+        shortcutsEnabled={
+          view === "inbox" &&
+          !composeOpen &&
+          !replyTarget &&
+          !updateSheetOpen &&
+          !whatsNew.sheet
+        }
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         activeClassifierId={activeClassifierId}
@@ -1778,7 +1809,30 @@ function MainApp() {
           result={effectiveUpdateStatus}
           installing={effectiveUpdateInstalling}
           error={effectiveUpdateError}
+          onOpenNotes={() => setUpdateSheetOpen(true)}
           onInstall={handleInstallUpdate}
+        />
+      )}
+
+      {effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config) && (
+        <UpdateSheet
+          open={updateSheetOpen}
+          result={effectiveUpdateStatus}
+          localOnly={config.privacy.local_only_mode}
+          installing={effectiveUpdateInstalling}
+          error={effectiveUpdateError}
+          onInstall={handleInstallUpdate}
+          onClose={() => setUpdateSheetOpen(false)}
+        />
+      )}
+
+      {whatsNew.sheet && (
+        <WhatsNewSheet
+          open={true}
+          fromVersion={whatsNew.sheet.fromVersion}
+          toVersion={whatsNew.sheet.toVersion}
+          localOnly={config.privacy.local_only_mode}
+          onClose={whatsNew.close}
         />
       )}
       </div>

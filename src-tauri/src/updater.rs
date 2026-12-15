@@ -8,6 +8,8 @@
 //! Installing is never automatic: [`install_update`] only runs when the user clicks
 //! "Download & Restart", and the frontend relaunches the app afterwards.
 
+use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -26,8 +28,29 @@ use crate::state::AppState;
 pub const UPDATE_ENDPOINT: &str =
     "https://github.com/gu-xie/hearth-mail/releases/latest/download/latest.json";
 
+/// Unauthenticated GitHub Releases API endpoint used on demand to load release notes.
+pub const RELEASES_API_ENDPOINT: &str =
+    "https://api.github.com/repos/gu-xie/hearth-mail/releases?per_page=100";
+
+/// Base URL for Hearth Mail releases on GitHub (browser link fallback).
+pub const RELEASES_PAGE_BASE: &str = "https://github.com/gu-xie/hearth-mail/releases";
+
+/// Timeout for fetching release notes from the GitHub Releases API.
+pub const RELEASE_NOTES_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `app_metadata` key storing the last installed version for which "What's new" was shown
+/// (or initialized on first launch). Stored in SQLite so it survives in-place updates.
+pub const METADATA_WHATS_NEW_LAST_SEEN_VERSION: &str = "whats_new.last_seen_version";
+
 const RELEASE_DOWNLOAD_PATH: &str = "/gu-xie/hearth-mail/releases/download/";
+const RELEASES_API_PATH_PREFIX: &str = "/repos/gu-xie/hearth-mail/releases";
 const MAX_UPDATE_REDIRECTS: usize = 5;
+
+fn is_releases_api_redirect_allowed(url: &url::Url) -> bool {
+    is_https_update_url(url)
+        && url.host_str() == Some("api.github.com")
+        && url.path().starts_with(RELEASES_API_PATH_PREFIX)
+}
 
 fn is_https_update_url(url: &url::Url) -> bool {
     url.scheme() == "https"
@@ -364,13 +387,15 @@ pub async fn run_update_check(
     Ok((result, requests))
 }
 
-/// Session state: the last check result and the update handle the user may choose to install.
+/// Session state: the last check result, pending update handle, and per-session release-notes cache.
 pub struct UpdaterState {
     last: Mutex<Option<UpdateCheckResult>>,
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     last_installed_bundle: Mutex<Option<std::path::PathBuf>>,
     check_lock: tokio::sync::Mutex<()>,
+    notes_cache: Mutex<ReleaseNotesCache>,
+    notes_fetch_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for UpdaterState {
@@ -380,8 +405,529 @@ impl Default for UpdaterState {
             pending: Mutex::new(None),
             last_installed_bundle: Mutex::new(None),
             check_lock: tokio::sync::Mutex::new(()),
+            notes_cache: Mutex::new(ReleaseNotesCache::default()),
+            notes_fetch_lock: tokio::sync::Mutex::new(()),
         }
     }
+}
+
+#[derive(Debug, Default)]
+struct ReleaseNotesCache {
+    /// Parsed releases from the latest successful GitHub Releases API fetch in this session.
+    releases: Option<Vec<GitHubRelease>>,
+    /// Normalized target versions for which an API fetch was already attempted this session.
+    attempted_targets: HashSet<String>,
+    /// Set on HTTP 403 or 429 so we do not retry until the next session.
+    rate_limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleaseIdent {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for PrereleaseIdent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Minimal SemVer 2.0.0 representation for comparing Hearth Mail release tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    prerelease: Vec<PrereleaseIdent>,
+}
+
+impl SemVer {
+    pub fn is_prerelease(&self) -> bool {
+        !self.prerelease.is_empty()
+    }
+
+    pub fn canonical(&self) -> String {
+        format!("{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.prerelease.cmp(&other.prerelease),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parses a semver string with an optional leading `v`/`V`.
+pub fn parse_semver(raw: &str) -> Option<SemVer> {
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = without_v.split('+').next()?;
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        Some(_) => return None,
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut prerelease = Vec::new();
+    if let Some(pre_str) = pre {
+        for ident in pre_str.split('.') {
+            if ident.is_empty() {
+                return None;
+            }
+            if ident.bytes().all(|b| b.is_ascii_digit()) {
+                prerelease.push(PrereleaseIdent::Numeric(ident.parse::<u64>().ok()?));
+            } else {
+                prerelease.push(PrereleaseIdent::AlphaNumeric(ident.to_string()));
+            }
+        }
+    }
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+fn normalize_version_string(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string()
+}
+
+/// Canonical GitHub release page URL for a version, always within the strict allowlist.
+pub fn release_tag_url(version: &str) -> String {
+    let normalized = normalize_version_string(version);
+    if parse_semver(&normalized).is_some() {
+        format!("{RELEASES_PAGE_BASE}/tag/v{normalized}")
+    } else {
+        RELEASES_PAGE_BASE.to_string()
+    }
+}
+
+/// True when `from < to` and there may be intermediate versions between them (for fallback copy
+/// when `latest.json` only carries the newest release's notes).
+pub fn might_have_skipped_versions(from: &SemVer, to: &SemVer) -> bool {
+    if to <= from {
+        return false;
+    }
+    if from.major == to.major && from.minor == to.minor {
+        to.patch > from.patch + 1
+    } else if from.major == to.major {
+        to.minor > from.minor + 1 || to.patch > 0
+    } else {
+        to.major > from.major + 1 || to.minor > 0 || to.patch > 0
+    }
+}
+
+/// Minimal subset of a GitHub Releases API object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubRelease {
+    pub tag_name: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNoteEntry {
+    pub version: String,
+    pub tag_name: String,
+    pub name: Option<String>,
+    pub published_at: Option<String>,
+    pub body: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseNotesSource {
+    GithubApi,
+    LatestManifest,
+    FallbackLink,
+    LocalOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotesResult {
+    pub entries: Vec<ReleaseNoteEntry>,
+    pub source: ReleaseNotesSource,
+    pub release_url: String,
+    pub skipped_earlier_versions: bool,
+    pub rate_limited: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhatsNewState {
+    pub current_version: String,
+    pub last_seen_version: Option<String>,
+}
+
+/// Filters GitHub releases to published, non-draft, non-prerelease entries matching:
+/// - `from < version <= to` when `from_version` is `Some(...)`, or
+/// - `version == to` when `from_version` is `None`.
+///
+/// Results are sorted newest first and deduplicated by version.
+pub fn filter_releases(
+    releases: &[GitHubRelease],
+    from_version: Option<&str>,
+    to_version: &str,
+) -> Vec<ReleaseNoteEntry> {
+    let Some(to_semver) = parse_semver(to_version) else {
+        return Vec::new();
+    };
+    let from_semver = from_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(parse_semver);
+
+    let mut matched: Vec<(SemVer, ReleaseNoteEntry)> = Vec::new();
+    for release in releases {
+        if release.draft || release.prerelease {
+            continue;
+        }
+        let Some(ver) = parse_semver(&release.tag_name) else {
+            continue;
+        };
+        if ver.is_prerelease() {
+            continue;
+        }
+        let include = match &from_semver {
+            Some(from) => ver > *from && ver <= to_semver,
+            None => ver == to_semver,
+        };
+        if !include {
+            continue;
+        }
+        let canonical = ver.canonical();
+        matched.push((
+            ver,
+            ReleaseNoteEntry {
+                version: canonical.clone(),
+                tag_name: format!("v{canonical}"),
+                name: release
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                published_at: release
+                    .published_at
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                body: release.body.clone().unwrap_or_default(),
+                html_url: release_tag_url(&canonical),
+            },
+        ));
+    }
+
+    matched.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut seen = HashSet::new();
+    matched
+        .into_iter()
+        .filter(|(_, entry)| seen.insert(entry.version.clone()))
+        .map(|(_, entry)| entry)
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchReleasesError {
+    pub status_code: Option<u16>,
+    pub message: String,
+}
+
+#[async_trait]
+pub trait ReleaseNotesSourceProvider: Send + Sync {
+    async fn fetch_releases(
+        &self,
+        requests: &mut Vec<NetworkLogEntry>,
+    ) -> Result<Vec<GitHubRelease>, FetchReleasesError>;
+}
+
+struct GitHubReleasesApiSource;
+
+#[async_trait]
+impl ReleaseNotesSourceProvider for GitHubReleasesApiSource {
+    async fn fetch_releases(
+        &self,
+        requests: &mut Vec<NetworkLogEntry>,
+    ) -> Result<Vec<GitHubRelease>, FetchReleasesError> {
+        let endpoint = url::Url::parse(RELEASES_API_ENDPOINT).map_err(|e| FetchReleasesError {
+            status_code: None,
+            message: e.to_string(),
+        })?;
+        let client = update_client().map_err(|message| FetchReleasesError {
+            status_code: None,
+            message,
+        })?;
+        let (_, bytes) = fetch_update_resource(
+            &client,
+            endpoint,
+            "application/vnd.github+json",
+            is_releases_api_redirect_allowed,
+            UpdateTimeoutPolicy::OverallDeadline(RELEASE_NOTES_TIMEOUT),
+            requests,
+        )
+        .await
+        .map_err(|message| FetchReleasesError {
+            status_code: requests.last().and_then(|entry| entry.status_code),
+            message,
+        })?;
+        serde_json::from_slice::<Vec<GitHubRelease>>(&bytes).map_err(|e| FetchReleasesError {
+            status_code: None,
+            message: format!("Invalid GitHub Releases response: {e}"),
+        })
+    }
+}
+
+fn build_fallback_release_notes(
+    last_check: Option<&UpdateCheckResult>,
+    from_version: Option<&str>,
+    to_version: &str,
+    rate_limited: bool,
+    error: Option<String>,
+) -> ReleaseNotesResult {
+    let normalized_to = normalize_version_string(to_version);
+    let release_url = release_tag_url(&normalized_to);
+    let to_semver = parse_semver(&normalized_to);
+    let from_semver = from_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(parse_semver);
+    let skipped = match (&from_semver, &to_semver) {
+        (Some(from), Some(to)) => might_have_skipped_versions(from, to),
+        _ => false,
+    };
+
+    if let Some(last) = last_check {
+        let last_matches_target = last
+            .available_version
+            .as_deref()
+            .is_some_and(|v| normalize_version_string(v) == normalized_to);
+        if last_matches_target {
+            if let Some(body) = last.notes.as_deref().filter(|b| !b.trim().is_empty()) {
+                return ReleaseNotesResult {
+                    entries: vec![ReleaseNoteEntry {
+                        version: normalized_to.clone(),
+                        tag_name: format!("v{normalized_to}"),
+                        name: None,
+                        published_at: last.pub_date.clone(),
+                        body: body.to_string(),
+                        html_url: release_url.clone(),
+                    }],
+                    source: ReleaseNotesSource::LatestManifest,
+                    release_url,
+                    skipped_earlier_versions: skipped,
+                    rate_limited,
+                    error,
+                };
+            }
+        }
+    }
+
+    ReleaseNotesResult {
+        entries: Vec::new(),
+        source: ReleaseNotesSource::FallbackLink,
+        release_url,
+        skipped_earlier_versions: skipped,
+        rate_limited,
+        error,
+    }
+}
+
+/// Fetches release notes for `from_version < v <= to_version` (or `v == to_version` when
+/// `from_version` is `None`), respecting local-only mode, per-session caching, rate-limit backoff,
+/// `network_log` recording, and `latest.json` -> release-link fallback.
+pub async fn run_get_release_notes(
+    state: &AppState,
+    updater: &UpdaterState,
+    source: &dyn ReleaseNotesSourceProvider,
+    from_version: Option<&str>,
+    to_version: &str,
+) -> Result<(ReleaseNotesResult, Vec<NetworkLogEntry>), String> {
+    let normalized_to = normalize_version_string(to_version);
+    let release_url = release_tag_url(&normalized_to);
+
+    let config = state.read_config()?;
+    if !update_checks_allowed(&config) {
+        return Ok((
+            ReleaseNotesResult {
+                entries: Vec::new(),
+                source: ReleaseNotesSource::LocalOnly,
+                release_url,
+                skipped_earlier_versions: false,
+                rate_limited: false,
+                error: None,
+            },
+            Vec::new(),
+        ));
+    }
+
+    let _fetch_guard = updater.notes_fetch_lock.lock().await;
+    let last_check = updater.last.lock().ok().and_then(|g| g.clone());
+
+    if let Ok(cache) = updater.notes_cache.lock() {
+        let already_attempted = cache.attempted_targets.contains(&normalized_to);
+        if let Some(cached) = &cache.releases {
+            let has_target = parse_semver(&normalized_to).is_some_and(|target| {
+                cached.iter().any(|r| {
+                    !r.draft
+                        && !r.prerelease
+                        && parse_semver(&r.tag_name).is_some_and(|v| v == target)
+                })
+            });
+            if already_attempted || has_target {
+                let entries = filter_releases(cached, from_version, &normalized_to);
+                return Ok((
+                    ReleaseNotesResult {
+                        entries,
+                        source: ReleaseNotesSource::GithubApi,
+                        release_url,
+                        skipped_earlier_versions: false,
+                        rate_limited: cache.rate_limited,
+                        error: None,
+                    },
+                    Vec::new(),
+                ));
+            }
+        }
+        if already_attempted || cache.rate_limited {
+            let err_msg = if cache.rate_limited {
+                Some("GitHub Releases API rate limit reached for this session".to_string())
+            } else {
+                None
+            };
+            return Ok((
+                build_fallback_release_notes(
+                    last_check.as_ref(),
+                    from_version,
+                    &normalized_to,
+                    cache.rate_limited,
+                    err_msg,
+                ),
+                Vec::new(),
+            ));
+        }
+    }
+
+    let mut requests = Vec::new();
+    let outcome = source.fetch_releases(&mut requests).await;
+    for entry in &requests {
+        state
+            .db
+            .insert_network_log(entry)
+            .map_err(|e| e.to_string())?;
+    }
+
+    match outcome {
+        Ok(releases) => {
+            let entries = filter_releases(&releases, from_version, &normalized_to);
+            if let Ok(mut cache) = updater.notes_cache.lock() {
+                cache.attempted_targets.insert(normalized_to);
+                cache.releases = Some(releases);
+            }
+            Ok((
+                ReleaseNotesResult {
+                    entries,
+                    source: ReleaseNotesSource::GithubApi,
+                    release_url,
+                    skipped_earlier_versions: false,
+                    rate_limited: false,
+                    error: None,
+                },
+                requests,
+            ))
+        }
+        Err(err) => {
+            let is_rate_limited = matches!(err.status_code, Some(403 | 429));
+            if let Ok(mut cache) = updater.notes_cache.lock() {
+                cache.attempted_targets.insert(normalized_to.clone());
+                if is_rate_limited {
+                    cache.rate_limited = true;
+                }
+            }
+            Ok((
+                build_fallback_release_notes(
+                    last_check.as_ref(),
+                    from_version,
+                    &normalized_to,
+                    is_rate_limited,
+                    Some(err.message),
+                ),
+                requests,
+            ))
+        }
+    }
+}
+
+pub fn read_whats_new_last_seen_version(state: &AppState) -> Result<Option<String>, String> {
+    state
+        .db
+        .get_metadata(METADATA_WHATS_NEW_LAST_SEEN_VERSION)
+        .map_err(|e| e.to_string())
+        .map(|opt| {
+            opt.map(|v| normalize_version_string(&v))
+                .filter(|v| !v.is_empty())
+        })
+}
+
+pub fn write_whats_new_last_seen_version(
+    state: &AppState,
+    version: &str,
+) -> Result<String, String> {
+    let normalized = normalize_version_string(version);
+    if parse_semver(&normalized).is_none() {
+        return Err(format!("Invalid version for What's new state: {version}"));
+    }
+    state
+        .db
+        .set_metadata(METADATA_WHATS_NEW_LAST_SEEN_VERSION, &normalized)
+        .map_err(|e| e.to_string())?;
+    Ok(normalized)
 }
 
 /// [`UpdateSource`] backed by `tauri-plugin-updater`, pinned to [`UPDATE_ENDPOINT`].
@@ -501,6 +1047,53 @@ pub async fn get_update_status(
         .map_err(|_| "updater state lock poisoned".to_string())?
         .clone();
     Ok(last.unwrap_or_else(|| UpdateCheckResult::idle(&current_version(&app))))
+}
+
+/// Fetches release notes for `from_version < version <= to_version` (or `version == to_version`
+/// when `from_version` is omitted), using the GitHub Releases API with per-session caching and
+/// `latest.json` / release-link fallbacks. Never blocks or affects update installation.
+#[tauri::command]
+pub async fn get_release_notes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    updater: State<'_, UpdaterState>,
+    from_version: Option<String>,
+    to_version: String,
+) -> Result<ReleaseNotesResult, String> {
+    let (result, entries) = run_get_release_notes(
+        &state,
+        &updater,
+        &GitHubReleasesApiSource,
+        from_version.as_deref(),
+        &to_version,
+    )
+    .await?;
+    for entry in entries {
+        let _ = app.emit(EVENT_NETWORK_LOGGED, NetworkLoggedEvent { entry });
+    }
+    Ok(result)
+}
+
+/// Returns the running version and the last-seen "What's new" version stored in SQLite
+/// `app_metadata`.
+#[tauri::command]
+pub async fn get_whats_new_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WhatsNewState, String> {
+    Ok(WhatsNewState {
+        current_version: current_version(&app),
+        last_seen_version: read_whats_new_last_seen_version(&state)?,
+    })
+}
+
+/// Stores the last-seen "What's new" version in SQLite `app_metadata`.
+#[tauri::command]
+pub async fn set_whats_new_last_seen_version(
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<String, String> {
+    write_whats_new_last_seen_version(&state, &version)
 }
 
 /// Downloads, verifies (Ed25519 signature against the bundled public key) and installs the
@@ -1100,5 +1693,363 @@ mod tests {
         assert_eq!(json["current_version"], "0.2.1");
         let json = serde_json::to_value(UpdateCheckStatus::UpToDate).unwrap();
         assert_eq!(json, "up_to_date");
+    }
+
+    struct FakeReleasesSource {
+        calls: AtomicUsize,
+        response: Result<Vec<GitHubRelease>, FetchReleasesError>,
+    }
+
+    impl FakeReleasesSource {
+        fn new(response: Result<Vec<GitHubRelease>, FetchReleasesError>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                response,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ReleaseNotesSourceProvider for FakeReleasesSource {
+        async fn fetch_releases(
+            &self,
+            requests: &mut Vec<NetworkLogEntry>,
+        ) -> Result<Vec<GitHubRelease>, FetchReleasesError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let status_code = match &self.response {
+                Ok(_) => Some(200),
+                Err(err) => err.status_code,
+            };
+            let error = self.response.as_ref().err().map(|e| e.message.clone());
+            requests.push(updater_network_log_entry(
+                RELEASES_API_ENDPOINT,
+                status_code,
+                if self.response.is_ok() { 512 } else { 0 },
+                Duration::from_millis(12),
+                error,
+            ));
+            self.response.clone()
+        }
+    }
+
+    fn sample_releases_fixture() -> Vec<GitHubRelease> {
+        vec![
+            GitHubRelease {
+                tag_name: "v0.11.19".to_string(),
+                name: Some("Hearth Mail v0.11.19".to_string()),
+                body: Some("Future release".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-16T10:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.18".to_string(),
+                name: Some("Hearth Mail v0.11.18".to_string()),
+                body: Some("## What's new\n- Streaming mail".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-15T10:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.18-rc.1".to_string(),
+                name: Some("RC".to_string()),
+                body: Some("Prerelease notes".to_string()),
+                draft: false,
+                prerelease: true,
+                published_at: Some("2026-12-15T08:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.17".to_string(),
+                name: Some("Hearth Mail v0.11.17".to_string()),
+                body: Some("## What's new\n- Quota pacing".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-14T18:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.16".to_string(),
+                name: Some("Draft".to_string()),
+                body: Some("Unpublished draft".to_string()),
+                draft: true,
+                prerelease: false,
+                published_at: None,
+            },
+            GitHubRelease {
+                tag_name: "v0.11.16".to_string(),
+                name: Some("Hearth Mail v0.11.16".to_string()),
+                body: Some("## What's new\n- Removed relay allowlist".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-14T15:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.15".to_string(),
+                name: Some("Hearth Mail v0.11.15".to_string()),
+                body: Some("## What's new\n- Thread context menu".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-14T12:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.14".to_string(),
+                name: Some("Hearth Mail v0.11.14".to_string()),
+                body: Some("Already installed".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-14T09:00:00Z".to_string()),
+            },
+            GitHubRelease {
+                tag_name: "v0.11.13".to_string(),
+                name: Some("Older".to_string()),
+                body: Some("Too old".to_string()),
+                draft: false,
+                prerelease: false,
+                published_at: Some("2026-12-13T09:00:00Z".to_string()),
+            },
+        ]
+    }
+
+    #[test]
+    fn filter_releases_combines_skipped_versions_newest_first_excluding_installed_drafts_and_prereleases()
+    {
+        let mut fixture = sample_releases_fixture();
+        // Shuffle order to verify sorting is by semver descending, not API order.
+        fixture.reverse();
+
+        let entries = filter_releases(&fixture, Some("0.11.14"), "0.11.18");
+        let versions: Vec<&str> = entries.iter().map(|e| e.version.as_str()).collect();
+        assert_eq!(versions, vec!["0.11.18", "0.11.17", "0.11.16", "0.11.15"]);
+        assert_eq!(entries[0].body, "## What's new\n- Streaming mail");
+        assert_eq!(
+            entries[0].html_url,
+            "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18"
+        );
+        // Draft v0.11.16 was excluded, published v0.11.16 was kept.
+        assert_eq!(entries[2].body, "## What's new\n- Removed relay allowlist");
+
+        // Single-version lookup when from_version is None (Settings -> Release notes).
+        let single = filter_releases(&fixture, None, "0.11.17");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].version, "0.11.17");
+    }
+
+    #[test]
+    fn releases_api_redirects_are_strictly_scoped() {
+        let ok = url::Url::parse(
+            "https://api.github.com/repos/gu-xie/hearth-mail/releases?per_page=100",
+        )
+        .unwrap();
+        assert!(is_releases_api_redirect_allowed(&ok));
+
+        for bad in [
+            "http://api.github.com/repos/gu-xie/hearth-mail/releases",
+            "https://api.github.com/repos/other/hearth-mail/releases",
+            "https://github.com/gu-xie/hearth-mail/releases",
+            "https://api.github.com.evil.test/repos/gu-xie/hearth-mail/releases",
+        ] {
+            let parsed = url::Url::parse(bad).unwrap();
+            assert!(!is_releases_api_redirect_allowed(&parsed), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn release_notes_caches_per_target_version_and_logs_network_request() {
+        let state = test_state();
+        let updater = UpdaterState::default();
+        let source = FakeReleasesSource::new(Ok(sample_releases_fixture()));
+
+        let (first, logs) = run_get_release_notes(
+            &state,
+            &updater,
+            &source,
+            Some("0.11.14"),
+            "0.11.18",
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.source, ReleaseNotesSource::GithubApi);
+        assert_eq!(first.entries.len(), 4);
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].host, "api.github.com");
+        assert_eq!(logs[0].path, "/repos/gu-xie/hearth-mail/releases");
+        assert_eq!(logs[0].purpose, NetworkLogPurpose::ExternalApproved);
+        assert!(logs[0].user_approved);
+
+        // Second call for the same target version uses the in-session cache with 0 network calls.
+        let (second, logs2) = run_get_release_notes(
+            &state,
+            &updater,
+            &source,
+            Some("0.11.14"),
+            "0.11.18",
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.entries, first.entries);
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert!(logs2.is_empty());
+
+        // Single-version call for a release already in the cached list also makes 0 network calls.
+        let (third, logs3) =
+            run_get_release_notes(&state, &updater, &source, None, "0.11.17")
+                .await
+                .unwrap();
+        assert_eq!(third.entries.len(), 1);
+        assert_eq!(third.entries[0].version, "0.11.17");
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert!(logs3.is_empty());
+
+        let db_logs = state.db.list_network_log(10).unwrap();
+        assert_eq!(db_logs.len(), 1);
+        assert_eq!(db_logs[0].host, "api.github.com");
+    }
+
+    #[tokio::test]
+    async fn release_notes_403_and_429_fall_back_to_manifest_and_stop_retrying_this_session() {
+        for status_code in [403u16, 429u16] {
+            let state = test_state();
+            let updater = UpdaterState::default();
+            *updater.last.lock().unwrap() = Some(UpdateCheckResult {
+                status: UpdateCheckStatus::Available,
+                current_version: "0.11.14".to_string(),
+                available_version: Some("0.11.18".to_string()),
+                notes: Some("Fallback notes from latest.json".to_string()),
+                pub_date: Some("2026-12-15T10:00:00Z".to_string()),
+                checked_at: Some(Utc::now()),
+                error: None,
+            });
+            let source = FakeReleasesSource::new(Err(FetchReleasesError {
+                status_code: Some(status_code),
+                message: format!("HTTP {status_code}"),
+            }));
+
+            let (result, logs) = run_get_release_notes(
+                &state,
+                &updater,
+                &source,
+                Some("0.11.14"),
+                "0.11.18",
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.source, ReleaseNotesSource::LatestManifest);
+            assert!(result.rate_limited);
+            assert!(result.skipped_earlier_versions);
+            assert_eq!(result.entries.len(), 1);
+            assert_eq!(result.entries[0].body, "Fallback notes from latest.json");
+            assert_eq!(logs.len(), 1);
+            assert_eq!(logs[0].status_code, Some(status_code));
+            assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+
+            // Even a different target version does not retry after 403/429 in the same session.
+            let (next, next_logs) = run_get_release_notes(
+                &state,
+                &updater,
+                &source,
+                Some("0.11.14"),
+                "0.11.19",
+            )
+            .await
+            .unwrap();
+            assert_eq!(next.source, ReleaseNotesSource::FallbackLink);
+            assert!(next.rate_limited);
+            assert!(next.entries.is_empty());
+            assert_eq!(
+                next.release_url,
+                "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.19"
+            );
+            assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+            assert!(next_logs.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn release_notes_falls_back_to_release_link_when_api_and_manifest_are_empty() {
+        let state = test_state();
+        let updater = UpdaterState::default();
+        *updater.last.lock().unwrap() = Some(UpdateCheckResult {
+            status: UpdateCheckStatus::Available,
+            current_version: "0.11.17".to_string(),
+            available_version: Some("0.11.18".to_string()),
+            notes: Some("   ".to_string()),
+            pub_date: None,
+            checked_at: Some(Utc::now()),
+            error: None,
+        });
+        let source = FakeReleasesSource::new(Err(FetchReleasesError {
+            status_code: None,
+            message: "GitHub update request timed out".to_string(),
+        }));
+
+        let (result, _) = run_get_release_notes(
+            &state,
+            &updater,
+            &source,
+            Some("0.11.17"),
+            "0.11.18",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.source, ReleaseNotesSource::FallbackLink);
+        assert!(result.entries.is_empty());
+        assert!(!result.skipped_earlier_versions);
+        assert_eq!(
+            result.release_url,
+            "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18"
+        );
+    }
+
+    #[tokio::test]
+    async fn release_notes_in_local_only_mode_makes_no_request_and_logs_nothing() {
+        let state = test_state();
+        let mut cfg = state.read_config().unwrap();
+        cfg.privacy.local_only_mode = true;
+        state.update_config(cfg).unwrap();
+
+        let updater = UpdaterState::default();
+        let source = FakeReleasesSource::new(Ok(sample_releases_fixture()));
+
+        let (result, logs) = run_get_release_notes(
+            &state,
+            &updater,
+            &source,
+            Some("0.11.14"),
+            "0.11.18",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.source, ReleaseNotesSource::LocalOnly);
+        assert!(result.entries.is_empty());
+        assert_eq!(
+            result.release_url,
+            "https://github.com/gu-xie/hearth-mail/releases/tag/v0.11.18"
+        );
+        assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+        assert!(logs.is_empty());
+        assert!(state.db.list_network_log(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn whats_new_last_seen_version_persists_in_app_metadata() {
+        let state = test_state();
+        assert_eq!(read_whats_new_last_seen_version(&state).unwrap(), None);
+
+        let stored = write_whats_new_last_seen_version(&state, "v0.11.18").unwrap();
+        assert_eq!(stored, "0.11.18");
+        assert_eq!(
+            read_whats_new_last_seen_version(&state).unwrap().as_deref(),
+            Some("0.11.18")
+        );
+        assert_eq!(
+            state
+                .db
+                .get_metadata(METADATA_WHATS_NEW_LAST_SEEN_VERSION)
+                .unwrap()
+                .as_deref(),
+            Some("0.11.18")
+        );
+
+        assert!(write_whats_new_last_seen_version(&state, "not-a-version").is_err());
     }
 }
