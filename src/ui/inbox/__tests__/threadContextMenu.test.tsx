@@ -119,7 +119,7 @@ function makeFetchedThreads(threads: Thread[]): Record<string, FetchedThread> {
             thread_id: thread.id,
             account_id: thread.account_id,
             provider_message_id: `pm-${thread.id}`,
-            from_addr: thread.participants[0],
+            from_addr: thread.participants[0] ?? { name: "Unknown", email: "" },
             to_addrs: [{ name: "Maya", email: "maya@hearthdemo.dev" }],
             cc_addrs: [],
             bcc_addrs: [],
@@ -1285,5 +1285,338 @@ describe("Multi-select, bulk context menu & Cmd/Ctrl+A select all", () => {
       payload_json: null,
     });
     expect(document.querySelector(".bulk-triage-bar")).toBeNull();
+  });
+});
+
+describe("Sender bundling toggle in ThreadContextMenu (#157)", () => {
+  function makeNotificationThread(overrides: Partial<Thread> & { id: string }): Thread {
+    return {
+      ...makeThreads()[0],
+      category_id: "updates",
+      sub_category_id: "notifications",
+      needs_reply: false,
+      is_unread: false,
+      is_starred: false,
+      last_message_at: "2026-12-15T16:00:00Z",
+      ...overrides,
+    };
+  }
+
+  it("removes row-bundle-toggle-* from row-actions-hover and toggles grouping via right-click menu on rows and collapsed bundle rows", async () => {
+    const onSetSenderBundleEnabled = vi.fn();
+    const acme1 = makeNotificationThread({
+      id: "n-acme-1",
+      subject: "Acme deploy succeeded",
+      participants: [{ name: "Acme", email: "alerts@acme.example.com" }],
+      last_message_at: "2026-12-15T17:00:00Z",
+    });
+    const acme2 = makeNotificationThread({
+      id: "n-acme-2",
+      subject: "Acme build passed",
+      participants: [{ name: "Acme", email: "alerts@acme.example.com" }],
+      last_message_at: "2026-12-15T16:00:00Z",
+    });
+    const soloEnabled = makeNotificationThread({
+      id: "n-solo-1",
+      subject: "Solo status ping",
+      participants: [{ name: "SoloCo", email: "notify@soloco.example.com" }],
+      last_message_at: "2026-12-15T15:00:00Z",
+    });
+    const threads = [acme1, acme2, soloEnabled];
+    const api = createMockApi();
+
+    act(() => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedThreads(threads)}
+          initialCategoryId="updates"
+          onSetSenderBundleEnabled={onSetSenderBundleEnabled}
+          api={api}
+        />,
+      );
+    });
+
+    // AC 1: hover bar has no row-bundle-toggle-* button (only icon actions)
+    expect(document.querySelector('[data-testid^="row-bundle-toggle-"]')).toBeNull();
+    const hoverBar = getRow("n-acme-1").querySelector(".row-actions-hover");
+    expect(hoverBar).not.toBeNull();
+    expect(hoverBar!.querySelector(".btn-bundle-toggle")).toBeNull();
+    expect(hoverBar!.textContent?.trim()).toBe("");
+
+    // AC 2: right-click unbundled notification row -> "Group Acme by day" in sender-level section
+    dispatchContextMenu(getRow("n-acme-1"));
+    const labelsBefore = getMenuLabels();
+    expect(labelsBefore).toEqual([
+      "Reply",
+      "Reply All",
+      "Forward",
+      "Archive",
+      "Trash",
+      "Mark as Unread",
+      "Star",
+      "Flag as Needs Reply",
+      "Move to",
+      "Group Acme by day",
+      "Report Spam",
+    ]);
+
+    // Clicking "Group Acme by day" bundles Acme's same-day alerts into a collapsed bundle row
+    await act(async () => {
+      findMenuItem("Group Acme by day").click();
+    });
+    expect(onSetSenderBundleEnabled).toHaveBeenCalledWith(
+      "acme.example.com",
+      true,
+      "Acme",
+    );
+    expect(getPrimaryMenu()).toBeNull();
+
+    const bundleRow = document.querySelector<HTMLElement>(
+      '.bundle-row[data-sender-key="acme.example.com"]',
+    );
+    expect(bundleRow).not.toBeNull();
+    expect(bundleRow!.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[data-thread-id="n-acme-1"]')).toBeNull();
+
+    // AC 4: right-click collapsed bundle row -> offers "Stop grouping Acme"
+    const bundleEvent = dispatchContextMenu(bundleRow!);
+    expect(bundleEvent.defaultPrevented).toBe(true);
+    const bundleMenuLabels = getMenuLabels();
+    expect(bundleMenuLabels).toContain("Stop grouping Acme");
+    expect(bundleMenuLabels).not.toContain("Group Acme by day");
+
+    // Clicking "Stop grouping Acme" undoes bundling and restores individual rows
+    await act(async () => {
+      findMenuItem("Stop grouping Acme").click();
+    });
+    expect(onSetSenderBundleEnabled).toHaveBeenLastCalledWith(
+      "acme.example.com",
+      false,
+      "Acme",
+    );
+    expect(document.querySelector('.bundle-row[data-sender-key="acme.example.com"]')).toBeNull();
+    expect(document.querySelector('[data-thread-id="n-acme-1"]')).not.toBeNull();
+    expect(document.querySelector('[data-thread-id="n-acme-2"]')).not.toBeNull();
+
+    // Single-alert row: Group -> Stop grouping -> undo (without collapsing since only 1 row)
+    dispatchContextMenu(getRow("n-solo-1"));
+    expect(getMenuLabels()).toContain("Group SoloCo by day");
+    await act(async () => {
+      findMenuItem("Group SoloCo by day").click();
+    });
+    expect(onSetSenderBundleEnabled).toHaveBeenLastCalledWith(
+      "soloco.example.com",
+      true,
+      "SoloCo",
+    );
+
+    dispatchContextMenu(getRow("n-solo-1"));
+    expect(getMenuLabels()).toContain("Stop grouping SoloCo");
+    await act(async () => {
+      findMenuItem("Stop grouping SoloCo").click();
+    });
+    expect(onSetSenderBundleEnabled).toHaveBeenLastCalledWith(
+      "soloco.example.com",
+      false,
+      "SoloCo",
+    );
+  });
+
+  it("hides grouping rows outside notifications views, on non-notification rows, and when sender key is missing", () => {
+    const noSenderNotif = makeNotificationThread({
+      id: "n-no-sender",
+      subject: "System notification without sender",
+      participants: [],
+    });
+    const receiptInUpdates = makeNotificationThread({
+      id: "n-receipt",
+      subject: "Order receipt",
+      sub_category_id: "receipts",
+      participants: [{ name: "Shop", email: "receipts@shop.example.com" }],
+    });
+    const primaryThread: Thread = {
+      ...makeThreads()[0],
+      id: "n-primary",
+      category_id: "primary",
+      sub_category_id: null,
+      participants: [{ name: "PrimarySender", email: "hello@primary.example.com" }],
+    };
+    const threads = [noSenderNotif, receiptInUpdates, primaryThread];
+    const api = createMockApi();
+
+    act(() => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedThreads(threads)}
+          initialCategoryId="updates"
+          api={api}
+        />,
+      );
+    });
+
+    // Missing sender key in Updates › Notifications -> neither row
+    dispatchContextMenu(getRow("n-no-sender"));
+    expect(getMenuLabels().some((l) => l.startsWith("Group ") || l.startsWith("Stop grouping "))).toBe(
+      false,
+    );
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+
+    // Non-notification Updates thread (Receipts) -> neither row
+    dispatchContextMenu(getRow("n-receipt"));
+    expect(getMenuLabels().some((l) => l.startsWith("Group ") || l.startsWith("Stop grouping "))).toBe(
+      false,
+    );
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+
+    // Outside notifications views (Primary tab) -> neither row
+    act(() => {
+      root.render(
+        <SplitInboxView
+          key="primary-view"
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedThreads(threads)}
+          initialCategoryId="primary"
+          api={api}
+        />,
+      );
+    });
+    dispatchContextMenu(getRow("n-primary"));
+    expect(getMenuLabels().some((l) => l.startsWith("Group ") || l.startsWith("Stop grouping "))).toBe(
+      false,
+    );
+  });
+
+  it("hides grouping row for multi-sender bulk selection and shows it when every selected row shares one sender", async () => {
+    const onSetSenderBundleEnabled = vi.fn();
+    const acme1 = makeNotificationThread({
+      id: "b-acme-1",
+      subject: "Acme event 1",
+      participants: [{ name: "Acme", email: "alerts@acme.example.com" }],
+      last_message_at: "2026-12-15T17:00:00Z",
+    });
+    const acme2 = makeNotificationThread({
+      id: "b-acme-2",
+      subject: "Acme event 2",
+      participants: [{ name: "Acme", email: "alerts@acme.example.com" }],
+      last_message_at: "2026-12-15T16:00:00Z",
+    });
+    const beta1 = makeNotificationThread({
+      id: "b-beta-1",
+      subject: "Beta event 1",
+      participants: [{ name: "Beta", email: "alerts@beta.example.com" }],
+      last_message_at: "2026-12-15T15:00:00Z",
+    });
+    const threads = [acme1, acme2, beta1];
+    const api = createMockApi();
+
+    act(() => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedThreads(threads)}
+          initialCategoryId="updates"
+          onSetSenderBundleEnabled={onSetSenderBundleEnabled}
+          api={api}
+        />,
+      );
+    });
+
+    // Multi-sender selection (Acme + Beta) -> hidden
+    act(() => {
+      getRow("b-acme-1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      getRow("b-beta-1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    });
+    dispatchContextMenu(getRow("b-acme-1"));
+    expect(
+      getMenuLabels().some((l) => l.startsWith("Group ") || l.startsWith("Stop grouping ")),
+    ).toBe(false);
+    act(() => {
+      findMenuItem("Clear selection").click();
+    });
+
+    // Same-sender selection (Acme 1 + Acme 2) -> shown and bundles Acme when clicked
+    act(() => {
+      getRow("b-acme-1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      getRow("b-acme-2").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    });
+    dispatchContextMenu(getRow("b-acme-1"));
+    expect(getMenuLabels()).toContain("Group Acme by day");
+    await act(async () => {
+      findMenuItem("Group Acme by day").click();
+    });
+    expect(onSetSenderBundleEnabled).toHaveBeenCalledWith(
+      "acme.example.com",
+      true,
+      "Acme",
+    );
+    expect(
+      document.querySelector('.bundle-row[data-sender-key="acme.example.com"]'),
+    ).not.toBeNull();
+  });
+
+  it("preserves Robinhood default bundling and offers Stop grouping Robinhood on the bundle row", async () => {
+    const onSetSenderBundleEnabled = vi.fn();
+    const rh1 = makeNotificationThread({
+      id: "rh-1",
+      subject: "Your market buy order for AAPL was executed",
+      participants: [{ name: "Robinhood", email: "alerts@robinhood.com" }],
+      last_message_at: "2026-12-15T17:00:00Z",
+    });
+    const rh2 = makeNotificationThread({
+      id: "rh-2",
+      subject: "Your market buy order for MSFT was executed",
+      participants: [{ name: "Robinhood", email: "alerts@robinhood.com" }],
+      last_message_at: "2026-12-15T16:00:00Z",
+    });
+    const threads = [rh1, rh2];
+    const api = createMockApi();
+
+    act(() => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedThreads(threads)}
+          initialCategoryId="updates"
+          onSetSenderBundleEnabled={onSetSenderBundleEnabled}
+          api={api}
+        />,
+      );
+    });
+
+    const rhBundleRow = document.querySelector<HTMLElement>(
+      '.bundle-row[data-sender-key="robinhood.com"]',
+    );
+    expect(rhBundleRow).not.toBeNull();
+
+    dispatchContextMenu(rhBundleRow!);
+    expect(getMenuLabels()).toContain("Stop grouping Robinhood");
+    await act(async () => {
+      findMenuItem("Stop grouping Robinhood").click();
+    });
+    expect(onSetSenderBundleEnabled).toHaveBeenCalledWith(
+      "robinhood.com",
+      false,
+      "Robinhood",
+    );
+    expect(
+      document.querySelector('.bundle-row[data-sender-key="robinhood.com"]'),
+    ).toBeNull();
+    expect(document.querySelector('[data-testid^="row-bundle-toggle-"]')).toBeNull();
   });
 });

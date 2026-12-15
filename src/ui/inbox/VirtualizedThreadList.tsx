@@ -313,7 +313,12 @@ export function VirtualizedThreadList({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const markerRef = useRef<HTMLSpanElement | null>(null);
   const previousSelection = useRef<{ index: number; items: ThreadListItem[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
-  const [context, setContext] = useState<{ thread: Thread; x: number; y: number } | null>(null);
+  const [context, setContext] = useState<{
+    thread: Thread;
+    bundle?: NotificationBundle;
+    x: number;
+    y: number;
+  } | null>(null);
   const closeContext = useCallback(() => {
     pointerDown.current = false;
     setContext(null);
@@ -908,6 +913,11 @@ export function VirtualizedThreadList({
   const hasMultiSelection = Boolean(selectedThreadIds && selectedThreadIds.size > 0);
   const contextTargetThreads = useMemo(() => {
     if (!context) return [];
+    if (context.bundle) {
+      const bundleThreadIds = new Set(context.bundle.threads.map((t) => t.id));
+      const matched = renderedThreads.filter((t) => bundleThreadIds.has(t.id));
+      return matched.length > 0 ? matched : context.bundle.threads;
+    }
     const liveThread = renderedThreads.find((t) => t.id === context.thread.id) ?? context.thread;
     if (selectedThreadIds && selectedThreadIds.has(liveThread.id) && selectedThreadIds.size > 1) {
       const matched = renderedThreads.filter((t) => selectedThreadIds.has(t.id));
@@ -915,6 +925,64 @@ export function VirtualizedThreadList({
     }
     return [liveThread];
   }, [context, renderedThreads, selectedThreadIds]);
+
+  const threadItemById = useMemo(() => {
+    const map = new Map<string, Extract<ThreadListItem, { kind: "thread" }>>();
+    for (const item of listItems) {
+      if (item.kind === "thread") {
+        map.set(item.thread.id, item);
+      }
+    }
+    return map;
+  }, [listItems]);
+
+  const contextSenderBundle = useMemo(() => {
+    if (!context || !onToggleSenderBundle) return null;
+    if (context.bundle) {
+      if (!context.bundle.senderKey) return null;
+      return {
+        senderKey: context.bundle.senderKey,
+        displayName: context.bundle.displayName,
+        enabled: true,
+      };
+    }
+    if (!showBundleToggle || contextTargetThreads.length === 0) return null;
+
+    let sharedKey: string | null = null;
+    let resolvedSenderKey: string | null = null;
+    let resolvedDisplayName: string | null = null;
+    let resolvedEnabled: boolean | null = null;
+
+    for (const target of contextTargetThreads) {
+      const rowItem = threadItemById.get(target.id);
+      if (!rowItem || rowItem.inBundleId || !rowItem.senderBundleKey) {
+        return null;
+      }
+      const normalizedKey = rowItem.senderBundleKey.trim().toLowerCase();
+      const rowEnabled = Boolean(rowItem.senderBundleEnabled);
+      if (sharedKey === null) {
+        sharedKey = normalizedKey;
+        resolvedSenderKey = rowItem.senderBundleKey;
+        const fallbackSender = target.participants[0]
+          ? formatSenderShort(target.participants[0])
+          : rowItem.senderBundleKey;
+        resolvedDisplayName = rowItem.senderDisplayName ?? fallbackSender;
+        resolvedEnabled = rowEnabled;
+      } else if (normalizedKey !== sharedKey || rowEnabled !== resolvedEnabled) {
+        return null;
+      }
+    }
+
+    if (!resolvedSenderKey || resolvedDisplayName === null || resolvedEnabled === null) {
+      return null;
+    }
+
+    return {
+      senderKey: resolvedSenderKey,
+      displayName: resolvedDisplayName,
+      enabled: resolvedEnabled,
+    };
+  }, [context, onToggleSenderBundle, showBundleToggle, contextTargetThreads, threadItemById]);
 
   if (isLoading) {
     return (
@@ -980,6 +1048,8 @@ export function VirtualizedThreadList({
         y={context.y}
         categories={categories}
         selectedCount={selectedThreadIds?.size ?? 0}
+        senderBundle={contextSenderBundle}
+        onToggleSenderBundle={onToggleSenderBundle}
         onClose={closeContext}
         onReply={onReplyThread}
         onReplyAll={onReplyAllThread}
@@ -1108,6 +1178,18 @@ export function VirtualizedThreadList({
                     setContext(null);
                     onToggleBundleExpanded?.(bundle);
                   }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const primaryThread = bundle.threads[0];
+                    if (!primaryThread) return;
+                    setContext({
+                      thread: primaryThread,
+                      bundle,
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
                 >
                   <span
                     className="row-account-bar"
@@ -1210,11 +1292,6 @@ export function VirtualizedThreadList({
             const rowAccountColor =
               acctMeta?.color ?? getAccountColorById(thread.account_id);
             const acctEmail = acctMeta?.account.email;
-            const canToggleRowBundle =
-              showBundleToggle &&
-              !item.inBundleId &&
-              Boolean(item.senderBundleKey) &&
-              Boolean(onToggleSenderBundle);
 
             return (
               <div
@@ -1305,33 +1382,6 @@ export function VirtualizedThreadList({
                       className="row-actions-hover"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {canToggleRowBundle && item.senderBundleKey && (
-                        <button
-                          type="button"
-                          className={`btn-bundle-toggle ${item.senderBundleEnabled ? "active" : ""}`}
-                          data-testid={`row-bundle-toggle-${item.senderBundleKey}`}
-                          aria-label={
-                            item.senderBundleEnabled
-                              ? `Turn off bundling for ${item.senderDisplayName ?? sender}`
-                              : `Bundle notifications from ${item.senderDisplayName ?? sender}`
-                          }
-                          title={
-                            item.senderBundleEnabled
-                              ? `Unbundle ${item.senderDisplayName ?? sender}`
-                              : `Bundle ${item.senderDisplayName ?? sender} by day`
-                          }
-                          onClick={() =>
-                            onToggleSenderBundle?.(
-                              item.senderBundleKey!,
-                              !item.senderBundleEnabled,
-                              item.senderDisplayName ?? sender,
-                            )
-                          }
-                        >
-                          <Icon name="layers" size={14} />
-                          <span>{item.senderBundleEnabled ? "Unbundle" : "Bundle"}</span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         className="mini-act"
