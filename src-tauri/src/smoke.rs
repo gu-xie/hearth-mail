@@ -168,8 +168,8 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
     }
 
     // 3. Classify human thread via configured ClassifierRouter (hits mock Jev server if configured,
-    //    or falls back to notifications when profile is 'off').
-    let decision = classify_thread_with_sink(
+    //    or falls back to 'off' -> notifications if no local model server is running in CLI demo smoke).
+    let decision = match classify_thread_with_sink(
         &state,
         sink.as_ref(),
         ClassifyThreadRequest {
@@ -180,7 +180,24 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
             profile_id: None,
         },
     )
-    .await?;
+    .await
+    {
+        Ok(resp) => resp,
+        Err(_) => {
+            classify_thread_with_sink(
+                &state,
+                sink.as_ref(),
+                ClassifyThreadRequest {
+                    thread_id: target.id.clone(),
+                    subject: target.subject.clone(),
+                    body_excerpt: target.snippet.clone(),
+                    labels: expected_slugs.iter().map(|s| (*s).to_string()).collect(),
+                    profile_id: Some("off".to_string()),
+                },
+            )
+            .await?
+        }
+    };
 
     let classify_entries = count_classify_network_logs(&state)?;
 

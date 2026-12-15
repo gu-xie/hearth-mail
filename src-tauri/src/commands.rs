@@ -781,7 +781,7 @@ pub async fn classify_thread_with_sink(
     );
 
     let router = state
-        .classifier_router(req.profile_id.as_deref())
+        .classifier_router_for_inference(req.profile_id.as_deref())
         .map_err(|e| e.to_string())?;
     let started_at = Utc::now();
 
@@ -913,7 +913,7 @@ pub async fn classify_backlog_with_sink(
     only_unevaluated: bool,
 ) -> Result<ClassifyBacklogResult, String> {
     let router = state
-        .classifier_router(req.profile_id.as_deref())
+        .classifier_router_for_inference(req.profile_id.as_deref())
         .map_err(|e| e.to_string())?;
     let active_profile = router.config().classifier.active.clone();
     let active_kind = router
@@ -1184,11 +1184,31 @@ pub async fn check_classifier_health_with_sink(
     sink: &dyn HearthEventSink,
     profile_id: Option<String>,
 ) -> Result<ProviderHealth, String> {
-    let router = state.classifier_router(None).map_err(|e| e.to_string())?;
+    let cfg = state.read_config()?;
     let target_profile = profile_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| router.config().classifier.active.clone());
+        .unwrap_or_else(|| cfg.classifier.active.clone());
+
+    if let Some(profile) = cfg.classifier.profiles.get(&target_profile) {
+        if crate::state::classifier_profile_requires_missing_key(profile, state.secrets.as_ref()) {
+            let health = ProviderHealth {
+                provider_id: target_profile,
+                status: HealthStatus::Unavailable,
+                latency_ms: None,
+                message: Some(
+                    "Cloud AI is inactive until you enter your own API key.".to_string(),
+                ),
+                checked_at: Utc::now(),
+            };
+            sink.emit_provider_health(ProviderHealthEvent {
+                health: health.clone(),
+            });
+            return Ok(health);
+        }
+    }
+
+    let router = state.classifier_router(None).map_err(|e| e.to_string())?;
 
     let started_at = Utc::now();
     let health = router
@@ -1280,7 +1300,7 @@ pub async fn generate_draft_with_sink(
             req.category = resolve_thread_category_name(state, tid);
         }
     }
-    let router = state.draft_router().map_err(err_str)?;
+    let router = state.draft_router_for_inference().map_err(err_str)?;
     let started_at = Utc::now();
     let resp = tokio::select! {
         biased;
@@ -1818,7 +1838,7 @@ pub async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, 
 mod tests {
     use super::*;
     use crate::fake_provider::DEMO_WORK_ACCOUNT_ID;
-    use hearth_core::{InMemorySecretStore, MailProviderKind};
+    use hearth_core::{InMemorySecretStore, MailProviderKind, SecretStore};
     use hearth_mail_gmail::{GmailConfig, GmailProvider, OAuthTokens};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -4124,6 +4144,138 @@ mod tests {
         );
 
         server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fresh_default_and_keyless_cloud_configs_never_send_mail_to_cloud_hosts() {
+        let dir = std::env::temp_dir().join(format!("hearth-cloud-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), cfg_path);
+        seed_test_account_and_threads(&state);
+        let sink = RecordingEventSink::default();
+
+        // 1. Fresh default config: classifier is local (never Jev Cloud), drafting is off,
+        //    and zero cloud network_log entries are ever written.
+        let default_cfg = state.read_config().unwrap();
+        assert_eq!(default_cfg.classifier.active, "local");
+        assert!(
+            !default_cfg.classifier.fallback.iter().any(|p| p == "jev"),
+            "fresh default config must not fall back to cloud 'jev'"
+        );
+        assert_eq!(default_cfg.drafting.active, "off");
+
+        let draft_off = generate_draft_with_sink(
+            &state,
+            &sink,
+            DraftRequest {
+                request_id: "req-default-off".to_string(),
+                account_id: "acc-1".to_string(),
+                thread_id: Some("thr-uncat-1".to_string()),
+                prompt: "Suggest a reply".to_string(),
+                thread_context: Some("Synthetic private message body".to_string()),
+                ..DraftRequest::default()
+            },
+        )
+        .await;
+        assert!(draft_off.is_err());
+        assert!(state.db.list_network_log(50).unwrap().is_empty());
+
+        // 2. Cloud classifier ('jev') and cloud drafting ('cloud-openai') with NO API key entered
+        //    (and then with whitespace-only API key): ZERO outbound HTTP calls, ZERO mail text sent,
+        //    ZERO network_log entries across classify_thread, classify_backlog, check_classifier_health,
+        //    and generate_draft (auto-suggest / reply).
+        let mut cloud_cfg = default_cfg.clone();
+        cloud_cfg.classifier.active = "jev".to_string();
+        cloud_cfg.classifier.fallback = vec![];
+        cloud_cfg.drafting.profiles.insert(
+            "cloud-openai".to_string(),
+            hearth_core::DraftProfile {
+                kind: hearth_core::DraftProfileKind::OpenaiCompatible,
+                base_url: Some("https://api.openai.com/v1".to_string()),
+                model: Some("gpt-4o-mini".to_string()),
+                keychain_item: Some("hearth.openai".to_string()),
+            },
+        );
+        cloud_cfg.drafting.active = "cloud-openai".to_string();
+        cloud_cfg.drafting.fallback = vec![];
+        state.update_config(cloud_cfg).unwrap();
+
+        for secret_val in [None, Some("   ")] {
+            if let Some(val) = secret_val {
+                secrets.set_secret("hearth.jev", val).unwrap();
+                secrets.set_secret("hearth.openai", val).unwrap();
+            } else {
+                let _ = secrets.delete_secret("hearth.jev");
+                let _ = secrets.delete_secret("hearth.openai");
+            }
+
+            let cls_resp = classify_thread_with_sink(
+                &state,
+                &sink,
+                ClassifyThreadRequest {
+                    thread_id: "thr-uncat-1".to_string(),
+                    subject: "Synthetic private subject".to_string(),
+                    body_excerpt: "Synthetic private body that must never leave the Mac".to_string(),
+                    labels: vec![],
+                    profile_id: None,
+                },
+            )
+            .await
+            .expect("keyless cloud classifier falls back locally without error");
+            assert_eq!(cls_resp.label.as_deref(), Some("notifications"));
+            assert!(!cls_resp.leaves_device);
+
+            let backlog = classify_backlog_with_sink(
+                &state,
+                &sink,
+                ClassifyBacklogRequest {
+                    account_id: Some("acc-1".to_string()),
+                    limit: Some(10),
+                    reclassify_all: Some(true),
+                    profile_id: Some("jev".to_string()),
+                    thread_ids: None,
+                },
+                false,
+            )
+            .await
+            .expect("keyless cloud backlog classifies locally");
+            assert_eq!(backlog.failed, 0);
+
+            let health = check_classifier_health_with_sink(&state, &sink, Some("jev".to_string()))
+                .await
+                .expect("health check returns unavailable without contacting cloud");
+            assert_eq!(health.status, HealthStatus::Unavailable);
+            assert!(health
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("API key")));
+
+            let draft_err = generate_draft_with_sink(
+                &state,
+                &sink,
+                DraftRequest {
+                    request_id: format!("req-cloud-nokey-{}", uuid::Uuid::new_v4()),
+                    account_id: "acc-1".to_string(),
+                    thread_id: Some("thr-uncat-1".to_string()),
+                    prompt: "Auto-suggest reply".to_string(),
+                    thread_context: Some("Synthetic private message body".to_string()),
+                    ..DraftRequest::default()
+                },
+            )
+            .await
+            .expect_err("keyless cloud drafting must be refused before any HTTP call");
+            assert!(draft_err.contains("API key"));
+
+            assert!(
+                state.db.list_network_log(50).unwrap().is_empty(),
+                "zero network_log entries may be created for keyless cloud AI"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
