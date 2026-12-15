@@ -94,6 +94,8 @@ export interface BuildPaletteItemsOptions {
   onUndo: () => void;
   onOpenSearch?: () => void;
   onSwitchCategory: (categoryId: string) => void;
+  onPrevCategory?: () => void;
+  onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -222,6 +224,22 @@ export function buildCommandPaletteItems(
       hint: "/",
       keywords: "search find filter query mail",
       run: () => opts.onOpenSearch?.(),
+    },
+    {
+      id: "prev-category",
+      label: "Previous Category",
+      group: "Navigation",
+      hint: "←",
+      keywords: "previous left arrow category label split",
+      run: () => opts.onPrevCategory?.(),
+    },
+    {
+      id: "next-category",
+      label: "Next Category",
+      group: "Navigation",
+      hint: "→",
+      keywords: "next right arrow category label split",
+      run: () => opts.onNextCategory?.(),
     },
     ...resolvedCategories.map((cat, idx) => ({
       id: `cat-${cat.id}`,

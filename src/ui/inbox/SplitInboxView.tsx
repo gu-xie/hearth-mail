@@ -119,9 +119,12 @@ export interface SplitInboxViewProps {
   isClassifying?: boolean;
   classifyNotice?: string | null;
   classifyError?: string | null;
+  autoClassifyEnabled?: boolean;
   onClassifyBacklog?: (options?: {
-    accountId?: string;
+    accountId?: string | null;
+    limit?: number;
     reclassifyAll?: boolean;
+    threadIds?: string[];
   }) => void;
   onDismissClassifyNotice?: () => void;
   onOpenAiSettings?: () => void;
@@ -137,6 +140,9 @@ const ACCOUNT_FOLDERS: ReadonlyArray<{
   { id: "starred", label: "Starred", icon: "star" },
   { id: "all_mail", label: "All Mail", icon: "mail" },
 ];
+
+const AUTO_CLASSIFY_BATCH_SIZE = 16;
+const AUTO_CLASSIFY_DEBOUNCE_MS = 300;
 
 function handleTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
   if (
@@ -275,10 +281,11 @@ export function SplitInboxView({
   onLoadOlderThreads,
   searchThreads,
   activeClassifierId = "off",
-  activeClassifierKind = "off",
+  activeClassifierKind: _activeClassifierKind = "off",
   isClassifying = false,
   classifyNotice = null,
   classifyError = null,
+  autoClassifyEnabled = true,
   onClassifyBacklog,
   onDismissClassifyNotice,
   onOpenAiSettings,
@@ -360,12 +367,19 @@ export function SplitInboxView({
   const [fetchingThreadId, setFetchingThreadId] = useState<string | null>(null);
   const [failedThreadIds, setFailedThreadIds] = useState<Record<string, boolean>>({});
   const fetchingIds = useRef(new Set<string>());
+  const inFlightAutoReadRef = useRef(new Set<string>());
+  const manuallyMarkedUnreadRef = useRef<string | null>(null);
+  const stateThreadsRef = useRef<Thread[]>(state.threads);
+  stateThreadsRef.current = state.threads;
+  const selectedThreadIdRef = useRef<string | null>(null);
   const triageChannelRef = useRef<BroadcastChannel | null>(null);
   const undoEntriesRef = useRef<UndoEntry[]>([]);
   const operations = useMemo(() => new TriageOperations(api), [api]);
 
   const lastSnapshot = useRef<Thread[] | null>(null);
   const [arrivals, setArrivals] = useState<Set<string>>(() => new Set());
+  const [renderedVisibleThreads, setRenderedVisibleThreads] = useState<Thread[]>([]);
+  const attemptedAutoClassifyRef = useRef<Set<string>>(new Set());
   const navigationTimer = useRef<number | null>(null);
   const queuedSnapshot = useRef<(() => void) | null>(null);
   useEffect(() => () => {
@@ -467,6 +481,7 @@ export function SplitInboxView({
     searchOpen,
     searchSelection,
   ]);
+  selectedThreadIdRef.current = selectedThread?.id ?? null;
 
   const categoryCounts = useMemo(
     () =>
@@ -495,6 +510,11 @@ export function SplitInboxView({
     [resolvedCategories, hasUnclassifiedThreads],
   );
 
+  const cycleCategoryIds = useMemo(
+    () => [ALL_CATEGORY_ID, ...sidebarCategories.map(({ cat }) => cat.id)],
+    [sidebarCategories],
+  );
+
   const accountUnread = useMemo(
     () => computeAccountUnreadCounts(state.threads, accounts),
     [state.threads, accounts],
@@ -509,18 +529,6 @@ export function SplitInboxView({
     }
     return map;
   }, [state.threads, accounts]);
-
-  const unclassifiedInboxCount = useMemo(
-    () =>
-      state.threads.filter(
-        (t) =>
-          !t.is_archived &&
-          !t.is_trashed &&
-          (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId) &&
-          matchesCategory(t, OTHER_CATEGORY_ID, resolvedCategories),
-      ).length,
-    [state.threads, state.accountId, resolvedCategories],
-  );
 
   // Load full thread messages when selectedThread changes and getThread is provided
   const loadThreadDetails = useCallback(
@@ -616,9 +624,69 @@ export function SplitInboxView({
     [runOptimisticOp],
   );
 
+  const autoMarkThreadRead = useCallback(
+    (thread: Thread) => {
+      const liveThread =
+        stateThreadsRef.current.find((t) => t.id === thread.id) ?? thread;
+      if (!liveThread.is_unread) return;
+      if (manuallyMarkedUnreadRef.current === liveThread.id) return;
+      if (inFlightAutoReadRef.current.has(liveThread.id)) return;
+
+      inFlightAutoReadRef.current.add(liveThread.id);
+      const localId = triageId();
+      dispatch({
+        type: "OPTIMISTIC_OP",
+        localId,
+        threadId: liveThread.id,
+        thread: liveThread,
+        kind: "mark_read",
+        categories: resolvedCategories,
+        silent: true,
+      });
+      setSearchSelection((prev) =>
+        prev && prev.id === liveThread.id ? { ...prev, is_unread: false } : prev,
+      );
+
+      const onSettled = () => {
+        inFlightAutoReadRef.current.delete(liveThread.id);
+        dispatch({ type: "TRIAGE_SETTLED", localId, phase: "enqueue" });
+      };
+      const onFailed = () => {
+        inFlightAutoReadRef.current.delete(liveThread.id);
+        dispatch({
+          type: "REVERT_LOCAL_OP",
+          localId,
+          preserveSelection: true,
+        });
+      };
+
+      try {
+        Promise.resolve(
+          api.enqueueOp({
+            account_id: liveThread.account_id,
+            thread_id: liveThread.id,
+            kind: "mark_read",
+            payload_json: null,
+          }),
+        ).then(onSettled, onFailed);
+      } catch {
+        onFailed();
+      }
+    },
+    [api, resolvedCategories],
+  );
+
   const handleToggleUnread = useCallback(
     (thread: Thread) => {
-      runOptimisticOp(thread, thread.is_unread ? "mark_read" : "mark_unread");
+      if (thread.is_unread) {
+        if (manuallyMarkedUnreadRef.current === thread.id) {
+          manuallyMarkedUnreadRef.current = null;
+        }
+        runOptimisticOp(thread, "mark_read");
+      } else {
+        manuallyMarkedUnreadRef.current = thread.id;
+        runOptimisticOp(thread, "mark_unread");
+      }
     },
     [runOptimisticOp],
   );
@@ -628,6 +696,11 @@ export function SplitInboxView({
     if (index < 0) return;
     const [top] = undoEntriesRef.current.splice(index, 1);
     if (!top) return;
+    if (top.kind === "mark_read") {
+      manuallyMarkedUnreadRef.current = top.threadId;
+    } else if (top.kind === "mark_unread" && manuallyMarkedUnreadRef.current === top.threadId) {
+      manuallyMarkedUnreadRef.current = null;
+    }
     triageChannelRef.current?.postMessage({ type: "removed", id: top.localId } satisfies TriageMessage);
     dispatch({ type: "APPLY_UNDO", localId: top.localId });
     if (top.kind === "archive" || top.kind === "trash") animateUndo(top.threadId);
@@ -676,7 +749,15 @@ export function SplitInboxView({
     (thread: Thread) => {
       setSelectedThreadIds((prev) => (prev.size > 0 ? new Set() : prev));
       selectionAnchorRef.current = thread.id;
+      selectedThreadIdRef.current = thread.id;
+      if (
+        manuallyMarkedUnreadRef.current &&
+        manuallyMarkedUnreadRef.current !== thread.id
+      ) {
+        manuallyMarkedUnreadRef.current = null;
+      }
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
+      autoMarkThreadRead(thread);
       if (narrow) {
         setReading(true);
         requestAnimationFrame(() => readerRef.current?.focus());
@@ -684,7 +765,7 @@ export function SplitInboxView({
       onOpenThread?.(thread);
       loadThreadDetails(thread);
     },
-    [onOpenThread, loadThreadDetails, narrow, setReading],
+    [onOpenThread, loadThreadDetails, narrow, setReading, autoMarkThreadRead],
   );
 
   const handleToggleMultiSelect = useCallback((thread: Thread) => {
@@ -792,6 +873,13 @@ export function SplitInboxView({
   const handleBulkMarkUnread = useCallback(
     (targets: Thread[], unread: boolean) => {
       for (const thread of targets) {
+        if (unread) {
+          if (selectedThreadIdRef.current === thread.id) {
+            manuallyMarkedUnreadRef.current = thread.id;
+          }
+        } else if (manuallyMarkedUnreadRef.current === thread.id) {
+          manuallyMarkedUnreadRef.current = null;
+        }
         if (thread.is_unread !== unread) {
           runOptimisticOp(thread, unread ? "mark_unread" : "mark_read");
         }
@@ -839,7 +927,15 @@ export function SplitInboxView({
   const handleOpenSelectedThread = useCallback(
     (thread: Thread) => {
       selectionAnchorRef.current = thread.id;
+      selectedThreadIdRef.current = thread.id;
+      if (
+        manuallyMarkedUnreadRef.current &&
+        manuallyMarkedUnreadRef.current !== thread.id
+      ) {
+        manuallyMarkedUnreadRef.current = null;
+      }
       dispatch({ type: "SELECT_THREAD", threadId: thread.id });
+      autoMarkThreadRead(thread);
       if (narrow) {
         setReading(true);
         requestAnimationFrame(() => readerRef.current?.focus());
@@ -847,7 +943,7 @@ export function SplitInboxView({
       onOpenThread?.(thread);
       loadThreadDetails(thread);
     },
-    [onOpenThread, loadThreadDetails, narrow, setReading],
+    [onOpenThread, loadThreadDetails, narrow, setReading, autoMarkThreadRead],
   );
 
   const handleMoveSelection = useCallback(
@@ -860,13 +956,32 @@ export function SplitInboxView({
         queuedSnapshot.current?.();
         queuedSnapshot.current = null;
       }, 140);
+      const currentId = selectedThreadIdRef.current;
+      if (visibleThreads.length > 0) {
+        const currentIdx = visibleThreads.findIndex((t) => t.id === currentId);
+        const nextIdx =
+          currentIdx === -1
+            ? 0
+            : Math.max(0, Math.min(visibleThreads.length - 1, currentIdx + delta));
+        const nextThread = visibleThreads[nextIdx];
+        if (nextThread && nextThread.id !== currentId) {
+          selectedThreadIdRef.current = nextThread.id;
+          if (
+            manuallyMarkedUnreadRef.current &&
+            manuallyMarkedUnreadRef.current !== nextThread.id
+          ) {
+            manuallyMarkedUnreadRef.current = null;
+          }
+          autoMarkThreadRead(nextThread);
+        }
+      }
       dispatch({
         type: "MOVE_SELECTION",
         delta,
         categories: resolvedCategories,
       });
     },
-    [resolvedCategories],
+    [resolvedCategories, visibleThreads, autoMarkThreadRead],
   );
 
   const handleExtendSelection = useCallback(
@@ -923,6 +1038,7 @@ export function SplitInboxView({
 
   const handleSwitchCategory = useCallback(
     (categoryId: string) => {
+      manuallyMarkedUnreadRef.current = null;
       dispatch({
         type: "SET_CATEGORY",
         categoryId,
@@ -932,8 +1048,38 @@ export function SplitInboxView({
     [resolvedCategories],
   );
 
+  const handleCycleCategory = useCallback(
+    (delta: 1 | -1) => {
+      if (cycleCategoryIds.length === 0) return;
+      let nextCategoryId: string;
+      if (state.folder !== "inbox") {
+        nextCategoryId =
+          delta > 0
+            ? cycleCategoryIds[0]
+            : cycleCategoryIds[cycleCategoryIds.length - 1];
+      } else {
+        const currentIdx = cycleCategoryIds.indexOf(state.categoryId);
+        const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+        const nextIdx =
+          (baseIdx + delta + cycleCategoryIds.length) % cycleCategoryIds.length;
+        nextCategoryId = cycleCategoryIds[nextIdx];
+      }
+      manuallyMarkedUnreadRef.current = null;
+      dispatch({
+        type: "SET_CATEGORY",
+        categoryId: nextCategoryId,
+        categories: resolvedCategories,
+      });
+    },
+    [cycleCategoryIds, state.folder, state.categoryId, resolvedCategories],
+  );
+
+  const handlePrevCategory = useCallback(() => handleCycleCategory(-1), [handleCycleCategory]);
+  const handleNextCategory = useCallback(() => handleCycleCategory(1), [handleCycleCategory]);
+
   const handleSwitchAccount = useCallback(
     (accountId: string) => {
+      manuallyMarkedUnreadRef.current = null;
       dispatch({
         type: "SET_ACCOUNT",
         accountId,
@@ -945,6 +1091,7 @@ export function SplitInboxView({
 
   const handleSelectAccountFolder = useCallback(
     (accountId: string, folder: AccountFolder) => {
+      manuallyMarkedUnreadRef.current = null;
       dispatch({
         type: "SET_ACCOUNT_FOLDER",
         accountId,
@@ -1103,6 +1250,8 @@ export function SplitInboxView({
     },
     onScrollReader: handleScrollReader,
     onSwitchCategory: handleSwitchCategory,
+    onPrevCategory: handlePrevCategory,
+    onNextCategory: handleNextCategory,
     onSwitchAccount: handleSwitchAccount,
     onTogglePalette: () =>
       dispatch({ type: "SET_PALETTE_OPEN", open: !state.paletteOpen }),
@@ -1148,6 +1297,8 @@ export function SplitInboxView({
       onUndo: handleUndo,
       onOpenSearch: () => setSearchOpen(true),
       onSwitchCategory: handleSwitchCategory,
+      onPrevCategory: handlePrevCategory,
+      onNextCategory: handleNextCategory,
       onSwitchAccount: handleSwitchAccount,
       onOpenSettings: handleOpenSettings,
       onToggleTheme: handleToggleTheme,
@@ -1185,12 +1336,14 @@ export function SplitInboxView({
         group: "Triage",
         keywords: "ai jev classify backlog categorize triage",
         disabled: isClassifying,
-        run: () =>
+        run: () => {
+          attemptedAutoClassifyRef.current.clear();
           onClassifyBacklog({
             accountId:
               state.accountId === ALL_ACCOUNT_ID ? undefined : state.accountId,
             reclassifyAll: false,
-          }),
+          });
+        },
       });
     }
     return [...builtIn, ...windows, ...extras, ...extraPaletteItems];
@@ -1215,6 +1368,8 @@ export function SplitInboxView({
     handleToggleUnread,
     handleUndo,
     handleSwitchCategory,
+    handlePrevCategory,
+    handleNextCategory,
     handleSwitchAccount,
     handleOpenSettings,
     handleToggleTheme,
@@ -1318,17 +1473,116 @@ export function SplitInboxView({
     [scopedAccounts, syncFailures],
   );
   const hasScopedSyncFailure = failedAccounts.length > 0;
+  const hasAnySyncFailure =
+    hasScopedSyncFailure || Object.values(syncFailures).some(Boolean);
+  const [recentlySynced, setRecentlySynced] = useState(false);
+  const wasSyncingRef = useRef(isSyncing);
+  const syncedTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (syncedTimerRef.current !== null) {
+        window.clearTimeout(syncedTimerRef.current);
+        syncedTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const wasSyncing = wasSyncingRef.current;
+    wasSyncingRef.current = isSyncing;
+    if (isSyncing) {
+      if (syncedTimerRef.current !== null) {
+        window.clearTimeout(syncedTimerRef.current);
+        syncedTimerRef.current = null;
+      }
+      setRecentlySynced(false);
+      return;
+    }
+    if (wasSyncing && !hasAnySyncFailure) {
+      if (syncedTimerRef.current !== null) {
+        window.clearTimeout(syncedTimerRef.current);
+      }
+      setRecentlySynced(true);
+      syncedTimerRef.current = window.setTimeout(() => {
+        syncedTimerRef.current = null;
+        setRecentlySynced(false);
+      }, 1800);
+    }
+  }, [isSyncing, hasAnySyncFailure]);
+
   const showSyncFeedback =
-    isSyncing || isLoadingList || hasOlderThreads || dataIncomplete || hasScopedSyncFailure;
+    isSyncing || isLoadingList || dataIncomplete || hasScopedSyncFailure;
   const syncClassifying = Object.values(syncProgress).some(
     (progress) => progress.phase === "classifying",
   );
   const activelyClassifying = isClassifying || syncClassifying;
+
+  useEffect(() => {
+    if (arrivals.size > 0) {
+      attemptedAutoClassifyRef.current.clear();
+    }
+  }, [arrivals]);
+
+  useEffect(() => {
+    if (
+      !autoClassifyEnabled ||
+      !onClassifyBacklog ||
+      isLoadingList ||
+      activelyClassifying ||
+      Boolean(classifyError)
+    ) {
+      return;
+    }
+
+    const unseenIds: string[] = [];
+    for (const thread of renderedVisibleThreads) {
+      if (unseenIds.length >= AUTO_CLASSIFY_BATCH_SIZE) break;
+      if (
+        !thread.is_trashed &&
+        matchesCategory(thread, OTHER_CATEGORY_ID, resolvedCategories) &&
+        !attemptedAutoClassifyRef.current.has(thread.id)
+      ) {
+        unseenIds.push(thread.id);
+      }
+    }
+    if (unseenIds.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const batch = unseenIds.filter(
+        (id) => !attemptedAutoClassifyRef.current.has(id),
+      );
+      if (batch.length === 0) return;
+      for (const id of batch) {
+        attemptedAutoClassifyRef.current.add(id);
+      }
+      onClassifyBacklog({
+        ...(state.accountId !== ALL_ACCOUNT_ID
+          ? { accountId: state.accountId }
+          : {}),
+        threadIds: batch,
+        limit: batch.length,
+        reclassifyAll: false,
+      });
+    }, AUTO_CLASSIFY_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    autoClassifyEnabled,
+    onClassifyBacklog,
+    isLoadingList,
+    activelyClassifying,
+    classifyError,
+    renderedVisibleThreads,
+    resolvedCategories,
+    state.accountId,
+  ]);
+
   const showClassifyFeedback =
     activelyClassifying ||
     Boolean(classifyError) ||
-    Boolean(classifyNotice) ||
-    (activeClassifierKind !== "off" && unclassifiedInboxCount > 0);
+    Boolean(classifyNotice);
   const syncButtonTooltip = useMemo(
     () =>
       buildSyncButtonTooltip({
@@ -1734,12 +1988,13 @@ export function SplitInboxView({
               {!narrow && <button type="button" className="pane-control pane-control-icon" aria-label="Hide thread list" title="Hide thread list" onKeyDown={(event) => event.stopPropagation()} onClick={() => { setLayout((prev) => ({ ...prev, listHidden: true })); requestAnimationFrame(() => readerRef.current?.focus()); }}><Icon name="paneList" /></button>}
               <button
                 type="button"
-                className={`pane-control pane-control-icon sync-btn ${isSyncing ? "is-syncing" : ""}`}
+                className={`pane-control pane-control-icon sync-btn ${isSyncing ? "is-syncing" : recentlySynced ? "is-synced" : ""}`}
                 onClick={handleSyncNow}
                 aria-label="Sync now"
-                title={syncButtonTooltip}
+                title={recentlySynced && !isSyncing ? "Synced just now" : syncButtonTooltip}
+                data-sync-state={isSyncing ? "syncing" : recentlySynced ? "synced" : "idle"}
               >
-                <Icon name="sync" />
+                <Icon name={recentlySynced && !isSyncing ? "check" : "sync"} />
               </button>
               <button
                 type="button"
@@ -1751,6 +2006,7 @@ export function SplitInboxView({
                 <KeyboardHint>⌘K</KeyboardHint>
               </button>
             </div>
+            {isSyncing && <div className="list-topbar-sync-bar" aria-hidden="true" />}
           </div>
 
           {showSyncFeedback && (
@@ -1763,7 +2019,6 @@ export function SplitInboxView({
               ))}
               {isSyncing && Object.keys(syncProgress).length === 0 && <span>Syncing…</span>}
               {isLoadingList && <span>Loading conversations…</span>}
-              {hasOlderThreads && <span>Counts show loaded mail</span>}
               {dataIncomplete && (
                 <span>
                   Some inbox data could not be loaded.{" "}
@@ -1806,22 +2061,23 @@ export function SplitInboxView({
                       <button
                         type="button"
                         className="classify-action-btn"
-                        onClick={() =>
+                        onClick={() => {
+                          attemptedAutoClassifyRef.current.clear();
                           onClassifyBacklog({
                             accountId:
                               state.accountId === ALL_ACCOUNT_ID
                                 ? undefined
                                 : state.accountId,
                             reclassifyAll: false,
-                          })
-                        }
+                          });
+                        }}
                       >
                         Retry
                       </button>
                     )}
                   </span>
                 </>
-              ) : classifyNotice ? (
+              ) : (
                 <>
                   <span className="classify-feedback-status">
                     {classifyNotice}
@@ -1838,37 +2094,12 @@ export function SplitInboxView({
                     )}
                   </span>
                 </>
-              ) : (
-                <>
-                  <span className="classify-feedback-status tabular">
-                    {unclassifiedInboxCount} unclassified
-                  </span>
-                  {onClassifyBacklog && (
-                    <span className="classify-feedback-actions">
-                      <button
-                        type="button"
-                        className="classify-action-btn"
-                        onClick={() =>
-                          onClassifyBacklog({
-                            accountId:
-                              state.accountId === ALL_ACCOUNT_ID
-                                ? undefined
-                                : state.accountId,
-                            reclassifyAll: false,
-                          })
-                        }
-                      >
-                        Classify with {activeClassifierId}
-                      </button>
-                    </span>
-                  )}
-                </>
               )}
             </div>
           )}
 
           {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
-          {searchOpen && <MailSearch onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { setSearchSelection(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />}
+          {searchOpen && <MailSearch onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || Object.values(syncFailures).some(Boolean)} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />}
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">
@@ -1952,6 +2183,9 @@ export function SplitInboxView({
             arrivals={arrivals}
             canUndo={state.undoStack.length > 0}
             hasOlderThreads={hasOlderThreads}
+            loadingOlderThreads={loadingOlderThreads}
+            olderThreadsError={olderThreadsError}
+            onLoadOlderThreads={onLoadOlderThreads}
             inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !Object.values(syncFailures).some(Boolean) &&
               !state.threads.some((t) => !t.is_archived && !t.is_trashed &&
                 (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId))}
@@ -1961,7 +2195,10 @@ export function SplitInboxView({
             selectedThreadIds={selectedThreadIds}
             activeCategoryName={activeCategoryName}
             showAccountChips={
-              state.accountId === ALL_ACCOUNT_ID && accounts.length > 0
+              state.accountId === ALL_ACCOUNT_ID && accounts.length > 1
+            }
+            showCategoryPills={
+              state.folder !== "inbox" || state.categoryId === ALL_CATEGORY_ID
             }
             dense={dense}
             isLoading={isLoadingList}
@@ -1984,21 +2221,8 @@ export function SplitInboxView({
             onReplyAllThread={handleReplyAll}
             onForwardThread={handleForward}
             onContextMenuOpenChange={setContextMenuOpen}
+            onVisibleThreadsChange={setRenderedVisibleThreads}
           />}
-          {hasOlderThreads && (
-            <button
-              type="button"
-              className="load-older-btn"
-              disabled={loadingOlderThreads}
-              onClick={onLoadOlderThreads}
-            >
-              {loadingOlderThreads
-                ? "Loading older mail…"
-                : olderThreadsError
-                  ? "Retry loading older mail"
-                  : "Load older mail"}
-            </button>
-          )}
         </section>
 
         {!narrow && !layout.listHidden && <PaneDivider label="Resize thread list" controls="inbox-list" value={Math.min(layout.listWidth, listMax)} min={260} max={listMax} reset={Math.min(410, listMax)} onChange={(listWidth) => setLayout((prev) => ({ ...prev, listWidth }))} />}

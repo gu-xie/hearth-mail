@@ -3,6 +3,7 @@ import type { Account, FetchedThread, ListThreadsRequest, Thread } from "../../c
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { formatTimestamp } from "../thread/sanitize";
+import { decodeHtmlEntities } from "./VirtualizedThreadList";
 import "./mailSearch.css";
 
 interface Props {
@@ -491,7 +492,7 @@ export function MailSearch({
                         <span className="mail-search-row-sender">{senderNames}</span>
                       )}
                       <strong className="mail-search-row-subject">
-                        {thread.subject || "(No subject)"}
+                        {decodeHtmlEntities(thread.subject) || "(No subject)"}
                       </strong>
                     </span>
                     <span className="mail-search-row-right">
@@ -506,7 +507,7 @@ export function MailSearch({
                   {(thread.snippet || (accounts.length > 1 && accountEmail)) && (
                     <span className="mail-search-row-sub">
                       <span className="mail-search-row-snippet">
-                        {thread.snippet || accountEmail}
+                        {decodeHtmlEntities(thread.snippet) || accountEmail}
                       </span>
                       {accounts.length > 1 && accountEmail && thread.snippet && (
                         <span className="mail-search-row-account">{accountEmail}</span>

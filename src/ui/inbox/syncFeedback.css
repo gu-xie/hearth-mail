@@ -28,6 +28,37 @@
   text-underline-offset: 2px;
 }
 
+.list-topbar-sync-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--accent-soft);
+}
+
+.list-topbar-sync-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -35%;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, var(--accent-text), transparent);
+  animation: list-topbar-sync-sweep 1.2s var(--ease-snappy) infinite;
+}
+
+@keyframes list-topbar-sync-sweep {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
 .sync-progress-line {
   position: absolute;
   left: 0;
@@ -49,6 +80,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .list-topbar-sync-bar::before {
+    animation: none;
+    left: 0;
+    width: 100%;
+    background: var(--accent);
+    opacity: 0.7;
+  }
+
   .sync-progress-line {
     animation: none;
     background: var(--accent);

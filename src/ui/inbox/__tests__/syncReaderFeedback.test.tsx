@@ -48,7 +48,7 @@ it("does not claim Inbox Zero during active sync, partial sync, or when older th
   expect(document.body.textContent).not.toContain("Inbox Zero");
 });
 
-it("distinguishes loaded threads from total when older threads are available", () => {
+it("distinguishes loaded threads from total when older threads are available without banner or footer clutter", () => {
   act(() => root.render(
     <SplitInboxView
       threads={[BROWSER_DEMO_THREADS[0]]}
@@ -62,7 +62,9 @@ it("distinguishes loaded threads from total when older threads are available", (
   expect(badge?.textContent).toBe("1+");
   expect(badge?.getAttribute("aria-label")).toBe("1 loaded thread · more available");
   expect(badge?.getAttribute("title")).toBe("1 loaded thread · more available");
-  expect(document.body.textContent).toContain("Counts show loaded mail");
+  expect(document.body.textContent).not.toContain("Counts show loaded mail");
+  expect(document.querySelector(".sync-feedback")).toBeNull();
+  expect(document.querySelector(".load-older-btn")).toBeNull();
 });
 
 it("handles early Undo before enqueue resolves and retries rejected undo from the persistent toast", async () => {

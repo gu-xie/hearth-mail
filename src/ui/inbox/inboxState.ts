@@ -393,9 +393,16 @@ export type InboxAction =
       kind: OpKind;
       payload?: Record<string, unknown> | null;
       categories?: Category[];
+      /** When true, applies optimistically and protects via pendingTriage without pushing undo/toast. */
+      silent?: boolean;
     }
   | { type: "ATTACH_OP_ID"; localId: string; opId: string }
-  | { type: "REVERT_LOCAL_OP"; localId: string; errorMessage?: string }
+  | {
+      type: "REVERT_LOCAL_OP";
+      localId: string;
+      errorMessage?: string;
+      preserveSelection?: boolean;
+    }
   | { type: "APPLY_UNDO"; localId?: string }
   | { type: "UNDO_FAILED"; entry: UndoEntry }
   | { type: "TRIAGE_SETTLED"; localId: string; phase: "enqueue" | "undo" }
@@ -681,6 +688,15 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         payload: action.payload,
       };
 
+      if (action.silent) {
+        return {
+          ...state,
+          threads: nextThreads,
+          selectedThreadId: nextSelected,
+          pendingTriage: [...state.pendingTriage, { entry: undoEntry, phase: "enqueue" }],
+        };
+      }
+
       return {
         ...state,
         threads: nextThreads,
@@ -719,7 +735,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       return {
         ...state,
         threads: nextThreads,
-        selectedThreadId: entry.threadId,
+        selectedThreadId: action.preserveSelection ? state.selectedThreadId : entry.threadId,
         undoStack: state.undoStack.filter((u) => u.localId !== action.localId),
         pendingTriage: state.pendingTriage.filter((p) => p.entry.localId !== action.localId),
         toast: action.errorMessage
@@ -728,7 +744,9 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
               message: action.errorMessage,
               canUndo: false,
             }
-          : null,
+          : action.preserveSelection
+            ? state.toast
+            : null,
       };
     }
 

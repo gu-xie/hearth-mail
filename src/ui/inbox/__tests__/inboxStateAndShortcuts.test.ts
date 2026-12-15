@@ -269,6 +269,26 @@ describe("useInboxShortcuts resolver", () => {
       type: "move_selection",
       delta: -1,
     });
+    expect(resolveInboxShortcut({ key: "ArrowLeft" }, ctx)).toEqual({
+      type: "prev_category",
+    });
+    expect(resolveInboxShortcut({ key: "ArrowRight" }, ctx)).toEqual({
+      type: "next_category",
+    });
+    expect(resolveInboxShortcut({ key: "ArrowLeft", metaKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowLeft", ctrlKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowLeft", altKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowLeft", shiftKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowRight", metaKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowRight", ctrlKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowRight", altKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowRight", shiftKey: true }, ctx)).toBeNull();
+    const dialogTarget = {
+      tagName: "DIV",
+      getAttribute: (name: string) => (name === "role" ? "dialog" : null),
+    } as unknown as EventTarget;
+    expect(resolveInboxShortcut({ key: "ArrowLeft", target: dialogTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "ArrowRight", target: dialogTarget }, ctx)).toBeNull();
     expect(resolveInboxShortcut({ key: "Enter" }, ctx)).toEqual({ type: "open_thread" });
     expect(resolveInboxShortcut({ key: "e" }, ctx)).toEqual({ type: "archive" });
     expect(resolveInboxShortcut({ key: "z" }, ctx)).toEqual({ type: "undo" });
@@ -429,6 +449,8 @@ describe("CommandPalette fuzzy filtering", () => {
     expect(items.find((i) => i.id === "reply-all")?.hint).toBe("A");
     expect(items.find((i) => i.id === "forward")?.hint).toBe("F");
     expect(items.find((i) => i.id === "search-mail")?.hint).toBe("/");
+    expect(items.find((i) => i.id === "prev-category")?.hint).toBe("←");
+    expect(items.find((i) => i.id === "next-category")?.hint).toBe("→");
     expect(items.find((i) => i.id === "shortcuts-hud")?.hint).toBe("?");
   });
 });
