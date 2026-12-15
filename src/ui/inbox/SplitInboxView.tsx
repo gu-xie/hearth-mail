@@ -49,7 +49,6 @@ import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
   DEFAULT_SPLIT_CATEGORIES,
-  computeAccountFolderCounts,
   computeAccountUnreadCounts,
   computeCategoryCounts,
   computeUpdatesSubCategoryCounts,
@@ -194,18 +193,6 @@ export interface SplitInboxViewProps {
     seq: number;
   } | null;
 }
-
-const ACCOUNT_FOLDERS: ReadonlyArray<{
-  id: AccountFolder;
-  label: string;
-  icon: "inbox" | "archive" | "star" | "mail" | "shield";
-}> = [
-  { id: "inbox", label: "Inbox", icon: "inbox" },
-  { id: "archived", label: "Archived", icon: "archive" },
-  { id: "starred", label: "Starred", icon: "star" },
-  { id: "all_mail", label: "All Mail", icon: "mail" },
-  { id: "spam", label: "Spam", icon: "shield" },
-];
 
 function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
   if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
@@ -385,8 +372,7 @@ export function SplitInboxView({
   openThreadRequest = null,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
-  const [inboxExpanded, setInboxExpanded] = useState(true);
-  const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
+  const [ctrlHeld, setCtrlHeld] = useState(false);
   const toggleSidebar = useCallback(
     () => setLayout((prev) => ({ ...prev, sidebar: prev.sidebar === "expanded" ? "rail" : "expanded" })),
     [setLayout],
@@ -736,16 +722,6 @@ export function SplitInboxView({
     () => computeAccountUnreadCounts(state.threads, accounts),
     [state.threads, accounts],
   );
-
-  const accountFolderCounts = useMemo(() => {
-    const map: Record<string, ReturnType<typeof computeAccountFolderCounts>> = {
-      [ALL_ACCOUNT_ID]: computeAccountFolderCounts(state.threads, ALL_ACCOUNT_ID),
-    };
-    for (const acc of accounts) {
-      map[acc.id] = computeAccountFolderCounts(state.threads, acc.id);
-    }
-    return map;
-  }, [state.threads, accounts]);
 
   // Load full thread messages when selectedThread changes and getThread is provided
   const loadThreadDetails = useCallback(
@@ -1776,7 +1752,13 @@ export function SplitInboxView({
             ? cycleCategoryIds[0]
             : cycleCategoryIds[cycleCategoryIds.length - 1];
       } else {
-        const currentIdx = cycleCategoryIds.indexOf(state.categoryId);
+        const currentIdx = cycleCategoryIds.findIndex(
+          (id) =>
+            id === state.categoryId ||
+            (id !== ALL_CATEGORY_ID &&
+              state.categoryId !== ALL_CATEGORY_ID &&
+              normalizeCategorySlug(id) === normalizeCategorySlug(state.categoryId)),
+        );
         const baseIdx = currentIdx >= 0 ? currentIdx : 0;
         const nextIdx =
           (baseIdx + delta + cycleCategoryIds.length) % cycleCategoryIds.length;
@@ -1854,26 +1836,71 @@ export function SplitInboxView({
     [resolvedCategories, state.folder, onFolderChange],
   );
 
-  const handleSelectAccountFolder = useCallback(
-    (accountId: string, folder: AccountFolder) => {
+  const handleSelectFolder = useCallback(
+    (folder: AccountFolder) => {
       manuallyMarkedUnreadRef.current = null;
       dispatch({
         type: "SET_ACCOUNT_FOLDER",
-        accountId,
+        accountId: state.accountId,
         folder,
         categories: resolvedCategories,
       });
-      onFolderChange?.(folder, accountId);
+      onFolderChange?.(folder, state.accountId);
     },
-    [resolvedCategories, onFolderChange],
+    [resolvedCategories, state.accountId, onFolderChange],
   );
 
-  const toggleAccountExpanded = useCallback((accountId: string) => {
-    setExpandedAccounts((prev) => ({
-      ...prev,
-      [accountId]: !prev[accountId],
-    }));
-  }, []);
+  useEffect(() => {
+    if (
+      !shortcutsEnabled ||
+      state.paletteOpen ||
+      searchOpen ||
+      movePickerOpen ||
+      shortcutsHudOpen
+    ) {
+      setCtrlHeld(false);
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Control" || event.metaKey || event.altKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        target &&
+        (target.isContentEditable ||
+          target.closest(
+            'input, textarea, select, [contenteditable="true"], [contenteditable=""]',
+          ))
+      ) {
+        return;
+      }
+      setCtrlHeld(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Control" || !event.ctrlKey) {
+        setCtrlHeld(false);
+      }
+    };
+    const clear = () => setCtrlHeld(false);
+    const onVisibilityChange = () => {
+      if (document.hidden) setCtrlHeld(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", clear);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", clear);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [
+    shortcutsEnabled,
+    state.paletteOpen,
+    searchOpen,
+    movePickerOpen,
+    shortcutsHudOpen,
+  ]);
 
   const [popoutError, setPopoutError] = useState(false);
   const [drafts, setDrafts] = useState<Awaited<ReturnType<typeof savedComposeDrafts>>>([]);
@@ -2038,6 +2065,9 @@ export function SplitInboxView({
     onPrevCategory: handlePrevCategory,
     onNextCategory: handleNextCategory,
     onSwitchAccount: handleSwitchAccount,
+    onGoInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
+    onGoArchived: () => handleSelectFolder("archived"),
+    onGoStarred: () => handleSelectFolder("starred"),
     onTogglePalette: () =>
       dispatch({ type: "SET_PALETTE_OPEN", open: !state.paletteOpen }),
     onClosePalette: () => dispatch({ type: "SET_PALETTE_OPEN", open: false }),
@@ -2084,7 +2114,11 @@ export function SplitInboxView({
       onToggleNeedsReply: (thread) => {
         handleBulkToggleNeedsReply([thread], !isThreadNeedsReply(thread));
       },
-      onOpenSpamFolder: () => handleSelectAccountFolder(state.accountId, "spam"),
+      onOpenInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
+      onOpenArchived: () => handleSelectFolder("archived"),
+      onOpenStarred: () => handleSelectFolder("starred"),
+      onOpenAllMail: () => handleSelectFolder("all_mail"),
+      onOpenSpamFolder: () => handleSelectFolder("spam"),
       onOpenMovePicker: () => handleOpenMovePicker(),
       onReply: handleReply,
       onReplyAll: handleReplyAll,
@@ -2164,7 +2198,7 @@ export function SplitInboxView({
     handleBulkMarkSpam,
     handleBulkUnmarkSpam,
     handleBulkToggleNeedsReply,
-    handleSelectAccountFolder,
+    handleSelectFolder,
     handleOpenMovePicker,
     handleReply,
     handleReplyAll,
@@ -2195,7 +2229,13 @@ export function SplitInboxView({
     : "All Accounts";
 
   const activeCategory =
-    resolvedCategories.find((c) => c.id === state.categoryId) ?? null;
+    resolvedCategories.find(
+      (c) =>
+        c.id === state.categoryId ||
+        (state.categoryId !== ALL_CATEGORY_ID &&
+          normalizeCategorySlug(c.slug || c.id) ===
+            normalizeCategorySlug(state.categoryId)),
+    ) ?? null;
   const folderLabel =
     state.folder === "archived"
       ? "Archived"
@@ -2417,35 +2457,9 @@ export function SplitInboxView({
     [isSyncing, lastSyncedAt, accounts, state.accountId, syncFailures, countdownNowMs],
   );
 
-  const renderAccountFolders = (
-    accountId: string,
-    counts: ReturnType<typeof computeAccountFolderCounts> | undefined,
-  ) => (
-    <div id={`account-folders-${accountId}`} className="nav-account-folders">
-      {ACCOUNT_FOLDERS.map((folder) => {
-        const folderActive = state.accountId === accountId && state.folder === folder.id;
-        const count = counts?.[folder.id] ?? 0;
-        return (
-          <button
-            key={folder.id}
-            type="button"
-            className={`nav-item nav-account-folder-item ${folderActive ? "active" : ""}`}
-            aria-current={folderActive ? "page" : undefined}
-            data-testid={`account-folder-${accountId}-${folder.id}`}
-            onClick={() => handleSelectAccountFolder(accountId, folder.id)}
-          >
-            <span className="nav-item-left">
-              <Icon name={folder.icon} size={14} />
-              <span className="truncate">{folder.label}</span>
-            </span>
-            <span className="nav-item-right">
-              <span className="count-pill tabular">{count > 0 ? count : ""}</span>
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
+  const inboxUnread = categoryCounts[ALL_CATEGORY_ID] ?? 0;
+  const inboxActive =
+    state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID;
 
   return (
     <div className="app-shell" data-theme={resolvedTheme}
@@ -2457,7 +2471,12 @@ export function SplitInboxView({
         }
       }}>
       {/* Left Translucent Smoked-Glass Sidebar — strictly Accounts, Split Inbox, and footer controls */}
-      <aside id="inbox-sidebar" className="sidebar" aria-label="Inbox Navigation">
+      <aside
+        id="inbox-sidebar"
+        className="sidebar"
+        aria-label="Inbox Navigation"
+        data-ctrl-hints={ctrlHeld ? "true" : undefined}
+      >
         <div className="titlebar" data-tauri-drag-region onMouseDown={handleTopbarMouseDown}>
           <div className="brand-tag">
             <HearthEmblem />
@@ -2483,247 +2502,211 @@ export function SplitInboxView({
         <div className="sidebar-scroll">
           <div className="nav-label">Inbox</div>
           <nav aria-label="Inbox categories">
-            <div
-              className={`nav-item nav-inbox-row ${
-                state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID ? "active" : ""
-              }`}
+            <button
+              type="button"
+              className={`nav-item nav-inbox-row nav-inbox-btn ${inboxActive ? "active" : ""}`}
+              data-testid="sidebar-inbox-nav"
+              onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
+              aria-current={inboxActive ? "page" : undefined}
+              title={`Inbox (0 · G I)${inboxUnread > 0 ? ` · ${inboxUnread} unread` : ""}`}
             >
-              <button
-                type="button"
-                className="nav-disclosure-btn"
-                aria-expanded={inboxExpanded}
-                aria-controls="inbox-category-list"
-                aria-label="Toggle inbox categories"
-                title={inboxExpanded ? "Collapse inbox categories" : "Expand inbox categories"}
-                onClick={() => setInboxExpanded((open) => !open)}
-              >
-                <span
-                  className={`nav-chevron ${inboxExpanded ? "expanded" : ""}`}
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                type="button"
-                className="nav-inbox-btn"
-                onClick={() => handleSwitchCategory(ALL_CATEGORY_ID)}
-                aria-current={
-                  state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID ? "page" : undefined
-                }
-                title={`Inbox (0)${categoryCounts[ALL_CATEGORY_ID] ? ` · ${categoryCounts[ALL_CATEGORY_ID]} unread` : ""}`}
-              >
-                <span className="nav-item-left">
-                  <Icon name="inbox" />
-                  <span className="truncate">Inbox</span>
-                </span>
-                <span className="nav-item-right">
+              <span className="nav-item-left">
+                <Icon name="inbox" size={14} />
+                <span className="truncate">Inbox</span>
+              </span>
+              <span className="nav-item-right">
+                {ctrlHeld ? (
                   <KeyboardHint subtle>0</KeyboardHint>
+                ) : (
                   <span className="count-pill tabular">
-                    {categoryCounts[ALL_CATEGORY_ID] || ""}
+                    {inboxUnread > 0 ? inboxUnread : ""}
                   </span>
-                </span>
-              </button>
-            </div>
+                )}
+              </span>
+            </button>
 
-            {inboxExpanded && (
-              <div id="inbox-category-list" className="nav-category-list">
-                {sidebarCategories.map(({ cat, shortcut }) => {
-                  const count = categoryCounts[cat.id] ?? 0;
-                  const active = state.folder === "inbox" && state.categoryId === cat.id;
-                  const dotColor = cat.color ?? "var(--text-muted)";
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      className={`nav-item nav-category-item ${active ? "active" : ""}`}
-                      onClick={() => handleSwitchCategory(cat.id)}
-                      aria-current={active ? "page" : undefined}
-                      data-testid={`sidebar-cat-${cat.slug}`}
-                      title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
-                    >
-                      <span className="nav-item-left">
-                        <span
-                          className="cat-nav-dot"
-                          style={{ background: dotColor }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{cat.name}</span>
-                      </span>
-                      <span className="nav-item-right">
-                        {shortcut && <KeyboardHint subtle>{shortcut}</KeyboardHint>}
+            <div id="inbox-category-list" className="nav-category-list">
+              {sidebarCategories.map(({ cat, shortcut }) => {
+                const count = categoryCounts[cat.id] ?? 0;
+                const active =
+                  state.folder === "inbox" &&
+                  (state.categoryId === cat.id ||
+                    (state.categoryId !== ALL_CATEGORY_ID &&
+                      normalizeCategorySlug(state.categoryId) ===
+                        normalizeCategorySlug(cat.slug || cat.id)));
+                const dotColor = cat.color ?? "var(--text-muted)";
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`nav-item nav-category-item ${active ? "active" : ""}`}
+                    onClick={() => handleSwitchCategory(cat.id)}
+                    aria-current={active ? "page" : undefined}
+                    data-testid={`sidebar-cat-${cat.slug}`}
+                    title={`${cat.name}${shortcut ? ` (${shortcut})` : ""}${count > 0 ? ` · ${count} unread` : ""}`}
+                  >
+                    <span className="nav-item-left">
+                      <span
+                        className="cat-nav-dot"
+                        style={{ background: dotColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{cat.name}</span>
+                    </span>
+                    <span className="nav-item-right">
+                      {ctrlHeld && shortcut ? (
+                        <KeyboardHint subtle>{shortcut}</KeyboardHint>
+                      ) : (
                         <span className="count-pill tabular">
                           {count > 0 ? count : ""}
                         </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-            {(() => {
-              const spamCount = accountFolderCounts[ALL_ACCOUNT_ID]?.spam ?? 0;
-              const spamActive = state.folder === "spam" && state.accountId === ALL_ACCOUNT_ID;
-              return (
-                <button
-                  type="button"
-                  className={`nav-item nav-spam-item ${spamActive ? "active" : ""}`}
-                  aria-current={spamActive ? "page" : undefined}
-                  data-testid="sidebar-spam-nav"
-                  title={spamCount > 0 ? `Spam (9) · ${spamCount} quarantined` : "Spam (9)"}
-                  onClick={() => handleSelectAccountFolder(ALL_ACCOUNT_ID, "spam")}
-                >
-                  <span className="nav-item-left">
-                    <Icon name="shield" size={14} />
-                    <span className="truncate">Spam</span>
+            <div className="nav-mailbox-list">
+              <button
+                type="button"
+                className={`nav-item nav-mailbox-item ${state.folder === "archived" ? "active" : ""}`}
+                aria-current={state.folder === "archived" ? "page" : undefined}
+                data-testid="sidebar-archived-nav"
+                title="Archived (G A)"
+                onClick={() => handleSelectFolder("archived")}
+              >
+                <span className="nav-item-left">
+                  <Icon name="archive" size={14} />
+                  <span className="truncate">Archived</span>
+                </span>
+                {ctrlHeld ? (
+                  <span className="nav-item-right">
+                    <KeyboardHint subtle>G A</KeyboardHint>
                   </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                className={`nav-item nav-mailbox-item ${state.folder === "starred" ? "active" : ""}`}
+                aria-current={state.folder === "starred" ? "page" : undefined}
+                data-testid="sidebar-starred-nav"
+                title="Starred (G S)"
+                onClick={() => handleSelectFolder("starred")}
+              >
+                <span className="nav-item-left">
+                  <Icon name="star" size={14} />
+                  <span className="truncate">Starred</span>
+                </span>
+                {ctrlHeld ? (
+                  <span className="nav-item-right">
+                    <KeyboardHint subtle>G S</KeyboardHint>
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                className={`nav-item nav-mailbox-item nav-spam-item ${state.folder === "spam" ? "active" : ""}`}
+                aria-current={state.folder === "spam" ? "page" : undefined}
+                data-testid="sidebar-spam-nav"
+                title="Spam (9)"
+                onClick={() => handleSelectFolder("spam")}
+              >
+                <span className="nav-item-left">
+                  <Icon name="shield" size={14} />
+                  <span className="truncate">Spam</span>
+                </span>
+                {ctrlHeld ? (
                   <span className="nav-item-right">
                     <KeyboardHint subtle>9</KeyboardHint>
-                    <span className="count-pill count-pill-muted tabular">
-                      {spamCount > 0 ? spamCount : ""}
-                    </span>
                   </span>
-                </button>
-              );
-            })()}
+                ) : null}
+              </button>
+            </div>
           </nav>
 
           <div className="nav-label">Accounts</div>
-          {(() => {
-            const allExpanded = Boolean(expandedAccounts[ALL_ACCOUNT_ID]);
-            const allActive =
-              state.accountId === ALL_ACCOUNT_ID &&
-              state.folder !== "spam" &&
-              (state.folder === "inbox" || !allExpanded);
-            const allCounts = accountFolderCounts[ALL_ACCOUNT_ID];
-            return (
-              <div>
-                <div className={`nav-item nav-inbox-row ${allActive ? "active" : ""}`}>
-                  <button
-                    type="button"
-                    className="nav-disclosure-btn"
-                    aria-expanded={allExpanded}
-                    aria-controls={`account-folders-${ALL_ACCOUNT_ID}`}
-                    aria-label="Toggle All Accounts folders"
-                    title={allExpanded ? "Collapse All Accounts folders" : "Expand All Accounts folders"}
-                    onClick={() => toggleAccountExpanded(ALL_ACCOUNT_ID)}
-                  >
-                    <span
-                      className={`nav-chevron ${allExpanded ? "expanded" : ""}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    className="nav-inbox-btn"
-                    onClick={() => {
-                      if (state.accountId === ALL_ACCOUNT_ID && state.folder === "inbox") {
-                        toggleAccountExpanded(ALL_ACCOUNT_ID);
-                      } else {
-                        handleSwitchAccount(ALL_ACCOUNT_ID);
-                        setExpandedAccounts((prev) =>
-                          prev[ALL_ACCOUNT_ID] ? prev : { ...prev, [ALL_ACCOUNT_ID]: true },
-                        );
-                      }
-                    }}
-                    title="All Accounts (⌃0)"
-                  >
-                    <span className="nav-item-left">
-                      <span
-                        className="acct-monogram unified"
-                        aria-hidden="true"
-                      >
-                        <Icon name="sparkle" />
-                      </span>
-                      <span className="truncate">All Accounts</span>
-                    </span>
-                    <span className="nav-item-right">
-                      <KeyboardHint subtle>⌃0</KeyboardHint>
-                      <span className="count-pill tabular">
-                        {accountUnread.totalUnread || ""}
-                      </span>
-                    </span>
-                  </button>
-                </div>
-                {allExpanded && renderAccountFolders(ALL_ACCOUNT_ID, allCounts)}
-              </div>
-            );
-          })()}
+          <nav className="nav-accounts-list" aria-label="Accounts">
+            <button
+              type="button"
+              className={`nav-item nav-account-item ${state.accountId === ALL_ACCOUNT_ID ? "active" : ""}`}
+              aria-pressed={state.accountId === ALL_ACCOUNT_ID}
+              data-testid="sidebar-account-all"
+              onClick={() => handleSwitchAccount(ALL_ACCOUNT_ID)}
+              title="All Accounts (⌃0)"
+            >
+              <span className="nav-item-left">
+                <span
+                  className="acct-monogram unified"
+                  aria-hidden="true"
+                >
+                  <Icon name="sparkle" size={14} />
+                </span>
+                <span className="truncate">All Accounts</span>
+              </span>
+              <span className="nav-item-right">
+                {ctrlHeld ? (
+                  <KeyboardHint subtle>⌃0</KeyboardHint>
+                ) : (
+                  <span className="count-pill tabular">
+                    {accountUnread.totalUnread || ""}
+                  </span>
+                )}
+              </span>
+            </button>
 
-          {accounts.map((account, idx) => {
-            const color = accountColorMap.get(account.id) ?? getAccountColor(account, idx);
-            const isExpanded = Boolean(expandedAccounts[account.id]);
-            const active =
-              state.accountId === account.id &&
-              (state.folder === "inbox" || !isExpanded);
-            const unread = accountUnread.byAccount[account.id] ?? 0;
-            const label = account.display_name ?? account.email;
-            const shortcut = idx < 9 ? `⌃${idx + 1}` : null;
-            const counts = accountFolderCounts[account.id];
+            {accounts.map((account, idx) => {
+              const color = accountColorMap.get(account.id) ?? getAccountColor(account, idx);
+              const active = state.accountId === account.id;
+              const unread = accountUnread.byAccount[account.id] ?? 0;
+              const label = account.display_name ?? account.email;
+              const shortcut = idx < 9 ? `⌃${idx + 1}` : null;
 
-            return (
-              <div key={account.id}>
-                <div className={`nav-item nav-inbox-row ${active ? "active" : ""}`}>
-                  <button
-                    type="button"
-                    className="nav-disclosure-btn"
-                    aria-expanded={isExpanded}
-                    aria-controls={`account-folders-${account.id}`}
-                    aria-label={`Toggle ${label} folders`}
-                    title={isExpanded ? `Collapse ${label} folders` : `Expand ${label} folders`}
-                    onClick={() => toggleAccountExpanded(account.id)}
-                  >
+              return (
+                <button
+                  key={account.id}
+                  type="button"
+                  className={`nav-item nav-account-item ${active ? "active" : ""}`}
+                  aria-pressed={active}
+                  data-testid={`sidebar-account-${account.id}`}
+                  onClick={() => handleSwitchAccount(account.id)}
+                  title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
+                >
+                  <span className="nav-item-left">
                     <span
-                      className={`nav-chevron ${isExpanded ? "expanded" : ""}`}
+                      className="acct-monogram"
+                      style={{
+                        color,
+                        borderColor: `${color}55`,
+                        background: `${color}1f`,
+                        boxShadow: `0 0 8px ${color}26`,
+                      }}
                       aria-hidden="true"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    className="nav-inbox-btn"
-                    onClick={() => {
-                      if (state.accountId === account.id && state.folder === "inbox") {
-                        toggleAccountExpanded(account.id);
-                      } else {
-                        handleSwitchAccount(account.id);
-                        setExpandedAccounts((prev) =>
-                          prev[account.id] ? prev : { ...prev, [account.id]: true },
-                        );
-                      }
-                    }}
-                    title={`${label} (${account.email})${shortcut ? ` · ${shortcut}` : ""}`}
-                  >
-                    <span className="nav-item-left">
-                      <span
-                        className="acct-monogram"
-                        style={{
-                          color,
-                          borderColor: `${color}55`,
-                          background: `${color}1f`,
-                          boxShadow: `0 0 8px ${color}26`,
-                        }}
-                        aria-hidden="true"
-                      >
-                        {getAccountMonogram(account)}
-                      </span>
-                      <span className="truncate">{label}</span>
+                    >
+                      {getAccountMonogram(account)}
                     </span>
-                    <span className="nav-item-right">
-                      {normalizeSyncIssue(syncFailures[account.id])?.kind === "auth_dead_token" && (
-                        <span
-                          className="acct-auth-dot"
-                          title="Reconnect required"
-                          aria-label="Reconnect required"
-                        />
-                      )}
-                      {shortcut && <KeyboardHint subtle>{shortcut}</KeyboardHint>}
+                    <span className="truncate">{label}</span>
+                  </span>
+                  <span className="nav-item-right">
+                    {normalizeSyncIssue(syncFailures[account.id])?.kind === "auth_dead_token" && (
+                      <span
+                        className="acct-auth-dot"
+                        title="Reconnect required"
+                        aria-label="Reconnect required"
+                      />
+                    )}
+                    {ctrlHeld && shortcut ? (
+                      <KeyboardHint subtle>{shortcut}</KeyboardHint>
+                    ) : (
                       <span className="count-pill tabular">{unread || ""}</span>
-                    </span>
-                  </button>
-                </div>
-                {isExpanded && renderAccountFolders(account.id, counts)}
-              </div>
-            );
-          })}
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
 
         </div>
 

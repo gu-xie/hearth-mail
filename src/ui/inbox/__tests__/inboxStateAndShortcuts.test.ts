@@ -12,7 +12,11 @@ import {
   inboxReducer,
   type InboxApiAdapter,
 } from "../inboxState";
-import { resolveInboxShortcut } from "../useInboxShortcuts";
+import {
+  G_CHORD_TIMEOUT_MS,
+  resolveInboxShortcut,
+  resolveInboxShortcutWithChord,
+} from "../useInboxShortcuts";
 import { TriageOperations } from "../triageOperations";
 import {
   buildCommandPaletteItems,
@@ -491,6 +495,171 @@ describe("useInboxShortcuts resolver", () => {
       resolveInboxShortcut({ key: "Escape", target: inputTarget }, { ...ctx, paletteOpen: true }),
     ).toEqual({ type: "close_palette" });
   });
+
+  it("supports G-chord navigation jumps (G I, G A, G S, reserved G T) without altering standalone A/S/I (AC 10)", () => {
+    // Bare `g` starts pending G-chord
+    const start = resolveInboxShortcutWithChord({ key: "g" }, ctx, null);
+    expect(start).toEqual({
+      action: null,
+      nextPendingChord: "g",
+      consumed: true,
+    });
+    expect(G_CHORD_TIMEOUT_MS).toBeGreaterThan(0);
+
+    // G I -> Inbox, G A -> Archived (not reply_all), G S -> Starred (not toggle_star)
+    expect(resolveInboxShortcutWithChord({ key: "i" }, ctx, "g")).toEqual({
+      action: { type: "go_inbox" },
+      nextPendingChord: null,
+      consumed: true,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "a" }, ctx, "g")).toEqual({
+      action: { type: "go_archived" },
+      nextPendingChord: null,
+      consumed: true,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "s" }, ctx, "g")).toEqual({
+      action: { type: "go_starred" },
+      nextPendingChord: null,
+      consumed: true,
+    });
+
+    // resolveInboxShortcut also respects ctx.pendingChord
+    expect(resolveInboxShortcut({ key: "i" }, { ...ctx, pendingChord: "g" })).toEqual({
+      type: "go_inbox",
+    });
+    expect(resolveInboxShortcut({ key: "a" }, { ...ctx, pendingChord: "g" })).toEqual({
+      type: "go_archived",
+    });
+    expect(resolveInboxShortcut({ key: "s" }, { ...ctx, pendingChord: "g" })).toEqual({
+      type: "go_starred",
+    });
+
+    // G T is reserved for Trash: clears pending G, consumes event, dispatches nothing
+    expect(resolveInboxShortcutWithChord({ key: "t" }, ctx, "g")).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: true,
+    });
+
+    // Spam has NO G jump
+    expect(resolveInboxShortcutWithChord({ key: "p" }, ctx, "g")).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "m" }, ctx, "g")).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+
+    // Any other key after G cancels G and runs normally
+    expect(resolveInboxShortcutWithChord({ key: "j" }, ctx, "g")).toEqual({
+      action: { type: "move_selection", delta: 1 },
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "e" }, ctx, "g")).toEqual({
+      action: { type: "archive" },
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "1" }, ctx, "g")).toEqual({
+      action: { type: "switch_category", categoryId: "primary" },
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "1", ctrlKey: true }, ctx, "g")).toEqual({
+      action: { type: "switch_account", accountId: "acc-personal" },
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "ArrowRight" }, ctx, "g")).toEqual({
+      action: { type: "next_category" },
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "Escape" }, ctx, "g")).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: true,
+    });
+
+    // Standalone A, S, I keep their existing behavior
+    expect(resolveInboxShortcutWithChord({ key: "a" }, ctx, null).action).toEqual({
+      type: "reply_all",
+    });
+    expect(resolveInboxShortcutWithChord({ key: "s" }, ctx, null).action).toEqual({
+      type: "toggle_star",
+    });
+    expect(resolveInboxShortcutWithChord({ key: "i" }, ctx, null).action).toBeNull();
+
+    // Modified G never starts a chord
+    expect(resolveInboxShortcutWithChord({ key: "g", metaKey: true }, ctx, null)).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "g", ctrlKey: true }, ctx, null)).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "g", altKey: true }, ctx, null)).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(resolveInboxShortcutWithChord({ key: "G", shiftKey: true }, ctx, null)).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+
+    // Blocked in editable fields, modal dialogs, and Command Palette
+    const inputTarget = { tagName: "INPUT" } as unknown as EventTarget;
+    const textareaTarget = { tagName: "TEXTAREA" } as unknown as EventTarget;
+    const contentEditableTarget = {
+      tagName: "DIV",
+      isContentEditable: true,
+    } as unknown as EventTarget;
+    const dialogTarget = {
+      tagName: "DIV",
+      getAttribute: (name: string) => (name === "role" ? "dialog" : null),
+    } as unknown as EventTarget;
+
+    for (const target of [inputTarget, textareaTarget, contentEditableTarget, dialogTarget]) {
+      expect(resolveInboxShortcutWithChord({ key: "g", target }, ctx, null)).toEqual({
+        action: null,
+        nextPendingChord: null,
+        consumed: false,
+      });
+      expect(resolveInboxShortcutWithChord({ key: "a", target }, ctx, "g")).toEqual({
+        action: null,
+        nextPendingChord: null,
+        consumed: false,
+      });
+      expect(resolveInboxShortcutWithChord({ key: "i", target }, ctx, "g")).toEqual({
+        action: null,
+        nextPendingChord: null,
+        consumed: false,
+      });
+    }
+    expect(
+      resolveInboxShortcutWithChord({ key: "g" }, { ...ctx, paletteOpen: true }, null),
+    ).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+    expect(
+      resolveInboxShortcutWithChord({ key: "i" }, { ...ctx, paletteOpen: true }, "g"),
+    ).toEqual({
+      action: null,
+      nextPendingChord: null,
+      consumed: false,
+    });
+  });
 });
 
 describe("CommandPalette fuzzy filtering", () => {
@@ -537,6 +706,100 @@ describe("CommandPalette fuzzy filtering", () => {
     expect(items.find((i) => i.id === "prev-category")?.hint).toBe("←");
     expect(items.find((i) => i.id === "next-category")?.hint).toBe("→");
     expect(items.find((i) => i.id === "shortcuts-hud")?.hint).toBe("?");
+  });
+
+  it("includes Inbox, Archived, Starred, All Mail, Spam, and dynamic categories in Command Palette (AC 12)", () => {
+    const onOpenInbox = vi.fn();
+    const onOpenArchived = vi.fn();
+    const onOpenStarred = vi.fn();
+    const onOpenAllMail = vi.fn();
+    const onOpenSpamFolder = vi.fn();
+    const onSwitchCategory = vi.fn();
+
+    const customCategories: Category[] = [
+      {
+        id: "cat-custom-focus",
+        slug: "custom-focus",
+        name: "Focus Queue",
+        description: "Custom category",
+        sort_order: 1,
+        is_system: false,
+        color: null,
+        icon: null,
+      },
+      {
+        id: "cat-custom-vip",
+        slug: "custom-vip",
+        name: "VIP Senders",
+        description: "Custom VIP category",
+        sort_order: 2,
+        is_system: false,
+        color: null,
+        icon: null,
+      },
+    ];
+
+    const items = buildCommandPaletteItems({
+      selectedThread: SAMPLE_THREADS[0],
+      categories: customCategories,
+      accounts: ACCOUNTS,
+      canUndo: false,
+      onArchive: vi.fn(),
+      onReply: vi.fn(),
+      onCompose: vi.fn(),
+      onToggleStar: vi.fn(),
+      onToggleUnread: vi.fn(),
+      onUndo: vi.fn(),
+      onOpenInbox,
+      onOpenArchived,
+      onOpenStarred,
+      onOpenAllMail,
+      onOpenSpamFolder,
+      onSwitchCategory,
+      onSwitchAccount: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onToggleTheme: vi.fn(),
+    });
+
+    const inboxItem = items.find((i) => i.id === "folder-inbox");
+    const archivedItem = items.find((i) => i.id === "folder-archived");
+    const starredItem = items.find((i) => i.id === "folder-starred");
+    const allMailItem = items.find((i) => i.id === "folder-all-mail");
+    const spamItem = items.find((i) => i.id === "folder-spam");
+
+    expect(inboxItem).toMatchObject({ group: "Navigation", hint: "G I" });
+    expect(archivedItem).toMatchObject({ group: "Navigation", hint: "G A" });
+    expect(starredItem).toMatchObject({ group: "Navigation", hint: "G S" });
+    expect(allMailItem).toMatchObject({ group: "Navigation" });
+    expect(allMailItem?.hint).toBeUndefined();
+    expect(spamItem).toMatchObject({ group: "Navigation" });
+    expect(spamItem?.hint).not.toMatch(/^G\b/i);
+
+    inboxItem?.run();
+    archivedItem?.run();
+    starredItem?.run();
+    allMailItem?.run();
+    spamItem?.run();
+    expect(onOpenInbox).toHaveBeenCalledOnce();
+    expect(onOpenArchived).toHaveBeenCalledOnce();
+    expect(onOpenStarred).toHaveBeenCalledOnce();
+    expect(onOpenAllMail).toHaveBeenCalledOnce();
+    expect(onOpenSpamFolder).toHaveBeenCalledOnce();
+
+    // Fuzzy search finds mailbox commands cleanly
+    expect(filterCommandPaletteItems(items, "archived")[0]?.id).toBe("folder-archived");
+    expect(filterCommandPaletteItems(items, "starred")[0]?.id).toBe("folder-starred");
+    expect(filterCommandPaletteItems(items, "all mail")[0]?.id).toBe("folder-all-mail");
+    expect(filterCommandPaletteItems(items, "inbox")[0]?.id).toBe("folder-inbox");
+    expect(filterCommandPaletteItems(items, "spam").some((i) => i.id === "folder-spam")).toBe(true);
+
+    // Dynamic categories are reflected without hardcoded names
+    const focusItem = items.find((i) => i.id === "cat-cat-custom-focus");
+    const vipItem = items.find((i) => i.id === "cat-cat-custom-vip");
+    expect(focusItem?.label).toBe("Switch Category: Focus Queue");
+    expect(vipItem?.label).toBe("Switch Category: VIP Senders");
+    focusItem?.run();
+    expect(onSwitchCategory).toHaveBeenCalledWith("cat-custom-focus");
   });
 });
 
