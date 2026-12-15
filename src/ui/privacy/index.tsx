@@ -7,6 +7,7 @@ export {
   classifyEndpointPrivacy,
   classifyHostPrivacy,
   classifyNetworkEntryPrivacy,
+  cloudProviderDisplayName,
   getClassifierProfileEffectiveUrl,
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,

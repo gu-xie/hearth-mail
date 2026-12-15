@@ -179,10 +179,14 @@ fn keychain_status(
     item: Option<&String>,
 ) -> (Option<String>, Option<bool>) {
     match item.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        Some(key) => (
-            Some(key.to_string()),
-            Some(secrets.has_secret(key).unwrap_or(false)),
-        ),
+        Some(key) => {
+            let present = secrets
+                .get_secret(key)
+                .ok()
+                .flatten()
+                .is_some_and(|val| !val.trim().is_empty());
+            (Some(key.to_string()), Some(present))
+        }
         None => (None, None),
     }
 }
@@ -207,8 +211,9 @@ fn endpoint_health(
     keychain: (Option<String>, Option<bool>),
 ) -> AiEndpointHealth {
     let (keychain_item, has_secret) = keychain;
-    let blocked_by_local_only = local_only && badge.as_ref().is_some_and(|b| b.is_cloud);
-    let missing_key = kind == "jev" && has_secret == Some(false);
+    let is_cloud = badge.as_ref().is_some_and(|b| b.is_cloud);
+    let blocked_by_local_only = local_only && is_cloud;
+    let missing_key = !off && (kind == "jev" || is_cloud) && has_secret != Some(true);
     let what = match domain {
         AiDomain::Classification => "sorting",
         AiDomain::Drafting => "drafting",
@@ -218,10 +223,12 @@ fn endpoint_health(
     } else if blocked_by_local_only {
         "Cloud endpoint blocked by local-only mode.".to_string()
     } else if missing_key {
-        format!(
-            "No API key in Keychain ({}).",
-            keychain_item.as_deref().unwrap_or("")
-        )
+        match keychain_item.as_deref() {
+            Some(item) => format!(
+                "Inactive until you enter your own API key (Keychain: {item})."
+            ),
+            None => "Inactive until you enter your own API key.".to_string(),
+        }
     } else {
         badge
             .as_ref()
@@ -451,6 +458,28 @@ mod tests {
         assert_eq!(jev.has_secret, Some(false));
         assert!(jev.needs_attention);
         assert!(jev.detail.contains("hearth.jev"));
+        assert!(jev.detail.contains("API key"));
+
+        // Whitespace-only secret still counts as missing for cloud providers.
+        secrets.set_secret("hearth.jev", "   ").unwrap();
+        let jev_blank = classifier_health(&config, &secrets).unwrap();
+        assert_eq!(jev_blank.has_secret, Some(false));
+        assert!(jev_blank.needs_attention);
+
+        // Any cloud drafting profile without a keychain item or key must also require the user's API key.
+        config.drafting.profiles.insert(
+            "cloud-openai".to_string(),
+            hearth_core::DraftProfile {
+                kind: hearth_core::DraftProfileKind::OpenaiCompatible,
+                base_url: Some("https://api.openai.com/v1".to_string()),
+                model: Some("gpt-4o-mini".to_string()),
+                keychain_item: None,
+            },
+        );
+        config.drafting.active = "cloud-openai".to_string();
+        let cloud_draft = drafting_health(&config, &secrets).unwrap();
+        assert!(cloud_draft.needs_attention);
+        assert!(cloud_draft.detail.contains("API key"));
 
         secrets.set_secret("hearth.jev", "synthetic-key").unwrap();
         config.privacy.local_only_mode = true;

@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use chrono::Utc;
 use hearth_classify::{ClassifyResult, ClassifierRouter};
 use hearth_core::{
-    default_config_path, load_or_default_config, save_config, validate_config, AppConfig, Database,
-    InMemorySecretStore, KeychainSecretStore, MailProvider, MailProviderKind, SecretStore,
-    APP_SUPPORT_DIR_NAME,
+    classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
+    load_or_default_config, save_config, validate_config, AppConfig, ClassifierProfile,
+    ClassifierProfileKind, Database, DraftProfile, DraftProfileKind, InMemorySecretStore,
+    KeychainSecretStore, MailProvider, MailProviderKind, SecretStore, APP_SUPPORT_DIR_NAME,
 };
 use hearth_draft::{sqlite_network_log_sink, DraftRouter};
 use hearth_mail_gmail::{
@@ -163,6 +164,7 @@ pub struct AppState {
     pub gmail_provider: Arc<GmailProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub draft_cancels: DraftCancelRegistry,
 }
 
@@ -211,6 +213,7 @@ impl AppState {
             gmail_provider,
             outlook_provider,
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
+            v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             draft_cancels: DraftCancelRegistry::default(),
         };
 
@@ -312,10 +315,40 @@ impl AppState {
         ClassifierRouter::from_database(cfg, Arc::clone(&self.secrets), self.db.clone())
     }
 
+    /// Builds a `ClassifierRouter` for live thread classification that guarantees no mail text
+    /// ever leaves for any cloud AI host when no non-empty API key is entered.
+    pub fn classifier_router_for_inference(
+        &self,
+        override_profile: Option<&str>,
+    ) -> ClassifyResult<ClassifierRouter> {
+        let mut cfg = self
+            .read_config()
+            .map_err(|msg| hearth_classify::ClassifyError::Core(hearth_core::HearthError::Config(msg)))?;
+        if let Some(pid) = override_profile.map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.classifier.active = pid.to_string();
+        }
+        sanitize_keyless_cloud_classifier_config(&mut cfg, self.secrets.as_ref());
+        ClassifierRouter::from_database(cfg, Arc::clone(&self.secrets), self.db.clone())
+    }
+
     pub fn draft_router(&self) -> hearth_core::Result<DraftRouter> {
         let cfg = self
             .read_config()
             .map_err(hearth_core::HearthError::Config)?;
+        DraftRouter::from_config(
+            &cfg,
+            Arc::clone(&self.secrets),
+            sqlite_network_log_sink(self.db.clone()),
+        )
+    }
+
+    /// Builds a `DraftRouter` for drafting / auto-suggest that refuses to contact any cloud AI
+    /// host when no non-empty API key is entered.
+    pub fn draft_router_for_inference(&self) -> hearth_core::Result<DraftRouter> {
+        let mut cfg = self
+            .read_config()
+            .map_err(hearth_core::HearthError::Config)?;
+        sanitize_keyless_cloud_draft_config(&mut cfg, self.secrets.as_ref())?;
         DraftRouter::from_config(
             &cfg,
             Arc::clone(&self.secrets),
@@ -383,4 +416,113 @@ fn dirs_fallback_data_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join("Library/Application Support"))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn has_non_empty_secret(secrets: &dyn SecretStore, key: Option<&str>) -> bool {
+    let Some(item) = key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    secrets
+        .get_secret(item)
+        .ok()
+        .flatten()
+        .is_some_and(|val| !val.trim().is_empty())
+}
+
+pub fn classifier_profile_requires_missing_key(
+    profile: &ClassifierProfile,
+    secrets: &dyn SecretStore,
+) -> bool {
+    if profile.kind == ClassifierProfileKind::Off {
+        return false;
+    }
+    let is_cloud = profile.kind == ClassifierProfileKind::Jev
+        || classifier_profile_privacy_badge(profile)
+            .map(|b| b.is_cloud)
+            .unwrap_or(false);
+    is_cloud && !has_non_empty_secret(secrets, profile.keychain_item.as_deref())
+}
+
+pub fn draft_profile_requires_missing_key(
+    profile: &DraftProfile,
+    secrets: &dyn SecretStore,
+) -> bool {
+    if profile.kind == DraftProfileKind::Off {
+        return false;
+    }
+    let is_cloud = draft_profile_privacy_badge(profile)
+        .map(|b| b.is_cloud)
+        .unwrap_or(false);
+    is_cloud && !has_non_empty_secret(secrets, profile.keychain_item.as_deref())
+}
+
+fn sanitize_keyless_cloud_classifier_config(cfg: &mut AppConfig, secrets: &dyn SecretStore) {
+    let profiles = &cfg.classifier.profiles;
+    cfg.classifier.fallback.retain(|pid| {
+        profiles
+            .get(pid)
+            .is_some_and(|p| !classifier_profile_requires_missing_key(p, secrets))
+    });
+
+    let active_missing_key = cfg
+        .classifier
+        .profiles
+        .get(&cfg.classifier.active)
+        .is_some_and(|p| classifier_profile_requires_missing_key(p, secrets));
+    if active_missing_key {
+        if let Some(next_active) = cfg.classifier.fallback.first().cloned() {
+            cfg.classifier.active = next_active;
+            cfg.classifier.fallback.remove(0);
+        } else {
+            cfg.classifier
+                .profiles
+                .entry("off".to_string())
+                .or_insert(ClassifierProfile {
+                    kind: ClassifierProfileKind::Off,
+                    base_url: None,
+                    model: None,
+                    keychain_item: None,
+                });
+            cfg.classifier.active = "off".to_string();
+        }
+    }
+}
+
+fn sanitize_keyless_cloud_draft_config(
+    cfg: &mut AppConfig,
+    secrets: &dyn SecretStore,
+) -> hearth_core::Result<()> {
+    let profiles = &cfg.drafting.profiles;
+    cfg.drafting.fallback.retain(|pid| {
+        profiles
+            .get(pid)
+            .is_some_and(|p| !draft_profile_requires_missing_key(p, secrets))
+    });
+
+    let active_missing_key = cfg
+        .drafting
+        .profiles
+        .get(&cfg.drafting.active)
+        .is_some_and(|p| draft_profile_requires_missing_key(p, secrets));
+    if active_missing_key {
+        if let Some(next_active) = cfg
+            .drafting
+            .fallback
+            .iter()
+            .position(|pid| {
+                cfg.drafting
+                    .profiles
+                    .get(pid)
+                    .is_some_and(|p| p.kind != DraftProfileKind::Off)
+            })
+            .map(|idx| cfg.drafting.fallback.remove(idx))
+        {
+            cfg.drafting.active = next_active;
+        } else {
+            return Err(hearth_core::HearthError::Config(
+                "Cloud drafting is inactive until you enter your own API key.".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }

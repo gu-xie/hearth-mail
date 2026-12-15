@@ -15,6 +15,14 @@ dist/
 *.db-wal
 *.db-shm
 
+# Local classifier evaluation datasets & hand labels (never commit mail labels/content)
+eval-labels*.json
+eval-labels*.jsonl
+*.eval.json
+*.eval.jsonl
+labels.local.json
+labels.local.jsonl
+
 # Secrets & environment
 .env
 .env.*

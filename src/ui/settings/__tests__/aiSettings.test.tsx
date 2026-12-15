@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hearthApi } from "../../../contracts";
+import { hearthApi, type SenderRule, type UpsertSenderRuleRequest } from "../../../contracts";
 import { readSelfAliases } from "../../compose/selfAliases";
 import {
   AiClassifierSettings,
@@ -355,7 +355,8 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       'button[role="switch"][aria-label="Auto-suggest ghost replies"]',
     )!;
     expect(toggle).not.toBeNull();
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    // Fresh installs keep auto-suggest off by default
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
 
     act(() => {
       toggle.click();
@@ -363,9 +364,9 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const nextConfig = onChange.mock.calls[0][0];
-    expect(nextConfig.drafting.auto_draft_on_reply).toBe(false);
+    expect(nextConfig.drafting.auto_draft_on_reply).toBe(true);
 
-    // Rerender with explicit false value and confirm aria-checked reflects false.
+    // Rerender with existing saved true value and confirm aria-checked reflects true.
     act(() => {
       root.render(
         <AiDraftingSettings config={nextConfig} onChange={onChange} />,
@@ -374,7 +375,7 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     const updatedToggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Auto-suggest ghost replies"]',
     )!;
-    expect(updatedToggle.getAttribute("aria-checked")).toBe("false");
+    expect(updatedToggle.getAttribute("aria-checked")).toBe("true");
   });
 
   it("renders and toggles Load remote images automatically in Privacy & Controls", async () => {
@@ -557,7 +558,69 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       profile_id: "local",
     });
     expect(container.textContent).toContain(
-      "[local] 2 classified · 2 categorized · 0 in Other · 0 failed (of 2 candidates)",
+      "[local] 2 classified · 2 categorized · 0 failed (of 2 candidates)",
+    );
+    expect(container.textContent).not.toContain("in Other");
+  });
+
+  it("shows explicit Cloud AI opt-in disclosures in Settings → AI and blocks activating cloud profiles without an API key", async () => {
+    const onChange = vi.fn();
+    vi.spyOn(hearthApi, "setProviderSecret").mockResolvedValueOnce(undefined);
+
+    await act(async () => {
+      root.render(
+        <AiClassifierSettings config={DEFAULT_APP_CONFIG} onChange={onChange} />,
+      );
+    });
+
+    // Jev Cloud is NEVER labeled Recommended
+    expect(container.textContent).not.toContain("Recommended");
+    // Explicit disclosure on the Jev Cloud profile names the provider, Hearth hosts no classifier, and discloses subject + 1,200 body chars
+    const disclosure = container.querySelector<HTMLElement>(
+      '[data-testid="cloud-classifier-disclosure-jev"]',
+    )!;
+    expect(disclosure).not.toBeNull();
+    expect(disclosure.textContent).toContain("TypeSafe Jev Cloud");
+    expect(disclosure.textContent).toContain("Hearth hosts no classifier");
+    expect(disclosure.textContent).toContain("straight from your Mac");
+    expect(disclosure.textContent).toContain("own API key");
+    expect(disclosure.textContent).toContain("subject");
+    expect(disclosure.textContent).toContain("1,200");
+
+    // Cannot activate Jev Cloud while no API key is stored
+    const jevRow = disclosure.closest(".hearth-profile-row")!;
+    const activateBtn = Array.from(
+      jevRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.includes("API key required"))!;
+    expect(activateBtn).not.toBeNull();
+    expect(activateBtn.disabled).toBe(true);
+
+    // Save an API key to Keychain -> Use Active becomes enabled and activates Jev Cloud
+    const keyInput = jevRow.querySelector<HTMLInputElement>(
+      'input[aria-label="API key for hearth.jev"]',
+    )!;
+    await act(async () => {
+      setControlValue(keyInput, "jev-user-key-123");
+    });
+    const saveBtn = Array.from(
+      jevRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Save to Keychain")!;
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    const useActiveBtn = Array.from(
+      jevRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Use Active")!;
+    expect(useActiveBtn).not.toBeNull();
+    expect(useActiveBtn.disabled).toBe(false);
+    await act(async () => {
+      useActiveBtn.click();
+    });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        classifier: expect.objectContaining({ active: "jev" }),
+      }),
     );
   });
 
@@ -612,5 +675,135 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
       );
     });
     expect(mockStartDragging).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists and deletes Learned Sender Rules and adds/deletes Relay Allowlist entries in Settings → AI", async () => {
+    const initialRules: SenderRule[] = [
+      {
+        id: "rule-corr-1",
+        account_id: "acc-1",
+        sender_key: "billing@vendor-demo.example",
+        subject_pattern: null,
+        category_id: "cat-receipts",
+        source: "correction",
+        hit_count: 5,
+        last_used_at: 1734200000,
+        created_at: 1734100000,
+      },
+      {
+        id: "rule-allow-1",
+        account_id: null,
+        sender_key: "swappa.com",
+        subject_pattern: "buyer comment|new offer",
+        category_id: "cat-needs-reply",
+        source: "allowlist",
+        hit_count: 2,
+        last_used_at: 1734200000,
+        created_at: 1734100000,
+      },
+    ];
+    let rules: SenderRule[] = [...initialRules];
+    const onDeleteSenderRule = vi.fn(async (ruleId: string) => {
+      rules = rules.filter((r) => r.id !== ruleId);
+    });
+    const onUpsertSenderRule = vi.fn(async (req: UpsertSenderRuleRequest): Promise<SenderRule> => {
+      const created: SenderRule = {
+        id: "rule-allow-2",
+        account_id: req.account_id ?? null,
+        sender_key: req.sender_key,
+        subject_pattern: req.subject_pattern ?? null,
+        category_id: req.category_id,
+        source: req.source,
+        hit_count: 0,
+        last_used_at: null,
+        created_at: 1734300000,
+      };
+      rules = [...rules, created];
+      return created;
+    });
+
+    const renderPanel = async () => {
+      await act(async () => {
+        root.render(
+          <SettingsPanel
+            config={DEFAULT_APP_CONFIG}
+            initialTab="ai"
+            autoSave={false}
+            senderRules={rules}
+            onUpsertSenderRule={onUpsertSenderRule}
+            onDeleteSenderRule={onDeleteSenderRule}
+          />,
+        );
+      });
+    };
+
+    await renderPanel();
+
+    // 1. Learned Sender Rules section displays correction rule + hit count + category name
+    const learnedSection = container.querySelector('[data-testid="learned-sender-rules-section"]')!;
+    expect(learnedSection).not.toBeNull();
+    expect(learnedSection.textContent).toContain("billing@vendor-demo.example");
+    expect(learnedSection.textContent).toContain("Receipts & Purchases");
+    expect(learnedSection.textContent).toContain("5 hits");
+
+    // 2. Relay Allowlist section displays Swappa entry
+    const allowlistSection = container.querySelector('[data-testid="relay-allowlist-section"]')!;
+    expect(allowlistSection).not.toBeNull();
+    expect(allowlistSection.textContent).toContain("swappa.com");
+    expect(allowlistSection.textContent).toContain("buyer comment|new offer");
+    expect(allowlistSection.textContent).toContain("Needs Reply");
+
+    // 3. Split Inbox Categories card lists all 9 categories and notes manual moves are preserved
+    const catCard = container.querySelector('[data-testid="classifier-categories-card"]')!;
+    expect(catCard.textContent).toContain("Split Inbox Categories (9)");
+    expect(catCard.textContent).toContain("Shipping & Deliveries");
+    expect(catCard.textContent).toContain("Security & Account");
+    expect(catCard.textContent).toContain("Promotions");
+    expect(catCard.textContent).toContain("Social");
+    expect(catCard.textContent).not.toContain("Important");
+    expect(container.textContent).toContain("Manually moved threads are always preserved");
+
+    // 4. Delete learned sender rule
+    const deleteLearnedBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete sender rule for billing@vendor-demo.example"]',
+    )!;
+    await act(async () => {
+      deleteLearnedBtn.click();
+    });
+    expect(onDeleteSenderRule).toHaveBeenCalledWith("rule-corr-1");
+    await renderPanel();
+    expect(container.querySelector('[data-testid="learned-rule-rule-corr-1"]')).toBeNull();
+
+    // 5. Add new Relay Allowlist entry via form
+    const senderInput = container.querySelector<HTMLInputElement>("#allowlist-sender-input")!;
+    const patternInput = container.querySelector<HTMLInputElement>("#allowlist-pattern-input")!;
+    act(() => {
+      setControlValue(senderInput, "docusign.net");
+      setControlValue(patternInput, "please sign|!completed");
+    });
+    const addBtn = Array.from(allowlistSection.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent?.trim() === "Add Allowlist Entry",
+    )!;
+    await act(async () => {
+      addBtn.click();
+    });
+    expect(onUpsertSenderRule).toHaveBeenCalledWith({
+      account_id: null,
+      sender_key: "docusign.net",
+      subject_pattern: "please sign|!completed",
+      category_id: "needs-reply",
+      source: "allowlist",
+    });
+    await renderPanel();
+    expect(container.querySelector('[data-testid="allowlist-rule-rule-allow-2"]')).not.toBeNull();
+
+    // 6. Delete allowlist entry
+    const deleteAllowBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delete allowlist entry for swappa.com"]',
+    )!;
+    await act(async () => {
+      deleteAllowBtn.click();
+    });
+    expect(onDeleteSenderRule).toHaveBeenCalledWith("rule-allow-1");
   });
 });

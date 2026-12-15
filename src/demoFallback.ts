@@ -8,15 +8,24 @@ import type {
   FetchedThread,
   NetworkLogEntry,
   Operation,
+  SenderBundlePref,
+  SenderRule,
   SendMessageRequest,
   SendResult,
   Thread,
+  UpsertSenderRuleRequest,
 } from "./contracts/types";
-import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "./ui/inbox";
+import {
+  DEFAULT_SENDER_BUNDLE_PREFS,
+  DEFAULT_SPLIT_CATEGORIES,
+  extractPrimarySenderEmail,
+  type InboxApiAdapter,
+} from "./ui/inbox";
 import type { PreflightApi } from "./ui/onboarding";
 import { DEFAULT_APP_CONFIG } from "./ui/settings";
 
-const NOW_ISO = "2026-12-14T12:30:00Z";
+const NOW_ISO = "2026-12-14T19:00:00Z";
+const NOW_EPOCH = Math.floor(Date.parse(NOW_ISO) / 1000);
 
 export const BROWSER_DEMO_ACCOUNTS: Account[] = [
   {
@@ -65,35 +74,62 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
   },
   {
     id: "thr-demo-2",
-    account_id: "acc-demo-work",
+    account_id: "acc-demo-personal",
     provider_thread_id: "p-demo-2",
-    subject: "Release Sign-Off: Mac Build v0.1.0 Checklist",
+    subject: "New buyer comment on your listing #48201",
     snippet:
-      "Notarization dry-run passed; only the final Dock icon asset verification remains.",
+      "A buyer left a comment on your Swappa listing asking about battery health and shipping.",
     participants: [
-      { name: "Devon Park", email: "devon.park@northstar-demo.example" },
-      { name: "Alex Morgan", email: "alex@northstar-demo.example" },
+      { name: "Swappa Marketplace", email: "no-reply@swappa.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
-    category_id: "important",
+    category_id: "needs-reply",
+    classification_source: "allowlist",
     is_unread: true,
     is_starred: false,
     is_archived: false,
     is_trashed: false,
     snoozed_until: null,
-    last_message_at: "2026-12-14T11:42:00Z",
+    last_message_at: "2026-12-14T18:10:00Z",
     message_count: 1,
     label_ids: ["INBOX", "UNREAD"],
-    ai_confidence: 0.95,
-    ai_provider_id: "local",
-    created_at: "2026-12-14T11:42:00Z",
-    updated_at: "2026-12-14T11:42:00Z",
+    ai_confidence: 1.0,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T18:10:00Z",
+    updated_at: "2026-12-14T18:10:00Z",
+  },
+  {
+    id: "thr-demo-esig",
+    account_id: "acc-demo-work",
+    provider_thread_id: "p-demo-esig",
+    subject: "Please DocuSign: Consulting Agreement 2026",
+    snippet:
+      "Devon Park sent you a document to review and sign before Friday.",
+    participants: [
+      { name: "DocuSign", email: "dse@docusign.net" },
+      { name: "Alex Morgan", email: "alex@northstar-demo.example" },
+    ],
+    category_id: "needs-reply",
+    classification_source: "allowlist",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T17:35:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 1.0,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T17:35:00Z",
+    updated_at: "2026-12-14T17:35:00Z",
   },
   {
     id: "thr-demo-3",
     account_id: "acc-demo-personal",
     provider_thread_id: "p-demo-3",
     subject: "Receipt: Cedar Ridge Roasters Order #4821",
-    snippet: "Total charged: $28.50 — Single-origin beans shipped via Ground.",
+    snippet: "Total charged: $28.50 — Single-origin beans invoice paid.",
     participants: [
       {
         name: "Cedar Ridge Billing",
@@ -102,18 +138,71 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
     category_id: "receipts",
+    classification_source: "rule",
     is_unread: false,
     is_starred: false,
     is_archived: false,
     is_trashed: false,
     snoozed_until: null,
-    last_message_at: "2026-12-14T10:30:00Z",
+    last_message_at: "2026-12-14T16:40:00Z",
     message_count: 1,
     label_ids: ["INBOX"],
     ai_confidence: 0.98,
-    ai_provider_id: "local",
-    created_at: "2026-12-14T10:30:00Z",
-    updated_at: "2026-12-14T10:30:00Z",
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T16:40:00Z",
+    updated_at: "2026-12-14T16:40:00Z",
+  },
+  {
+    id: "thr-demo-ship-1",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-ship-1",
+    subject: "Out for delivery: Package #9400111",
+    snippet:
+      "Your parcel is out for delivery today between 2:00 PM and 5:00 PM.",
+    participants: [
+      { name: "Parcel Express", email: "tracking@shipping-demo.example" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "shipping",
+    classification_source: "rule",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T16:15:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T16:15:00Z",
+    updated_at: "2026-12-14T16:15:00Z",
+  },
+  {
+    id: "thr-demo-sec-1",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-sec-1",
+    subject: "Security alert: New sign-in on MacBook Pro",
+    snippet:
+      "We noticed a new sign-in to your account. If this was you, no action is needed.",
+    participants: [
+      { name: "Account Security", email: "security@accounts-demo.example" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "security",
+    classification_source: "rule",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T15:55:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T15:55:00Z",
+    updated_at: "2026-12-14T15:55:00Z",
   },
   {
     id: "thr-demo-4",
@@ -130,18 +219,297 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
     ],
     category_id: "newsletters",
+    classification_source: "sender_rule",
     is_unread: true,
     is_starred: false,
     is_archived: false,
     is_trashed: false,
     snoozed_until: null,
-    last_message_at: "2026-12-14T07:30:00Z",
+    last_message_at: "2026-12-14T15:30:00Z",
     message_count: 1,
     label_ids: ["INBOX", "UNREAD"],
     ai_confidence: 0.91,
-    ai_provider_id: "local",
-    created_at: "2026-12-14T07:30:00Z",
-    updated_at: "2026-12-14T07:30:00Z",
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T15:30:00Z",
+    updated_at: "2026-12-14T15:30:00Z",
+  },
+  {
+    id: "thr-demo-promo-1",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-promo-1",
+    subject: "Weekend Sale: 30% off desk accessories",
+    snippet:
+      "Limited-time offer — save 30% sitewide with code WINTER30 through Sunday.",
+    participants: [
+      { name: "GearStore Deals", email: "deals@gearstore-demo.example" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "promotions",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T15:10:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "CATEGORY_PROMOTIONS"],
+    ai_confidence: 0.97,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T15:10:00Z",
+    updated_at: "2026-12-14T15:10:00Z",
+  },
+  {
+    id: "thr-demo-soc-1",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-soc-1",
+    subject: "Top posts in r/rust and r/localfirst",
+    snippet:
+      "Weekly Reddit digest: zero-copy parsers, Tauri v2 tips, and SQLite indexing benchmarks.",
+    participants: [
+      { name: "Reddit", email: "noreply@redditmail.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "social",
+    classification_source: "rule",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T14:50:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T14:50:00Z",
+    updated_at: "2026-12-14T14:50:00Z",
+  },
+  {
+    id: "thr-demo-soc-2",
+    account_id: "acc-demo-work",
+    provider_thread_id: "p-demo-soc-2",
+    subject: "Jordan Lee messaged you on LinkedIn",
+    snippet:
+      "Hi Alex, enjoyed your write-up on local-first desktop apps — let's connect sometime.",
+    participants: [
+      { name: "LinkedIn", email: "messages-noreply@linkedin.com" },
+      { name: "Alex Morgan", email: "alex@northstar-demo.example" },
+    ],
+    category_id: "social",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T14:30:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T14:30:00Z",
+    updated_at: "2026-12-14T14:30:00Z",
+  },
+  {
+    id: "thr-demo-rh-1",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-1",
+    subject: "Your market buy order for AAPL was executed",
+    snippet: "Bought 2 shares of AAPL at $228.10.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T18:55:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T18:55:00Z",
+    updated_at: "2026-12-14T18:55:00Z",
+  },
+  {
+    id: "thr-demo-rh-2",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-2",
+    subject: "Your limit buy order for MSFT was executed",
+    snippet: "Bought 1 share of MSFT at $432.50.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: true,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T18:30:00Z",
+    message_count: 1,
+    label_ids: ["INBOX", "UNREAD"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T18:30:00Z",
+    updated_at: "2026-12-14T18:30:00Z",
+  },
+  {
+    id: "thr-demo-rh-3",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-3",
+    subject: "Order executed: Bought 4 shares of NVDA",
+    snippet: "Your market order for NVDA was filled at $138.40.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T17:45:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T17:45:00Z",
+    updated_at: "2026-12-14T17:45:00Z",
+  },
+  {
+    id: "thr-demo-rh-4",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-4",
+    subject: "Your limit sell order for TSLA was replaced",
+    snippet: "Updated limit price for TSLA order #88204.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T17:10:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T17:10:00Z",
+    updated_at: "2026-12-14T17:10:00Z",
+  },
+  {
+    id: "thr-demo-rh-5",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-5",
+    subject: "Your market buy order for AMZN was filled",
+    snippet: "Bought 3 shares of AMZN at $212.00.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T16:30:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T16:30:00Z",
+    updated_at: "2026-12-14T16:30:00Z",
+  },
+  {
+    id: "thr-demo-rh-6",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-6",
+    subject: "Your stop order for META was canceled",
+    snippet: "Your stop sell order for META expired at market close.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T15:50:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T15:50:00Z",
+    updated_at: "2026-12-14T15:50:00Z",
+  },
+  {
+    id: "thr-demo-rh-7",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-7",
+    subject: "Trade confirmation: GOOGL",
+    snippet: "Trade confirmation for 2 shares of GOOGL is available.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T15:15:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T15:15:00Z",
+    updated_at: "2026-12-14T15:15:00Z",
+  },
+  {
+    id: "thr-demo-rh-8",
+    account_id: "acc-demo-personal",
+    provider_thread_id: "p-demo-rh-8",
+    subject: "Your Robinhood account activity notice",
+    snippet: "Daily trading activity summary is ready to review in your account.",
+    participants: [
+      { name: "Robinhood", email: "alerts@robinhood.com" },
+      { name: "Alex Morgan", email: "alex.morgan@hearth-demo.example" },
+    ],
+    category_id: "notifications",
+    classification_source: "rule",
+    is_unread: false,
+    is_starred: false,
+    is_archived: false,
+    is_trashed: false,
+    snoozed_until: null,
+    last_message_at: "2026-12-14T14:40:00Z",
+    message_count: 1,
+    label_ids: ["INBOX"],
+    ai_confidence: 0.99,
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T14:40:00Z",
+    updated_at: "2026-12-14T14:40:00Z",
   },
   {
     id: "thr-demo-5",
@@ -155,18 +523,19 @@ export const BROWSER_DEMO_THREADS: Thread[] = [
       { name: "Alex Morgan", email: "alex@northstar-demo.example" },
     ],
     category_id: "notifications",
+    classification_source: "rule",
     is_unread: false,
     is_starred: false,
     is_archived: false,
     is_trashed: false,
     snoozed_until: null,
-    last_message_at: "2026-12-14T05:30:00Z",
+    last_message_at: "2026-12-14T14:05:00Z",
     message_count: 1,
     label_ids: ["INBOX"],
     ai_confidence: 0.96,
-    ai_provider_id: "local",
-    created_at: "2026-12-14T05:30:00Z",
-    updated_at: "2026-12-14T05:30:00Z",
+    ai_provider_id: "rules",
+    created_at: "2026-12-14T14:05:00Z",
+    updated_at: "2026-12-14T14:05:00Z",
   },
   {
     id: "thr-demo-spam-1",
@@ -290,19 +659,213 @@ export const BROWSER_DEMO_CONFIG: AppConfig = DEFAULT_APP_CONFIG;
 
 export const BROWSER_DEMO_NETWORK_LOG: NetworkLogEntry[] = [];
 
-export function createBrowserFallbackInboxApi(): InboxApiAdapter {
+export const BROWSER_DEMO_BUNDLE_PREFS: SenderBundlePref[] =
+  DEFAULT_SENDER_BUNDLE_PREFS.map((pref) => ({
+    ...pref,
+    updated_at: NOW_EPOCH,
+  }));
+
+export const BROWSER_DEMO_SENDER_RULES: SenderRule[] = [
+  {
+    id: "rule-demo-allow-swappa",
+    account_id: null,
+    sender_key: "swappa.com",
+    subject_pattern: "buyer comment|new comment|new offer",
+    category_id: "needs-reply",
+    source: "allowlist",
+    hit_count: 3,
+    last_used_at: NOW_EPOCH - 3600,
+    created_at: NOW_EPOCH - 86400 * 7,
+  },
+  {
+    id: "rule-demo-allow-docusign",
+    account_id: null,
+    sender_key: "docusign.net",
+    subject_pattern: "please docusign|please sign|signature requested|!completed|!signed",
+    category_id: "needs-reply",
+    source: "allowlist",
+    hit_count: 2,
+    last_used_at: NOW_EPOCH - 5400,
+    created_at: NOW_EPOCH - 86400 * 7,
+  },
+  {
+    id: "rule-demo-corr-weekly",
+    account_id: "acc-demo-personal",
+    sender_key: "digest@localfirst-demo.example",
+    subject_pattern: null,
+    category_id: "newsletters",
+    source: "correction",
+    hit_count: 4,
+    last_used_at: NOW_EPOCH - 7200,
+    created_at: NOW_EPOCH - 86400 * 3,
+  },
+];
+
+export function matchesDemoSenderRule(
+  rule: SenderRule,
+  thread: Pick<Thread, "account_id" | "subject" | "participants">,
+  selfEmails?: readonly string[],
+): boolean {
+  if (rule.account_id && rule.account_id !== thread.account_id) {
+    return false;
+  }
+  const senderEmail = extractPrimarySenderEmail(thread, selfEmails);
+  if (!senderEmail) return false;
+  const key = rule.sender_key.trim().toLowerCase();
+  if (!key) return false;
+  const senderDomain = senderEmail.includes("@")
+    ? senderEmail.slice(senderEmail.lastIndexOf("@") + 1)
+    : "";
+  const senderMatches = key.includes("@")
+    ? senderEmail === key
+    : senderDomain === key || senderDomain.endsWith(`.${key}`);
+  if (!senderMatches) return false;
+
+  if (rule.subject_pattern && rule.subject_pattern.trim()) {
+    const subjectLower = thread.subject.toLowerCase();
+    const tokens = rule.subject_pattern
+      .split("|")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const positives: string[] = [];
+    const exclusions: string[] = [];
+    for (const token of tokens) {
+      if (token.startsWith("!")) {
+        const neg = token.slice(1).trim();
+        if (neg) exclusions.push(neg);
+      } else {
+        positives.push(token);
+      }
+    }
+    if (exclusions.some((neg) => subjectLower.includes(neg))) {
+      return false;
+    }
+    if (positives.length > 0 && !positives.some((pos) => subjectLower.includes(pos))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function classifyDemoThread(
+  thread: Thread,
+  activeRules: readonly SenderRule[],
+  selfEmails?: readonly string[],
+): { category_id: string; classification_source: NonNullable<Thread["classification_source"]> } {
+  const senderEmail = extractPrimarySenderEmail(thread, selfEmails) ?? "";
+  const senderDomain = senderEmail.includes("@")
+    ? senderEmail.slice(senderEmail.lastIndexOf("@") + 1)
+    : "";
+  const text = `${thread.subject} ${thread.snippet}`.toLowerCase();
+
+  const correction = activeRules.find(
+    (r) => r.source === "correction" && matchesDemoSenderRule(r, thread, selfEmails),
+  );
+  if (correction) {
+    return { category_id: correction.category_id, classification_source: "sender_rule" };
+  }
+
+  const allowlist = activeRules.find(
+    (r) => r.source === "allowlist" && matchesDemoSenderRule(r, thread, selfEmails),
+  );
+  if (allowlist) {
+    return { category_id: allowlist.category_id, classification_source: "allowlist" };
+  }
+
+  if (/security|sign-in|verification code|password|fraud/.test(text)) {
+    return { category_id: "security", classification_source: "rule" };
+  }
+  if (/delivered|out for delivery|shipped|tracking|flight confirmation|usps/.test(text)) {
+    return { category_id: "shipping", classification_source: "rule" };
+  }
+  if (senderDomain === "robinhood.com" || senderDomain.endsWith(".robinhood.com")) {
+    if (/(?:card|credit).*(?:statement|payment|bill)|statement is ready/.test(text)) {
+      return { category_id: "receipts", classification_source: "rule" };
+    }
+    return { category_id: "notifications", classification_source: "rule" };
+  }
+  if (
+    thread.label_ids?.includes("CATEGORY_PROMOTIONS") ||
+    /\b(?:sale|coupon|promo|deal|limited-time offer)\b|% off/.test(text)
+  ) {
+    return { category_id: "promotions", classification_source: "rule" };
+  }
+  if (/receipt|invoice|refund|payment|statement|bill|charged/.test(text)) {
+    return { category_id: "receipts", classification_source: "rule" };
+  }
+  if (/reddit|linkedin/.test(senderEmail) || /messaged you|r\//.test(text)) {
+    return { category_id: "social", classification_source: "rule" };
+  }
+  if (/newsletter|weekly|digest/.test(text)) {
+    return { category_id: "newsletters", classification_source: "rule" };
+  }
+  if (/\[ci\]|alert|notification|build|passed/.test(text)) {
+    return { category_id: "notifications", classification_source: "rule" };
+  }
+  const isAutomatedRelaySender =
+    /(?:^|[._+-])(?:no-?reply|donotreply|do-not-reply|mailer-daemon|dse)(?:@|$)/.test(
+      senderEmail,
+    ) ||
+    /(?:^|\.)(?:docusign\.(?:net|com)|swappa\.com|hellosign\.com|dropboxsign\.com|adobesign\.com|echosign\.com|pandadoc\.com|signnow\.com)$/.test(
+      senderDomain,
+    );
+  if (!isAutomatedRelaySender && /\?|confirm|reply|review/.test(text)) {
+    return { category_id: "needs-reply", classification_source: "model" };
+  }
+  return { category_id: "notifications", classification_source: "fallback" };
+}
+
+export interface BrowserFallbackRuleCallbacks {
+  onUpsertRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule> | SenderRule;
+  onDeleteRule?: (ruleId: string) => Promise<void> | void;
+}
+
+export function createBrowserFallbackInboxApi(
+  callbacks?: BrowserFallbackRuleCallbacks,
+): InboxApiAdapter {
   let seq = 0;
+  const createdRuleByOpId = new Map<string, string>();
   return {
     enqueueOp: async (req) => {
       seq += 1;
+      const opId = `browser-op-${seq}`;
       const now = new Date().toISOString();
+      let payloadJson: Record<string, unknown> | null = req.payload_json
+        ? { ...req.payload_json }
+        : null;
+
+      if (
+        req.kind === "move_category" &&
+        payloadJson &&
+        payloadJson.create_sender_rule !== false &&
+        typeof payloadJson.sender_key === "string" &&
+        typeof payloadJson.category_id === "string" &&
+        callbacks?.onUpsertRule
+      ) {
+        const created = await callbacks.onUpsertRule({
+          account_id: req.account_id,
+          sender_key: payloadJson.sender_key,
+          subject_pattern:
+            typeof payloadJson.subject_pattern === "string"
+              ? payloadJson.subject_pattern
+              : null,
+          category_id: payloadJson.category_id,
+          source: "correction",
+        });
+        createdRuleByOpId.set(opId, created.id);
+        payloadJson = {
+          ...payloadJson,
+          created_sender_rule: created,
+        };
+      }
+
       const op: Operation = {
-        id: `browser-op-${seq}`,
+        id: opId,
         account_id: req.account_id,
         thread_id: req.thread_id,
         message_id: req.message_id ?? null,
         kind: req.kind,
-        payload_json: req.payload_json ?? null,
+        payload_json: payloadJson,
         status: "pending",
         attempts: 0,
         max_attempts: 5,
@@ -315,6 +878,11 @@ export function createBrowserFallbackInboxApi(): InboxApiAdapter {
       return op;
     },
     undoOp: async (opId) => {
+      const ruleId = createdRuleByOpId.get(opId);
+      if (ruleId) {
+        createdRuleByOpId.delete(opId);
+        await callbacks?.onDeleteRule?.(ruleId);
+      }
       const now = new Date().toISOString();
       return {
         id: opId,
@@ -339,6 +907,21 @@ export function createBrowserFallbackInboxApi(): InboxApiAdapter {
         throw new Error(`Thread '${threadId}' not found`);
       }
       return found;
+    },
+    upsertSenderRule: callbacks?.onUpsertRule
+      ? async (req) => callbacks.onUpsertRule!(req)
+      : undefined,
+    deleteSenderRule: callbacks?.onDeleteRule
+      ? async (ruleId) => {
+          await callbacks.onDeleteRule!(ruleId);
+        }
+      : undefined,
+    revertMoveCategorySenderRule: async (opId) => {
+      const ruleId = createdRuleByOpId.get(opId);
+      if (ruleId) {
+        createdRuleByOpId.delete(opId);
+        await callbacks?.onDeleteRule?.(ruleId);
+      }
     },
   };
 }

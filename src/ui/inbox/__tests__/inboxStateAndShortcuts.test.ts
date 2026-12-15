@@ -56,7 +56,7 @@ function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
     subject: `Subject ${overrides.id}`,
     snippet: `Snippet ${overrides.id}`,
     participants: [{ name: "Elena Vance", email: "elena@pinecone.studio" }],
-    category_id: "important",
+    category_id: "needs-reply",
     is_unread: true,
     is_starred: false,
     is_archived: false,
@@ -74,21 +74,21 @@ function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
 }
 
 const SAMPLE_THREADS: Thread[] = [
-  makeThread({ id: "t1", account_id: "acc-work", category_id: "important", is_unread: true }),
-  makeThread({ id: "t2", account_id: "acc-personal", category_id: "important", is_unread: false }),
+  makeThread({ id: "t1", account_id: "acc-work", category_id: "security", is_unread: true }),
+  makeThread({ id: "t2", account_id: "acc-personal", category_id: "security", is_unread: false }),
   makeThread({ id: "t3", account_id: "acc-outlook", category_id: "receipts", is_unread: true }),
   makeThread({ id: "t4", account_id: "acc-work", category_id: "needs-reply", is_unread: true }),
-  makeThread({ id: "t5", account_id: "acc-work", category_id: "important", is_archived: true }),
+  makeThread({ id: "t5", account_id: "acc-work", category_id: "security", is_archived: true }),
 ];
 
 describe("Inbox filtering & optimistic archive/undo reducer", () => {
   it("filters by account and category while excluding archived/trashed threads", () => {
-    const importantAll = filterInboxThreads(SAMPLE_THREADS, {
+    const securityAll = filterInboxThreads(SAMPLE_THREADS, {
       accountId: ALL_ACCOUNT_ID,
-      categoryId: "important",
+      categoryId: "security",
       categories: CATEGORIES,
     });
-    expect(importantAll.map((t) => t.id)).toEqual(["t1", "t2"]);
+    expect(securityAll.map((t) => t.id)).toEqual(["t1", "t2"]);
 
     const workAllCats = filterInboxThreads(SAMPLE_THREADS, {
       accountId: "acc-work",
@@ -98,7 +98,7 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
     expect(workAllCats.map((t) => t.id)).toEqual(["t1", "t4"]);
 
     const counts = computeCategoryCounts(SAMPLE_THREADS, CATEGORIES, ALL_ACCOUNT_ID);
-    expect(counts.important).toBe(1);
+    expect(counts.security).toBe(1);
     expect(counts.receipts).toBe(1);
     expect(counts["needs-reply"]).toBe(1);
     expect(counts[ALL_CATEGORY_ID]).toBe(3);
@@ -114,7 +114,7 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
     let state = createInitialInboxState({
       threads: SAMPLE_THREADS,
       categories: CATEGORIES,
-      initialCategoryId: "important",
+      initialCategoryId: "security",
     });
     expect(state.selectedThreadId).toBe("t1");
 
@@ -152,7 +152,7 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
     let state = createInitialInboxState({
       threads: SAMPLE_THREADS,
       categories: CATEGORIES,
-      initialCategoryId: "important",
+      initialCategoryId: "security",
     });
     state = inboxReducer(state, { type: "MOVE_SELECTION", delta: 1, categories: CATEGORIES });
     expect(state.selectedThreadId).toBe("t2");
@@ -333,18 +333,42 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: " ", target: roleButtonTarget }, ctx)).toBeNull();
   });
 
-  it("maps bare 1-5 and 0 to split categories without conflicting with Ctrl+0..9", () => {
+  it("maps bare 1-9 and 0 to split categories + Spam without conflicting with Ctrl+0..9", () => {
     expect(resolveInboxShortcut({ key: "1" }, ctx)).toEqual({
-      type: "switch_category",
-      categoryId: "important",
-    });
-    expect(resolveInboxShortcut({ key: "2" }, ctx)).toEqual({
       type: "switch_category",
       categoryId: "needs-reply",
     });
+    expect(resolveInboxShortcut({ key: "2" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "receipts",
+    });
+    expect(resolveInboxShortcut({ key: "3" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "shipping",
+    });
+    expect(resolveInboxShortcut({ key: "4" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "security",
+    });
     expect(resolveInboxShortcut({ key: "5" }, ctx)).toEqual({
       type: "switch_category",
+      categoryId: "newsletters",
+    });
+    expect(resolveInboxShortcut({ key: "6" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "promotions",
+    });
+    expect(resolveInboxShortcut({ key: "7" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "social",
+    });
+    expect(resolveInboxShortcut({ key: "8" }, ctx)).toEqual({
+      type: "switch_category",
       categoryId: "notifications",
+    });
+    expect(resolveInboxShortcut({ key: "9" }, ctx)).toEqual({
+      type: "switch_category",
+      categoryId: "cat-spam",
     });
     expect(resolveInboxShortcut({ key: "0" }, ctx)).toEqual({
       type: "switch_category",
@@ -591,7 +615,7 @@ describe("Account folders and unarchive switching", () => {
     // SET_CATEGORY resets folder back to inbox
     state = inboxReducer(state, {
       type: "SET_CATEGORY",
-      categoryId: "important",
+      categoryId: "needs-reply",
       categories: CATEGORIES,
     });
     expect(state.folder).toBe("inbox");

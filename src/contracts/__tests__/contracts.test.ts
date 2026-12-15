@@ -16,6 +16,8 @@ import {
   type DraftRequest,
   type DraftSuggestionKind,
   type ListThreadsRequest,
+  type SenderBundlePref,
+  type SenderRule,
 } from "../index";
 
 describe("Hearth Mail Phase 0 contracts", () => {
@@ -280,5 +282,42 @@ describe("Hearth Mail Phase 0 contracts", () => {
       limit: 50,
     };
     expect(spamQuery.folder).toBe("spam");
+  });
+
+  it("exposes sender-rule and notification-bundling commands and contracts", () => {
+    expect(HEARTH_COMMANDS.LIST_SENDER_RULES).toBe("list_sender_rules");
+    expect(HEARTH_COMMANDS.UPSERT_SENDER_RULE).toBe("upsert_sender_rule");
+    expect(HEARTH_COMMANDS.DELETE_SENDER_RULE).toBe("delete_sender_rule");
+    expect(HEARTH_COMMANDS.LIST_SENDER_BUNDLE_PREFS).toBe("list_sender_bundle_prefs");
+    expect(HEARTH_COMMANDS.SET_SENDER_BUNDLE_ENABLED).toBe("set_sender_bundle_enabled");
+    expect(HEARTH_COMMANDS.REVERT_MOVE_CATEGORY_SENDER_RULE).toBe(
+      "revert_move_category_sender_rule",
+    );
+    expect(typeof hearthApi.listSenderRules).toBe("function");
+    expect(typeof hearthApi.upsertSenderRule).toBe("function");
+    expect(typeof hearthApi.deleteSenderRule).toBe("function");
+    expect(typeof hearthApi.listSenderBundlePrefs).toBe("function");
+    expect(typeof hearthApi.setSenderBundleEnabled).toBe("function");
+    expect(typeof hearthApi.revertMoveCategorySenderRule).toBe("function");
+
+    const rule: SenderRule = {
+      id: "rule-1",
+      account_id: "acc-1",
+      sender_key: "no-reply@swappa.com",
+      subject_pattern: "buyer comment|new offer",
+      category_id: "cat-needs-reply",
+      source: "allowlist",
+      hit_count: 3,
+      last_used_at: 1734200000,
+      created_at: 1734100000,
+    };
+    const pref: SenderBundlePref = {
+      sender_key: "robinhood.com",
+      display_name: "Robinhood",
+      enabled: true,
+      updated_at: 1734200000,
+    };
+    expect(rule.source).toBe("allowlist");
+    expect(pref.enabled).toBe(true);
   });
 });

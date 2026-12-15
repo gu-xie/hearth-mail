@@ -60,7 +60,7 @@ function makeThreads(count: number): Thread[] {
     subject: `Thread Subject #${i}`,
     snippet: `Synthetic snippet for thread ${i}`,
     participants: [{ name: `Sender ${i}`, email: `sender${i}@example.com` }],
-    category_id: "important",
+    category_id: "needs-reply",
     is_unread: i < 5,
     is_starred: i === 0,
     is_archived: false,
@@ -84,7 +84,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
         categories={DEFAULT_SPLIT_CATEGORIES}
         threads={threads}
         accounts={ACCOUNTS}
-        initialCategoryId="important"
+        initialCategoryId="needs-reply"
       />,
     );
 
@@ -108,20 +108,25 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(html).toContain("⌃1");
     expect(html).toContain("⌃2");
 
-    // Sidebar Inbox categories 1-5 + 0 Inbox (Other omitted when no unclassified threads exist)
-    expect(html).toContain("Important");
-    expect(html).toContain("Needs Reply");
-    expect(html).toContain("Newsletters");
-    expect(html).toContain("Receipts");
-    expect(html).toContain("Notifications");
+    // Sidebar Inbox categories 1-8 + Spam (9) + 0 Inbox (Important and Other NEVER shown)
+    expect(html).not.toContain("Important");
     expect(html).not.toContain('title="Other');
+    expect(html).toContain("Needs Reply");
+    expect(html).toContain("Receipts &amp; Purchases");
+    expect(html).toContain("Shipping &amp; Deliveries");
+    expect(html).toContain("Security &amp; Account");
+    expect(html).toContain("Newsletters");
+    expect(html).toContain("Promotions");
+    expect(html).toContain("Social");
+    expect(html).toContain("Notifications");
+    expect(html).toContain("Spam");
 
     // No AI confidence score pills on thread rows
     expect(html).not.toContain("ai-conf-pill");
     expect(html).not.toContain("94%");
 
     // Active category shown cleanly in list topbar
-    expect(html).toContain('class="list-title" title="Important">Important<');
+    expect(html).toContain('class="list-title" title="Needs Reply">Needs Reply<');
 
     // Single Settings button + subtle theme & keyboard shortcuts controls in sidebar footer (no static shortcuts legend, no data-palette)
     expect(html).toContain("Settings");
@@ -206,7 +211,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
         categories={DEFAULT_SPLIT_CATEGORIES}
         threads={makeThreads(1)}
         accounts={ACCOUNTS}
-        initialCategoryId="important"
+        initialCategoryId="needs-reply"
       />,
     );
     expect(oneHtml).toContain('aria-label="1 loaded thread"');
@@ -217,7 +222,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
         categories={DEFAULT_SPLIT_CATEGORIES}
         threads={makeThreads(2)}
         accounts={ACCOUNTS}
-        initialCategoryId="important"
+        initialCategoryId="needs-reply"
         hasOlderThreads
       />,
     );
@@ -225,7 +230,7 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     expect(moreHtml).toContain(">2+<");
   });
 
-  it("shows Other in sidebar when unclassified threads exist and updates topbar title for Inbox/account/Other", () => {
+  it("omits Other from sidebar even when unclassified threads exist while keeping them visible in Inbox", () => {
     const unclassified = { ...makeThreads(1)[0], id: "u-1", category_id: null };
     const allInboxHtml = renderToStaticMarkup(
       <SplitInboxView
@@ -235,7 +240,8 @@ describe("Inbox UI SSR smoke & spec checks", () => {
         initialCategoryId="all"
       />,
     );
-    expect(allInboxHtml).toContain("Other");
+    expect(allInboxHtml).not.toContain('title="Other');
+    expect(allInboxHtml).toContain('data-thread-id="u-1"');
     expect(allInboxHtml).toContain('class="list-title" title="Inbox">Inbox<');
 
     const accountHtml = renderToStaticMarkup(
@@ -248,16 +254,6 @@ describe("Inbox UI SSR smoke & spec checks", () => {
       />,
     );
     expect(accountHtml).toContain('class="list-title" title="Personal Gmail">Personal Gmail<');
-
-    const otherHtml = renderToStaticMarkup(
-      <SplitInboxView
-        categories={DEFAULT_SPLIT_CATEGORIES}
-        threads={[unclassified]}
-        accounts={ACCOUNTS}
-        initialCategoryId="__other__"
-      />,
-    );
-    expect(otherHtml).toContain('class="list-title" title="Other">Other<');
   });
 
   it("hides idle unclassified nag strip and renders active classifying, error, notice, and folder titles in SSR", () => {
@@ -451,7 +447,7 @@ describe("Inbox interactive folder switching, search toggle, and window dragging
           categories={DEFAULT_SPLIT_CATEGORIES}
           threads={makeThreads(2)}
           accounts={ACCOUNTS}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
         />,
       );
     });
@@ -496,7 +492,7 @@ describe("Inbox interactive folder switching, search toggle, and window dragging
           categories={DEFAULT_SPLIT_CATEGORIES}
           threads={makeThreads(1)}
           accounts={ACCOUNTS}
-          initialCategoryId="important"
+          initialCategoryId="needs-reply"
         />,
       );
     });

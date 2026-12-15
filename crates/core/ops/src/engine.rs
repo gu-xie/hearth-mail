@@ -7,16 +7,20 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use hearth_core::{
+    delete_sender_rule_conn, extract_primary_sender_for_thread_conn, normalize_sender_key,
+    refile_inbox_threads_for_sender_rule_conn, restore_sender_rule_conn, upsert_sender_rule_conn,
     Account, Database, HearthError, MailProvider, MailProviderKind, OpKind, OpStatus, Operation,
-    Result,
+    Result, SenderRuleSource, UpsertSenderRule, CLASSIFICATION_SOURCE_MANUAL, SPAM_CATEGORY_ID,
 };
 
 use crate::types::{
-    EnqueueOpRequest, OpEventSink, OpStatusEvent, QueueSummary, RetryPolicy, ThreadStateSnapshot,
-    ThreadUpdatedEvent,
+    EnqueueOpRequest, MoveCategoryLearningSnapshot, OpEventSink, OpStatusEvent, QueueSummary,
+    RetryPolicy, ThreadStateSnapshot, ThreadUpdatedEvent,
 };
 
 const PREVIOUS_SNAPSHOT_KEY: &str = "_previous";
+const INTERNAL_IS_UNDO_KEY: &str = "_is_undo";
+const INTERNAL_RESTORE_SOURCE_KEY: &str = "_restore_classification_source";
 
 /// Operation queue engine providing optimistic local mutations, instant/compensating undo,
 /// and deterministic offline retry backoff backed by `hearth_core::Database`.
@@ -109,10 +113,10 @@ impl OpEngine {
         let max_attempts = self.retry_policy.max_attempts.max(1);
         let now_str = format_ts(now);
 
-        let (op, resulting_category_id) = self.db.with_connection(|conn| {
+        let (op, resulting_category_id, extra_thread_events) = self.db.with_connection(|conn| {
             let tx = conn.unchecked_transaction()?;
 
-            let snapshot = capture_thread_snapshot(
+            let mut snapshot = capture_thread_snapshot(
                 &tx,
                 &req.account_id,
                 &req.thread_id,
@@ -129,10 +133,6 @@ impl OpEngine {
                 payload_map.insert("snoozed_until".to_string(), Value::String(normalized_ts));
             }
 
-            let snapshot_val = serde_json::to_value(&snapshot)
-                .map_err(|e| HearthError::Serialization(e.to_string()))?;
-            payload_map.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), snapshot_val);
-
             let resulting_category_id = apply_optimistic_mutation(
                 &tx,
                 &req.account_id,
@@ -142,6 +142,117 @@ impl OpEngine {
                 &payload_map,
                 &now_str,
             )?;
+
+            let mut extra_thread_events = Vec::new();
+            if matches!(req.kind, OpKind::MoveCategory) {
+                let is_undo = payload_map
+                    .get(INTERNAL_IS_UNDO_KEY)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let create_sender_rule = !is_undo
+                    && payload_map
+                        .get("create_sender_rule")
+                        .or_else(|| payload_map.get("learn_sender"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                let refile_siblings = payload_map
+                    .get("refile_siblings")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
+                if create_sender_rule {
+                    if let Some(ref target_cat) = resulting_category_id {
+                        if target_cat != SPAM_CATEGORY_ID && !is_category_hidden(&tx, target_cat)? {
+                            let account_email: String = tx
+                                .query_row(
+                                    "SELECT LOWER(COALESCE(email, '')) FROM accounts WHERE id = ?1",
+                                    params![req.account_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?
+                                .unwrap_or_default();
+                            let explicit_sender = payload_map
+                                .get("sender_key")
+                                .and_then(Value::as_str)
+                                .and_then(normalize_sender_key)
+                                .filter(|k| account_email.is_empty() || k != &account_email);
+                            let sender_key = match explicit_sender {
+                                Some(k) => Some(k),
+                                None => {
+                                    extract_primary_sender_for_thread_conn(&tx, &req.thread_id)?
+                                }
+                            };
+                            let subject_pattern = payload_map
+                                .get("subject_pattern")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string);
+
+                            if let Some(sender_key) = sender_key {
+                                let outcome = upsert_sender_rule_conn(
+                                    &tx,
+                                    &UpsertSenderRule {
+                                        account_id: Some(req.account_id.clone()),
+                                        sender_key: sender_key.clone(),
+                                        subject_pattern: subject_pattern.clone(),
+                                        category_id: target_cat.clone(),
+                                        source: SenderRuleSource::Correction,
+                                    },
+                                    now.timestamp(),
+                                )?;
+
+                                let refiled_siblings = if refile_siblings {
+                                    refile_inbox_threads_for_sender_rule_conn(
+                                        &tx,
+                                        Some(&req.account_id),
+                                        &sender_key,
+                                        subject_pattern.as_deref(),
+                                        target_cat,
+                                        Some(&req.thread_id),
+                                        &now_str,
+                                    )?
+                                } else {
+                                    Vec::new()
+                                };
+
+                                let refiled_ids: Vec<Value> = refiled_siblings
+                                    .iter()
+                                    .map(|sib| Value::String(sib.thread_id.clone()))
+                                    .collect();
+                                for sib in &refiled_siblings {
+                                    extra_thread_events.push(ThreadUpdatedEvent {
+                                        account_id: req.account_id.clone(),
+                                        thread_id: sib.thread_id.clone(),
+                                        category_id: Some(target_cat.clone()),
+                                        reason: "sender_rule_refiled".to_string(),
+                                    });
+                                }
+
+                                let rule_val = serde_json::to_value(&outcome.rule)
+                                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                                payload_map
+                                    .insert("created_sender_rule".to_string(), rule_val);
+                                payload_map.insert(
+                                    "refiled_thread_ids".to_string(),
+                                    Value::Array(refiled_ids),
+                                );
+
+                                snapshot.move_category_learning =
+                                    Some(MoveCategoryLearningSnapshot {
+                                        created_rule_id: outcome.rule.id,
+                                        replaced_rule: outcome.replaced_rule,
+                                        refiled_siblings,
+                                    });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let snapshot_val = serde_json::to_value(&snapshot)
+                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+            payload_map.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), snapshot_val);
 
             let op = Operation {
                 id: op_id.clone(),
@@ -162,7 +273,7 @@ impl OpEngine {
 
             insert_operation(&tx, &op)?;
             tx.commit()?;
-            Ok((op, resulting_category_id))
+            Ok((op, resulting_category_id, extra_thread_events))
         })?;
 
         let thread_event = ThreadUpdatedEvent {
@@ -180,6 +291,9 @@ impl OpEngine {
         };
 
         self.emit_thread_updated(&thread_event);
+        for sib_ev in &extra_thread_events {
+            self.emit_thread_updated(sib_ev);
+        }
         self.emit_op_status(&status_event);
 
         Ok((op, thread_event, status_event))
@@ -201,97 +315,122 @@ impl OpEngine {
     ) -> Result<(Operation, ThreadUpdatedEvent, OpStatusEvent)> {
         let now_str = format_ts(now);
 
-        let (result_op, resulting_category_id, reason) = self.db.with_connection(|conn| {
-            let tx = conn.unchecked_transaction()?;
+        let (result_op, resulting_category_id, reason, extra_thread_events) =
+            self.db.with_connection(|conn| {
+                let tx = conn.unchecked_transaction()?;
 
-            let target = load_operation(&tx, op_id)?
-                .ok_or_else(|| HearthError::NotFound(format!("operation '{op_id}' not found")))?;
+                let target = load_operation(&tx, op_id)?.ok_or_else(|| {
+                    HearthError::NotFound(format!("operation '{op_id}' not found"))
+                })?;
 
-            if target.status == OpStatus::Undone {
-                return Err(HearthError::Unsupported(format!(
-                    "operation '{op_id}' has already been undone"
-                )));
-            }
-
-            let already_compensated: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM op_queue WHERE undo_of_op_id = ?1 AND status != 'undone')",
-                params![op_id],
-                |row| row.get(0),
-            )?;
-            if already_compensated {
-                return Err(HearthError::Unsupported(format!(
-                    "operation '{op_id}' has already been undone"
-                )));
-            }
-
-            let previous = extract_previous_snapshot(&target)?;
-
-            match target.status {
-                OpStatus::Pending | OpStatus::Failed => {
-                    let resulting_category_id =
-                        revert_thread_from_snapshot(&tx, &target, &previous, &now_str)?;
-
-                    tx.execute(
-                        "UPDATE op_queue SET status = 'undone', updated_at = ?2 WHERE id = ?1",
-                        params![target.id, now_str],
-                    )?;
-
-                    let mut updated = target;
-                    updated.status = OpStatus::Undone;
-                    updated.updated_at = now;
-
-                    let reason = format!("op_undone:{}", op_kind_to_str(&updated.kind));
-                    tx.commit()?;
-                    Ok((updated, resulting_category_id, reason))
+                if target.status == OpStatus::Undone {
+                    return Err(HearthError::Unsupported(format!(
+                        "operation '{op_id}' has already been undone"
+                    )));
                 }
-                OpStatus::Succeeded | OpStatus::InFlight => {
-                    let (inv_kind, mut inv_payload) = build_inverse_op(&target, &previous)?;
 
-                    let current_snapshot = capture_thread_snapshot(
-                        &tx,
-                        &target.account_id,
-                        &target.thread_id,
-                        target.message_id.as_deref(),
-                    )?;
-                    let current_snapshot_val = serde_json::to_value(&current_snapshot)
-                        .map_err(|e| HearthError::Serialization(e.to_string()))?;
-                    inv_payload.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), current_snapshot_val);
-
-                    let resulting_category_id = apply_optimistic_mutation(
-                        &tx,
-                        &target.account_id,
-                        &target.thread_id,
-                        target.message_id.as_deref(),
-                        &inv_kind,
-                        &inv_payload,
-                        &now_str,
-                    )?;
-
-                    let compensating_op = Operation {
-                        id: Uuid::new_v4().to_string(),
-                        account_id: target.account_id.clone(),
-                        thread_id: target.thread_id.clone(),
-                        message_id: target.message_id.clone(),
-                        kind: inv_kind,
-                        payload_json: Some(Value::Object(inv_payload)),
-                        status: OpStatus::Pending,
-                        attempts: 0,
-                        max_attempts: self.retry_policy.max_attempts.max(1),
-                        last_error: None,
-                        undo_of_op_id: Some(target.id.clone()),
-                        available_at: now,
-                        created_at: now,
-                        updated_at: now,
-                    };
-
-                    insert_operation(&tx, &compensating_op)?;
-                    let reason = format!("op_compensated:{}", op_kind_to_str(&target.kind));
-                    tx.commit()?;
-                    Ok((compensating_op, resulting_category_id, reason))
+                let already_compensated: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM op_queue WHERE undo_of_op_id = ?1 AND status != 'undone')",
+                    params![op_id],
+                    |row| row.get(0),
+                )?;
+                if already_compensated {
+                    return Err(HearthError::Unsupported(format!(
+                        "operation '{op_id}' has already been undone"
+                    )));
                 }
-                OpStatus::Undone => unreachable!("handled above"),
-            }
-        })?;
+
+                let previous = extract_previous_snapshot(&target)?;
+
+                match target.status {
+                    OpStatus::Pending | OpStatus::Failed => {
+                        let resulting_category_id =
+                            revert_thread_from_snapshot(&tx, &target, &previous, &now_str)?;
+
+                        let extra_events = if matches!(target.kind, OpKind::MoveCategory) {
+                            revert_move_category_learning(
+                                &tx,
+                                &target.account_id,
+                                previous.move_category_learning.as_ref(),
+                                &now_str,
+                            )?
+                        } else {
+                            Vec::new()
+                        };
+
+                        tx.execute(
+                            "UPDATE op_queue SET status = 'undone', updated_at = ?2 WHERE id = ?1",
+                            params![target.id, now_str],
+                        )?;
+
+                        let mut updated = target;
+                        updated.status = OpStatus::Undone;
+                        updated.updated_at = now;
+
+                        let reason = format!("op_undone:{}", op_kind_to_str(&updated.kind));
+                        tx.commit()?;
+                        Ok((updated, resulting_category_id, reason, extra_events))
+                    }
+                    OpStatus::Succeeded | OpStatus::InFlight => {
+                        let (inv_kind, mut inv_payload) = build_inverse_op(&target, &previous)?;
+
+                        let current_snapshot = capture_thread_snapshot(
+                            &tx,
+                            &target.account_id,
+                            &target.thread_id,
+                            target.message_id.as_deref(),
+                        )?;
+                        let current_snapshot_val = serde_json::to_value(&current_snapshot)
+                            .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                        inv_payload
+                            .insert(PREVIOUS_SNAPSHOT_KEY.to_string(), current_snapshot_val);
+
+                        let resulting_category_id = apply_optimistic_mutation(
+                            &tx,
+                            &target.account_id,
+                            &target.thread_id,
+                            target.message_id.as_deref(),
+                            &inv_kind,
+                            &inv_payload,
+                            &now_str,
+                        )?;
+
+                        let extra_events = if matches!(target.kind, OpKind::MoveCategory) {
+                            revert_move_category_learning(
+                                &tx,
+                                &target.account_id,
+                                previous.move_category_learning.as_ref(),
+                                &now_str,
+                            )?
+                        } else {
+                            Vec::new()
+                        };
+
+                        let compensating_op = Operation {
+                            id: Uuid::new_v4().to_string(),
+                            account_id: target.account_id.clone(),
+                            thread_id: target.thread_id.clone(),
+                            message_id: target.message_id.clone(),
+                            kind: inv_kind,
+                            payload_json: Some(Value::Object(inv_payload)),
+                            status: OpStatus::Pending,
+                            attempts: 0,
+                            max_attempts: self.retry_policy.max_attempts.max(1),
+                            last_error: None,
+                            undo_of_op_id: Some(target.id.clone()),
+                            available_at: now,
+                            created_at: now,
+                            updated_at: now,
+                        };
+
+                        insert_operation(&tx, &compensating_op)?;
+                        let reason = format!("op_compensated:{}", op_kind_to_str(&target.kind));
+                        tx.commit()?;
+                        Ok((compensating_op, resulting_category_id, reason, extra_events))
+                    }
+                    OpStatus::Undone => unreachable!("handled above"),
+                }
+            })?;
 
         let thread_event = ThreadUpdatedEvent {
             account_id: result_op.account_id.clone(),
@@ -308,9 +447,75 @@ impl OpEngine {
         };
 
         self.emit_thread_updated(&thread_event);
+        for sib_ev in &extra_thread_events {
+            self.emit_thread_updated(sib_ev);
+        }
         self.emit_op_status(&status_event);
 
         Ok((result_op, thread_event, status_event))
+    }
+
+    /// Reverts only the sender rule and sibling re-files created by a `move_category` operation,
+    /// keeping the moved thread itself in its manually selected category.
+    pub fn revert_move_category_sender_rule(
+        &self,
+        op_id: &str,
+    ) -> Result<Vec<ThreadUpdatedEvent>> {
+        self.revert_move_category_sender_rule_at(op_id, Utc::now())
+    }
+
+    /// Deterministic clock variant of [`OpEngine::revert_move_category_sender_rule`].
+    pub fn revert_move_category_sender_rule_at(
+        &self,
+        op_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ThreadUpdatedEvent>> {
+        let now_str = format_ts(now);
+        let events = self.db.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let target = load_operation(&tx, op_id)?
+                .ok_or_else(|| HearthError::NotFound(format!("operation '{op_id}' not found")))?;
+            if target.kind != OpKind::MoveCategory {
+                return Err(HearthError::Unsupported(format!(
+                    "operation '{op_id}' is not a move_category operation"
+                )));
+            }
+            if target.status == OpStatus::Undone {
+                return Err(HearthError::Unsupported(format!(
+                    "operation '{op_id}' has already been undone"
+                )));
+            }
+
+            let mut previous = extract_previous_snapshot(&target)?;
+            let learning = previous.move_category_learning.take();
+            let extra_events = revert_move_category_learning(
+                &tx,
+                &target.account_id,
+                learning.as_ref(),
+                &now_str,
+            )?;
+
+            let mut payload_map = payload_to_object(target.payload_json)?;
+            payload_map.remove("created_sender_rule");
+            payload_map.remove("refiled_thread_ids");
+            let snapshot_val = serde_json::to_value(&previous)
+                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+            payload_map.insert(PREVIOUS_SNAPSHOT_KEY.to_string(), snapshot_val);
+            let payload_str = serde_json::to_string(&Value::Object(payload_map))
+                .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+            tx.execute(
+                "UPDATE op_queue SET payload_json = ?2, updated_at = ?3 WHERE id = ?1",
+                params![target.id, payload_str, now_str],
+            )?;
+            tx.commit()?;
+            Ok(extra_events)
+        })?;
+
+        for ev in &events {
+            self.emit_thread_updated(ev);
+        }
+        Ok(events)
     }
 
     /// Claims and processes the next due `pending` operation matching `provider.kind()`.
@@ -772,6 +977,17 @@ fn resolve_category_id(conn: &Connection, category_ref: &str) -> Result<String> 
     by_slug.ok_or_else(|| HearthError::NotFound(format!("category '{category_ref}' not found")))
 }
 
+fn is_category_hidden(conn: &Connection, category_id: &str) -> Result<bool> {
+    let hidden: Option<i64> = conn
+        .query_row(
+            "SELECT is_hidden FROM categories WHERE id = ?1",
+            params![category_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(hidden.unwrap_or(0) != 0)
+}
+
 fn capture_thread_snapshot(
     conn: &Connection,
     account_id: &str,
@@ -780,7 +996,7 @@ fn capture_thread_snapshot(
 ) -> Result<ThreadStateSnapshot> {
     let thread_row = conn
         .query_row(
-            "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until
+            "SELECT is_archived, is_unread, is_starred, is_trashed, category_id, snoozed_until, classification_source
              FROM threads
              WHERE id = ?1 AND account_id = ?2",
             params![thread_id, account_id],
@@ -792,6 +1008,7 @@ fn capture_thread_snapshot(
                     row.get::<_, i64>(3)? != 0,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             },
         )
@@ -834,9 +1051,11 @@ fn capture_thread_snapshot(
         is_starred: thread_row.2,
         is_trashed: thread_row.3,
         category_id: thread_row.4,
+        classification_source: thread_row.6,
         snoozed_until: thread_row.5,
         label_ids,
         message_is_unread,
+        move_category_learning: None,
     })
 }
 
@@ -944,9 +1163,25 @@ fn apply_optimistic_mutation(
         }
         OpKind::MoveCategory => {
             let category_id = extract_category_id(payload)?;
+            let is_undo = payload
+                .get(INTERNAL_IS_UNDO_KEY)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let next_source: Option<String> = if is_undo {
+                payload
+                    .get(INTERNAL_RESTORE_SOURCE_KEY)
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            } else if category_id.is_some() {
+                Some(CLASSIFICATION_SOURCE_MANUAL.to_string())
+            } else {
+                None
+            };
             conn.execute(
-                "UPDATE threads SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
-                params![category_id, now_str, thread_id],
+                "UPDATE threads
+                 SET category_id = ?1, classification_source = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![category_id, next_source, now_str, thread_id],
             )?;
         }
         OpKind::Snooze => {
@@ -1063,8 +1298,15 @@ fn revert_thread_from_snapshot(
         }
         OpKind::MoveCategory => {
             conn.execute(
-                "UPDATE threads SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
-                params![previous.category_id, now_str, op.thread_id],
+                "UPDATE threads
+                 SET category_id = ?1, classification_source = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![
+                    previous.category_id,
+                    previous.classification_source,
+                    now_str,
+                    op.thread_id
+                ],
             )?;
         }
         OpKind::Snooze | OpKind::Unsnooze => {
@@ -1175,7 +1417,14 @@ fn build_inverse_op(
                 Some(cat) => Value::String(cat.clone()),
                 None => Value::Null,
             };
+            let source_val = match &previous.classification_source {
+                Some(src) => Value::String(src.clone()),
+                None => Value::Null,
+            };
             payload.insert("category_id".to_string(), cat_val);
+            payload.insert("create_sender_rule".to_string(), Value::Bool(false));
+            payload.insert(INTERNAL_IS_UNDO_KEY.to_string(), Value::Bool(true));
+            payload.insert(INTERNAL_RESTORE_SOURCE_KEY.to_string(), source_val);
             OpKind::MoveCategory
         }
         OpKind::Snooze | OpKind::Unsnooze => match &previous.snoozed_until {
@@ -1201,6 +1450,49 @@ fn build_inverse_op(
         OpKind::UnmarkSpam => OpKind::MarkSpam,
     };
     Ok((inv_kind, payload))
+}
+
+fn revert_move_category_learning(
+    conn: &Connection,
+    account_id: &str,
+    learning: Option<&MoveCategoryLearningSnapshot>,
+    now_str: &str,
+) -> Result<Vec<ThreadUpdatedEvent>> {
+    let Some(learning) = learning else {
+        return Ok(Vec::new());
+    };
+
+    delete_sender_rule_conn(conn, &learning.created_rule_id)?;
+    if let Some(ref replaced) = learning.replaced_rule {
+        restore_sender_rule_conn(conn, replaced)?;
+    }
+
+    let mut events = Vec::new();
+    for sib in &learning.refiled_siblings {
+        conn.execute(
+            "UPDATE threads
+             SET category_id = ?1,
+                 classification_source = ?2,
+                 ai_provider_id = ?3,
+                 updated_at = ?4
+             WHERE id = ?5",
+            params![
+                sib.previous_category_id,
+                sib.previous_classification_source,
+                sib.previous_ai_provider_id,
+                now_str,
+                sib.thread_id,
+            ],
+        )?;
+        events.push(ThreadUpdatedEvent {
+            account_id: account_id.to_string(),
+            thread_id: sib.thread_id.clone(),
+            category_id: sib.previous_category_id.clone(),
+            reason: "sender_rule_reverted".to_string(),
+        });
+    }
+
+    Ok(events)
 }
 
 fn ensure_system_label(

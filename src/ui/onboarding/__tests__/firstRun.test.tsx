@@ -150,14 +150,22 @@ describe("first-run wizard: AI mode & config helpers", () => {
     expect(applyAiMode(DEFAULT_APP_CONFIG, "cloud", false).classifier.active).toBe("jev");
   });
 
-  it("recommends Jev Cloud by default when not in local-only mode", () => {
-    expect(defaultClassifierChoice(DEFAULT_APP_CONFIG)).toBe("cloud");
+  it("defaults to local on fresh installs and preserves existing saved cloud configs", () => {
+    expect(defaultClassifierChoice(DEFAULT_APP_CONFIG)).toBe("local");
     expect(
       defaultClassifierChoice({
         ...DEFAULT_APP_CONFIG,
         privacy: { ...DEFAULT_APP_CONFIG.privacy, local_only_mode: true },
       }),
     ).toBe("local");
+    // Existing saved install using Jev Cloud keeps its choice
+    expect(
+      defaultClassifierChoice({
+        ...DEFAULT_APP_CONFIG,
+        onboarding: { completed: true },
+        classifier: { ...DEFAULT_APP_CONFIG.classifier, active: "jev" },
+      }),
+    ).toBe("cloud");
   });
 
   it("applies Classifier choices cleanly without storing secrets in config", () => {
@@ -447,7 +455,7 @@ describe("first-run wizard: rendering", () => {
     expect(html).toContain("Connect Gmail");
   });
 
-  it("renders AI Classifier with Jev Cloud first and zero dead Settings-only cards", () => {
+  it("renders AI Classifier with Local first, never preselects or labels Jev Cloud Recommended, and states Hearth hosts no classifier", () => {
     const bareConfig: AppConfig = {
       ...DEFAULT_APP_CONFIG,
       classifier: {
@@ -460,20 +468,25 @@ describe("first-run wizard: rendering", () => {
     };
     const html = render({ initialStep: "classifier", config: bareConfig });
     expect(html).toContain("Choose your AI Classifier");
+    expect(html).toContain("Hearth hosts no classifier");
     expect(html).not.toContain("Add one in Settings");
-    expect(html).toContain("Jev Cloud");
-    expect(html).toContain("Recommended");
-    expect(html).toContain('<span class="hearth-badge badge-mac">Jev Cloud</span>');
-    expect(html).not.toContain("Sends email text to api.typesafe.ai");
+    expect(html).not.toContain("Recommended");
+    expect(html).toContain("TypeSafe Jev Cloud");
     expect(html).toContain("On this Mac / Local Network");
     expect(html).toContain("No AI sorting");
 
-    const jevPos = html.indexOf("Jev Cloud");
     const localPos = html.indexOf("On this Mac / Local Network");
+    const jevPos = html.indexOf("TypeSafe Jev Cloud");
     const offPos = html.indexOf("No AI sorting");
-    expect(jevPos).toBeGreaterThan(-1);
-    expect(localPos).toBeGreaterThan(jevPos);
-    expect(offPos).toBeGreaterThan(localPos);
+    expect(localPos).toBeGreaterThan(-1);
+    expect(jevPos).toBeGreaterThan(localPos);
+    expect(offPos).toBeGreaterThan(jevPos);
+
+    // On a fresh DEFAULT_APP_CONFIG, Local is preselected and Jev Cloud is NOT preselected
+    const freshHtml = render({ initialStep: "classifier", config: DEFAULT_APP_CONFIG });
+    expect(freshHtml).not.toContain("Recommended");
+    expect(freshHtml).toContain("Hearth hosts no classifier");
+    expect(freshHtml).toContain('aria-checked="true" class="hearth-wizard-option-trigger"><span class="hearth-first-run-option-head"><span class="hearth-first-run-option-title">On this Mac / Local Network</span>');
   });
 
   it("supports backwards-compatible initialStep='ai' by showing Classifier step", () => {
@@ -590,9 +603,31 @@ describe("first-run wizard: interactive 5-step flow", () => {
       toClassifier.click();
     });
 
-    // Step 3: Classifier (Jev Cloud default + Stored in Keychain)
+    // Step 3: Classifier defaults to Local on fresh install; user explicitly opts into TypeSafe Jev Cloud
     stepEl = document.querySelector(".hearth-step-enter");
     expect(stepEl?.getAttribute("data-direction")).toBe("forward");
+    const localRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
+      el.textContent?.includes("On this Mac / Local Network"),
+    ) as HTMLButtonElement;
+    expect(localRadio.getAttribute("aria-checked")).toBe("true");
+
+    const jevRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
+      el.textContent?.includes("TypeSafe Jev Cloud"),
+    ) as HTMLButtonElement;
+    expect(jevRadio.getAttribute("aria-checked")).toBe("false");
+    await act(async () => {
+      jevRadio.click();
+    });
+
+    const disclosure = document.querySelector<HTMLElement>(
+      '[data-testid="cloud-classifier-disclosure"]',
+    )!;
+    expect(disclosure).not.toBeNull();
+    expect(disclosure.textContent).toContain("TypeSafe Jev Cloud");
+    expect(disclosure.textContent).toContain("Hearth hosts no classifier");
+    expect(disclosure.textContent).toContain("straight from your Mac");
+    expect(disclosure.textContent).toContain("subject");
+    expect(disclosure.textContent).toContain("1,200");
     expect(document.body.textContent).toContain("Stored in Keychain");
 
     const jevInput = document.querySelector<HTMLInputElement>(
@@ -803,5 +838,80 @@ describe("first-run wizard: interactive 5-step flow", () => {
     });
     expect(document.querySelector(".hearth-step-enter")?.getAttribute("data-direction")).toBe("back");
     expect(document.querySelector("h1")?.textContent).toContain("Choose your AI Classifier");
+  });
+
+  it("blocks activating Cloud AI in the wizard when no API key is entered and enables only after key entry", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = '<div id="app"></div>';
+    root = createRoot(document.getElementById("app")!);
+
+    const onSaveConfig = vi.fn(saveEcho);
+    const setProviderSecret = vi.fn(async () => {});
+
+    await act(async () => {
+      root!.render(
+        <FirstRunWizard
+          config={DEFAULT_APP_CONFIG}
+          accounts={[account]}
+          initialStep="classifier"
+          onSaveConfig={onSaveConfig}
+          onFinish={noop}
+          onExploreDemo={noop}
+          gmailSetupApi={browserGmailSetupApi}
+          preflightApi={api()}
+          secretApi={makeSecretApi({
+            hasProviderSecret: async () => false,
+            setProviderSecret,
+          })}
+        />,
+      );
+    });
+
+    // Opt into TypeSafe Jev Cloud without any key stored in Keychain
+    const jevRadio = [...document.querySelectorAll('[role="radio"]')].find((el) =>
+      el.textContent?.includes("TypeSafe Jev Cloud"),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      jevRadio.click();
+    });
+
+    const disclosure = document.querySelector<HTMLElement>(
+      '[data-testid="cloud-classifier-disclosure"]',
+    )!;
+    expect(disclosure.textContent).toContain("TypeSafe Jev Cloud");
+    expect(disclosure.textContent).toContain("Hearth hosts no classifier");
+    expect(disclosure.textContent).toContain("subject");
+    expect(disclosure.textContent).toContain("1,200");
+
+    // Continue button is disabled when no API key is entered -> cloud cannot activate
+    const toGeneral = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Continue to General Intelligence",
+    ) as HTMLButtonElement;
+    expect(toGeneral.disabled).toBe(true);
+    expect(onSaveConfig).not.toHaveBeenCalled();
+
+    // Enter user's own API key -> Continue enables and saves key to Keychain
+    const jevInput = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Jev API key"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(jevInput, "user-own-jev-key");
+      jevInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(toGeneral.disabled).toBe(false);
+
+    await act(async () => {
+      toGeneral.click();
+    });
+    expect(setProviderSecret).toHaveBeenCalledWith("hearth.jev", "user-own-jev-key");
+    expect(onSaveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        classifier: expect.objectContaining({ active: "jev" }),
+      }),
+    );
   });
 });

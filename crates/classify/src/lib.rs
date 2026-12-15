@@ -3,10 +3,13 @@
 //! connection testing, and `network_log` auditing).
 
 pub mod error;
+pub mod eval;
 mod http;
 pub mod network_log;
 pub mod providers;
 pub mod router;
+pub mod rule_config;
+pub mod rules;
 
 pub use error::{ClassifyError, ClassifyResult};
 pub use network_log::{
@@ -14,16 +17,29 @@ pub use network_log::{
     NoopNetworkLogSink,
 };
 pub use providers::{
-    build_provider, JevCompatibleProvider, JevProvider, LogprobProvider, OffDecisionProvider,
-    OffProvider, DEFAULT_JEV_COMPATIBLE_HEALTH_PATH, DEFAULT_JEV_COMPATIBLE_MODEL,
-    DEFAULT_JEV_COMPATIBLE_PATH, DEFAULT_JEV_DECIDE_PATH, DEFAULT_JEV_HEALTH_PATH,
-    DEFAULT_JEV_KEYCHAIN_ITEM, DEFAULT_JEV_MODEL, DEFAULT_JEV_SYSTEMONE_PATH,
+    build_provider, label_criterion_description, JevCompatibleProvider, JevProvider,
+    LogprobProvider, OffDecisionProvider, OffProvider, DEFAULT_JEV_COMPATIBLE_HEALTH_PATH,
+    DEFAULT_JEV_COMPATIBLE_MODEL, DEFAULT_JEV_COMPATIBLE_PATH, DEFAULT_JEV_DECIDE_PATH,
+    DEFAULT_JEV_HEALTH_PATH, DEFAULT_JEV_KEYCHAIN_ITEM, DEFAULT_JEV_MODEL,
+    DEFAULT_JEV_SYSTEMONE_PATH,
 };
 pub use router::{
     AllowCloudFallbackApprover, ClassificationOutcome, ClassifierRouter, CloudFallbackApprover,
     CloudFallbackPrompt, CompareReport, CompareTelemetry, CompareTelemetrySink,
     ConnectionTestReport, DenyCloudFallbackApprover, FnCloudFallbackApprover,
-    InMemoryCompareTelemetrySink,
+    InMemoryCompareTelemetrySink, ThreadClassificationResult,
+};
+pub use rule_config::{
+    category_id_for_slug, default_relay_allowlist, normalize_category_slug, ALL_CATEGORIES,
+    CAT_NEEDS_REPLY, CAT_NEWSLETTERS, CAT_NOTIFICATIONS, CAT_PROMOTIONS, CAT_RECEIPTS,
+    CAT_SECURITY, CAT_SHIPPING, CAT_SOCIAL, CAT_SPAM,
+};
+pub use rules::{
+    apply_bulk_guard, build_model_input, contains_phrase, domain_matches, evaluate_rules,
+    evaluate_rules_with_options, extract_email_address, extract_sender_domain,
+    infer_bulk_fallback_category, is_bulk_or_noreply, is_noreply_address, match_relay_allowlist,
+    matches_sender_rule, matches_subject_pattern, ClassificationSource, RuleDecision,
+    RuleEvalOptions, RuleInput, SenderRuleSpec, MAX_MODEL_BODY_CHARS,
 };
 
 #[cfg(test)]

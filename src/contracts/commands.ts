@@ -26,6 +26,9 @@ import type {
   Operation,
   PrivacyBadge,
   ProviderHealth,
+  SenderBundlePref,
+  SenderRule,
+  SenderRuleSource,
   SendIntentCheckResult,
   SendIntentRecord,
   SendMessageRequest,
@@ -33,6 +36,7 @@ import type {
   SyncResult,
   Thread,
   UpdateCheckResult,
+  UpsertSenderRuleRequest,
 } from "./types";
 
 export const HEARTH_COMMANDS = {
@@ -83,6 +87,12 @@ export const HEARTH_COMMANDS = {
   OPEN_EMAIL_LINK: "open_email_link",
   DISCOVER_AI_SERVERS: "discover_ai_servers",
   GET_CONNECTIONS_HEALTH: "get_connections_health",
+  LIST_SENDER_RULES: "list_sender_rules",
+  UPSERT_SENDER_RULE: "upsert_sender_rule",
+  DELETE_SENDER_RULE: "delete_sender_rule",
+  LIST_SENDER_BUNDLE_PREFS: "list_sender_bundle_prefs",
+  SET_SENDER_BUNDLE_ENABLED: "set_sender_bundle_enabled",
+  REVERT_MOVE_CATEGORY_SENDER_RULE: "revert_move_category_sender_rule",
 } as const;
 
 export const hearthApi = {
@@ -287,4 +297,36 @@ export const hearthApi = {
   /** Offline snapshot of account tokens, sync freshness, the OAuth client and AI endpoints. */
   getConnectionsHealth: (): Promise<ConnectionsHealth> =>
     invoke(HEARTH_COMMANDS.GET_CONNECTIONS_HEALTH),
+
+  listSenderRules: (
+    source?: SenderRuleSource | null,
+    accountId?: string | null,
+  ): Promise<SenderRule[]> =>
+    invoke(HEARTH_COMMANDS.LIST_SENDER_RULES, {
+      source: source ?? null,
+      accountId: accountId ?? null,
+    }),
+
+  upsertSenderRule: (req: UpsertSenderRuleRequest): Promise<SenderRule> =>
+    invoke(HEARTH_COMMANDS.UPSERT_SENDER_RULE, { req }),
+
+  deleteSenderRule: (ruleId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_SENDER_RULE, { ruleId }),
+
+  listSenderBundlePrefs: (): Promise<SenderBundlePref[]> =>
+    invoke(HEARTH_COMMANDS.LIST_SENDER_BUNDLE_PREFS),
+
+  setSenderBundleEnabled: (
+    senderKey: string,
+    enabled: boolean,
+    displayName?: string | null,
+  ): Promise<SenderBundlePref> =>
+    invoke(HEARTH_COMMANDS.SET_SENDER_BUNDLE_ENABLED, {
+      senderKey,
+      enabled,
+      displayName: displayName ?? null,
+    }),
+
+  revertMoveCategorySenderRule: (opId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.REVERT_MOVE_CATEGORY_SENDER_RULE, { opId }),
 };

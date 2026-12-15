@@ -445,8 +445,10 @@ describe("Appearance theme & backward-compatible config.layout.palette", () => {
     expect(validateAppConfig(sanitizedOmitted)).toEqual([]);
   });
 
-  it("defaults auto_draft_on_reply and load_remote_images_by_default to true and preserves explicit false", () => {
-    expect(DEFAULT_APP_CONFIG.drafting.auto_draft_on_reply).toBe(true);
+  it("defaults classifier to local with no cloud fallback and auto_draft_on_reply to false while preserving existing saved settings", () => {
+    expect(DEFAULT_APP_CONFIG.classifier.active).toBe("local");
+    expect(DEFAULT_APP_CONFIG.classifier.fallback).toEqual([]);
+    expect(DEFAULT_APP_CONFIG.drafting.auto_draft_on_reply).toBe(false);
     expect(DEFAULT_APP_CONFIG.privacy.load_remote_images_by_default).toBe(true);
 
     const legacyDrafting = {
@@ -463,22 +465,30 @@ describe("Appearance theme & backward-compatible config.layout.palette", () => {
       drafting: legacyDrafting as AppConfig["drafting"],
       privacy: legacyPrivacy as AppConfig["privacy"],
     });
-    expect(hydrated.drafting.auto_draft_on_reply).toBe(true);
+    expect(hydrated.drafting.auto_draft_on_reply).toBe(false);
     expect(hydrated.privacy.load_remote_images_by_default).toBe(true);
 
-    const explicitFalse = stripSecretsFromConfig({
+    // Existing saved install with cloud classifier + auto_draft_on_reply: true retains its settings
+    const existingSaved = stripSecretsFromConfig({
       ...DEFAULT_APP_CONFIG,
+      classifier: {
+        ...DEFAULT_APP_CONFIG.classifier,
+        active: "jev",
+        fallback: ["jev"],
+      },
       drafting: {
         ...DEFAULT_APP_CONFIG.drafting,
-        auto_draft_on_reply: false,
+        auto_draft_on_reply: true,
       },
       privacy: {
         ...DEFAULT_APP_CONFIG.privacy,
         load_remote_images_by_default: false,
       },
     });
-    expect(explicitFalse.drafting.auto_draft_on_reply).toBe(false);
-    expect(explicitFalse.privacy.load_remote_images_by_default).toBe(false);
+    expect(existingSaved.classifier.active).toBe("jev");
+    expect(existingSaved.classifier.fallback).toEqual(["jev"]);
+    expect(existingSaved.drafting.auto_draft_on_reply).toBe(true);
+    expect(existingSaved.privacy.load_remote_images_by_default).toBe(false);
   });
 });
 

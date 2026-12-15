@@ -5,7 +5,11 @@ import type {
   GmailOAuthClientStatus,
 } from "../../contracts";
 import { badgeClassForScope } from "../privacy/PrivacyBadge.tsx";
-import { offlinePrivacyBadge, safeClassifyEndpointPrivacy } from "../privacy/privacyBadge";
+import {
+  cloudProviderDisplayName,
+  offlinePrivacyBadge,
+  safeClassifyEndpointPrivacy,
+} from "../privacy/privacyBadge";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
 import { startWindowDragOnMouseDown } from "../shared/windowDrag";
@@ -85,7 +89,7 @@ export interface FirstRunWizardProps {
 }
 
 /**
- * First-run setup: 1. Google OAuth → 2. Sign in to Gmail → 3. AI Classifier (Jev Cloud first) →
+ * First-run setup: 1. Google OAuth → 2. Sign in to Gmail → 3. AI Classifier (local by default) →
  * 4. General Intelligence → 5. Ready & Health Check.
  */
 export function FirstRunWizard({
@@ -674,6 +678,12 @@ function ClassifierStep({
 
   const localBadge = useMemo(() => safeClassifyEndpointPrivacy(localBaseUrl), [localBaseUrl]);
   const offBadge = useMemo(() => offlinePrivacyBadge(), []);
+  const cloudProviderName = useMemo(
+    () => cloudProviderDisplayName(jevInfo.badge.host, jevInfo.profile.kind),
+    [jevInfo.badge.host, jevInfo.profile.kind],
+  );
+  const cloudKeyReady = jevHasSecret || jevApiKey.trim().length > 0;
+  const cloudMissingKey = choice === "cloud" && !localOnly && !cloudKeyReady;
 
   const saveJevKey = async (): Promise<boolean> => {
     const trimmed = jevApiKey.trim();
@@ -697,9 +707,17 @@ function ClassifierStep({
 
   const handleContinue = async () => {
     onError(null);
-    if (choice === "cloud" && !localOnly && jevApiKey.trim()) {
-      const ok = await saveJevKey();
-      if (!ok) return;
+    if (choice === "cloud" && !localOnly) {
+      if (!jevHasSecret && !jevApiKey.trim()) {
+        onError(
+          `Enter your own ${cloudProviderName} API key to activate Cloud AI. With no key entered, cloud AI stays inactive.`,
+        );
+        return;
+      }
+      if (jevApiKey.trim()) {
+        const ok = await saveJevKey();
+        if (!ok) return;
+      }
     }
     try {
       const next = applyClassifierChoice(config, {
@@ -722,97 +740,18 @@ function ClassifierStep({
           Choose your AI Classifier
         </h1>
         <p className="hearth-page-sub">
-          Hearth Mail sorts new mail into the Split Inbox. Pick where that runs—the badge shows
-          exactly where your mail text goes.
+          Hearth hosts no classifier. Split Inbox sorting defaults to a local model on this Mac or
+          your own LAN server. Optional cloud AI activates only after you enter your own API key.
         </p>
       </div>
 
       <div className="hearth-wizard-choice-list" role="radiogroup" aria-label="AI Classifier">
-        {/* 1. Jev Cloud — highlighted recommended default */}
-        <div
-          className={`hearth-wizard-option-card hearth-stagger-item${
-            choice === "cloud" && !localOnly ? " selected" : ""
-          }${localOnly ? " disabled" : ""}`}
-          style={staggerStyle(0)}
-        >
-          <button
-            type="button"
-            role="radio"
-            aria-checked={choice === "cloud" && !localOnly}
-            disabled={localOnly}
-            className="hearth-wizard-option-trigger"
-            onClick={() => setChoice("cloud")}
-          >
-            <span className="hearth-first-run-option-head">
-              <span className="hearth-wizard-option-title-group">
-                <span className="hearth-first-run-option-title">Jev Cloud</span>
-                {!localOnly && <span className="hearth-recommended-pill">Recommended</span>}
-              </span>
-              <span className={`hearth-badge ${badgeClassForScope(jevInfo.badge.scope, jevInfo.badge.host)}`}>
-                {jevInfo.badge.label}
-              </span>
-            </span>
-            <span className="hearth-first-run-option-detail">
-              {localOnly
-                ? "Blocked by local-only mode. Turn off local-only mode below to use Jev Cloud."
-                : "Fast, zero-setup Split Inbox sorting hosted by Jev. Your API key is stored only in macOS Keychain."}
-            </span>
-            <span className="hearth-first-run-option-host hearth-mono">
-              {jevInfo.profileId} · {jevInfo.badge.host}
-            </span>
-          </button>
-
-          {choice === "cloud" && !localOnly && (
-            <div className="hearth-reveal-panel">
-              <div className="hearth-wizard-keychain-head">
-                <span
-                  className={`hearth-badge ${jevHasSecret ? "badge-mac" : "hearth-badge-neutral"}`}
-                >
-                  {jevHasSecret ? "Stored in Keychain" : "Optional API key"}
-                </span>
-                <span className="hearth-first-run-option-host hearth-mono">
-                  Keychain item: {jevInfo.keychainItem}
-                </span>
-              </div>
-              <div className="hearth-wizard-inline-form">
-                <input
-                  type="password"
-                  className="hearth-input"
-                  aria-label="Jev API key"
-                  autoComplete="off"
-                  placeholder={
-                    jevHasSecret
-                      ? "Replace Jev API key in Keychain…"
-                      : "Enter Jev API key (Keychain only)…"
-                  }
-                  value={jevApiKey}
-                  disabled={busy || savingSecret}
-                  onChange={(e) => setJevApiKey(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="hearth-btn small"
-                  disabled={busy || savingSecret || !jevApiKey.trim()}
-                  onClick={() => void saveJevKey()}
-                >
-                  {savingSecret ? "Saving…" : "Save to Keychain"}
-                </button>
-              </div>
-              {secretNotice && (
-                <div role="status" className="hearth-wizard-inline-note">
-                  {secretNotice}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 2. On this Mac / Local Network */}
+        {/* 1. On this Mac / Local Network — default on fresh installs */}
         <div
           className={`hearth-wizard-option-card hearth-stagger-item${
             choice === "local" ? " selected" : ""
           }`}
-          style={staggerStyle(1)}
+          style={staggerStyle(0)}
         >
           <button
             type="button"
@@ -836,7 +775,8 @@ function ClassifierStep({
               </span>
             </span>
             <span className="hearth-first-run-option-detail">
-              Run Ollama, LM Studio, llama.cpp, or vLLM locally or on your LAN.
+              Run Ollama, LM Studio, llama.cpp, or vLLM locally on this Mac or on your LAN. Mail
+              text never leaves your device or local network.
             </span>
             <span className="hearth-first-run-option-host hearth-mono">
               {localProfileId} · {localBadge?.host ?? localBaseUrl}
@@ -895,6 +835,103 @@ function ClassifierStep({
                   }}
                 />
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* 2. Optional Cloud AI — activates only once the user enters their own API key */}
+        <div
+          className={`hearth-wizard-option-card hearth-stagger-item${
+            choice === "cloud" && !localOnly ? " selected" : ""
+          }${localOnly ? " disabled" : ""}`}
+          style={staggerStyle(1)}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "cloud" && !localOnly}
+            disabled={localOnly}
+            className="hearth-wizard-option-trigger"
+            onClick={() => setChoice("cloud")}
+          >
+            <span className="hearth-first-run-option-head">
+              <span className="hearth-wizard-option-title-group">
+                <span className="hearth-first-run-option-title">
+                  {cloudProviderName} (Optional)
+                </span>
+              </span>
+              <span className={`hearth-badge ${badgeClassForScope(jevInfo.badge.scope, jevInfo.badge.host)}`}>
+                {jevInfo.badge.label}
+              </span>
+            </span>
+            <span className="hearth-first-run-option-detail">
+              {localOnly
+                ? `Blocked by local-only mode. Turn off local-only mode below to opt into ${cloudProviderName}.`
+                : `Optional cloud AI that activates only after you enter your own ${cloudProviderName} API key. Hearth hosts no classifier.`}
+            </span>
+            <span className="hearth-first-run-option-host hearth-mono">
+              {jevInfo.profileId} · {jevInfo.badge.host}
+            </span>
+          </button>
+
+          {choice === "cloud" && !localOnly && (
+            <div className="hearth-reveal-panel">
+              <div
+                className="hearth-alert-banner hearth-section-gap-sm"
+                data-testid="cloud-classifier-disclosure"
+              >
+                <strong>Cloud AI opt-in ({cloudProviderName}):</strong> Hearth hosts no classifier.
+                Cloud AI stays inactive until you enter your own API key. Once activated, mail goes
+                straight from your Mac to {cloudProviderName} (
+                <span className="hearth-mono">{jevInfo.badge.host}</span>). What{" "}
+                {cloudProviderName} receives per classified message: subject plus up to 1,200 body
+                characters, sender domain, and bulk flag.
+              </div>
+              <div className="hearth-wizard-keychain-head">
+                <span
+                  className={`hearth-badge ${jevHasSecret ? "badge-mac" : "hearth-badge-neutral"}`}
+                >
+                  {jevHasSecret ? "Stored in Keychain" : "API key required"}
+                </span>
+                <span className="hearth-first-run-option-host hearth-mono">
+                  Keychain item: {jevInfo.keychainItem}
+                </span>
+              </div>
+              <div className="hearth-wizard-inline-form">
+                <input
+                  type="password"
+                  className="hearth-input"
+                  aria-label="Jev API key"
+                  autoComplete="off"
+                  placeholder={
+                    jevHasSecret
+                      ? "Replace Jev API key in Keychain…"
+                      : "Enter your own Jev API key (Keychain only)…"
+                  }
+                  value={jevApiKey}
+                  disabled={busy || savingSecret}
+                  onChange={(e) => setJevApiKey(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="hearth-btn small"
+                  disabled={busy || savingSecret || !jevApiKey.trim()}
+                  onClick={() => void saveJevKey()}
+                >
+                  {savingSecret ? "Saving…" : "Save to Keychain"}
+                </button>
+              </div>
+              {cloudMissingKey && (
+                <div role="status" className="hearth-wizard-inline-note">
+                  Enter your own {cloudProviderName} API key above to activate Cloud AI, or select
+                  On this Mac / Local Network.
+                </div>
+              )}
+              {secretNotice && (
+                <div role="status" className="hearth-wizard-inline-note">
+                  {secretNotice}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -961,7 +998,7 @@ function ClassifierStep({
         <button
           type="button"
           className="hearth-btn primary"
-          disabled={busy || savingSecret}
+          disabled={busy || savingSecret || cloudMissingKey}
           onClick={() => void handleContinue()}
         >
           {busy ? "Saving…" : "Continue to General Intelligence"}
@@ -1022,6 +1059,12 @@ function GeneralStep({
   const localBadge = useMemo(() => safeClassifyEndpointPrivacy(localBaseUrl), [localBaseUrl]);
   const cloudBadge = useMemo(() => safeClassifyEndpointPrivacy(cloudBaseUrl), [cloudBaseUrl]);
   const offBadge = useMemo(() => offlinePrivacyBadge(), []);
+  const cloudProviderName = useMemo(
+    () => cloudProviderDisplayName(cloudBadge?.host, "openai_compatible"),
+    [cloudBadge?.host],
+  );
+  const cloudDraftKeyReady = cloudHasSecret || cloudApiKey.trim().length > 0;
+  const cloudDraftMissingKey = choice === "cloud" && !localOnly && !cloudDraftKeyReady;
 
   const saveCloudKey = async (): Promise<boolean> => {
     const trimmed = cloudApiKey.trim();
@@ -1045,9 +1088,17 @@ function GeneralStep({
 
   const handleContinue = async () => {
     onError(null);
-    if (choice === "cloud" && !localOnly && cloudApiKey.trim()) {
-      const ok = await saveCloudKey();
-      if (!ok) return;
+    if (choice === "cloud" && !localOnly) {
+      if (!cloudHasSecret && !cloudApiKey.trim()) {
+        onError(
+          `Enter your own ${cloudProviderName} API key to activate cloud drafting. With no key entered, cloud drafting stays inactive.`,
+        );
+        return;
+      }
+      if (cloudApiKey.trim()) {
+        const ok = await saveCloudKey();
+        if (!ok) return;
+      }
     }
     try {
       const next = applyDraftingChoice(config, {
@@ -1210,6 +1261,16 @@ function GeneralStep({
 
           {choice === "cloud" && !localOnly && (
             <div className="hearth-reveal-panel">
+              <div
+                className="hearth-alert-banner hearth-section-gap-sm"
+                data-testid="cloud-drafting-disclosure"
+              >
+                <strong>Cloud AI opt-in ({cloudProviderName}):</strong> Hearth hosts no AI model.
+                Optional cloud drafting activates only once you enter your own API key. Mail context
+                then goes straight from your Mac to {cloudProviderName} (
+                <span className="hearth-mono">{cloudBadge?.host ?? cloudBaseUrl}</span>). Auto-suggest
+                remains off by default until you turn it on in Settings.
+              </div>
               <div className="hearth-wizard-field-grid">
                 <label className="hearth-wizard-field">
                   <span className="hearth-config-field-label">Endpoint URL</span>
@@ -1275,6 +1336,12 @@ function GeneralStep({
                   {savingSecret ? "Saving…" : "Save to Keychain"}
                 </button>
               </div>
+              {cloudDraftMissingKey && (
+                <div role="status" className="hearth-wizard-inline-note">
+                  Enter your own {cloudProviderName} API key above to activate cloud drafting, or
+                  select Local / LAN Server or Off.
+                </div>
+              )}
               {secretNotice && (
                 <div role="status" className="hearth-wizard-inline-note">
                   {secretNotice}
@@ -1319,7 +1386,7 @@ function GeneralStep({
         <button
           type="button"
           className="hearth-btn primary"
-          disabled={busy || savingSecret}
+          disabled={busy || savingSecret || cloudDraftMissingKey}
           onClick={() => void handleContinue()}
         >
           {busy ? "Saving…" : "Continue to Health Check"}

@@ -10,6 +10,8 @@ export interface KeychainSecretControlProps {
   onAssignItemKey?: (newItemKey: string) => void;
   /** Optional initial status override (useful in tests or SSR). */
   initialHasSecret?: boolean;
+  /** Called whenever Keychain secret presence is loaded or updated. */
+  onSecretStatusChange?: (itemKey: string, hasSecret: boolean) => void;
 }
 
 export function KeychainSecretControl({
@@ -17,6 +19,7 @@ export function KeychainSecretControl({
   suggestedItemKey,
   onAssignItemKey,
   initialHasSecret,
+  onSecretStatusChange,
 }: KeychainSecretControlProps) {
   const effectiveKey = itemKey?.trim() || suggestedItemKey;
   const [hasSecret, setHasSecret] = useState<boolean>(
@@ -37,22 +40,25 @@ export function KeychainSecretControl({
     try {
       const exists = await hearthApi.hasProviderSecret(itemKey.trim());
       setHasSecret(exists);
+      onSecretStatusChange?.(effectiveKey, exists);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : String(err));
     }
-  }, [itemKey]);
+  }, [itemKey, effectiveKey, onSecretStatusChange]);
 
   useEffect(() => {
     if (initialHasSecret !== undefined) {
       setHasSecret(initialHasSecret);
+      onSecretStatusChange?.(effectiveKey, initialHasSecret);
       return;
     }
     if (!itemKey?.trim()) {
       setHasSecret(false);
+      onSecretStatusChange?.(effectiveKey, false);
       return;
     }
     void refreshSecretStatus();
-  }, [initialHasSecret, itemKey, refreshSecretStatus]);
+  }, [initialHasSecret, itemKey, effectiveKey, onSecretStatusChange, refreshSecretStatus]);
 
   async function handleSaveSecret(e: React.FormEvent) {
     e.preventDefault();
@@ -65,6 +71,7 @@ export function KeychainSecretControl({
       await hearthApi.setProviderSecret(effectiveKey, trimmedValue);
       setSecretInput("");
       setHasSecret(true);
+      onSecretStatusChange?.(effectiveKey, true);
       if (!itemKey?.trim() && onAssignItemKey) {
         onAssignItemKey(effectiveKey);
       }
@@ -81,6 +88,7 @@ export function KeychainSecretControl({
     try {
       await hearthApi.deleteProviderSecret(effectiveKey);
       setHasSecret(false);
+      onSecretStatusChange?.(effectiveKey, false);
       setSecretInput("");
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : String(err));

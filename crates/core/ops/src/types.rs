@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use hearth_core::{OpKind, OpStatus};
+use hearth_core::{OpKind, OpStatus, SenderRule, SiblingThreadSnapshot};
 
 /// Request to optimistically mutate local thread state and enqueue a non-sending remote op.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,16 @@ pub struct QueueSummary {
     pub failed: usize,
 }
 
+/// Sender-rule & sibling-thread side effects captured during `move_category` for atomic undo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveCategoryLearningSnapshot {
+    pub created_rule_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_rule: Option<SenderRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refiled_siblings: Vec<SiblingThreadSnapshot>,
+}
+
 /// Captured thread state snapshot stored under `payload_json["_previous"]` prior to optimistic mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadStateSnapshot {
@@ -31,10 +41,14 @@ pub struct ThreadStateSnapshot {
     pub is_starred: bool,
     pub is_trashed: bool,
     pub category_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_source: Option<String>,
     pub snoozed_until: Option<String>,
     pub label_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_is_unread: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_category_learning: Option<MoveCategoryLearningSnapshot>,
 }
 
 /// Event matching `hearth://thread-updated` for optimistic updates and undo reverts.

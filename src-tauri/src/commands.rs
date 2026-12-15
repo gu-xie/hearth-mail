@@ -6,15 +6,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
+use hearth_classify::{RuleEvalOptions, RuleInput, SenderRuleSpec};
 use hearth_core::{
     begin_send_intent, classify_endpoint_privacy, compute_body_hash, get_send_intent,
     list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
     mark_send_intent_unknown, Account, AppConfig, BeginSendIntentOutcome, Category,
-    ClassifierProfileKind, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftProvider,
-    DraftRequest, DraftResponse, EmailAddress, FetchedThread, HealthStatus, HearthError,
-    MailProvider, MailProviderKind, NetworkLogEntry, NewSendIntent, OpKind, Operation,
-    PrivacyBadge, ProviderHealth, SendIntent, SendIntentStatus, SendResult, SyncResult, Thread,
-    UserInitiatedSend,
+    ClassifierProfileKind, DecisionResponse, DraftProvider, DraftRequest, DraftResponse,
+    EmailAddress, FetchedThread, HealthStatus, HearthError, MailProvider, MailProviderKind,
+    NetworkLogEntry, NewSendIntent, OpKind, Operation, PrivacyBadge, ProviderHealth,
+    SendIntent, SendIntentStatus, SendResult, SenderBundlePref, SenderRule, SenderRuleSource,
+    SyncResult, Thread, UpsertSenderRule, UserInitiatedSend,
 };
 use hearth_mail_gmail::{token_secret_key, GmailProvider};
 use hearth_mail_outlook::OutlookProvider;
@@ -405,31 +406,22 @@ async fn sync_account(
     let _ = engine.drain_due(provider.as_ref()).await;
 
     if !state.demo_mode {
-        let classifier_enabled = state
-            .read_config()
-            .ok()
-            .and_then(|cfg| {
-                cfg.classifier
-                    .profiles
-                    .get(&cfg.classifier.active)
-                    .map(|p| p.kind != ClassifierProfileKind::Off)
-            })
-            .unwrap_or(false);
-        if classifier_enabled {
-            let _ = classify_backlog_with_sink(
-                state,
-                sink.as_ref(),
-                ClassifyBacklogRequest {
-                    account_id: Some(account.id.clone()),
-                    limit: Some(25),
-                    reclassify_all: Some(false),
-                    profile_id: None,
-                    thread_ids: None,
-                },
-                true,
-            )
-            .await;
+        if state.db.needs_v4_reclassify().unwrap_or(false) {
+            let _ = run_v4_reclassify_if_needed(state, sink.as_ref()).await;
         }
+        let _ = classify_backlog_with_sink(
+            state,
+            sink.as_ref(),
+            ClassifyBacklogRequest {
+                account_id: Some(account.id.clone()),
+                limit: Some(25),
+                reclassify_all: Some(false),
+                profile_id: None,
+                thread_ids: None,
+            },
+            true,
+        )
+        .await;
     }
 
     Ok(result)
@@ -485,6 +477,26 @@ pub fn undo_op_with_sink(
     let engine = state.op_engine(Some(sink as Arc<dyn OpEventSink>));
     let (op, _thread_ev, _status_ev) = engine.undo_op(&op_id).map_err(err_str)?;
     Ok(op)
+}
+
+pub fn revert_move_category_sender_rule_with_sink(
+    state: &AppState,
+    sink: Arc<dyn HearthEventSink>,
+    op_id: String,
+) -> Result<Vec<ThreadUpdatedEvent>, String> {
+    let engine = state.op_engine(Some(sink as Arc<dyn OpEventSink>));
+    let events = engine
+        .revert_move_category_sender_rule(&op_id)
+        .map_err(err_str)?;
+    Ok(events
+        .into_iter()
+        .map(|ev| ThreadUpdatedEvent {
+            account_id: ev.account_id,
+            thread_id: ev.thread_id,
+            category_id: ev.category_id,
+            reason: ev.reason,
+        })
+        .collect())
 }
 
 pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
@@ -722,49 +734,54 @@ fn build_classification_context(categories: &[Category]) -> Option<Value> {
     }
 }
 
+fn to_sender_rule_specs(rules: Vec<SenderRule>) -> Vec<SenderRuleSpec> {
+    rules
+        .into_iter()
+        .map(|r| SenderRuleSpec {
+            id: r.id,
+            account_id: r.account_id,
+            sender_key: r.sender_key,
+            subject_pattern: r.subject_pattern,
+            category_id: r.category_id,
+            source: r.source.as_str().to_string(),
+        })
+        .collect()
+}
+
 pub async fn classify_thread_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
     req: ClassifyThreadRequest,
 ) -> Result<DecisionResponse, String> {
-    // If Gmail already flagged this thread as SPAM, immediately assign `cat-spam` locally
-    // without wasting an AI classification call.
-    if storage::thread_has_gmail_spam_label(&state.db, &req.thread_id).unwrap_or(false) {
-        let request_id = uuid::Uuid::new_v4().to_string();
-        if let Some((account_id, resolved_cat)) = storage::update_thread_classification(
-            &state.db,
-            &req.thread_id,
-            Some(hearth_core::types::SPAM_CATEGORY_ID),
-            1.0,
-            "gmail-spam",
-        )
-        .map_err(err_str)?
-        {
-            sink.on_thread_updated(OpsThreadUpdatedEvent {
-                account_id,
-                thread_id: req.thread_id,
-                category_id: resolved_cat,
-                reason: "classified".to_string(),
-            });
-        }
-        return Ok(DecisionResponse {
-            request_id,
-            provider_id: "gmail-spam".to_string(),
-            model: "gmail-spam-filter".to_string(),
-            label: Some(hearth_core::types::SPAM_CATEGORY_SLUG.to_string()),
-            confidence: 1.0,
-            scores: vec![hearth_core::LabelScore {
-                label: hearth_core::types::SPAM_CATEGORY_SLUG.to_string(),
-                probability: 1.0,
-            }],
-            raw_score: None,
-            latency_ms: 0,
-            leaves_device: false,
-        });
-    }
+    let rule_input = match storage::load_thread_rule_input(
+        &state.db,
+        &req.thread_id,
+        Some(&req.subject),
+        Some(&req.body_excerpt),
+    )
+    .map_err(err_str)?
+    {
+        Some((_account_id, input)) => input,
+        None => RuleInput {
+            account_id: None,
+            from_address: String::new(),
+            subject: req.subject.clone(),
+            body_excerpt: req.body_excerpt.clone(),
+            headers: std::collections::HashMap::new(),
+            label_ids: Vec::new(),
+            has_user_sent_message: false,
+        },
+    };
+
+    let sender_rules = to_sender_rule_specs(
+        state
+            .db
+            .list_sender_rules(rule_input.account_id.as_deref(), None)
+            .map_err(err_str)?,
+    );
 
     let router = state
-        .classifier_router(req.profile_id.as_deref())
+        .classifier_router_for_inference(req.profile_id.as_deref())
         .map_err(|e| e.to_string())?;
     let started_at = Utc::now();
 
@@ -776,26 +793,31 @@ pub async fn classify_thread_with_sink(
         req.labels
     };
 
-    let decision_req = DecisionRequest {
-        request_id: uuid::Uuid::new_v4().to_string(),
-        task: DecisionTaskKind::Choice,
-        question: "Which split-inbox category best matches this thread? Use 'spam' for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam.".to_string(),
-        input_text: format!("Subject: {}\n\n{}", req.subject, req.body_excerpt),
-        labels,
-        context,
-    };
-
-    let outcome = router
-        .classify(decision_req)
+    let result = router
+        .classify_with_rules(
+            &rule_input,
+            &sender_rules,
+            RuleEvalOptions {
+                include_default_allowlist: false,
+            },
+            labels,
+            context,
+        )
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Some((account_id, resolved_cat)) = storage::update_thread_classification(
+    if let Some(ref rule_id) = result.matched_rule_id {
+        let _ = state.db.record_sender_rule_hit(rule_id);
+    }
+
+    if let Some((account_id, resolved_cat)) = storage::update_thread_classification_with_source(
         &state.db,
         &req.thread_id,
-        outcome.assigned_category.as_deref(),
-        outcome.response.confidence,
-        &outcome.response.provider_id,
+        Some(&result.category_id),
+        result.confidence,
+        &result.provider_id,
+        Some(result.source.as_str()),
+        false,
     )
     .map_err(err_str)?
     {
@@ -807,8 +829,32 @@ pub async fn classify_thread_with_sink(
         });
     }
 
-    emit_new_network_logs(state, sink, started_at);
-    Ok(outcome.response)
+    if result.called_model {
+        emit_new_network_logs(state, sink, started_at);
+    }
+
+    let response = match result.model_outcome {
+        Some(mut outcome) => {
+            outcome.response.label = Some(result.category.clone());
+            outcome.response.provider_id = result.provider_id.clone();
+            outcome.response
+        }
+        None => DecisionResponse {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            provider_id: result.provider_id,
+            model: result.source.as_str().to_string(),
+            label: Some(result.category.clone()),
+            confidence: result.confidence,
+            scores: vec![hearth_core::LabelScore {
+                label: result.category,
+                probability: result.confidence,
+            }],
+            raw_score: None,
+            latency_ms: 0,
+            leaves_device: result.leaves_device,
+        },
+    };
+    Ok(response)
 }
 
 fn extract_classifier_network_error(entries: &[NetworkLogEntry], active_profile: &str) -> String {
@@ -833,6 +879,33 @@ fn extract_classifier_network_error(entries: &[NetworkLogEntry], active_profile:
         })
 }
 
+pub async fn run_v4_reclassify_if_needed(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+) -> Result<Option<ClassifyBacklogResult>, String> {
+    let _guard = state.v4_reclassify_lock.lock().await;
+    if !state.db.needs_v4_reclassify().map_err(err_str)? {
+        return Ok(None);
+    }
+    let result = classify_backlog_with_sink(
+        state,
+        sink,
+        ClassifyBacklogRequest {
+            account_id: None,
+            limit: Some(u32::MAX),
+            reclassify_all: Some(true),
+            profile_id: None,
+            thread_ids: None,
+        },
+        false,
+    )
+    .await?;
+    if result.failed == 0 || result.total_candidates == 0 {
+        state.db.clear_v4_reclassify_flag().map_err(err_str)?;
+    }
+    Ok(Some(result))
+}
+
 pub async fn classify_backlog_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
@@ -840,7 +913,7 @@ pub async fn classify_backlog_with_sink(
     only_unevaluated: bool,
 ) -> Result<ClassifyBacklogResult, String> {
     let router = state
-        .classifier_router(req.profile_id.as_deref())
+        .classifier_router_for_inference(req.profile_id.as_deref())
         .map_err(|e| e.to_string())?;
     let active_profile = router.config().classifier.active.clone();
     let active_kind = router
@@ -860,24 +933,6 @@ pub async fn classify_backlog_with_sink(
         .collect();
     let has_thread_id_filter = !requested_thread_ids.is_empty();
 
-    if active_kind == ClassifierProfileKind::Off {
-        if only_unevaluated || has_thread_id_filter {
-            return Ok(ClassifyBacklogResult {
-                active_profile,
-                total_candidates: 0,
-                classified: 0,
-                categorized: 0,
-                left_in_other: 0,
-                failed: 0,
-                last_error: None,
-            });
-        }
-        return Err(
-            "Active classifier is set to 'off'. Select 'jev' or a local model in Settings → AI first."
-                .to_string(),
-        );
-    }
-
     let categories = state.db.list_categories().map_err(err_str)?;
     let classification_context = build_classification_context(&categories);
     let labels: Vec<String> = categories.into_iter().map(|c| c.slug).collect();
@@ -889,6 +944,13 @@ pub async fn classify_backlog_with_sink(
         .filter(|s| !s.is_empty());
     let reclassify_all = req.reclassify_all.unwrap_or(false);
     let limit = req.limit.unwrap_or(50) as usize;
+
+    let sender_rules = to_sender_rule_specs(
+        state
+            .db
+            .list_sender_rules(account_filter, None)
+            .map_err(err_str)?,
+    );
 
     let candidates = if has_thread_id_filter {
         let mut requested_order = std::collections::HashMap::<&str, usize>::new();
@@ -956,51 +1018,75 @@ pub async fn classify_backlog_with_sink(
     let mut categorized = 0usize;
     let mut left_in_other = 0usize;
     let mut failed = 0usize;
-    let mut consecutive_failures = 0usize;
+    let mut model_classified = 0usize;
+    let mut consecutive_model_failures = 0usize;
     let mut last_error: Option<String> = None;
     let mut last_latency_ms: Option<u64> = None;
     let mut processed = 0usize;
 
     for candidate in candidates {
         let attempt_started_at = Utc::now();
-        let decision_req = DecisionRequest {
-            request_id: uuid::Uuid::new_v4().to_string(),
-            task: DecisionTaskKind::Choice,
-            question: "Which split-inbox category best matches this thread? Use 'spam' for unsolicited bulk junk, phishing, scams, spoofed senders, or unwanted cold spam.".to_string(),
-            input_text: format!("Subject: {}\n\n{}", candidate.subject, candidate.body_excerpt),
-            labels: labels.clone(),
-            context: classification_context.clone(),
-        };
+        let rule_input = candidate.to_rule_input();
 
-        let res = router.classify(decision_req).await;
-        let new_logs = emit_new_network_logs(state, sink, attempt_started_at);
+        let res = router
+            .classify_with_rules(
+                &rule_input,
+                &sender_rules,
+                RuleEvalOptions {
+                    include_default_allowlist: false,
+                },
+                labels.clone(),
+                classification_context.clone(),
+            )
+            .await;
 
         match res {
-            Ok(outcome) => {
-                let fell_back_to_off = outcome.used_fallback
-                    && router
-                        .config()
-                        .classifier
-                        .profiles
-                        .get(&outcome.response.provider_id)
-                        .is_some_and(|p| p.kind == ClassifierProfileKind::Off);
+            Ok(result) => {
+                let new_logs = if result.called_model {
+                    emit_new_network_logs(state, sink, attempt_started_at)
+                } else {
+                    Vec::new()
+                };
+
+                let fell_back_to_off = active_kind != ClassifierProfileKind::Off
+                    && result.called_model
+                    && result.model_outcome.as_ref().is_some_and(|outcome| {
+                        outcome.used_fallback
+                            && router
+                                .config()
+                                .classifier
+                                .profiles
+                                .get(&outcome.response.provider_id)
+                                .is_some_and(|p| p.kind == ClassifierProfileKind::Off)
+                    });
 
                 if fell_back_to_off {
                     failed += 1;
-                    consecutive_failures += 1;
+                    consecutive_model_failures += 1;
                     last_error = Some(extract_classifier_network_error(&new_logs, &active_profile));
                 } else {
-                    last_latency_ms = Some(outcome.response.latency_ms);
-                    match storage::update_thread_classification(
+                    if let Some(ref rule_id) = result.matched_rule_id {
+                        let _ = state.db.record_sender_rule_hit(rule_id);
+                    }
+                    if result.called_model {
+                        model_classified += 1;
+                        consecutive_model_failures = 0;
+                        if let Some(ref outcome) = result.model_outcome {
+                            last_latency_ms = Some(outcome.response.latency_ms);
+                        }
+                    }
+
+                    match storage::update_thread_classification_with_source(
                         &state.db,
                         &candidate.thread_id,
-                        outcome.assigned_category.as_deref(),
-                        outcome.response.confidence,
-                        &outcome.response.provider_id,
+                        Some(&result.category_id),
+                        result.confidence,
+                        &result.provider_id,
+                        Some(result.source.as_str()),
+                        true,
                     ) {
                         Ok(Some((account_id, resolved_cat))) => {
                             classified += 1;
-                            consecutive_failures = 0;
                             if resolved_cat.is_some() {
                                 categorized += 1;
                             } else {
@@ -1013,20 +1099,18 @@ pub async fn classify_backlog_with_sink(
                                 reason: "classified".to_string(),
                             });
                         }
-                        Ok(None) => {
-                            consecutive_failures = 0;
-                        }
+                        Ok(None) => {}
                         Err(err) => {
                             failed += 1;
-                            consecutive_failures += 1;
                             last_error = Some(err.to_string());
                         }
                     }
                 }
             }
             Err(err) => {
+                let _ = emit_new_network_logs(state, sink, attempt_started_at);
                 failed += 1;
-                consecutive_failures += 1;
+                consecutive_model_failures += 1;
                 last_error = Some(err.to_string());
             }
         }
@@ -1041,7 +1125,7 @@ pub async fn classify_backlog_with_sink(
             updated_at: Utc::now(),
         });
 
-        if consecutive_failures >= 2 && classified == 0 {
+        if consecutive_model_failures >= 2 && model_classified == 0 {
             break;
         }
     }
@@ -1057,7 +1141,7 @@ pub async fn classify_backlog_with_sink(
         (Some(err), 0, _) => Some(err.clone()),
         (Some(err), _, f) if f > 0 => Some(format!("Classified {classified}, {f} failed: {err}")),
         _ => Some(format!(
-            "Classified {classified} threads ({categorized} categorized, {left_in_other} in Other)"
+            "Classified {classified} threads ({categorized} categorized)"
         )),
     };
     sink.emit_provider_health(ProviderHealthEvent {
@@ -1100,11 +1184,31 @@ pub async fn check_classifier_health_with_sink(
     sink: &dyn HearthEventSink,
     profile_id: Option<String>,
 ) -> Result<ProviderHealth, String> {
-    let router = state.classifier_router(None).map_err(|e| e.to_string())?;
+    let cfg = state.read_config()?;
     let target_profile = profile_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| router.config().classifier.active.clone());
+        .unwrap_or_else(|| cfg.classifier.active.clone());
+
+    if let Some(profile) = cfg.classifier.profiles.get(&target_profile) {
+        if crate::state::classifier_profile_requires_missing_key(profile, state.secrets.as_ref()) {
+            let health = ProviderHealth {
+                provider_id: target_profile,
+                status: HealthStatus::Unavailable,
+                latency_ms: None,
+                message: Some(
+                    "Cloud AI is inactive until you enter your own API key.".to_string(),
+                ),
+                checked_at: Utc::now(),
+            };
+            sink.emit_provider_health(ProviderHealthEvent {
+                health: health.clone(),
+            });
+            return Ok(health);
+        }
+    }
+
+    let router = state.classifier_router(None).map_err(|e| e.to_string())?;
 
     let started_at = Utc::now();
     let health = router
@@ -1196,7 +1300,7 @@ pub async fn generate_draft_with_sink(
             req.category = resolve_thread_category_name(state, tid);
         }
     }
-    let router = state.draft_router().map_err(err_str)?;
+    let router = state.draft_router_for_inference().map_err(err_str)?;
     let started_at = Utc::now();
     let resp = tokio::select! {
         biased;
@@ -1442,6 +1546,17 @@ pub async fn undo_op(
 }
 
 #[tauri::command]
+pub async fn revert_move_category_sender_rule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+) -> Result<(), String> {
+    let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
+    let _ = revert_move_category_sender_rule_with_sink(&state, sink, op_id)?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn send_message(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1576,6 +1691,138 @@ pub async fn delete_provider_secret(
     state.secrets.delete_secret(&item_key).map_err(err_str)
 }
 
+pub fn list_sender_rules_with_state(
+    state: &AppState,
+    source: Option<String>,
+    account_id: Option<String>,
+) -> Result<Vec<SenderRule>, String> {
+    let parsed_source = match source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            SenderRuleSource::parse(raw)
+                .ok_or_else(|| format!("unknown sender rule source '{raw}'"))?,
+        ),
+        None => None,
+    };
+    let account_filter = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    state
+        .db
+        .list_sender_rules(account_filter, parsed_source)
+        .map_err(err_str)
+}
+
+pub fn upsert_sender_rule_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    req: UpsertSenderRule,
+) -> Result<SenderRule, String> {
+    let outcome = state.db.upsert_sender_rule(&req).map_err(err_str)?;
+    if outcome.rule.source == SenderRuleSource::Correction {
+        let refiled = state
+            .db
+            .refile_inbox_threads_for_sender_rule(
+                outcome.rule.account_id.as_deref(),
+                &outcome.rule.sender_key,
+                outcome.rule.subject_pattern.as_deref(),
+                &outcome.rule.category_id,
+                None,
+            )
+            .map_err(err_str)?;
+        for sib in refiled {
+            let account_id = outcome
+                .rule
+                .account_id
+                .clone()
+                .or_else(|| {
+                    storage::get_thread_account_id(&state.db, &sib.thread_id)
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or_default();
+            sink.on_thread_updated(OpsThreadUpdatedEvent {
+                account_id,
+                thread_id: sib.thread_id,
+                category_id: Some(outcome.rule.category_id.clone()),
+                reason: "sender_rule_refiled".to_string(),
+            });
+        }
+    }
+    Ok(outcome.rule)
+}
+
+pub fn delete_sender_rule_with_state(state: &AppState, rule_id: String) -> Result<(), String> {
+    state.db.delete_sender_rule(&rule_id).map_err(err_str)?;
+    Ok(())
+}
+
+pub fn list_sender_bundle_prefs_with_state(
+    state: &AppState,
+) -> Result<Vec<SenderBundlePref>, String> {
+    state.db.list_sender_bundle_prefs().map_err(err_str)
+}
+
+pub fn set_sender_bundle_enabled_with_state(
+    state: &AppState,
+    sender_key: String,
+    enabled: bool,
+    display_name: Option<String>,
+) -> Result<SenderBundlePref, String> {
+    state
+        .db
+        .set_sender_bundle_enabled(&sender_key, display_name.as_deref(), enabled)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_sender_rules(
+    state: State<'_, AppState>,
+    source: Option<String>,
+    account_id: Option<String>,
+) -> Result<Vec<SenderRule>, String> {
+    list_sender_rules_with_state(&state, source, account_id)
+}
+
+#[tauri::command]
+pub async fn upsert_sender_rule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: UpsertSenderRule,
+) -> Result<SenderRule, String> {
+    let sink = TauriEventSink::new(app);
+    upsert_sender_rule_with_sink(&state, &sink, req)
+}
+
+#[tauri::command]
+pub async fn delete_sender_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<(), String> {
+    delete_sender_rule_with_state(&state, rule_id)
+}
+
+#[tauri::command]
+pub async fn list_sender_bundle_prefs(
+    state: State<'_, AppState>,
+) -> Result<Vec<SenderBundlePref>, String> {
+    list_sender_bundle_prefs_with_state(&state)
+}
+
+#[tauri::command]
+pub async fn set_sender_bundle_enabled(
+    state: State<'_, AppState>,
+    sender_key: String,
+    enabled: bool,
+    display_name: Option<String>,
+) -> Result<SenderBundlePref, String> {
+    set_sender_bundle_enabled_with_state(&state, sender_key, enabled, display_name)
+}
+
 #[tauri::command]
 pub async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, String> {
     let clamped = if factor.is_finite() {
@@ -1591,7 +1838,7 @@ pub async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, 
 mod tests {
     use super::*;
     use crate::fake_provider::DEMO_WORK_ACCOUNT_ID;
-    use hearth_core::{InMemorySecretStore, MailProviderKind};
+    use hearth_core::{InMemorySecretStore, MailProviderKind, SecretStore};
     use hearth_mail_gmail::{GmailConfig, GmailProvider, OAuthTokens};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1880,6 +2127,7 @@ mod tests {
                     label_ids: vec![],
                     ai_confidence: None,
                     ai_provider_id: None,
+                    classification_source: None,
                     created_at: ts,
                     updated_at: ts,
                 },
@@ -1935,11 +2183,11 @@ mod tests {
                 ),
                 make_thread(
                     "thr-cat-1",
-                    Some("cat-important"),
+                    Some("cat-needs-reply"),
                     false,
                     false,
                     10,
-                    Some("Already important"),
+                    Some("Already needs reply"),
                     None,
                 ),
                 make_thread(
@@ -2092,12 +2340,13 @@ mod tests {
         assert_eq!(first.active_profile, "local");
         assert_eq!(first.total_candidates, 2);
         assert_eq!(first.classified, 2);
-        assert_eq!(first.categorized, 1);
-        assert_eq!(first.left_in_other, 1);
+        assert_eq!(first.categorized, 2);
+        assert_eq!(first.left_in_other, 0);
         assert_eq!(first.failed, 0);
         assert_eq!(first.last_error, None);
 
-        // Verify thr-uncat-1 became cat-receipts, thr-uncat-html stayed None, thr-cat-1 stayed cat-important.
+        // Verify thr-uncat-1 became cat-receipts, low-confidence thr-uncat-html fell back to cat-notifications (never Other/NULL),
+        // and thr-cat-1 stayed cat-needs-reply.
         let threads = state.db.list_threads(Some("acc-1"), None, 20).unwrap();
         let cat_of = |id: &str| {
             threads
@@ -2106,8 +2355,8 @@ mod tests {
                 .and_then(|t| t.category_id.clone())
         };
         assert_eq!(cat_of("thr-uncat-1").as_deref(), Some("cat-receipts"));
-        assert_eq!(cat_of("thr-uncat-html"), None);
-        assert_eq!(cat_of("thr-cat-1").as_deref(), Some("cat-important"));
+        assert_eq!(cat_of("thr-uncat-html").as_deref(), Some("cat-notifications"));
+        assert_eq!(cat_of("thr-cat-1").as_deref(), Some("cat-needs-reply"));
 
         // Verify events and NetworkLogPurpose::Classify entries.
         {
@@ -2235,6 +2484,7 @@ mod tests {
                     label_ids: vec![],
                     ai_confidence: None,
                     ai_provider_id: None,
+                    classification_source: None,
                     created_at: now,
                     updated_at: now,
                 },
@@ -2282,8 +2532,9 @@ mod tests {
             assert_eq!(health[0].health.status, HealthStatus::Unavailable);
         }
 
-        // Verify 'off' profile behavior: error on explicit call, 0 candidates on auto post-sync.
-        let err = classify_backlog_with_sink(
+        // Verify 'off' profile behavior: deterministic rules + notifications fallback with ZERO network calls.
+        let logs_before_off = state.db.list_network_log(20).unwrap().len();
+        let explicit_off = classify_backlog_with_sink(
             &state,
             &sink,
             ClassifyBacklogRequest {
@@ -2293,8 +2544,19 @@ mod tests {
             false,
         )
         .await
-        .expect_err("explicit call with off profile returns actionable error");
-        assert!(err.contains("Select 'jev' or a local model"));
+        .expect("off profile classifies locally with deterministic rules and notifications fallback");
+        assert_eq!(explicit_off.active_profile, "off");
+        assert_eq!(explicit_off.total_candidates, 3);
+        assert_eq!(explicit_off.classified, 3);
+        assert_eq!(explicit_off.categorized, 3);
+        assert_eq!(explicit_off.failed, 0);
+        assert_eq!(state.db.list_network_log(20).unwrap().len(), logs_before_off);
+        let t3 = storage::get_fetched_thread(&state.db, "thr-uncat-3").unwrap();
+        assert_eq!(t3.thread.category_id.as_deref(), Some("cat-notifications"));
+        assert_eq!(
+            t3.thread.classification_source.as_deref(),
+            Some(hearth_core::CLASSIFICATION_SOURCE_FALLBACK)
+        );
 
         let auto_off = classify_backlog_with_sink(
             &state,
@@ -2306,7 +2568,7 @@ mod tests {
             true,
         )
         .await
-        .expect("auto call with off profile returns empty summary");
+        .expect("auto call with off profile skips already-evaluated threads");
         assert_eq!(auto_off.total_candidates, 0);
         assert_eq!(auto_off.active_profile, "off");
 
@@ -2419,7 +2681,7 @@ mod tests {
         assert!(system_msg.contains("Action: Reply All."));
         assert!(system_msg.contains("decisive, action-oriented"));
         assert!(user_msg.contains("Action: Reply All"));
-        assert!(user_msg.contains("Category: Important"));
+        assert!(user_msg.contains("Category: Needs Reply"));
         assert!(user_msg.contains("To: Alice <alice@example.com>"));
         assert!(user_msg.contains("Cc: Team <team@example.com>"));
         assert!(user_msg.contains("Subject: Re: Release"));
@@ -2526,7 +2788,7 @@ mod tests {
         assert_eq!(repeat.total_candidates, 0);
         assert_eq!(repeat.classified, 0);
 
-        // When profile is 'off', thread_ids auto-classify returns 0 classified with no error.
+        // When profile is 'off', thread_ids auto-classify falls back to notifications locally with 0 HTTP calls.
         let off_batch = classify_backlog_with_sink(
             &state,
             &sink,
@@ -2538,10 +2800,13 @@ mod tests {
             false,
         )
         .await
-        .expect("off profile with thread_ids returns cleanly without error");
+        .expect("off profile with thread_ids classifies locally without error");
         assert_eq!(off_batch.active_profile, "off");
-        assert_eq!(off_batch.total_candidates, 0);
-        assert_eq!(off_batch.classified, 0);
+        assert_eq!(off_batch.total_candidates, 1);
+        assert_eq!(off_batch.classified, 1);
+        assert_eq!(off_batch.failed, 0);
+        let t1_after = storage::get_fetched_thread(&state.db, "thr-uncat-1").unwrap();
+        assert_eq!(t1_after.thread.category_id.as_deref(), Some("cat-notifications"));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
@@ -2641,6 +2906,7 @@ mod tests {
                     label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
                     ai_confidence: None,
                     ai_provider_id: None,
+                    classification_source: None,
                     created_at: ts,
                     updated_at: ts,
                 },
@@ -2727,7 +2993,7 @@ mod tests {
         assert_eq!(direct.provider_id, "gmail-spam");
         assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-        // 3. Backlog classify skips `thr-gmail-spam`, classifies `thr-ai-spam` -> cat-spam and `thr-other` -> Other (None).
+        // 3. Backlog classify skips `thr-gmail-spam`, classifies `thr-ai-spam` -> cat-spam and `thr-other` -> cat-notifications (fallback).
         let first_pass = classify_backlog_with_sink(
             &state,
             sink.as_ref(),
@@ -2744,8 +3010,8 @@ mod tests {
         .unwrap();
         assert_eq!(first_pass.total_candidates, 2);
         assert_eq!(first_pass.classified, 2);
-        assert_eq!(first_pass.categorized, 1);
-        assert_eq!(first_pass.left_in_other, 1);
+        assert_eq!(first_pass.categorized, 2);
+        assert_eq!(first_pass.left_in_other, 0);
         assert_eq!(request_count.load(std::sync::atomic::Ordering::SeqCst), 2);
 
         // AI-classified `thr-ai-spam` is now quarantined out of core Inbox & All Mail into Spam!
@@ -2969,6 +3235,1047 @@ mod tests {
         assert_eq!(state.draft_cancels.in_flight_count(), 0);
 
         server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sender_rules_and_bundle_prefs_commands_roundtrip_and_refile_siblings() {
+        let dir = std::env::temp_dir().join(format!("hearth-rules-cmd-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_for_test(
+            Arc::new(InMemorySecretStore::new()),
+            dir.join("config.toml"),
+        );
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: Some("User".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_sender_thread = |id: &str, cat: &str, source: Option<&str>| FetchedThread {
+            thread: Thread {
+                id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_thread_id: format!("p-{id}"),
+                subject: format!("Synthetic update {id}"),
+                snippet: "Body".to_string(),
+                participants: vec![EmailAddress {
+                    name: None,
+                    email: "updates@vendor-demo.example".to_string(),
+                }],
+                category_id: Some(cat.to_string()),
+                is_unread: true,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["INBOX".to_string()],
+                ai_confidence: Some(0.9),
+                ai_provider_id: Some("rules".to_string()),
+                classification_source: source.map(ToString::to_string),
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![hearth_core::Message {
+                id: format!("msg-{id}"),
+                thread_id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_message_id: format!("pm-{id}"),
+                from_addr: EmailAddress {
+                    name: None,
+                    email: "updates@vendor-demo.example".to_string(),
+                },
+                to_addrs: vec![],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: format!("Synthetic update {id}"),
+                snippet: "Body".to_string(),
+                body_text: Some("Body".to_string()),
+                body_html: None,
+                sent_at: now,
+                is_unread: true,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: vec!["INBOX".to_string()],
+                created_at: now,
+            }],
+            labels: vec![],
+        };
+
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                make_sender_thread("thr-auto", "cat-notifications", Some("rule")),
+                make_sender_thread("thr-manual", "cat-social", Some("manual")),
+            ],
+            &[],
+        )
+        .unwrap();
+
+        // Default seeded allowlist rules exist (Swappa + e-signature).
+        let allowlist = list_sender_rules_with_state(&state, Some("allowlist".to_string()), None)
+            .expect("list allowlist rules");
+        assert!(allowlist.iter().any(|r| r.sender_key == "swappa.com"));
+        assert!(allowlist.iter().any(|r| r.sender_key == "docusign.net"));
+
+        // Upsert correction rule re-files non-manual sibling and emits thread-updated event,
+        // while preserving manual thread untouched.
+        let sink = RecordingEventSink::default();
+        let created = upsert_sender_rule_with_sink(
+            &state,
+            &sink,
+            UpsertSenderRule {
+                account_id: Some("acc-1".to_string()),
+                sender_key: "updates@vendor-demo.example".to_string(),
+                subject_pattern: None,
+                category_id: "cat-newsletters".to_string(),
+                source: SenderRuleSource::Correction,
+            },
+        )
+        .expect("upsert correction rule");
+        assert_eq!(created.category_id, "cat-newsletters");
+        assert_eq!(created.source, SenderRuleSource::Correction);
+
+        let auto_after = storage::get_fetched_thread(&state.db, "thr-auto").unwrap();
+        assert_eq!(auto_after.thread.category_id.as_deref(), Some("cat-newsletters"));
+        assert_eq!(
+            auto_after.thread.classification_source.as_deref(),
+            Some(hearth_core::CLASSIFICATION_SOURCE_SENDER_RULE)
+        );
+        let manual_after = storage::get_fetched_thread(&state.db, "thr-manual").unwrap();
+        assert_eq!(manual_after.thread.category_id.as_deref(), Some("cat-social"));
+        assert_eq!(
+            manual_after.thread.classification_source.as_deref(),
+            Some(hearth_core::CLASSIFICATION_SOURCE_MANUAL)
+        );
+        {
+            let events = sink.thread_updated.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].thread_id, "thr-auto");
+            assert_eq!(events[0].reason, "sender_rule_refiled");
+        }
+
+        // Delete rule works and is idempotent.
+        delete_sender_rule_with_state(&state, created.id.clone()).unwrap();
+        delete_sender_rule_with_state(&state, created.id).unwrap();
+        let corrections = list_sender_rules_with_state(
+            &state,
+            Some("correction".to_string()),
+            Some("acc-1".to_string()),
+        )
+        .unwrap();
+        assert!(corrections.is_empty());
+
+        // Bundle prefs roundtrip: robinhood.com enabled by default, can toggle and add new sender.
+        let prefs = list_sender_bundle_prefs_with_state(&state).unwrap();
+        assert!(prefs.iter().any(|p| p.sender_key == "robinhood.com" && p.enabled));
+        let disabled = set_sender_bundle_enabled_with_state(
+            &state,
+            "robinhood.com".to_string(),
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(!disabled.enabled);
+        let added = set_sender_bundle_enabled_with_state(
+            &state,
+            "alerts.synthetic-demo.example".to_string(),
+            true,
+            Some("Synthetic Alerts".to_string()),
+        )
+        .unwrap();
+        assert!(added.enabled);
+        assert_eq!(added.display_name.as_deref(), Some("Synthetic Alerts"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_category_enqueue_and_undo_emit_events_for_moved_and_sibling_threads() {
+        let dir = std::env::temp_dir().join(format!("hearth-move-ev-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_for_test(
+            Arc::new(InMemorySecretStore::new()),
+            dir.join("config.toml"),
+        );
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: None,
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_sib = |id: &str| FetchedThread {
+            thread: Thread {
+                id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_thread_id: format!("p-{id}"),
+                subject: format!("Order notice {id}"),
+                snippet: "Body".to_string(),
+                participants: vec![EmailAddress {
+                    name: None,
+                    email: "orders@shop-demo.example".to_string(),
+                }],
+                category_id: Some("cat-notifications".to_string()),
+                is_unread: false,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["INBOX".to_string()],
+                ai_confidence: Some(0.9),
+                ai_provider_id: Some("rules".to_string()),
+                classification_source: Some("rule".to_string()),
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![hearth_core::Message {
+                id: format!("msg-{id}"),
+                thread_id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_message_id: format!("pm-{id}"),
+                from_addr: EmailAddress {
+                    name: None,
+                    email: "orders@shop-demo.example".to_string(),
+                },
+                to_addrs: vec![],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: format!("Order notice {id}"),
+                snippet: "Body".to_string(),
+                body_text: Some("Body".to_string()),
+                body_html: None,
+                sent_at: now,
+                is_unread: false,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: vec!["INBOX".to_string()],
+                created_at: now,
+            }],
+            labels: vec![],
+        };
+
+        storage::upsert_fetched_threads(&state.db, &[make_sib("thr-s1"), make_sib("thr-s2")], &[])
+            .unwrap();
+
+        let sink = Arc::new(RecordingEventSink::default());
+        let op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-s1".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(serde_json::json!({
+                    "category_id": "cat-receipts"
+                })),
+            },
+        )
+        .expect("enqueue move_category");
+
+        {
+            let events = sink.thread_updated.lock().unwrap();
+            let ids: Vec<&str> = events.iter().map(|e| e.thread_id.as_str()).collect();
+            assert!(ids.contains(&"thr-s1"));
+            assert!(ids.contains(&"thr-s2"));
+        }
+
+        sink.thread_updated.lock().unwrap().clear();
+        undo_op_with_sink(&state, Arc::clone(&sink) as Arc<dyn HearthEventSink>, op.id)
+            .expect("undo move_category");
+
+        {
+            let events = sink.thread_updated.lock().unwrap();
+            let ids: Vec<&str> = events.iter().map(|e| e.thread_id.as_str()).collect();
+            assert!(ids.contains(&"thr-s1"));
+            assert!(ids.contains(&"thr-s2"));
+        }
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-s1")
+                .unwrap()
+                .thread
+                .category_id
+                .as_deref(),
+            Some("cat-notifications")
+        );
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-s2")
+                .unwrap()
+                .thread
+                .category_id
+                .as_deref(),
+            Some("cat-notifications")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn classify_pipeline_enforces_domain_only_prompt_zero_network_rules_and_manual_preservation() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_srv = Arc::clone(&captured);
+
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                captured_srv
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp_body = serde_json::json!({
+                    "request_id": "req-domain-check",
+                    "provider_id": "mock-jev",
+                    "model": "clef-flash",
+                    "label": "needs-reply",
+                    "confidence": 0.95,
+                    "scores": [{ "label": "needs-reply", "probability": 0.95 }],
+                    "latency_ms": 6,
+                    "leaves_device": false
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-pipe-v4-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: Some("User".to_string()),
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                // 1. Deterministic shipping rule -> MUST NOT hit model.
+                FetchedThread {
+                    thread: Thread {
+                        id: "thr-rule-usps".to_string(),
+                        account_id: "acc-1".to_string(),
+                        provider_thread_id: "p-usps".to_string(),
+                        subject: "USPS Informed Delivery: Out for delivery today".to_string(),
+                        snippet: "Package arriving soon.".to_string(),
+                        participants: vec![EmailAddress {
+                            name: None,
+                            email: "informeddelivery@usps.com".to_string(),
+                        }],
+                        category_id: None,
+                        is_unread: true,
+                        is_starred: false,
+                        is_archived: false,
+                        is_trashed: false,
+                        snoozed_until: None,
+                        last_message_at: now,
+                        message_count: 1,
+                        label_ids: vec!["INBOX".to_string()],
+                        ai_confidence: None,
+                        ai_provider_id: None,
+                        classification_source: None,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                    messages: vec![hearth_core::Message {
+                        id: "msg-usps".to_string(),
+                        thread_id: "thr-rule-usps".to_string(),
+                        account_id: "acc-1".to_string(),
+                        provider_message_id: "pm-usps".to_string(),
+                        from_addr: EmailAddress {
+                            name: None,
+                            email: "informeddelivery@usps.com".to_string(),
+                        },
+                        to_addrs: vec![],
+                        cc_addrs: vec![],
+                        bcc_addrs: vec![],
+                        subject: "USPS Informed Delivery: Out for delivery today".to_string(),
+                        snippet: "Package arriving soon.".to_string(),
+                        body_text: Some("Package arriving soon.".to_string()),
+                        body_html: None,
+                        sent_at: now,
+                        is_unread: true,
+                        is_draft: false,
+                        has_attachments: false,
+                        headers_json: Some(serde_json::json!({ "Precedence": "bulk" })),
+                        label_ids: vec!["INBOX".to_string()],
+                        created_at: now,
+                    }],
+                    labels: vec![],
+                },
+                // 2. Human thread with a prior user reply -> hits model with domain ONLY (never full email).
+                FetchedThread {
+                    thread: Thread {
+                        id: "thr-human-replied".to_string(),
+                        account_id: "acc-1".to_string(),
+                        provider_thread_id: "p-human".to_string(),
+                        subject: "Project kickoff notes".to_string(),
+                        snippet: "Can we confirm Tuesday at 10am?".to_string(),
+                        participants: vec![
+                            EmailAddress {
+                                name: Some("Jordan".to_string()),
+                                email: "jordan.smith@partner-demo.example".to_string(),
+                            },
+                            EmailAddress {
+                                name: Some("User".to_string()),
+                                email: "user@example.com".to_string(),
+                            },
+                        ],
+                        category_id: None,
+                        is_unread: true,
+                        is_starred: false,
+                        is_archived: false,
+                        is_trashed: false,
+                        snoozed_until: None,
+                        last_message_at: now - chrono::Duration::seconds(5),
+                        message_count: 2,
+                        label_ids: vec!["INBOX".to_string(), "SENT".to_string()],
+                        ai_confidence: None,
+                        ai_provider_id: None,
+                        classification_source: None,
+                        created_at: now - chrono::Duration::seconds(60),
+                        updated_at: now - chrono::Duration::seconds(5),
+                    },
+                    messages: vec![
+                        hearth_core::Message {
+                            id: "msg-human-1".to_string(),
+                            thread_id: "thr-human-replied".to_string(),
+                            account_id: "acc-1".to_string(),
+                            provider_message_id: "pm-human-1".to_string(),
+                            from_addr: EmailAddress {
+                                name: Some("User".to_string()),
+                                email: "user@example.com".to_string(),
+                            },
+                            to_addrs: vec![],
+                            cc_addrs: vec![],
+                            bcc_addrs: vec![],
+                            subject: "Project kickoff notes".to_string(),
+                            snippet: "Sounds great!".to_string(),
+                            body_text: Some("Sounds great!".to_string()),
+                            body_html: None,
+                            sent_at: now - chrono::Duration::seconds(60),
+                            is_unread: false,
+                            is_draft: false,
+                            has_attachments: false,
+                            headers_json: None,
+                            label_ids: vec!["SENT".to_string()],
+                            created_at: now - chrono::Duration::seconds(60),
+                        },
+                        hearth_core::Message {
+                            id: "msg-human-2".to_string(),
+                            thread_id: "thr-human-replied".to_string(),
+                            account_id: "acc-1".to_string(),
+                            provider_message_id: "pm-human-2".to_string(),
+                            from_addr: EmailAddress {
+                                name: Some("Jordan".to_string()),
+                                email: "jordan.smith@partner-demo.example".to_string(),
+                            },
+                            to_addrs: vec![],
+                            cc_addrs: vec![],
+                            bcc_addrs: vec![],
+                            subject: "Re: Project kickoff notes".to_string(),
+                            snippet: "Can we confirm Tuesday at 10am?".to_string(),
+                            body_text: Some("Can we confirm Tuesday at 10am?".to_string()),
+                            body_html: None,
+                            sent_at: now - chrono::Duration::seconds(5),
+                            is_unread: true,
+                            is_draft: false,
+                            has_attachments: false,
+                            headers_json: None,
+                            label_ids: vec!["INBOX".to_string()],
+                            created_at: now - chrono::Duration::seconds(5),
+                        },
+                    ],
+                    labels: vec![],
+                },
+                // 3. Manually moved thread -> MUST NOT be touched by reclassify_all / v4 reclassify.
+                FetchedThread {
+                    thread: Thread {
+                        id: "thr-manual-lock".to_string(),
+                        account_id: "acc-1".to_string(),
+                        provider_thread_id: "p-manual".to_string(),
+                        subject: "USPS Informed Delivery: Out for delivery today".to_string(),
+                        snippet: "Manually filed into Receipts.".to_string(),
+                        participants: vec![EmailAddress {
+                            name: None,
+                            email: "informeddelivery@usps.com".to_string(),
+                        }],
+                        category_id: Some("cat-receipts".to_string()),
+                        is_unread: false,
+                        is_starred: false,
+                        is_archived: false,
+                        is_trashed: false,
+                        snoozed_until: None,
+                        last_message_at: now - chrono::Duration::seconds(10),
+                        message_count: 1,
+                        label_ids: vec!["INBOX".to_string()],
+                        ai_confidence: Some(1.0),
+                        ai_provider_id: Some("manual".to_string()),
+                        classification_source: Some("manual".to_string()),
+                        created_at: now - chrono::Duration::seconds(10),
+                        updated_at: now - chrono::Duration::seconds(10),
+                    },
+                    messages: vec![],
+                    labels: vec![],
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+
+        let sink = RecordingEventSink::default();
+        state
+            .db
+            .set_metadata(hearth_core::METADATA_NEEDS_V4_RECLASSIFY, "1")
+            .unwrap();
+
+        let summary = run_v4_reclassify_if_needed(&state, &sink)
+            .await
+            .expect("v4 reclassify succeeds")
+            .expect("v4 reclassify ran");
+        assert_eq!(summary.total_candidates, 2, "manual thread must be excluded");
+        assert_eq!(summary.classified, 2);
+        assert_eq!(summary.failed, 0);
+        assert!(
+            !state.db.needs_v4_reclassify().unwrap(),
+            "v4 reclassify flag must be cleared on success"
+        );
+
+        // Only 1 HTTP model call (thr-human-replied); thr-rule-usps was decided locally with 0 network calls!
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].contains("Sender-Domain: partner-demo.example"));
+        assert!(reqs[0].contains("Bulk: false"));
+        assert!(reqs[0].contains("User-Replied: true"));
+        assert!(
+            !reqs[0].contains("jordan.smith@partner-demo.example"),
+            "full sender address must never be sent to the model"
+        );
+        assert_eq!(state.db.list_network_log(20).unwrap().len(), 1);
+
+        // Verify persisted categories and sources.
+        let usps = storage::get_fetched_thread(&state.db, "thr-rule-usps").unwrap();
+        assert_eq!(usps.thread.category_id.as_deref(), Some("cat-shipping"));
+        assert_eq!(usps.thread.classification_source.as_deref(), Some("rule"));
+
+        let human = storage::get_fetched_thread(&state.db, "thr-human-replied").unwrap();
+        assert_eq!(human.thread.category_id.as_deref(), Some("cat-needs-reply"));
+        assert_eq!(human.thread.classification_source.as_deref(), Some("model"));
+
+        let manual = storage::get_fetched_thread(&state.db, "thr-manual-lock").unwrap();
+        assert_eq!(manual.thread.category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(manual.thread.classification_source.as_deref(), Some("manual"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revert_move_category_sender_rule_command_keeps_moved_thread_and_restores_siblings() {
+        let dir = std::env::temp_dir().join(format!("hearth-rev-rule-{}", uuid::Uuid::new_v4()));
+        let state = AppState::in_memory_for_test(
+            Arc::new(InMemorySecretStore::new()),
+            dir.join("config.toml"),
+        );
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: None,
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_sib = |id: &str| FetchedThread {
+            thread: Thread {
+                id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_thread_id: format!("p-{id}"),
+                subject: format!("Weekly notice {id}"),
+                snippet: "Body".to_string(),
+                participants: vec![EmailAddress {
+                    name: None,
+                    email: "notices@vendor-demo.example".to_string(),
+                }],
+                category_id: Some("cat-notifications".to_string()),
+                is_unread: false,
+                is_starred: false,
+                is_archived: false,
+                is_trashed: false,
+                snoozed_until: None,
+                last_message_at: now,
+                message_count: 1,
+                label_ids: vec!["INBOX".to_string()],
+                ai_confidence: Some(0.9),
+                ai_provider_id: Some("rules".to_string()),
+                classification_source: Some("rule".to_string()),
+                created_at: now,
+                updated_at: now,
+            },
+            messages: vec![hearth_core::Message {
+                id: format!("msg-{id}"),
+                thread_id: id.to_string(),
+                account_id: "acc-1".to_string(),
+                provider_message_id: format!("pm-{id}"),
+                from_addr: EmailAddress {
+                    name: None,
+                    email: "notices@vendor-demo.example".to_string(),
+                },
+                to_addrs: vec![],
+                cc_addrs: vec![],
+                bcc_addrs: vec![],
+                subject: format!("Weekly notice {id}"),
+                snippet: "Body".to_string(),
+                body_text: Some("Body".to_string()),
+                body_html: None,
+                sent_at: now,
+                is_unread: false,
+                is_draft: false,
+                has_attachments: false,
+                headers_json: None,
+                label_ids: vec!["INBOX".to_string()],
+                created_at: now,
+            }],
+            labels: vec![],
+        };
+
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[make_sib("thr-primary"), make_sib("thr-sibling")],
+            &[],
+        )
+        .unwrap();
+
+        let sink = Arc::new(RecordingEventSink::default());
+        let op = enqueue_op_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            EnqueueOpRequest {
+                account_id: "acc-1".to_string(),
+                thread_id: "thr-primary".to_string(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(serde_json::json!({ "category_id": "cat-receipts" })),
+            },
+        )
+        .expect("enqueue move_category");
+
+        // Both primary and sibling moved, and correction rule exists.
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-sibling")
+                .unwrap()
+                .thread
+                .category_id
+                .as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(
+            list_sender_rules_with_state(&state, Some("correction".to_string()), Some("acc-1".to_string()))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Revert only the sender rule + sibling re-file ("Only this thread").
+        sink.thread_updated.lock().unwrap().clear();
+        let reverted = revert_move_category_sender_rule_with_sink(
+            &state,
+            Arc::clone(&sink) as Arc<dyn HearthEventSink>,
+            op.id,
+        )
+        .expect("revert sender rule succeeds");
+
+        assert_eq!(reverted.len(), 1);
+        assert_eq!(reverted[0].thread_id, "thr-sibling");
+        assert_eq!(reverted[0].category_id.as_deref(), Some("cat-notifications"));
+        {
+            let emitted = sink.thread_updated.lock().unwrap();
+            assert_eq!(emitted.len(), 1);
+            assert_eq!(emitted[0].thread_id, "thr-sibling");
+        }
+        // Primary thread remains manually moved in cat-receipts; sibling restored; rule deleted.
+        let primary = storage::get_fetched_thread(&state.db, "thr-primary").unwrap();
+        assert_eq!(primary.thread.category_id.as_deref(), Some("cat-receipts"));
+        assert_eq!(
+            primary.thread.classification_source.as_deref(),
+            Some(hearth_core::CLASSIFICATION_SOURCE_MANUAL)
+        );
+        let sibling = storage::get_fetched_thread(&state.db, "thr-sibling").unwrap();
+        assert_eq!(sibling.thread.category_id.as_deref(), Some("cat-notifications"));
+        assert!(
+            list_sender_rules_with_state(&state, Some("correction".to_string()), Some("acc-1".to_string()))
+                .unwrap()
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn run_v4_reclassify_keeps_flag_on_partial_model_failure_and_clears_when_complete() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Always return 500 to simulate a broken model mid-batch after rule-decided threads succeed.
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"error":"upstream unavailable"}"#;
+                let resp = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("hearth-v4-partial-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.classifier.active = "local".to_string();
+        cfg.classifier.profiles.insert(
+            "local".to_string(),
+            hearth_core::ClassifierProfile {
+                kind: ClassifierProfileKind::JevCompatible,
+                base_url: Some(format!("http://{addr}")),
+                model: Some("clef-flash".to_string()),
+                keychain_item: None,
+            },
+        );
+        hearth_core::save_config(&cfg_path, &cfg).unwrap();
+
+        let state = AppState::in_memory_for_test(Arc::new(InMemorySecretStore::new()), cfg_path);
+        let now = Utc::now();
+        storage::upsert_account(
+            &state.db,
+            &Account {
+                id: "acc-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "user@example.com".to_string(),
+                display_name: None,
+                avatar_url: None,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+
+        let make_msg_thread = |id: &str, from: &str, subject: &str, offset_secs: i64| {
+            let ts = now + chrono::Duration::seconds(offset_secs);
+            FetchedThread {
+                thread: Thread {
+                    id: id.to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_thread_id: format!("p-{id}"),
+                    subject: subject.to_string(),
+                    snippet: "Body".to_string(),
+                    participants: vec![EmailAddress {
+                        name: None,
+                        email: from.to_string(),
+                    }],
+                    category_id: Some("cat-notifications".to_string()),
+                    is_unread: false,
+                    is_starred: false,
+                    is_archived: false,
+                    is_trashed: false,
+                    snoozed_until: None,
+                    last_message_at: ts,
+                    message_count: 1,
+                    label_ids: vec!["INBOX".to_string()],
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    classification_source: Some("fallback".to_string()),
+                    created_at: ts,
+                    updated_at: ts,
+                },
+                messages: vec![hearth_core::Message {
+                    id: format!("msg-{id}"),
+                    thread_id: id.to_string(),
+                    account_id: "acc-1".to_string(),
+                    provider_message_id: format!("pm-{id}"),
+                    from_addr: EmailAddress {
+                        name: None,
+                        email: from.to_string(),
+                    },
+                    to_addrs: vec![],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: subject.to_string(),
+                    snippet: "Body".to_string(),
+                    body_text: Some("Body".to_string()),
+                    body_html: None,
+                    sent_at: ts,
+                    is_unread: false,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: vec!["INBOX".to_string()],
+                    created_at: ts,
+                }],
+                labels: vec![],
+            }
+        };
+
+        // 1 rule-decided thread (newest), 2 human threads that trigger 500 fail-fast, 1 older rule thread after the break.
+        storage::upsert_fetched_threads(
+            &state.db,
+            &[
+                make_msg_thread("thr-r1", "informeddelivery@usps.com", "USPS Informed Delivery: Out for delivery today", 40),
+                make_msg_thread("thr-h1", "alice@partner-demo.example", "Quick question about schedule", 30),
+                make_msg_thread("thr-h2", "bob@partner-demo.example", "Following up on notes", 20),
+                make_msg_thread("thr-r2", "pkginfo@ups.com", "Your package has shipped", 10),
+            ],
+            &[],
+        )
+        .unwrap();
+
+        let sink = RecordingEventSink::default();
+        state
+            .db
+            .set_metadata(hearth_core::METADATA_NEEDS_V4_RECLASSIFY, "1")
+            .unwrap();
+
+        let partial = run_v4_reclassify_if_needed(&state, &sink)
+            .await
+            .expect("partial run returns Ok")
+            .expect("v4 reclassify executed");
+        assert_eq!(partial.classified, 1);
+        assert_eq!(partial.failed, 2);
+        assert!(
+            state.db.needs_v4_reclassify().unwrap(),
+            "flag MUST stay set when partial failure aborted mid-batch"
+        );
+
+        // Switching to 'off' completes all remaining threads with 0 failures and clears the flag.
+        let mut off_cfg = state.read_config().unwrap();
+        off_cfg.classifier.active = "off".to_string();
+        state.update_config(off_cfg).unwrap();
+
+        let completed = run_v4_reclassify_if_needed(&state, &sink)
+            .await
+            .expect("off run succeeds")
+            .expect("v4 reclassify retried");
+        assert_eq!(completed.failed, 0);
+        assert_eq!(completed.classified, 4);
+        assert!(
+            !state.db.needs_v4_reclassify().unwrap(),
+            "flag MUST clear once full v4 reclassify completes with 0 failures"
+        );
+        assert_eq!(
+            storage::get_fetched_thread(&state.db, "thr-r2")
+                .unwrap()
+                .thread
+                .category_id
+                .as_deref(),
+            Some("cat-shipping")
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fresh_default_and_keyless_cloud_configs_never_send_mail_to_cloud_hosts() {
+        let dir = std::env::temp_dir().join(format!("hearth-cloud-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.toml");
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets.clone(), cfg_path);
+        seed_test_account_and_threads(&state);
+        let sink = RecordingEventSink::default();
+
+        // 1. Fresh default config: classifier is local (never Jev Cloud), drafting is off,
+        //    and zero cloud network_log entries are ever written.
+        let default_cfg = state.read_config().unwrap();
+        assert_eq!(default_cfg.classifier.active, "local");
+        assert!(
+            !default_cfg.classifier.fallback.iter().any(|p| p == "jev"),
+            "fresh default config must not fall back to cloud 'jev'"
+        );
+        assert_eq!(default_cfg.drafting.active, "off");
+
+        let draft_off = generate_draft_with_sink(
+            &state,
+            &sink,
+            DraftRequest {
+                request_id: "req-default-off".to_string(),
+                account_id: "acc-1".to_string(),
+                thread_id: Some("thr-uncat-1".to_string()),
+                prompt: "Suggest a reply".to_string(),
+                thread_context: Some("Synthetic private message body".to_string()),
+                ..DraftRequest::default()
+            },
+        )
+        .await;
+        assert!(draft_off.is_err());
+        assert!(state.db.list_network_log(50).unwrap().is_empty());
+
+        // 2. Cloud classifier ('jev') and cloud drafting ('cloud-openai') with NO API key entered
+        //    (and then with whitespace-only API key): ZERO outbound HTTP calls, ZERO mail text sent,
+        //    ZERO network_log entries across classify_thread, classify_backlog, check_classifier_health,
+        //    and generate_draft (auto-suggest / reply).
+        let mut cloud_cfg = default_cfg.clone();
+        cloud_cfg.classifier.active = "jev".to_string();
+        cloud_cfg.classifier.fallback = vec![];
+        cloud_cfg.drafting.profiles.insert(
+            "cloud-openai".to_string(),
+            hearth_core::DraftProfile {
+                kind: hearth_core::DraftProfileKind::OpenaiCompatible,
+                base_url: Some("https://api.openai.com/v1".to_string()),
+                model: Some("gpt-4o-mini".to_string()),
+                keychain_item: Some("hearth.openai".to_string()),
+            },
+        );
+        cloud_cfg.drafting.active = "cloud-openai".to_string();
+        cloud_cfg.drafting.fallback = vec![];
+        state.update_config(cloud_cfg).unwrap();
+
+        for secret_val in [None, Some("   ")] {
+            if let Some(val) = secret_val {
+                secrets.set_secret("hearth.jev", val).unwrap();
+                secrets.set_secret("hearth.openai", val).unwrap();
+            } else {
+                let _ = secrets.delete_secret("hearth.jev");
+                let _ = secrets.delete_secret("hearth.openai");
+            }
+
+            let cls_resp = classify_thread_with_sink(
+                &state,
+                &sink,
+                ClassifyThreadRequest {
+                    thread_id: "thr-uncat-1".to_string(),
+                    subject: "Synthetic private subject".to_string(),
+                    body_excerpt: "Synthetic private body that must never leave the Mac".to_string(),
+                    labels: vec![],
+                    profile_id: None,
+                },
+            )
+            .await
+            .expect("keyless cloud classifier falls back locally without error");
+            assert_eq!(cls_resp.label.as_deref(), Some("notifications"));
+            assert!(!cls_resp.leaves_device);
+
+            let backlog = classify_backlog_with_sink(
+                &state,
+                &sink,
+                ClassifyBacklogRequest {
+                    account_id: Some("acc-1".to_string()),
+                    limit: Some(10),
+                    reclassify_all: Some(true),
+                    profile_id: Some("jev".to_string()),
+                    thread_ids: None,
+                },
+                false,
+            )
+            .await
+            .expect("keyless cloud backlog classifies locally");
+            assert_eq!(backlog.failed, 0);
+
+            let health = check_classifier_health_with_sink(&state, &sink, Some("jev".to_string()))
+                .await
+                .expect("health check returns unavailable without contacting cloud");
+            assert_eq!(health.status, HealthStatus::Unavailable);
+            assert!(health
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("API key")));
+
+            let draft_err = generate_draft_with_sink(
+                &state,
+                &sink,
+                DraftRequest {
+                    request_id: format!("req-cloud-nokey-{}", uuid::Uuid::new_v4()),
+                    account_id: "acc-1".to_string(),
+                    thread_id: Some("thr-uncat-1".to_string()),
+                    prompt: "Auto-suggest reply".to_string(),
+                    thread_context: Some("Synthetic private message body".to_string()),
+                    ..DraftRequest::default()
+                },
+            )
+            .await
+            .expect_err("keyless cloud drafting must be refused before any HTTP call");
+            assert!(draft_err.contains("API key"));
+
+            assert!(
+                state.db.list_network_log(50).unwrap().is_empty(),
+                "zero network_log entries may be created for keyless cloud AI"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

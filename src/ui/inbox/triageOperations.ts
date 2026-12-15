@@ -1,5 +1,5 @@
 import type { InboxApiAdapter } from "./inboxState";
-import type { EnqueueOpRequest } from "../../contracts";
+import type { EnqueueOpRequest, Operation } from "../../contracts";
 
 /** Keeps an undo request alive even when it precedes the enqueue response. */
 export class TriageOperations {
@@ -13,9 +13,14 @@ export class TriageOperations {
 
   constructor(private api: InboxApiAdapter) {}
 
-  enqueue(localId: string, request: EnqueueOpRequest, onFailure: () => void, onSuccess: () => void = () => {}) {
+  enqueue(
+    localId: string,
+    request: EnqueueOpRequest,
+    onFailure: () => void,
+    onSuccess: (op: Operation) => void = () => {},
+  ) {
     const promise = this.api.enqueueOp(request).then((op) => {
-      onSuccess();
+      onSuccess(op);
       return op.id;
     }, () => {
       onFailure();
@@ -23,6 +28,20 @@ export class TriageOperations {
       return null;
     });
     this.remember(localId, { promise, undoing: false });
+  }
+
+  async waitForOpId(localId: string): Promise<string | null> {
+    const entry = this.entries.get(localId);
+    if (!entry) return null;
+    return entry.promise;
+  }
+
+  async revertMoveCategorySenderRule(localId: string): Promise<boolean> {
+    if (!this.api.revertMoveCategorySenderRule) return false;
+    const id = await this.waitForOpId(localId);
+    if (!id) return false;
+    await this.api.revertMoveCategorySenderRule(id);
+    return true;
   }
 
   async undo(localId: string): Promise<"undone" | "enqueue-failed" | "failed"> {

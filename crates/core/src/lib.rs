@@ -16,7 +16,11 @@ pub use config::{
     LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig,
     QuietHoursConfig, ThemeMode, UpdatesConfig, APP_SUPPORT_DIR_NAME,
 };
-pub use db::Database;
+pub use db::{
+    delete_sender_rule_conn, extract_primary_sender_for_thread_conn,
+    refile_inbox_threads_for_sender_rule_conn, resolve_visible_category_id_conn,
+    restore_sender_rule_conn, upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY,
+};
 pub use error::{HearthError, Result};
 pub use outbox::{
     begin_send_intent, compute_body_hash, count_in_flight_send_intents, get_send_intent,
@@ -28,11 +32,22 @@ pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
 pub use secrets::{InMemorySecretStore, KeychainSecretStore};
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{
-    Account, Category, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftReplyMode,
-    DraftRequest, DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread,
-    HealthStatus, Label, LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry,
-    NetworkLogPurpose, OpKind, OpStatus, Operation, PrivacyBadge, PrivacyScope, ProviderHealth,
-    SendResult, SyncResult, Thread, UserInitiatedSend,
+    extract_email_domain, is_spam_category_ref, matches_sender_key, matches_subject_pattern,
+    normalize_sender_key, Account, Category, DecisionRequest, DecisionResponse, DecisionTaskKind,
+    DraftReplyMode, DraftRequest, DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress,
+    FetchedThread, HealthStatus, Label, LabelKind, LabelScore, MailProviderKind, Message,
+    NetworkLogEntry, NetworkLogPurpose, OpKind, OpStatus, Operation, PrivacyBadge, PrivacyScope,
+    ProviderHealth, SendResult, SenderBundlePref, SenderRule, SenderRuleSource,
+    SiblingThreadSnapshot, SyncResult, Thread, UpsertSenderRule, UpsertSenderRuleOutcome,
+    UserInitiatedSend, CLASSIFICATION_SOURCE_ALLOWLIST, CLASSIFICATION_SOURCE_FALLBACK,
+    CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_MODEL,
+    CLASSIFICATION_SOURCE_RULE, CLASSIFICATION_SOURCE_SENDER_RULE, GMAIL_SPAM_LABEL,
+    IMPORTANT_CATEGORY_ID, IMPORTANT_CATEGORY_SLUG, NEEDS_REPLY_CATEGORY_ID,
+    NEEDS_REPLY_CATEGORY_SLUG, NEWSLETTERS_CATEGORY_ID, NEWSLETTERS_CATEGORY_SLUG,
+    NOTIFICATIONS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_SLUG, PROMOTIONS_CATEGORY_ID,
+    PROMOTIONS_CATEGORY_SLUG, RECEIPTS_CATEGORY_ID, RECEIPTS_CATEGORY_SLUG, SECURITY_CATEGORY_ID,
+    SECURITY_CATEGORY_SLUG, SHIPPING_CATEGORY_ID, SHIPPING_CATEGORY_SLUG, SOCIAL_CATEGORY_ID,
+    SOCIAL_CATEGORY_SLUG, SPAM_CATEGORY_ID, SPAM_CATEGORY_SLUG,
 };
 
 #[cfg(test)]

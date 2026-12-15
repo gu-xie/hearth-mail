@@ -7,8 +7,8 @@ pub mod types;
 
 pub use engine::OpEngine;
 pub use types::{
-    EnqueueOpRequest, OpEventSink, OpStatusEvent, QueueSummary, RetryPolicy, ThreadStateSnapshot,
-    ThreadUpdatedEvent,
+    EnqueueOpRequest, MoveCategoryLearningSnapshot, OpEventSink, OpStatusEvent, QueueSummary,
+    RetryPolicy, ThreadStateSnapshot, ThreadUpdatedEvent,
 };
 
 /// Backwards-compatible alias for [`OpEngine`].
@@ -1229,5 +1229,471 @@ mod tests {
         let restored_spam = read_thread_state(&db, "thr-1");
         assert_eq!(restored_spam.category_id.as_deref(), Some("cat-spam"));
         assert!(restored_spam.labels.contains(&"acc-1:SPAM".to_string()));
+    }
+
+    fn read_classification_source(db: &Database, thread_id: &str) -> Option<String> {
+        db.with_connection(|conn| {
+            conn.query_row(
+                "SELECT classification_source FROM threads WHERE id = ?1",
+                params![thread_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap()
+    }
+
+    fn seed_sibling_thread(
+        db: &Database,
+        thread_id: &str,
+        subject: &str,
+        sender: &str,
+        category_id: Option<&str>,
+        classification_source: Option<&str>,
+        is_archived: bool,
+    ) {
+        let now = Utc.with_ymd_and_hms(2026, 12, 14, 12, 5, 0).unwrap().to_rfc3339();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO threads (
+                    id, account_id, provider_thread_id, subject, snippet, participants_json,
+                    category_id, is_unread, is_starred, is_archived, is_trashed, snoozed_until,
+                    last_message_at, message_count, ai_provider_id, classification_source,
+                    created_at, updated_at
+                 ) VALUES (?1, 'acc-1', ?1, ?2, 'Snippet', '[]', ?3, 1, 0, ?4, 0, NULL, ?5, 1, 'jev', ?6, ?5, ?5)",
+                params![
+                    thread_id,
+                    subject,
+                    category_id,
+                    if is_archived { 1 } else { 0 },
+                    now,
+                    classification_source
+                ],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                    sent_at, is_unread, is_draft, has_attachments, created_at
+                 ) VALUES (?1, ?2, 'acc-1', ?1, ?3, ?4, 'Snippet', ?5, 1, 0, 0, ?5)",
+                params![
+                    format!("msg-{thread_id}"),
+                    thread_id,
+                    format!(r#"{{"email":"{sender}"}}"#),
+                    subject,
+                    now
+                ],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn move_category_marks_manual_learns_sender_refiles_siblings_and_undoes_while_pending() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        // Set initial classification_source on thr-1
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads SET category_id = 'cat-notifications', classification_source = 'rule' WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        seed_sibling_thread(
+            &db,
+            "thr-sib-1",
+            "Monthly Invoice #102",
+            "sender@example.com",
+            Some("cat-notifications"),
+            Some("model"),
+            false,
+        );
+        seed_sibling_thread(
+            &db,
+            "thr-sib-manual",
+            "Special Note",
+            "sender@example.com",
+            Some("cat-newsletters"),
+            Some("manual"),
+            false,
+        );
+        seed_sibling_thread(
+            &db,
+            "thr-sib-archived",
+            "Old Invoice",
+            "sender@example.com",
+            Some("cat-notifications"),
+            Some("model"),
+            true,
+        );
+
+        let sink = Arc::new(RecordingSink::default());
+        let engine = OpEngine::new(db.clone()).with_event_sink(sink.clone());
+
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({ "category_id": "receipts" })),
+            })
+            .unwrap();
+
+        // Moved thread is manual in cat-receipts
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("manual")
+        );
+
+        // Sender rule created for sender@example.com -> cat-receipts
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].sender_key, "sender@example.com");
+        assert_eq!(rules[0].category_id, "cat-receipts");
+
+        // Non-manual inbox sibling re-filed; manual & archived siblings untouched!
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-1").category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-sib-1").as_deref(),
+            Some("sender_rule")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-manual").category_id.as_deref(),
+            Some("cat-newsletters")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-sib-manual").as_deref(),
+            Some("manual")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-archived").category_id.as_deref(),
+            Some("cat-notifications")
+        );
+
+        // Payload exposes created_sender_rule & refiled_thread_ids
+        let payload = op.payload_json.as_ref().unwrap();
+        assert_eq!(payload["created_sender_rule"]["id"], rules[0].id);
+        assert_eq!(payload["refiled_thread_ids"], json!(["thr-sib-1"]));
+
+        // Undo while pending restores moved thread, deletes rule, and restores sibling!
+        let (undone, _, _) = engine.undo_op(&op.id).unwrap();
+        assert_eq!(undone.status, OpStatus::Undone);
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-notifications")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("rule")
+        );
+        assert!(db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-1").category_id.as_deref(),
+            Some("cat-notifications")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-sib-1").as_deref(),
+            Some("model")
+        );
+    }
+
+    #[tokio::test]
+    async fn move_category_undo_after_succeeded_restores_replaced_rule_and_siblings() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE threads SET category_id = 'cat-promotions', classification_source = 'sender_rule' WHERE id = 'thr-1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        seed_sibling_thread(
+            &db,
+            "thr-sib",
+            "Order #42",
+            "sender@example.com",
+            Some("cat-promotions"),
+            Some("sender_rule"),
+            false,
+        );
+
+        // Seed an existing correction rule that will be replaced by the move.
+        let prior = db
+            .upsert_sender_rule(&hearth_core::UpsertSenderRule {
+                account_id: Some("acc-1".into()),
+                sender_key: "sender@example.com".into(),
+                subject_pattern: None,
+                category_id: "promotions".into(),
+                source: hearth_core::SenderRuleSource::Correction,
+            })
+            .unwrap()
+            .rule;
+        db.record_sender_rule_hit(&prior.id).unwrap();
+        db.record_sender_rule_hit(&prior.id).unwrap();
+
+        let engine = OpEngine::new(db.clone());
+        let provider = FakeMailProvider::gmail();
+
+        let (op, _, _) = engine
+            .enqueue_op_at(
+                EnqueueOpRequest {
+                    account_id: "acc-1".into(),
+                    thread_id: "thr-1".into(),
+                    message_id: None,
+                    kind: OpKind::MoveCategory,
+                    payload_json: Some(json!({ "category_id": "receipts" })),
+                },
+                t(0),
+            )
+            .unwrap();
+
+        // Drain so op becomes Succeeded.
+        let drained = engine.drain_due_at(&provider, t(1)).await.unwrap();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].status, OpStatus::Succeeded);
+
+        // New rule replaced the old one.
+        let rules_after_move = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules_after_move.len(), 1);
+        assert_eq!(rules_after_move[0].category_id, "cat-receipts");
+        assert_ne!(rules_after_move[0].id, prior.id);
+
+        // Compensating undo restores thread category + source (NOT manual!), restores prior rule
+        // verbatim with hit_count = 2, and restores sibling thread.
+        let (comp_op, _, _) = engine.undo_op_at(&op.id, t(2)).unwrap();
+        assert_eq!(comp_op.kind, OpKind::MoveCategory);
+        assert_eq!(comp_op.undo_of_op_id.as_deref(), Some(op.id.as_str()));
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-promotions")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("sender_rule")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-sib").category_id.as_deref(),
+            Some("cat-promotions")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-sib").as_deref(),
+            Some("sender_rule")
+        );
+
+        let restored_rules = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(restored_rules.len(), 1);
+        assert_eq!(restored_rules[0].id, prior.id);
+        assert_eq!(restored_rules[0].category_id, "cat-promotions");
+        assert_eq!(restored_rules[0].hit_count, 2);
+    }
+
+    #[test]
+    fn revert_move_category_sender_rule_keeps_thread_move_and_respects_opt_out_and_subject_pattern() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+        seed_sibling_thread(
+            &db,
+            "thr-sib-inv",
+            "Invoice #200",
+            "sender@example.com",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+        );
+        seed_sibling_thread(
+            &db,
+            "thr-sib-other",
+            "Weekly Digest",
+            "sender@example.com",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+        );
+
+        let engine = OpEngine::new(db.clone());
+
+        // Move with subject_pattern only re-files matching sibling.
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-1".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({
+                    "category_id": "receipts",
+                    "subject_pattern": "invoice"
+                })),
+            })
+            .unwrap();
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-inv").category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-other").category_id.as_deref(),
+            Some("cat-notifications")
+        );
+
+        // "Only this thread" reverts rule + sibling while keeping thr-1 manual in cat-receipts.
+        let reverted_events = engine.revert_move_category_sender_rule(&op.id).unwrap();
+        assert_eq!(reverted_events.len(), 1);
+        assert_eq!(reverted_events[0].thread_id, "thr-sib-inv");
+        assert_eq!(
+            read_thread_state(&db, "thr-1").category_id.as_deref(),
+            Some("cat-receipts")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-1").as_deref(),
+            Some("manual")
+        );
+        assert!(db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-inv").category_id.as_deref(),
+            Some("cat-notifications")
+        );
+
+        // Moving with create_sender_rule = false marks manual without creating any rule.
+        engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-sib-other".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({
+                    "category_id": "newsletters",
+                    "create_sender_rule": false
+                })),
+            })
+            .unwrap();
+        assert_eq!(
+            read_thread_state(&db, "thr-sib-other").category_id.as_deref(),
+            Some("cat-newsletters")
+        );
+        assert_eq!(
+            read_classification_source(&db, "thr-sib-other").as_deref(),
+            Some("manual")
+        );
+        assert!(db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn move_category_ignores_self_account_sender_key_and_falls_back_to_counterparty() {
+        let db = Database::open_in_memory().unwrap();
+        seed_fixture(&db);
+
+        // User-initiated thread where message 0 is from acc-1's own email (user1@example.com)
+        // and message 1 is the counterparty reply (partner@vendor.test).
+        seed_sibling_thread(
+            &db,
+            "thr-self-started",
+            "Project Proposal",
+            "user1@example.com",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+        );
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO messages (
+                    id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                    sent_at, is_unread, is_draft, has_attachments, created_at
+                 ) VALUES (
+                    'msg-partner-reply', 'thr-self-started', 'acc-1', 'p-partner-reply',
+                    '{\"email\":\"partner@vendor.test\"}', 'Re: Project Proposal', 'Reply',
+                    '2026-12-14T13:00:00Z', 1, 0, 0, '2026-12-14T13:00:00Z'
+                 )",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Pure note-to-self thread with only the account owner's own address.
+        seed_sibling_thread(
+            &db,
+            "thr-note-to-self",
+            "Personal Reminder",
+            "user1@example.com",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+        );
+
+        let engine = OpEngine::new(db.clone());
+
+        // Passing the account's own email as sender_key must fall back to partner@vendor.test.
+        let (op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-self-started".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({
+                    "category_id": "needs-reply",
+                    "sender_key": "USER1@example.com"
+                })),
+            })
+            .unwrap();
+        let rules = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].sender_key, "partner@vendor.test");
+        assert_eq!(
+            op.payload_json.as_ref().unwrap()["created_sender_rule"]["sender_key"],
+            "partner@vendor.test"
+        );
+
+        // On a note-to-self thread, passing self email must NOT create any sender rule.
+        let (self_op, _, _) = engine
+            .enqueue_op(EnqueueOpRequest {
+                account_id: "acc-1".into(),
+                thread_id: "thr-note-to-self".into(),
+                message_id: None,
+                kind: OpKind::MoveCategory,
+                payload_json: Some(json!({
+                    "category_id": "receipts",
+                    "sender_key": "user1@example.com"
+                })),
+            })
+            .unwrap();
+        assert!(self_op
+            .payload_json
+            .as_ref()
+            .unwrap()
+            .get("created_sender_rule")
+            .is_none());
+        let rules_after = db
+            .list_sender_rules(Some("acc-1"), Some(hearth_core::SenderRuleSource::Correction))
+            .unwrap();
+        assert_eq!(rules_after.len(), 1);
+        assert_eq!(rules_after[0].sender_key, "partner@vendor.test");
     }
 }
