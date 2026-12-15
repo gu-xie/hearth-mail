@@ -616,6 +616,15 @@ details.disclose > summary::after {
 }
 details.disclose[open] > summary::after { transform: rotate(-135deg); }
 details.disclose .table-wrap { border: 0; border-top: 1px solid var(--border-hairline); border-radius: 0 0 var(--radius-md) var(--radius-md); box-shadow: none; background: transparent; }
+.setup-advanced { margin-top: var(--space-4); }
+details.disclose .disclose-body {
+  padding: 0 20px 18px;
+  border-top: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 0.9375rem;
+}
+details.disclose .disclose-body p { margin: 14px 0 0; max-width: 78ch; }
+details.disclose .disclose-body strong { color: var(--text-primary); }
 
 /* Tables */
 .table-wrap {
