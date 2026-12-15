@@ -87,6 +87,7 @@ export const HEARTH_COMMANDS = {
   DELETE_SENDER_RULE: "delete_sender_rule",
   LIST_SENDER_BUNDLE_PREFS: "list_sender_bundle_prefs",
   SET_SENDER_BUNDLE_ENABLED: "set_sender_bundle_enabled",
+  REVERT_MOVE_CATEGORY_SENDER_RULE: "revert_move_category_sender_rule",
 } as const;
 
 export const hearthApi = {
@@ -314,4 +315,7 @@ export const hearthApi = {
       enabled,
       displayName: displayName ?? null,
     }),
+
+  revertMoveCategorySenderRule: (opId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.REVERT_MOVE_CATEGORY_SENDER_RULE, { opId }),
 };

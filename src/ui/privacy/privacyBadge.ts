@@ -20,6 +20,32 @@ export function isDefaultJevHost(host?: string | null): boolean {
 }
 
 /**
+ * Human-readable cloud provider name derived from the profile kind and endpoint host.
+ */
+export function cloudProviderDisplayName(
+  host?: string | null,
+  kind?: string | null,
+): string {
+  const normalizedHost = host?.trim().replace(/^\[/, "").replace(/\]$/, "").toLowerCase() ?? "";
+  if (kind === "jev" || isDefaultJevHost(normalizedHost)) {
+    return "TypeSafe Jev Cloud";
+  }
+  if (normalizedHost === "api.openai.com" || normalizedHost.endsWith(".openai.com")) {
+    return "OpenAI";
+  }
+  if (normalizedHost === "api.anthropic.com" || normalizedHost.endsWith(".anthropic.com")) {
+    return "Anthropic";
+  }
+  if (normalizedHost === "generativelanguage.googleapis.com") {
+    return "Google Gemini";
+  }
+  if (normalizedHost === "openrouter.ai" || normalizedHost.endsWith(".openrouter.ai")) {
+    return "OpenRouter";
+  }
+  return normalizedHost || "your chosen cloud provider";
+}
+
+/**
  * Resolves the effective URL for a `kind = "jev"` profile, upgrading unset or legacy
  * placeholder `api.jev.ai` URLs to TypeSafe's live `https://api.typesafe.ai` endpoint.
  */

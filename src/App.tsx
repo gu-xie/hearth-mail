@@ -38,6 +38,7 @@ import {
   browserFallbackGenerateDraft,
   browserFallbackPreflightApi,
   browserFallbackSendMessage,
+  classifyDemoThread,
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
@@ -60,7 +61,6 @@ import {
   type InboxTheme,
 } from "./ui/inbox";
 import {
-  extractPrimarySenderEmail,
   isSpamThread,
   isUnclassifiedInboxThread,
   resolveCategories,
@@ -937,6 +937,9 @@ function MainApp() {
           let leftInOther = 0;
           const source = demoInbox ? demoThreads : threads;
           const activeRules = demoInbox ? demoSenderRules : senderRules;
+          const demoSelfEmails = (showDemoData ? BROWSER_DEMO_ACCOUNTS : accounts).map(
+            (a) => a.email,
+          );
           const next = source.map((thread) => {
             if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) return thread;
             if (thread.classification_source === "manual") return thread;
@@ -947,39 +950,9 @@ function MainApp() {
 
             totalCandidates += 1;
             classified += 1;
-            const senderEmail = extractPrimarySenderEmail(thread) ?? "";
-            const text = `${thread.subject} ${thread.snippet}`.toLowerCase();
-            const correction = activeRules.find(
-              (r) =>
-                r.source === "correction" &&
-                (senderEmail === r.sender_key || senderEmail.endsWith(`@${r.sender_key}`)),
-            );
-            let nextCat = "notifications";
-            let nextSource: Thread["classification_source"] = "rule";
-            if (correction) {
-              nextCat = correction.category_id;
-              nextSource = "sender_rule";
-            } else if (/security|sign-in|verification code|password|fraud/.test(text)) {
-              nextCat = "security";
-            } else if (/delivered|out for delivery|shipped|tracking|flight confirmation|usps/.test(text)) {
-              nextCat = "shipping";
-            } else if (/receipt|invoice|refund|payment|statement|bill|charged/.test(text)) {
-              nextCat = "receipts";
-            } else if (/reddit|linkedin/.test(senderEmail) || /messaged you|r\//.test(text)) {
-              nextCat = "social";
-            } else if (/robinhood\.com$/.test(senderEmail) || /\[ci\]|alert|notification|build|passed/.test(text)) {
-              nextCat = "notifications";
-            } else if (/sale|% off|coupon|promo|deal/.test(text)) {
-              nextCat = "promotions";
-            } else if (/newsletter|weekly|digest/.test(text)) {
-              nextCat = "newsletters";
-            } else if (!/noreply|no-reply/.test(senderEmail) && /\?|confirm|reply|review/.test(text)) {
-              nextCat = "needs-reply";
-              nextSource = "model";
-            } else {
-              nextCat = "notifications";
-              nextSource = "fallback";
-            }
+            const decision = classifyDemoThread(thread, activeRules, demoSelfEmails);
+            const nextCat = decision.category_id;
+            const nextSource = decision.classification_source;
 
             if (knownIds.has(nextCat)) categorized += 1;
             else leftInOther += 1;
@@ -1050,6 +1023,7 @@ function MainApp() {
       isClassifying,
       showDemoData,
       demoInbox,
+      accounts,
       demoThreads,
       threads,
       demoSenderRules,
@@ -1270,7 +1244,7 @@ function MainApp() {
               threadContext={targetMsg ? renderSafeEmailBody(targetMsg) : ctx.thread.snippet}
               privacyBadge={draftPrivacyBadge}
               autoDraftOnOpen={showDemoData || configReady}
-              autoDraftOnReply={config.drafting.auto_draft_on_reply}
+              autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
               draftingEnabled={draftingEnabled}
               onGenerateDraft={handleGenerateDraft}
               onCancelDraftRequest={handleCancelDraftRequest}
@@ -1305,7 +1279,7 @@ function MainApp() {
         initialAccountId={composeAccountId ?? shownAccounts[0]?.id ?? null}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
-        autoDraftOnReply={config.drafting.auto_draft_on_reply}
+        autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
         draftingEnabled={draftingEnabled}
         onGenerateDraft={handleGenerateDraft}
         onCancelDraftRequest={handleCancelDraftRequest}

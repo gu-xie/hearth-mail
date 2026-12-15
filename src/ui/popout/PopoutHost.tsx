@@ -517,7 +517,9 @@ export function PopoutHost({
     : undefined;
   const draftingEnabled = isDemoFallback || activeDraftProfile?.kind !== "off";
   const autoDraftOnOpen = isDemoFallback || configLoaded;
-  const autoDraftOnReply = effectiveConfig?.drafting.auto_draft_on_reply ?? true;
+  const autoDraftOnReply = isDemoFallback
+    ? true
+    : (effectiveConfig?.drafting.auto_draft_on_reply ?? false);
   const threadCategory = useMemo(
     () => resolveThreadCategory(thread?.thread.category_id, resolvedCategories),
     [thread?.thread.category_id, resolvedCategories],

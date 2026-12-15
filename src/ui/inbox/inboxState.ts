@@ -213,9 +213,23 @@ const MIXED_TYPE_SENDER_DOMAINS = new Set([
   "github.com",
 ]);
 
-export function extractPrimarySenderEmail(thread: Pick<Thread, "participants">): string | null {
-  const email = thread.participants[0]?.email?.trim().toLowerCase();
-  return email && email.includes("@") ? email : null;
+export function extractPrimarySenderEmail(
+  thread: Pick<Thread, "participants">,
+  selfEmails?: ReadonlySet<string> | readonly string[],
+): string | null {
+  const selfSet =
+    selfEmails instanceof Set
+      ? new Set(Array.from(selfEmails, (e) => e.trim().toLowerCase()))
+      : Array.isArray(selfEmails)
+        ? new Set(selfEmails.map((e) => e.trim().toLowerCase()))
+        : null;
+  for (const participant of thread.participants) {
+    const email = participant?.email?.trim().toLowerCase();
+    if (!email || !email.includes("@")) continue;
+    if (selfSet && selfSet.has(email)) continue;
+    return email;
+  }
+  return null;
 }
 
 export function extractSenderDomain(senderKey: string): string | null {
@@ -257,6 +271,7 @@ export interface InboxApiAdapter {
   getThread?: (threadId: string) => Promise<FetchedThread>;
   upsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
   deleteSenderRule?: (ruleId: string) => Promise<void>;
+  revertMoveCategorySenderRule?: (opId: string) => Promise<void>;
 }
 
 export const defaultInboxApi: InboxApiAdapter = {
@@ -265,6 +280,7 @@ export const defaultInboxApi: InboxApiAdapter = {
   getThread: hearthApi.getThread,
   upsertSenderRule: hearthApi.upsertSenderRule,
   deleteSenderRule: hearthApi.deleteSenderRule,
+  revertMoveCategorySenderRule: hearthApi.revertMoveCategorySenderRule,
 };
 
 export interface SiblingThreadRestore {
@@ -284,6 +300,7 @@ export interface MoveRuleToastMeta {
   suggestedSubjectPattern: string | null;
   ruleActive: boolean;
   ruleId: string | null;
+  ruleFromInitialMove: boolean;
   refiledCount: number;
 }
 
@@ -298,6 +315,7 @@ export interface UndoEntry {
   payload?: Record<string, unknown> | null;
   siblingRestores?: SiblingThreadRestore[];
   createdRuleId?: string | null;
+  ruleReplacedViaToast?: boolean;
 }
 
 export interface UndoToastState {
@@ -712,17 +730,24 @@ export type InboxAction =
       kind: OpKind;
       payload?: Record<string, unknown> | null;
       categories?: Category[];
+      selfEmails?: string[];
       /** When true, applies optimistically and protects via pendingTriage without pushing undo/toast. */
       silent?: boolean;
     }
   | { type: "ATTACH_OP_ID"; localId: string; opId: string }
-  | { type: "ATTACH_CREATED_RULE_ID"; localId: string; ruleId: string }
+  | {
+      type: "ATTACH_CREATED_RULE_ID";
+      localId: string;
+      ruleId: string;
+      senderKey?: string;
+    }
   | {
       type: "UPDATE_MOVE_RULE_TOAST";
       localId: string;
       ruleActive: boolean;
       subjectPattern?: string | null;
       ruleId?: string | null;
+      ruleFromInitialMove?: boolean;
     }
   | {
       type: "REVERT_LOCAL_OP";
@@ -1000,7 +1025,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         action.kind === "move_category"
           ? (typeof action.payload?.sender_key === "string" && action.payload.sender_key.trim()
               ? action.payload.sender_key.trim().toLowerCase()
-              : extractPrimarySenderEmail(target))
+              : extractPrimarySenderEmail(target, action.selfEmails))
           : null;
       const shouldCreateRule =
         action.kind === "move_category" &&
@@ -1026,7 +1051,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
           ) {
             return t;
           }
-          const siblingSender = extractPrimarySenderEmail(t);
+          const siblingSender = extractPrimarySenderEmail(t, action.selfEmails);
           if (!siblingSender || siblingSender !== moveSenderKey) return t;
           if (
             t.category_id === moveCategoryId ||
@@ -1068,6 +1093,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
             : null,
           ruleActive: true,
           ruleId: null,
+          ruleFromInitialMove: true,
           refiledCount: siblingRestores?.length ?? 0,
         };
       }
@@ -1154,7 +1180,31 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         ),
       };
 
-    case "ATTACH_CREATED_RULE_ID":
+    case "ATTACH_CREATED_RULE_ID": {
+      const nextToast =
+        state.toast &&
+        state.toast.localId === action.localId &&
+        state.toast.moveRule
+          ? (() => {
+              const nextSenderKey = action.senderKey?.trim().toLowerCase() || state.toast.moveRule.senderKey;
+              const nextMeta: MoveRuleToastMeta = {
+                ...state.toast.moveRule,
+                ruleId: action.ruleId,
+                senderKey: nextSenderKey,
+                suggestedSubjectPattern: isMixedTypeSender(nextSenderKey)
+                  ? state.toast.moveRule.suggestedSubjectPattern ??
+                    deriveSubjectPattern(
+                      state.threads.find((t) => t.id === state.toast!.moveRule!.threadId)?.subject ?? "",
+                    )
+                  : null,
+              };
+              return {
+                ...state.toast,
+                message: formatMoveRuleToastMessage(nextMeta),
+                moveRule: nextMeta,
+              };
+            })()
+          : state.toast;
       return {
         ...state,
         undoStack: state.undoStack.map((entry) =>
@@ -1162,24 +1212,16 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
             ? { ...entry, createdRuleId: action.ruleId }
             : entry,
         ),
-        toast:
-          state.toast &&
-          state.toast.localId === action.localId &&
-          state.toast.moveRule
-            ? {
-                ...state.toast,
-                moveRule: {
-                  ...state.toast.moveRule,
-                  ruleId: action.ruleId,
-                },
-              }
-            : state.toast,
+        toast: nextToast,
       };
+    }
 
     case "UPDATE_MOVE_RULE_TOAST": {
       if (!state.toast || state.toast.localId !== action.localId || !state.toast.moveRule) {
         return state;
       }
+      const shouldRestoreSiblings =
+        !action.ruleActive || action.subjectPattern !== undefined;
       const nextMeta: MoveRuleToastMeta = {
         ...state.toast.moveRule,
         ruleActive: action.ruleActive,
@@ -1191,9 +1233,14 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
           action.ruleId !== undefined
             ? action.ruleId
             : state.toast.moveRule.ruleId,
+        ruleFromInitialMove:
+          action.ruleFromInitialMove !== undefined
+            ? action.ruleFromInitialMove
+            : state.toast.moveRule.ruleFromInitialMove,
+        refiledCount: shouldRestoreSiblings ? 0 : state.toast.moveRule.refiledCount,
       };
       let nextThreads = state.threads;
-      if (!action.ruleActive) {
+      if (shouldRestoreSiblings) {
         const entry = state.undoStack.find((u) => u.localId === action.localId);
         if (entry?.siblingRestores && entry.siblingRestores.length > 0) {
           const restoreById = new Map(

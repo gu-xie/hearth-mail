@@ -56,8 +56,9 @@ const PREFERRED_PROFILE: Record<AiMode, string> = {
 
 const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
   cloud: {
-    title: "Jev Cloud",
-    detail: "Fast Split Inbox sorting hosted by Jev. API key stays in macOS Keychain.",
+    title: "Cloud AI (Optional)",
+    detail:
+      "Hearth hosts no classifier. Optional cloud AI activates only after you enter your own API key; mail goes straight from your Mac to the provider you choose.",
   },
   this_mac: {
     title: "On this Mac",
@@ -73,7 +74,7 @@ const MODE_COPY: Record<AiMode, { title: string; detail: string }> = {
   },
 };
 
-export const AI_MODES: readonly AiMode[] = ["cloud", "this_mac", "network", "off"];
+export const AI_MODES: readonly AiMode[] = ["this_mac", "network", "cloud", "off"];
 
 /** Finds the classifier profile that backs a mode: the active one if it fits, else the stock id, else the first match. */
 export function profileForMode(config: AppConfig, mode: AiMode): string | null {
@@ -163,8 +164,8 @@ export function defaultSecretApi(): SecretApi {
   return isTauriRuntime() ? tauriSecretApi : browserSecretApi;
 }
 
-/** 3-option classifier choice in the 4-step wizard (Jev Cloud first). */
-export type ClassifierChoice = "cloud" | "local" | "off";
+/** 3-option classifier choice in the wizard (local-by-default; cloud is optional opt-in). */
+export type ClassifierChoice = "local" | "cloud" | "off";
 
 export const DEFAULT_LOCAL_CLASSIFIER_URL = "http://127.0.0.1:11434";
 export const DEFAULT_LOCAL_CLASSIFIER_MODEL = "clef-flash";
@@ -234,15 +235,11 @@ export function defaultClassifierChoice(config: AppConfig): ClassifierChoice {
   if (config.privacy.local_only_mode) {
     return active?.kind === "off" ? "off" : "local";
   }
-  if (!active) return "cloud";
+  if (!active) return "local";
   if (active.kind === "off") return "off";
   if (active.kind === "jev") return "cloud";
   const badge = getClassifierProfilePrivacyBadge(active);
   if (badge?.is_cloud) return "cloud";
-  // Untouched fresh install defaults to recommending Jev Cloud first.
-  if (!config.onboarding?.completed && config.classifier.active === "local") {
-    return "cloud";
-  }
   return "local";
 }
 
