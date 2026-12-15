@@ -30,7 +30,7 @@ pub use router::{
     InMemoryCompareTelemetrySink, ThreadClassificationResult,
 };
 pub use rule_config::{
-    category_id_for_slug, default_relay_allowlist, gmail_category_label_to_tab, is_top_level_tab,
+    category_id_for_slug, gmail_category_label_to_tab, is_top_level_tab,
     is_updates_sub_label, normalize_category_slug, normalize_top_level_tab,
     normalize_updates_sub_label, ALL_CATEGORIES, CAT_FORUMS, CAT_NEEDS_REPLY, CAT_NEWSLETTERS,
     CAT_NOTIFICATIONS, CAT_PRIMARY, CAT_PROMOTIONS, CAT_RECEIPTS, CAT_SECURITY, CAT_SHIPPING,
@@ -42,7 +42,7 @@ pub use rules::{
     apply_bulk_guard, build_model_input, contains_phrase, domain_matches,
     evaluate_fallback_tab_rules, evaluate_needs_reply, evaluate_rules, evaluate_rules_with_options,
     evaluate_updates_sub_label_rules, extract_email_address, extract_sender_domain,
-    infer_bulk_fallback_category, is_bulk_or_noreply, is_noreply_address, match_relay_allowlist,
+    infer_bulk_fallback_category, is_bulk_or_noreply, is_noreply_address,
     matches_sender_rule, matches_subject_pattern, resolve_gmail_category_for_input,
     resolve_gmail_category_from_label_ids, resolve_gmail_category_from_messages,
     ClassificationMode, ClassificationSource, FallbackTabDecision, NeedsReplyDecision,

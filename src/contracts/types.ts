@@ -179,13 +179,12 @@ export type ClassificationSource =
   | "bulk_guard"
   | "manual"
   | "sender_rule"
-  | "allowlist"
   | "rule"
   | "model"
   | "gmail_spam"
   | "fallback";
 
-export type SenderRuleSource = "correction" | "allowlist";
+export type SenderRuleSource = "correction";
 
 export interface SenderRule {
   id: string;

@@ -164,7 +164,7 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
         category_id: "primary",
         sub_category_id: null,
         needs_reply: true,
-        needs_reply_source: "allowlist",
+        needs_reply_source: "model",
         label_ids: ["INBOX", "UNREAD", "CATEGORY_PERSONAL"],
       }),
     ];
@@ -419,7 +419,7 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
         category_id: "updates",
         sub_category_id: "security",
         needs_reply: true,
-        needs_reply_source: "allowlist",
+        needs_reply_source: "sender_rule",
         subject: "Please sign NDA",
       }),
       makeThread({
@@ -1103,15 +1103,11 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
     );
   });
 
-  it("demo reclassify preserves Swappa/DocuSign allowlist entries as needs_reply, splits Updates locally, and honors account_id", () => {
+  it("demo reclassify blocks automated Swappa/DocuSign mail from needs_reply, applies learned corrections, splits Updates locally, and honors account_id", () => {
     const selfEmails = BROWSER_DEMO_ACCOUNTS.map((a) => a.email);
+    const humanThread = BROWSER_DEMO_THREADS.find((t) => t.id === "thr-demo-1")!;
     const swappaThread = BROWSER_DEMO_THREADS.find((t) => t.id === "thr-demo-2")!;
     const docusignThread = BROWSER_DEMO_THREADS.find((t) => t.id === "thr-demo-esig")!;
-    const completedDocusign: Thread = {
-      ...docusignThread,
-      id: "thr-docusign-done",
-      subject: "Completed: Please DocuSign: Consulting Agreement 2026",
-    };
     const promoWithPaymentWord: Thread = makeThread({
       id: "thr-promo-card",
       subject: "Limited-time offer: 20% off statement accessories",
@@ -1130,22 +1126,47 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
       BROWSER_DEMO_SENDER_RULES,
       selfEmails,
     );
-    expect(swappaDecision.needs_reply).toBe(true);
-    expect(swappaDecision.needs_reply_source).toBe("allowlist");
+    expect(swappaDecision.needs_reply).toBe(false);
+    expect(swappaDecision.needs_reply_source).toBeNull();
 
     const docusignDecision = classifyDemoThread(
       docusignThread,
       BROWSER_DEMO_SENDER_RULES,
       selfEmails,
     );
-    expect(docusignDecision.needs_reply).toBe(true);
-    expect(docusignDecision.needs_reply_source).toBe("allowlist");
+    expect(docusignDecision.needs_reply).toBe(false);
+    expect(docusignDecision.needs_reply_source).toBeNull();
 
-    // `!completed` exclusion prevents allowlist match on already-completed DocuSign notices
-    expect(
-      classifyDemoThread(completedDocusign, BROWSER_DEMO_SENDER_RULES, selfEmails)
-        .needs_reply,
-    ).toBe(false);
+    // Non-bulk human question still gets needs_reply = true
+    const humanDecision = classifyDemoThread(
+      humanThread,
+      BROWSER_DEMO_SENDER_RULES,
+      selfEmails,
+    );
+    expect(humanDecision.needs_reply).toBe(true);
+    expect(humanDecision.needs_reply_source).toBe("model");
+
+    // Learned correction targeting needs-reply still flags matching threads
+    const learnedNeedsReplyDecision = classifyDemoThread(
+      docusignThread,
+      [
+        ...BROWSER_DEMO_SENDER_RULES,
+        {
+          id: "rule-demo-corr-nr",
+          account_id: docusignThread.account_id,
+          sender_key: "dse@docusign.net",
+          subject_pattern: null,
+          category_id: "needs-reply",
+          source: "correction",
+          hit_count: 1,
+          last_used_at: null,
+          created_at: 1734100000,
+        },
+      ],
+      selfEmails,
+    );
+    expect(learnedNeedsReplyDecision.needs_reply).toBe(true);
+    expect(learnedNeedsReplyDecision.needs_reply_source).toBe("sender_rule");
 
     // Gmail CATEGORY_PROMOTIONS maps to promotions with no sub-label
     const promoDecision = classifyDemoThread(

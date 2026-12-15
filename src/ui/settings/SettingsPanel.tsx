@@ -21,7 +21,6 @@ import {
   type NetworkLogEntry,
   type SenderRule,
   type UpdateCheckResult,
-  type UpsertSenderRuleRequest,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
 import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
@@ -179,7 +178,6 @@ export interface SettingsPanelProps {
     reclassifyAll?: boolean;
   }) => Promise<ClassifyBacklogResult | null | void> | void;
   senderRules?: readonly SenderRule[];
-  onUpsertSenderRule?: (req: UpsertSenderRuleRequest) => Promise<SenderRule>;
   onDeleteSenderRule?: (ruleId: string) => Promise<void>;
   /** Optional contacts API override for tests or custom environments. */
   contactsApi?: ContactsSettingsApi;
@@ -215,7 +213,6 @@ export function SettingsPanel({
   unclassifiedInboxCount,
   onClassifyBacklog,
   senderRules,
-  onUpsertSenderRule,
   onDeleteSenderRule,
   contactsApi,
 }: SettingsPanelProps) {
@@ -584,7 +581,6 @@ export function SettingsPanel({
       accountTabSources,
       categories,
       senderRules,
-      onUpsertSenderRule,
       onDeleteSenderRule,
     }),
     [
@@ -598,7 +594,6 @@ export function SettingsPanel({
       accountTabSources,
       categories,
       senderRules,
-      onUpsertSenderRule,
       onDeleteSenderRule,
     ],
   );

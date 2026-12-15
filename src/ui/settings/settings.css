@@ -1397,12 +1397,6 @@ details[open] > .hearth-disclosure-body {
   color: var(--text-muted);
 }
 
-.hearth-allowlist-form {
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: var(--hairline) solid var(--border-hairline);
-}
-
 .hearth-cat-criteria-list {
   display: flex;
   flex-direction: column;

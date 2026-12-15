@@ -379,7 +379,7 @@ export const DEFAULT_SPLIT_CATEGORIES: Category[] = [
     id: "needs-reply",
     slug: "needs-reply",
     name: "Needs Reply",
-    description: "Cross-category view of threads where a person or allowlisted relay is waiting on your reply",
+    description: "Cross-category view of threads where a person is waiting on your reply",
     sort_order: 6,
     is_system: true,
     is_hidden: false,

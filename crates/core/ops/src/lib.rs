@@ -2072,10 +2072,10 @@ mod tests {
             Err(HearthError::Unsupported(_))
         ));
 
-        // Clearing needs_reply on an allowlisted thread stamps needs_reply = false, source = manual.
+        // Clearing needs_reply on a rule-flagged thread stamps needs_reply = false, source = manual.
         db.with_connection(|conn| {
             conn.execute(
-                "UPDATE threads SET needs_reply = 1, needs_reply_source = 'allowlist' WHERE id = 'thr-1'",
+                "UPDATE threads SET needs_reply = 1, needs_reply_source = 'rule' WHERE id = 'thr-1'",
                 [],
             )?;
             Ok(())
@@ -2099,7 +2099,7 @@ mod tests {
         assert!(after_undo_off.needs_reply);
         assert_eq!(
             after_undo_off.needs_reply_source.as_deref(),
-            Some("allowlist")
+            Some("rule")
         );
     }
 
