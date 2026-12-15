@@ -21,6 +21,7 @@ import {
   type OpQueueItem,
   type OutboxItem,
   type PrivacyBadge,
+  type QueueSendResult,
   type QuitWithQueuedChoice,
   type SenderBundlePref,
   type SenderRule,
@@ -51,7 +52,12 @@ import {
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
 import { mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
-import { localDraftId, newComposeId, readLocalDraft } from "./ui/compose/localDraftStore";
+import {
+  localDraftId,
+  newComposeId,
+  readLocalDraft,
+  restoreQueuedSendToLocalDraft,
+} from "./ui/compose/localDraftStore";
 import { useSelfAliases } from "./ui/compose/selfAliases";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
@@ -88,6 +94,8 @@ import {
 import {
   DEFAULT_APP_CONFIG,
   SettingsPanel,
+  formatSendDelayLabel,
+  resolveSendingDelaySeconds,
   type ClassifierConnectionTestResult,
   type SettingsTabId,
 } from "./ui/settings";
@@ -159,6 +167,14 @@ type ReplyTarget = {
   message?: Message;
   mode: ReplyMode;
   actionSeq?: number;
+  restoredDraft?: ReplyDraftState;
+};
+
+type SendDelayToastState = {
+  queueId: string;
+  delaySeconds: number;
+  sendAtMs: number;
+  undoing?: boolean;
 };
 
 type AppView = "inbox" | "settings" | "onboarding";
@@ -253,7 +269,9 @@ function MainApp() {
     bcc: string;
     subject: string;
     body: string;
+    bodyHtml?: string;
   } | null>(null);
+  const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [senderRules, setSenderRules] = useState<SenderRule[]>(() =>
     tauri ? [] : BROWSER_DEMO_SENDER_RULES,
@@ -430,6 +448,31 @@ function MainApp() {
   const collapsedReplies = useRef(new Map<string, ReplyDraftState>());
   const [sentNotice, setSentNotice] = useState<{ message: string } | null>(null);
   const [renderedSentNotice, setRenderedSentNotice] = useState<{ message: string } | null>(null);
+  const configRef = useRef(config);
+  configRef.current = config;
+  const showSendDelayToast = useCallback(
+    (queueId: string | null | undefined, delaySeconds: number, sendAt?: string | null) => {
+      if (!queueId || delaySeconds <= 0) return;
+      const parsedSendAt = sendAt ? Date.parse(sendAt) : Number.NaN;
+      const fallbackMs = Math.max(1000, delaySeconds * 1000);
+      const sendAtMs = Number.isFinite(parsedSendAt)
+        ? parsedSendAt
+        : Date.now() + fallbackMs;
+      setSentNotice(null);
+      setSendDelayToast({ queueId, delaySeconds, sendAtMs });
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!sendDelayToast) return;
+    const remainingMs = Math.max(0, sendDelayToast.sendAtMs - Date.now());
+    const timer = window.setTimeout(() => {
+      setSendDelayToast((curr) =>
+        curr?.queueId === sendDelayToast.queueId ? null : curr,
+      );
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [sendDelayToast]);
   if (sentNotice && sentNotice !== renderedSentNotice) {
     setRenderedSentNotice(sentNotice);
   }
@@ -969,6 +1012,19 @@ function MainApp() {
       listenHearthEvent(HEARTH_EVENTS.SEND_QUEUE_CHANGED, (payload) => {
         if (!active) return;
         void refreshOutbox();
+        if (payload.reason === "queued" && payload.queue_id) {
+          const delaySecs =
+            typeof payload.delay_seconds === "number" && payload.delay_seconds > 0
+              ? payload.delay_seconds
+              : resolveSendingDelaySeconds(configRef.current);
+          if (delaySecs > 0) {
+            showSendDelayToast(payload.queue_id, delaySecs, payload.send_at);
+          }
+        } else if (payload.queue_id) {
+          setSendDelayToast((curr) =>
+            curr?.queueId === payload.queue_id ? null : curr,
+          );
+        }
         if (
           payload.reason === "sent" ||
           payload.reason === "send_succeeded" ||
@@ -1060,7 +1116,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData, loadSentThreads, refreshOutbox]);
+  }, [tauri, refreshInboxData, loadSentThreads, refreshOutbox, showSendDelayToast]);
 
   const checkForUpdatesNow = updater.checkNow;
   useEffect(() => {
@@ -1400,19 +1456,29 @@ function MainApp() {
     });
   }, []);
 
-  const handleUndoOutboxItem = useCallback(
-    async (item: OutboxItem) => {
+  const handleUndoQueuedById = useCallback(
+    async (queueId: string, previousIdempotencyKey?: string | null) => {
       if (showDemoData) {
-        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         setSentNotice({ message: "Moved back to drafts" });
         return;
       }
-      setOutboxItemBusy(item.id, true);
+      setOutboxItemBusy(queueId, true);
+      setSendDelayToast((curr) =>
+        curr?.queueId === queueId ? { ...curr, undoing: true } : curr,
+      );
       try {
-        await hearthApi.undoQueuedSend(item.id);
-        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        const undone = await hearthApi.undoQueuedSend(queueId);
+        await restoreQueuedSendToLocalDraft(undone, {
+          demo: showDemoData,
+          previousIdempotencyKey,
+        });
+        setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         setSentNotice({ message: "Moved back to drafts" });
       } catch (err) {
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         setSentNotice({
           message: isAlreadySendingError(err)
             ? "Already sending"
@@ -1421,17 +1487,25 @@ function MainApp() {
               : String(err),
         });
       } finally {
-        setOutboxItemBusy(item.id, false);
+        setOutboxItemBusy(queueId, false);
         void refreshOutbox();
       }
     },
     [showDemoData, setOutboxItemBusy, refreshOutbox],
   );
 
+  const handleUndoOutboxItem = useCallback(
+    async (item: OutboxItem) => {
+      await handleUndoQueuedById(item.id, item.idempotency_key);
+    },
+    [handleUndoQueuedById],
+  );
+
   const handleEditOutboxItem = useCallback(
     async (item: OutboxItem) => {
       if (showDemoData) {
         setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
         setComposePrefill({
           to: formatEmailAddressList(item.to),
           cc: formatEmailAddressList(item.cc),
@@ -1447,18 +1521,49 @@ function MainApp() {
       setOutboxItemBusy(item.id, true);
       try {
         const undone = await hearthApi.editQueuedSend(item.id);
-        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
-        setComposePrefill({
-          to: formatEmailAddressList(undone.request.to),
-          cc: formatEmailAddressList(undone.request.cc),
-          bcc: formatEmailAddressList(undone.request.bcc),
-          subject: undone.request.subject,
-          body: undone.request.body_text,
+        const restored = await restoreQueuedSendToLocalDraft(undone, {
+          demo: showDemoData,
+          previousIdempotencyKey: item.idempotency_key,
         });
-        setComposeDraftId(newComposeId(undone.account_id));
-        setComposeAccountId(undone.account_id);
-        setComposeOpen(true);
+        setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
+
+        const targetThread =
+          (undone.kind === "reply" || undone.kind === "forward") && restored.threadId
+            ? combinedShownThreads.find((t) => t.id === restored.threadId) ?? null
+            : null;
+        if (targetThread) {
+          const replyDraftKey = JSON.stringify([
+            showDemoData,
+            targetThread.account_id,
+            targetThread.id,
+          ]);
+          collapsedReplies.current.delete(replyDraftKey);
+          setOpenThreadRequest({
+            threadId: targetThread.id,
+            accountId: targetThread.account_id,
+            seq: ++notificationOpenSeq.current,
+          });
+          setReplyTarget({
+            thread: targetThread,
+            mode: restored.mode,
+            restoredDraft: restored.replyDraft,
+          });
+        } else {
+          setComposePrefill({
+            to: restored.composeDraft.toRaw,
+            cc: restored.composeDraft.ccRaw,
+            bcc: restored.composeDraft.bccRaw,
+            subject: restored.composeDraft.subject,
+            body: restored.composeDraft.bodyText,
+            bodyHtml: restored.composeDraft.bodyHtml,
+          });
+          setComposeDraftId(restored.draftId);
+          setComposeAccountId(undone.account_id);
+          setComposeOpen(true);
+        }
       } catch (err) {
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
         setSentNotice({
           message: isAlreadySendingError(err)
             ? "Already sending"
@@ -1471,7 +1576,23 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox],
+    [showDemoData, setOutboxItemBusy, refreshOutbox, combinedShownThreads],
+  );
+
+  const handleQueuedSendComplete = useCallback(
+    (result: QueueSendResult) => {
+      if (result.status === "queued" && result.id) {
+        showSendDelayToast(
+          result.id,
+          result.delay_seconds > 0
+            ? result.delay_seconds
+            : resolveSendingDelaySeconds(configRef.current),
+          result.send_at,
+        );
+      }
+      void refreshOutbox();
+    },
+    [showSendDelayToast, refreshOutbox],
   );
 
   const handleSendOutboxItemNow = useCallback(
@@ -1951,9 +2072,10 @@ function MainApp() {
           const selfEmails = mergeSelfEmails(shownAccounts.map((a) => a.email), declaredAliases);
           const envelope = replyEnvelope(targetMsg, selfEmails, targetMode, declaredAliases);
           const initialDraft =
-            replyTarget.actionSeq !== undefined
+            replyTarget.restoredDraft ??
+            (replyTarget.actionSeq !== undefined
               ? (collapsed && collapsed.messageId === targetMsg?.id && collapsed.mode === targetMode ? collapsed : undefined)
-              : collapsed;
+              : collapsed);
 
           return (
             <ReplyDraftCard
@@ -1991,6 +2113,13 @@ function MainApp() {
               onGenerateDraft={handleGenerateDraft}
               onCancelDraftRequest={handleCancelDraftRequest}
               onSend={handleSendMessage}
+              sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
+              onQueueSend={showDemoData ? undefined : hearthApi.queueSend}
+              onQueued={(result) => {
+                collapsedReplies.current.delete(draftKey);
+                setReplyTarget(null);
+                handleQueuedSendComplete(result);
+              }}
               onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
               onDiscard={() => {
                 collapsedReplies.current.delete(draftKey);
@@ -2025,6 +2154,7 @@ function MainApp() {
         initialBcc={composePrefill?.bcc}
         initialSubject={composePrefill?.subject}
         initialBody={composePrefill?.body}
+        initialBodyHtml={composePrefill?.bodyHtml}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}
@@ -2033,6 +2163,13 @@ function MainApp() {
         onCancelDraftRequest={handleCancelDraftRequest}
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
+        sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
+        onQueueSend={showDemoData ? undefined : hearthApi.queueSend}
+        onQueued={(result) => {
+          setComposeOpen(false);
+          setComposePrefill(null);
+          handleQueuedSendComplete(result);
+        }}
         onCheckSent={showDemoData ? undefined : hearthApi.checkSendIntent}
         onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
         onClose={() => {
@@ -2054,7 +2191,32 @@ function MainApp() {
         onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
       />
 
-      {(sentNotice || renderedSentNotice) && (
+      {sendDelayToast && (
+        <div
+          className="toast triage-toast sent-notice send-delay-toast visible"
+          role="status"
+          aria-live="polite"
+          data-testid="send-delay-toast"
+        >
+          <span className="toast-message">
+            {`Sending in ${formatSendDelayLabel(sendDelayToast.delaySeconds)}`}
+          </span>
+          <span className="send-delay-toast-sep" aria-hidden="true">
+            {" · "}
+          </span>
+          <button
+            type="button"
+            className="btn-undo"
+            data-testid="send-delay-toast-undo"
+            disabled={Boolean(sendDelayToast.undoing)}
+            onClick={() => void handleUndoQueuedById(sendDelayToast.queueId)}
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
+      {!sendDelayToast && (sentNotice || renderedSentNotice) && (
         <div
           className={`toast triage-toast sent-notice${sentNotice ? " visible" : ""}`}
           role="status"

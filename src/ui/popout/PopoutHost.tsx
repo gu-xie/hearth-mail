@@ -43,6 +43,7 @@ import {
   getDraftProfilePrivacyBadge,
   offlinePrivacyBadge,
 } from "../privacy";
+import { resolveSendingDelaySeconds } from "../settings/configUtils";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useWindowMetrics } from "../../windowMetrics";
@@ -527,6 +528,9 @@ export function PopoutHost({
     ? (privacyBadge ?? demoPrivacyBadge)
     : (configLoaded ? privacyBadge : null);
   const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
+  const effectiveSendDelaySeconds = isDemoFallback
+    ? 0
+    : resolveSendingDelaySeconds(effectiveConfig);
   const activeDraftProfile = effectiveConfig
     ? effectiveConfig.drafting.profiles[effectiveConfig.drafting.active]
     : undefined;
@@ -570,6 +574,9 @@ export function PopoutHost({
         onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
         onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
         onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
+        sendDelaySeconds={effectiveSendDelaySeconds}
+        onQueueSend={isDemoFallback ? undefined : hearthApi.queueSend}
+        onQueued={() => { sent.current = true; close(); }}
         onCheckSent={isDemoFallback ? async (idempotency_key) => ({
           idempotency_key,
           status: "failed",
@@ -628,6 +635,9 @@ export function PopoutHost({
             onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
             onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
             onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
+            sendDelaySeconds={effectiveSendDelaySeconds}
+            onQueueSend={isDemoFallback ? undefined : hearthApi.queueSend}
+            onQueued={() => { sent.current = true; close(); }}
             onCollapse={close}
             onDiscard={() => { sent.current = true; close(); }}
             onSent={() => { sent.current = true; close(); }}

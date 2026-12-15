@@ -108,6 +108,8 @@ export interface SendQueueChangedEvent {
   queue_id?: string | null;
   reason: string;
   active_count: number;
+  delay_seconds?: number | null;
+  send_at?: string | null;
 }
 
 export interface QuitRequestedWithQueuedEvent {

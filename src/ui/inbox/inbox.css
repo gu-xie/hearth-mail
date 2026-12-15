@@ -1233,6 +1233,12 @@
 .toast.sent-notice.visible {
   transform: translateX(-50%) translateY(0) scale(1);
 }
+.toast.send-delay-toast {
+  pointer-events: auto;
+}
+.send-delay-toast-sep {
+  color: var(--text-muted);
+}
 
 .updates-sublabel-bar {
   display: flex;

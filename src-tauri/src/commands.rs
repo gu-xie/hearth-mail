@@ -3578,12 +3578,14 @@ pub async fn queue_send_with_sink(
     )
     .map_err(err_str)?;
 
-    crate::send_dispatcher::emit_send_queue_changed(
+    crate::send_dispatcher::emit_send_queue_changed_with_schedule(
         state,
         sink,
         Some(&row.account_id),
         Some(&row.id),
         "queued",
+        Some(delay_seconds),
+        Some(row.send_at),
     );
     state.wake_send_dispatcher();
 

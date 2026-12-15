@@ -19,6 +19,8 @@ import type {
   EmailAddress,
   Message,
   PrivacyBadge,
+  QueuedSendRequest,
+  QueueSendResult,
   SendMessageRequest,
   SendResult,
 } from "../../contracts/types";
@@ -27,6 +29,7 @@ import {
   DRAFT_TONES,
   buildDraftRequest,
   buildForwardedHtmlPayload,
+  buildSendMessageRequest,
   deriveReplySubject,
   executeExplicitSend,
   formatEmailAddresses,
@@ -60,6 +63,11 @@ import {
 } from "./localDraftStore";
 import { splitForwardBody } from "./ghostAutocomplete";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
+import {
+  clearIdempotencyKey,
+  generateIdempotencyKey,
+  loadOrCreateIdempotencyKey,
+} from "./sendSafety";
 import "./compose.css";
 
 const replyEditorHandleMap = new WeakMap<HTMLElement, RichTextEditorHandle>();
@@ -116,6 +124,10 @@ export interface ReplyDraftCardProps {
   onSearchContacts?: (req: ContactSearchRequest) => Promise<ContactSuggestion[]>;
   onForgetContact?: (email: string) => Promise<boolean>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
+  /** Configured send delay in seconds (0 = immediate send; > 0 = queue via onQueueSend). */
+  sendDelaySeconds?: number;
+  onQueueSend?: (req: QueuedSendRequest) => Promise<QueueSendResult>;
+  onQueued?: (result: QueueSendResult) => void;
   onCollapse?: (draft: ReplyDraftState) => void;
   onDiscard?: () => void;
   onSent?: (result: SendResult | void) => void;
@@ -152,6 +164,9 @@ export function ReplyDraftCard({
   onSearchContacts,
   onForgetContact,
   onSend = hearthApi.sendMessage,
+  sendDelaySeconds = 0,
+  onQueueSend,
+  onQueued,
   onCollapse,
   onDiscard,
   onSent,
@@ -211,6 +226,11 @@ export function ReplyDraftCard({
   const [showPreview, setShowPreview] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [sent, setSent] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
+    loadOrCreateIdempotencyKey(draftId),
+  );
+  const idempotencyKeyRef = useRef(idempotencyKey);
+  idempotencyKeyRef.current = idempotencyKey;
   const requestVersion = useRef(0);
   const sendLock = useRef(false);
   const editorRef = useRef<RichTextEditorHandle>(null);
@@ -350,6 +370,12 @@ export function ReplyDraftCard({
       replyEditorHandleMap.set(el, handle);
     }
   });
+  useEffect(() => {
+    const key = loadOrCreateIdempotencyKey(draftId);
+    idempotencyKeyRef.current = key;
+    setIdempotencyKey(key);
+  }, [draftId]);
+
   useEffect(() => {
     setIsGenerating(false);
     setShowPreview(false);
@@ -676,6 +702,8 @@ export function ReplyDraftCard({
       setAwaitingConfirm(false);
       return;
     }
+    const activeKey = idempotencyKeyRef.current || loadOrCreateIdempotencyKey(draftId);
+    idempotencyKeyRef.current = activeKey;
     setErrorMsg(null);
     setAwaitingConfirm(false);
     ghost.cancelGhost();
@@ -691,6 +719,50 @@ export function ReplyDraftCard({
         plainTextFallback: livePlain,
         quotedForward: mode === "forward" ? quotedForward : null,
       });
+
+      if (sendDelaySeconds > 0) {
+        const sendReq = buildSendMessageRequest({
+          accountId: selectedAccountId,
+          to: validation.to,
+          cc: validation.cc,
+          bcc: validation.bcc,
+          subject: sendSubject,
+          bodyText: outgoing.bodyText,
+          bodyHtml: outgoing.bodyHtml ?? null,
+          inReplyToMessageId: mode === "forward" ? null : inReplyToMessageId,
+          threadId: mode === "forward" ? null : threadId,
+          explicitUserSendAction: true,
+        });
+        const queueFn = onQueueSend ?? hearthApi.queueSend;
+        const queueResult = await queueFn({
+          ...sendReq,
+          idempotency_key: activeKey,
+          draft_id: draftId ?? null,
+          kind: mode === "forward" ? "forward" : "reply",
+        });
+        clearIdempotencyKey(draftId);
+        const nextKey = generateIdempotencyKey();
+        idempotencyKeyRef.current = nextKey;
+        setIdempotencyKey(nextKey);
+        requestVersion.current++;
+        setBodyText("");
+        setEditorHtml("");
+        setQuotedForward(null);
+        editorRef.current?.setContentFromPlainText("");
+        setInstruction(""); setDraftResponse(null); setShowPreview(false);
+        setSent(true);
+        const removed = await localDraft.clear();
+        if (queueResult.status === "sent") {
+          onSent?.(queueResult.send_result ?? undefined);
+        } else if (onQueued) {
+          onQueued(queueResult);
+        } else {
+          onSent?.(undefined);
+        }
+        if (!removed) onStorageError?.();
+        return;
+      }
+
       const result = await executeExplicitSend(
         {
           accountId: selectedAccountId,
@@ -707,6 +779,10 @@ export function ReplyDraftCard({
         onSend,
       );
       if (draftId && !result) throw new Error("No send confirmation was returned.");
+      clearIdempotencyKey(draftId);
+      const nextKey = generateIdempotencyKey();
+      idempotencyKeyRef.current = nextKey;
+      setIdempotencyKey(nextKey);
       requestVersion.current++;
       setBodyText("");
       setEditorHtml("");
@@ -718,9 +794,16 @@ export function ReplyDraftCard({
       onSent?.(result);
       if (!removed) onStorageError?.();
     } catch (err) {
-      setErrorMsg(
-        `The send outcome is unknown. Check Sent before retrying. ${err instanceof Error ? err.message : ""}`,
-      );
+      if (sendDelaySeconds > 0) {
+        await localDraft.recoverSend();
+        setErrorMsg(
+          err instanceof Error ? err.message : "Could not queue message to send.",
+        );
+      } else {
+        setErrorMsg(
+          `The send outcome is unknown. Check Sent before retrying. ${err instanceof Error ? err.message : ""}`,
+        );
+      }
     } finally {
       sendLock.current = false;
       setIsSending(false);
@@ -738,6 +821,10 @@ export function ReplyDraftCard({
       onStorageError?.();
       return;
     }
+    clearIdempotencyKey(draftId);
+    const nextKey = generateIdempotencyKey();
+    idempotencyKeyRef.current = nextKey;
+    setIdempotencyKey(nextKey);
     requestVersion.current++;
     ghost.cancelGhost();
     setIsGenerating(false);

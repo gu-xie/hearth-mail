@@ -28,6 +28,7 @@ pub struct FakeMailProvider {
     threads_by_id: Arc<Mutex<HashMap<String, FetchedThread>>>,
     applied_ops: Arc<Mutex<Vec<(String, OpKind)>>>,
     sent_messages: Arc<Mutex<Vec<SendResult>>>,
+    sent_requests: Arc<Mutex<Vec<UserInitiatedSend>>>,
 }
 
 impl Default for FakeMailProvider {
@@ -74,6 +75,7 @@ impl FakeMailProvider {
             threads_by_id: Arc::new(Mutex::new(map)),
             applied_ops: Arc::new(Mutex::new(Vec::new())),
             sent_messages: Arc::new(Mutex::new(Vec::new())),
+            sent_requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -124,6 +126,13 @@ impl FakeMailProvider {
 
     pub fn sent_count(&self) -> usize {
         self.sent_messages.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn sent_requests(&self) -> Vec<UserInitiatedSend> {
+        self.sent_requests
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -273,6 +282,9 @@ impl MailProvider for FakeMailProvider {
         };
         if let Ok(mut sent) = self.sent_messages.lock() {
             sent.push(result.clone());
+        }
+        if let Ok(mut reqs) = self.sent_requests.lock() {
+            reqs.push(req.clone());
         }
         Ok(result)
     }

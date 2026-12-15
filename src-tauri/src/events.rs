@@ -131,6 +131,10 @@ pub struct SendQueueChangedEvent {
     pub queue_id: Option<String>,
     pub reason: String,
     pub active_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<DateTime<Utc>>,
 }
 
 /// Emitted when the user requests Quit while delayed sends remain `queued` (and none are actively in flight).

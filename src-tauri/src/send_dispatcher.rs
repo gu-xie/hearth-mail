@@ -84,12 +84,28 @@ pub fn emit_send_queue_changed(
     queue_id: Option<&str>,
     reason: &str,
 ) {
+    emit_send_queue_changed_with_schedule(state, sink, account_id, queue_id, reason, None, None);
+}
+
+/// Emits a `hearth://send-queue-changed` event with optional schedule metadata (`delay_seconds`, `send_at`),
+/// populated on `reason == "queued"` so main windows can show the Undo toast for pop-out sends.
+pub fn emit_send_queue_changed_with_schedule(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: Option<&str>,
+    queue_id: Option<&str>,
+    reason: &str,
+    delay_seconds: Option<u32>,
+    send_at: Option<DateTime<Utc>>,
+) {
     let active_count = count_active_outbox(&state.db, None).unwrap_or(0);
     sink.emit_send_queue_changed(SendQueueChangedEvent {
         account_id: account_id.map(ToString::to_string),
         queue_id: queue_id.map(ToString::to_string),
         reason: reason.to_string(),
         active_count,
+        delay_seconds,
+        send_at,
     });
 }
 
@@ -1456,6 +1472,119 @@ mod tests {
         let row = get_queued_send(&state.db, &id).unwrap().unwrap();
         assert_eq!(row.status, SendQueueStatus::Queued);
         assert_eq!(row.status_detail, Some(SendQueueStatusDetail::WaitingQuota));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Phase B test: Rich-text `body_html` is preserved end-to-end through queue_send -> dispatcher
+    // -> send_message_with_sink, and through undo_queued_send / edit_queued_send -> re-queue with
+    // a NEW idempotency_key (while reusing the old undone key is rejected).
+    #[tokio::test]
+    async fn rich_text_body_html_preserved_through_queue_dispatch_and_undo_requeue() {
+        let dir = temp_dir("hearth-send-phase-b-html");
+        let state = AppState::in_memory_demo_for_test(dir.join("config.toml"));
+        let sink = TestSink::default();
+
+        let rich_html = "<p>Hello <strong>team</strong>,</p><ul><li>Item <em>one</em></li><li><a href=\"https://example.com\">Link</a></li></ul>";
+        let plain_text = "Hello team,\n- Item one\n- Link (https://example.com)";
+
+        // Part 1: queue_send -> event carries delay_seconds & send_at -> dispatcher delivers exact body_html & body_text.
+        let mut req1 = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "Rich text dispatch", true);
+        req1.message.body_text = plain_text.to_string();
+        req1.message.body_html = Some(rich_html.to_string());
+        req1.idempotency_key = Some("idem-rich-dispatch".to_string());
+
+        let q1 = queue_send_with_sink(&state, &sink, req1).await.unwrap();
+        let q1_id = q1.id.clone().unwrap();
+        let q1_send_at = q1.send_at.unwrap();
+
+        {
+            let events = sink.queue_events.lock().unwrap();
+            let queued_ev = events
+                .iter()
+                .find(|e| e.reason == "queued" && e.queue_id.as_deref() == Some(q1_id.as_str()))
+                .expect("queued event emitted");
+            assert_eq!(queued_ev.delay_seconds, Some(10));
+            assert_eq!(queued_ev.send_at, Some(q1_send_at));
+        }
+
+        assert_eq!(
+            dispatch_due_sends(&state, &sink, q1_send_at + ChronoDuration::seconds(1)).await,
+            1
+        );
+        let delivered = state.fake_provider.sent_requests();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].body_text, plain_text);
+        assert_eq!(delivered[0].body_html.as_deref(), Some(rich_html));
+
+        // Part 2: queue_send -> undo_queued_send returns exact body_html & body_text;
+        // reusing old idempotency_key is rejected; re-queueing with a NEW key succeeds and dispatches exact body_html.
+        let mut req2 = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "Rich text undo", true);
+        req2.message.body_text = plain_text.to_string();
+        req2.message.body_html = Some(rich_html.to_string());
+        req2.idempotency_key = Some("idem-rich-undone-old".to_string());
+        req2.kind = Some("reply".to_string());
+
+        let q2 = queue_send_with_sink(&state, &sink, req2).await.unwrap();
+        let undone = undo_queued_send_with_sink(&state, &sink, q2.id.unwrap()).unwrap();
+        assert_eq!(undone.kind, "reply");
+        assert_eq!(undone.request.body_text, plain_text);
+        assert_eq!(undone.request.body_html.as_deref(), Some(rich_html));
+
+        // Reusing the undone row's idempotency_key must fail.
+        let reuse_err = queue_send_with_sink(
+            &state,
+            &sink,
+            QueueSendRequest {
+                message: undone.request.clone(),
+                idempotency_key: Some("idem-rich-undone-old".to_string()),
+                draft_id: undone.draft_id.clone(),
+                kind: Some(undone.kind.clone()),
+            },
+        )
+        .await
+        .expect_err("reusing undone idempotency_key must be rejected");
+        assert!(!reuse_err.is_empty());
+
+        // Re-queueing with a NEW idempotency_key succeeds and preserves exact body_html on edit + dispatch.
+        let q3 = queue_send_with_sink(
+            &state,
+            &sink,
+            QueueSendRequest {
+                message: undone.request.clone(),
+                idempotency_key: Some("idem-rich-requeue-edit".to_string()),
+                draft_id: undone.draft_id.clone(),
+                kind: Some("forward".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+        let edited = edit_queued_send_with_sink(&state, &sink, q3.id.unwrap()).unwrap();
+        assert_eq!(edited.kind, "forward");
+        assert_eq!(edited.request.body_text, plain_text);
+        assert_eq!(edited.request.body_html.as_deref(), Some(rich_html));
+
+        let q4 = queue_send_with_sink(
+            &state,
+            &sink,
+            QueueSendRequest {
+                message: edited.request,
+                idempotency_key: Some("idem-rich-requeue-final".to_string()),
+                draft_id: edited.draft_id,
+                kind: Some(edited.kind),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dispatch_due_sends(&state, &sink, q4.send_at.unwrap() + ChronoDuration::seconds(1))
+                .await,
+            1
+        );
+        let delivered_after = state.fake_provider.sent_requests();
+        assert_eq!(delivered_after.len(), 2);
+        assert_eq!(delivered_after[1].body_text, plain_text);
+        assert_eq!(delivered_after[1].body_html.as_deref(), Some(rich_html));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

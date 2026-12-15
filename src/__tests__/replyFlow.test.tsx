@@ -212,7 +212,10 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
     root = createRoot(host);
     vi.spyOn(hearthApi, "listAccounts").mockResolvedValue(TWO_ACCOUNTS);
     vi.spyOn(hearthApi, "listCategories").mockResolvedValue(BROWSER_DEMO_CATEGORIES);
-    vi.spyOn(hearthApi, "getConfig").mockResolvedValue(BROWSER_DEMO_CONFIG);
+    vi.spyOn(hearthApi, "getConfig").mockResolvedValue({
+      ...BROWSER_DEMO_CONFIG,
+      sending: { delay_seconds: 0 },
+    });
     vi.spyOn(hearthApi, "listNetworkLog").mockResolvedValue([]);
     vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
     vi.spyOn(hearthApi, "sendMessage").mockImplementation(async (req) => {
