@@ -103,6 +103,7 @@ export interface BuildPaletteItemsOptions {
   onCompose: () => void;
   onToggleStar: (thread: Thread) => void;
   onToggleUnread: (thread: Thread) => void;
+  onSelectAll?: () => void;
   onUndo: () => void;
   onOpenSearch?: () => void;
   onSwitchCategory: (categoryId: string) => void;
@@ -257,6 +258,15 @@ export function buildCommandPaletteItems(
       run: () => {
         if (selectedThread) opts.onToggleUnread(selectedThread);
       },
+    },
+    {
+      id: "select-all",
+      label: "Select all in view",
+      group: "Triage",
+      hint: "⌘A",
+      keywords: "select all threads bulk multi selection view",
+      disabled: !selectedThread,
+      run: () => opts.onSelectAll?.(),
     },
     {
       id: "undo",

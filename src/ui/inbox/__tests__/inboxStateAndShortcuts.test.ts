@@ -320,6 +320,15 @@ describe("useInboxShortcuts resolver", () => {
       delta: -1,
     });
     expect(resolveInboxShortcut({ key: "a" }, ctx)).toEqual({ type: "reply_all" });
+    expect(resolveInboxShortcut({ key: "a", metaKey: true }, ctx)).toEqual({
+      type: "select_all",
+    });
+    expect(resolveInboxShortcut({ key: "a", ctrlKey: true }, ctx)).toEqual({
+      type: "select_all",
+    });
+    expect(resolveInboxShortcut({ key: "A", metaKey: true, shiftKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "a", metaKey: true, altKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "a", ctrlKey: true, altKey: true }, ctx)).toBeNull();
     expect(resolveInboxShortcut({ key: "f" }, ctx)).toEqual({ type: "forward" });
     expect(resolveInboxShortcut({ key: "v" }, ctx)).toEqual({ type: "open_move_picker" });
     expect(resolveInboxShortcut({ key: "Delete" }, ctx)).toEqual({ type: "trash" });
@@ -470,13 +479,33 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: "1", target: contentEditableTarget }, ctx)).toBeNull();
     expect(resolveInboxShortcut({ key: "1", ctrlKey: true, target: inputTarget }, ctx)).toBeNull();
 
-    // Trash keys (Delete, Backspace, D, #) must never fire in text fields or contenteditable
+    // Trash keys (Delete, Backspace, D, #) and Cmd/Ctrl+A must never fire in text fields or contenteditable
     for (const target of [inputTarget, textareaTarget, contentEditableTarget]) {
       expect(resolveInboxShortcut({ key: "Delete", target }, ctx)).toBeNull();
       expect(resolveInboxShortcut({ key: "Backspace", target }, ctx)).toBeNull();
       expect(resolveInboxShortcut({ key: "d", target }, ctx)).toBeNull();
       expect(resolveInboxShortcut({ key: "#", shiftKey: true, target }, ctx)).toBeNull();
+      expect(resolveInboxShortcut({ key: "a", metaKey: true, target }, ctx)).toBeNull();
+      expect(resolveInboxShortcut({ key: "a", ctrlKey: true, target }, ctx)).toBeNull();
     }
+
+    // Cmd/Ctrl+A must not fire inside modals, menus, or when the Command Palette is open
+    const modalTarget = {
+      tagName: "DIV",
+      getAttribute: (name: string) => (name === "role" ? "dialog" : null),
+    } as unknown as EventTarget;
+    const menuTarget = {
+      tagName: "BUTTON",
+      getAttribute: (name: string) => (name === "role" ? "menu" : null),
+    } as unknown as EventTarget;
+    expect(resolveInboxShortcut({ key: "a", metaKey: true, target: modalTarget }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "a", ctrlKey: true, target: menuTarget }, ctx)).toBeNull();
+    expect(
+      resolveInboxShortcut({ key: "a", metaKey: true }, { ...ctx, paletteOpen: true }),
+    ).toBeNull();
+    expect(
+      resolveInboxShortcut({ key: "a", ctrlKey: true }, { ...ctx, paletteOpen: true }),
+    ).toBeNull();
 
     // Global shortcuts still work
     expect(resolveInboxShortcut({ key: "k", metaKey: true, target: inputTarget }, ctx)).toEqual({
@@ -674,6 +703,7 @@ describe("CommandPalette fuzzy filtering", () => {
       onCompose: vi.fn(),
       onToggleStar: vi.fn(),
       onToggleUnread: vi.fn(),
+      onSelectAll: vi.fn(),
       onUndo: vi.fn(),
       onSwitchCategory: vi.fn(),
       onSwitchAccount: vi.fn(),
@@ -706,6 +736,12 @@ describe("CommandPalette fuzzy filtering", () => {
     expect(items.find((i) => i.id === "prev-category")?.hint).toBe("←");
     expect(items.find((i) => i.id === "next-category")?.hint).toBe("→");
     expect(items.find((i) => i.id === "shortcuts-hud")?.hint).toBe("?");
+    expect(items.find((i) => i.id === "select-all")).toMatchObject({
+      label: "Select all in view",
+      group: "Triage",
+      hint: "⌘A",
+    });
+    expect(filterCommandPaletteItems(items, "select all")[0]?.id).toBe("select-all");
   });
 
   it("includes Inbox, Archived, Starred, All Mail, Spam, and dynamic categories in Command Palette (AC 12)", () => {
@@ -749,6 +785,7 @@ describe("CommandPalette fuzzy filtering", () => {
       onCompose: vi.fn(),
       onToggleStar: vi.fn(),
       onToggleUnread: vi.fn(),
+      onSelectAll: vi.fn(),
       onUndo: vi.fn(),
       onOpenInbox,
       onOpenArchived,

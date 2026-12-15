@@ -86,6 +86,8 @@ describe("ShortcutsHud navigation and mailbox jump listings (AC 12)", () => {
     expect(html).toContain("→");
     expect(html).toContain("Hold ⌃");
     expect(html).toContain("Reveal sidebar shortcut hints");
+    expect(html).toContain("Select all in view");
+    expect(html).toContain("⌘A");
     expect(html).not.toContain("G P");
   });
 });
