@@ -179,13 +179,7 @@ export function PrivacyControlsSettings({
             </span>
           )}
         </div>
-        <p
-          style={{
-            margin: "0 0 var(--space-3)",
-            fontSize: "var(--text-md)",
-            color: "var(--text-secondary)",
-          }}
-        >
+        <p className="hearth-section-copy">
           Inspect every outbound mail sync, AI classification, draft request,
           OAuth exchange, and manual send recorded in SQLite{" "}
           <code className="hearth-mono">network_log</code>.
@@ -195,7 +189,8 @@ export function PrivacyControlsSettings({
           className="hearth-btn primary"
           onClick={onOpenNetworkLog}
         >
-          Open What Left My Mac <Icon name="forward" />
+          <span>Open What Left My Mac</span>
+          <Icon name="forward" size={14} />
         </button>
       </div>
 
@@ -203,13 +198,7 @@ export function PrivacyControlsSettings({
         <div className="hearth-section-head">
           <span className="hearth-section-title">Data Export &amp; Keychain Hygiene</span>
         </div>
-        <p
-          style={{
-            margin: "0 0 var(--space-3)",
-            fontSize: "var(--text-md)",
-            color: "var(--text-secondary)",
-          }}
-        >
+        <p className="hearth-section-copy">
           Export your sanitized configuration and network audit log as JSON.
           API keys and OAuth tokens remain solely in macOS Keychain (
           <code className="hearth-mono">com.hearthmail.app</code>) and are
@@ -224,14 +213,7 @@ export function PrivacyControlsSettings({
           {exporting ? "Exporting..." : "Export Config & Network Audit JSON"}
         </button>
         {exportStatus && (
-          <div
-            role="status"
-            style={{
-              marginTop: "var(--space-2)",
-              fontSize: "var(--text-md)",
-              color: "var(--text-secondary)",
-            }}
-          >
+          <div role="status" className="hearth-export-status">
             {exportStatus}
           </div>
         )}

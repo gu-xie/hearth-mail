@@ -263,7 +263,7 @@ export function AiClassifierSettings({
           </span>
         </div>
 
-        <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
+        <div className="hearth-config-grid hearth-section-gap">
           <div className="hearth-config-field">
             <label
               htmlFor="classifier-active-select"
@@ -497,24 +497,15 @@ export function AiClassifierSettings({
 
         {testResult && (
           <div className="hearth-test-box hearth-connection-result" role="status">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                gap: "var(--space-2)",
-                flexWrap: "wrap",
-                marginBottom: "var(--space-1)",
-              }}
-            >
+            <div className="hearth-test-box-head">
               <span
-                style={{
-                  color:
-                    testResult.health.status === "healthy"
-                      ? "var(--green)"
-                      : testResult.health.status === "unavailable"
-                        ? "var(--red)"
-                        : "var(--amber)",
-                }}
+                className={
+                  testResult.health.status === "healthy"
+                    ? "hearth-test-status-ok"
+                    : testResult.health.status === "unavailable"
+                      ? "hearth-test-status-error"
+                      : "hearth-test-status-warn"
+                }
               >
                 [{testResult.profileId}] status={testResult.health.status}
                 {testResult.health.latency_ms !== null &&
@@ -522,19 +513,19 @@ export function AiClassifierSettings({
                   ? ` · ${testResult.health.latency_ms}ms`
                   : ""}
               </span>
-              <span style={{ color: "var(--text-muted)" }}>
+              <span className="hearth-test-checked">
                 {testResult.health.checked_at}
               </span>
             </div>
 
             {testResult.health.message && (
-              <div style={{ color: "var(--text-secondary)" }}>
+              <div className="hearth-test-detail">
                 {testResult.health.message}
               </div>
             )}
 
             {testResult.sampleDecision && (
-              <div style={{ color: "var(--text-secondary)", marginTop: "var(--space-1)" }}>
+              <div className="hearth-test-sample">
                 Sample DecisionResponse → label=
                 <strong>
                   "{testResult.sampleDecision.label ?? "none"}"
@@ -580,7 +571,7 @@ export function AiClassifierSettings({
               />
             </div>
 
-            <div className="hearth-config-grid" style={{ marginBottom: "var(--space-2)" }}>
+            <div className="hearth-config-grid hearth-section-gap-sm">
               <div className="hearth-config-field">
                 <label
                   htmlFor="clf-edit-id"
@@ -670,10 +661,7 @@ export function AiClassifierSettings({
                     />
                   </div>
 
-                  <div
-                    className="hearth-config-field"
-                    style={{ gridColumn: "1 / -1" }}
-                  >
+                  <div className="hearth-config-field hearth-config-field-full">
                     <label
                       htmlFor="clf-edit-keychain"
                       className="hearth-config-field-label"
@@ -704,7 +692,7 @@ export function AiClassifierSettings({
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
+            <div className="hearth-btn-row-end">
               <button
                 type="button"
                 className="hearth-btn"
@@ -786,7 +774,7 @@ export function AiClassifierSettings({
               />
             </div>
 
-            <div className="hearth-config-grid" style={{ marginTop: "var(--space-2)" }}>
+            <div className="hearth-config-grid hearth-compare-grid">
               <div className="hearth-config-field">
                 <label
                   htmlFor="classifier-compare-primary"

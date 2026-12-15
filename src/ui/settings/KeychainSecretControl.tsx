@@ -91,14 +91,7 @@ export function KeychainSecretControl({
 
   return (
     <div className="hearth-keychain-box">
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "var(--space-2)",
-          flexWrap: "wrap",
-        }}
-      >
+      <div className="hearth-keychain-meta">
         <span
           className={`hearth-badge ${
             hasSecret ? "badge-mac" : "hearth-badge-neutral"
@@ -106,10 +99,7 @@ export function KeychainSecretControl({
         >
           {hasSecret ? "Stored in Keychain" : "Not set"}
         </span>
-        <span
-          className="hearth-mono"
-          style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}
-        >
+        <span className="hearth-mono hearth-keychain-label">
           Keychain item: {effectiveKey}
         </span>
       </div>
@@ -147,14 +137,7 @@ export function KeychainSecretControl({
       </form>
 
       {statusError && (
-        <div
-          role="alert"
-          style={{
-            width: "100%",
-            fontSize: "var(--text-sm)",
-            color: "var(--red)",
-          }}
-        >
+        <div role="alert" className="hearth-keychain-error">
           Keychain error: {statusError}
         </div>
       )}

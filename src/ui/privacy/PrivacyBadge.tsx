@@ -39,7 +39,7 @@ export function PrivacyBadge({ badge, className = "" }: PrivacyBadgeProps) {
       data-scope={badge.scope}
       title={title}
     >
-      <Icon name={scopeIcons[badge.scope]} />
+      <Icon name={scopeIcons[badge.scope]} size={14} />
       <span>{badge.label}</span>
     </span>
   );

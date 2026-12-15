@@ -251,7 +251,7 @@ export function AiDraftingSettings({
           </span>
         </div>
 
-        <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
+        <div className="hearth-config-grid hearth-section-gap">
           <div className="hearth-config-field">
             <label
               htmlFor="drafting-active-select"
@@ -477,24 +477,15 @@ export function AiDraftingSettings({
 
         {testResult && (
           <div className="hearth-test-box hearth-connection-result" role="status">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                gap: "var(--space-2)",
-                flexWrap: "wrap",
-                marginBottom: "var(--space-1)",
-              }}
-            >
+            <div className="hearth-test-box-head">
               <span
-                style={{
-                  color:
-                    testResult.health.status === "healthy"
-                      ? "var(--green)"
-                      : testResult.health.status === "unavailable"
-                        ? "var(--red)"
-                        : "var(--amber)",
-                }}
+                className={
+                  testResult.health.status === "healthy"
+                    ? "hearth-test-status-ok"
+                    : testResult.health.status === "unavailable"
+                      ? "hearth-test-status-error"
+                      : "hearth-test-status-warn"
+                }
               >
                 [{testResult.profileId}] status={testResult.health.status}
                 {testResult.health.latency_ms !== null &&
@@ -502,19 +493,19 @@ export function AiDraftingSettings({
                   ? ` · ${testResult.health.latency_ms}ms`
                   : ""}
               </span>
-              <span style={{ color: "var(--text-muted)" }}>
+              <span className="hearth-test-checked">
                 {testResult.health.checked_at}
               </span>
             </div>
 
             {(testResult.health.message || testResult.error) && (
-              <div style={{ color: "var(--text-secondary)" }}>
+              <div className="hearth-test-detail">
                 {testResult.health.message ?? testResult.error}
               </div>
             )}
 
             {(testResult.sampleDraft || testResult.model) && (
-              <div style={{ color: "var(--text-secondary)", marginTop: "var(--space-1)" }}>
+              <div className="hearth-test-sample">
                 {testResult.sampleDraft ? (
                   <>
                     Sample DraftResponse → model=
@@ -556,7 +547,7 @@ export function AiDraftingSettings({
               />
             </div>
 
-            <div className="hearth-config-grid" style={{ marginBottom: "var(--space-2)" }}>
+            <div className="hearth-config-grid hearth-section-gap-sm">
               <div className="hearth-config-field">
                 <label
                   htmlFor="draft-edit-id"
@@ -641,10 +632,7 @@ export function AiDraftingSettings({
                     />
                   </div>
 
-                  <div
-                    className="hearth-config-field"
-                    style={{ gridColumn: "1 / -1" }}
-                  >
+                  <div className="hearth-config-field hearth-config-field-full">
                     <label
                       htmlFor="draft-edit-keychain"
                       className="hearth-config-field-label"
@@ -675,7 +663,7 @@ export function AiDraftingSettings({
               </div>
             )}
 
-            <div style={{ display: "flex", gap: "var(--space-2)", justifyContent: "flex-end" }}>
+            <div className="hearth-btn-row-end">
               <button
                 type="button"
                 className="hearth-btn"

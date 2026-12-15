@@ -61,6 +61,36 @@ export function normalizeSettingsTab(tab: SettingsTabId): {
   return { tab };
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as Partial<HTMLElement>;
+  const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  if (el.isContentEditable) {
+    return true;
+  }
+  if (typeof el.closest === "function") {
+    return Boolean(
+      el.closest(
+        'input, textarea, select, [contenteditable=""], [contenteditable="true"]',
+      ),
+    );
+  }
+  return false;
+}
+
+const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
+  "accounts",
+  "ai",
+  "notifications",
+  "layout",
+  "privacy_controls",
+  "network_log",
+  "updates",
+];
+
 export interface SettingsPanelProps {
   /** Controlled config; when omitted, loads from `hearthApi.getConfig()` or `DEFAULT_APP_CONFIG`. */
   config?: AppConfig | null;
@@ -120,6 +150,11 @@ export function SettingsPanel({
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
     initialNormalized.tab,
   );
+  const activeTabRef = useRef<NormalizedSettingsTabId>(activeTab);
+  activeTabRef.current = activeTab;
+  const tabRefs = useRef<
+    Partial<Record<NormalizedSettingsTabId, HTMLButtonElement | null>>
+  >({});
   const [aiSubtab, setAiSubtab] = useState<AiSubtabId>(
     initialNormalized.aiSubtab ?? "classifier",
   );
@@ -257,10 +292,40 @@ export function SettingsPanel({
   ]);
 
   useEffect(() => {
-    if (!onClose || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+
       if (e.key === "Escape") {
-        onClose();
+        onClose?.();
+        return;
+      }
+
+      if (
+        (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        if (
+          isEditableTarget(e.target) ||
+          (typeof document !== "undefined" &&
+            isEditableTarget(document.activeElement))
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const idx = ORDERED_SETTINGS_TABS.indexOf(activeTabRef.current);
+        const nextIdx =
+          idx === -1
+            ? 0
+            : (idx + delta + ORDERED_SETTINGS_TABS.length) %
+              ORDERED_SETTINGS_TABS.length;
+        const nextId = ORDERED_SETTINGS_TABS[nextIdx];
+        activeTabRef.current = nextId;
+        setActiveTab(nextId);
+        tabRefs.current[nextId]?.scrollIntoView?.({ block: "nearest" });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -406,7 +471,7 @@ export function SettingsPanel({
   return (
     <div
       className="hearth-settings-root"
-      data-theme={resolvedThemeAttr} data-palette={config.layout.palette}
+      data-theme={resolvedThemeAttr}
       aria-label="Hearth Mail Settings"
     >
       <header className="hearth-settings-topbar" data-tauri-drag-region>
@@ -417,10 +482,11 @@ export function SettingsPanel({
             onClick={() => onClose?.()}
             aria-label="Close Settings and return to inbox"
           >
-            <Icon name="back" />
+            <Icon name="back" size={14} />
             <span>Back to Inbox</span>
             <KeyboardHint>Esc</KeyboardHint>
           </button>
+          <span className="hearth-settings-topbar-sep" aria-hidden="true" />
           <span className="hearth-settings-topbar-title">Settings</span>
         </div>
 
@@ -466,6 +532,9 @@ export function SettingsPanel({
               {group.tabs.map((tab) => (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
                   type="button"
                   className={`hearth-settings-tab ${
                     activeTab === tab.id ? "active" : ""
@@ -480,6 +549,17 @@ export function SettingsPanel({
               ))}
             </div>
           ))}
+          <div className="hearth-settings-subnav-hint" aria-hidden="true">
+            <span className="hearth-settings-hint-group">
+              <KeyboardHint>↑</KeyboardHint>
+              <KeyboardHint>↓</KeyboardHint>
+              <span>Sections</span>
+            </span>
+            <span className="hearth-settings-hint-group">
+              <KeyboardHint>Esc</KeyboardHint>
+              <span>Inbox</span>
+            </span>
+          </div>
         </nav>
 
         <main className="hearth-settings-content">
