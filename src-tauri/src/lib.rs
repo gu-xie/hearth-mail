@@ -26,6 +26,7 @@ use tauri::{Emitter, Manager, WindowEvent};
 pub const ALL_COMMAND_NAMES: &[&str] = &[
     "open_popout",
     "list_accounts",
+    "list_account_tab_sources",
     "start_oauth_login",
     "remove_account",
     "test_imap_connection",
@@ -252,16 +253,26 @@ pub fn run() {
                 scheduler_state.demo_mode,
             );
             if !scheduler_state.demo_mode
-                && scheduler_state.db.needs_v4_reclassify().unwrap_or(false)
+                && (scheduler_state.db.needs_v6_reclassify().unwrap_or(false)
+                    || scheduler_state.db.needs_v4_reclassify().unwrap_or(false))
             {
                 let reclass_state = scheduler_state.clone();
                 let reclass_sink = Arc::clone(&sink);
                 tauri::async_runtime::spawn(async move {
-                    let _ = commands::run_v4_reclassify_if_needed(
-                        &reclass_state,
-                        reclass_sink.as_ref(),
-                    )
-                    .await;
+                    if reclass_state.db.needs_v6_reclassify().unwrap_or(false) {
+                        let _ = commands::run_v6_reclassify_if_needed(
+                            &reclass_state,
+                            reclass_sink.as_ref(),
+                        )
+                        .await;
+                    }
+                    if reclass_state.db.needs_v4_reclassify().unwrap_or(false) {
+                        let _ = commands::run_v4_reclassify_if_needed(
+                            &reclass_state,
+                            reclass_sink.as_ref(),
+                        )
+                        .await;
+                    }
                 });
             }
             let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
@@ -315,6 +326,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             popout::open_popout,
             commands::list_accounts,
+            commands::list_account_tab_sources,
             commands::start_oauth_login,
             commands::remove_account,
             commands::test_imap_connection,
@@ -554,10 +566,10 @@ mod tests {
                         "request_id": "mock-req",
                         "provider_id": "mock-jev",
                         "model": "clef-flash",
-                        "label": "needs-reply",
+                        "label": "receipts",
                         "confidence": 0.94,
                         "scores": [
-                            { "label": "needs-reply", "probability": 0.94 },
+                            { "label": "receipts", "probability": 0.94 },
                             { "label": "notifications", "probability": 0.06 }
                         ],
                         "raw_score": null,
@@ -609,12 +621,12 @@ mod tests {
         assert_eq!(report.status, "ok");
         assert_eq!(report.accounts_synced, 2);
         assert!(report.threads_synced >= 16);
-        assert_eq!(report.visible_categories_count, 9);
+        assert_eq!(report.visible_categories_count, 11);
         assert!(report.deterministic_rules_zero_network_verified);
         assert!(report.sender_learning_and_undo_verified);
         assert!(report.manual_move_preserved_on_reclassify);
         assert!(report.robinhood_demo_alerts_count >= 7);
-        assert_eq!(report.classified_label.as_deref(), Some("needs-reply"));
+        assert_eq!(report.classified_label.as_deref(), Some("receipts"));
         assert!(report.network_log_classify_entries >= 1);
         assert!(report.archived_then_restored);
         assert!(report.draft_length > 0);

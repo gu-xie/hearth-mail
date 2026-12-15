@@ -365,7 +365,7 @@ describe("Fix 4: Overlay open -> close cycles preserve arrow navigation", () => 
 
     expect(activeTitle()).toBe("Inbox");
     await press("ArrowRight");
-    expect(activeTitle()).toBe("Needs Reply");
+    expect(activeTitle()).toBe("Primary");
     await press("ArrowLeft");
     expect(activeTitle()).toBe("Inbox");
     expect(selectedRowId()).toBe("thr-demo-1");

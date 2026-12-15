@@ -73,7 +73,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   notifications: {
     enabled: true,
     accounts: [],
-    categories: ["needs-reply", "security"],
+    categories: ["primary", "needs-reply"],
     quiet_hours: {
       enabled: false,
       start: "22:00",
@@ -102,14 +102,16 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
 };
 
 export const DEFAULT_CATEGORIES = [
-  { slug: "needs-reply", name: "Needs Reply" },
-  { slug: "receipts", name: "Receipts & Purchases" },
-  { slug: "shipping", name: "Shipping & Deliveries" },
-  { slug: "security", name: "Security & Account" },
-  { slug: "newsletters", name: "Newsletters" },
-  { slug: "promotions", name: "Promotions" },
+  { slug: "primary", name: "Primary" },
   { slug: "social", name: "Social" },
-  { slug: "notifications", name: "Notifications" },
+  { slug: "promotions", name: "Promotions" },
+  { slug: "updates", name: "Updates" },
+  { slug: "forums", name: "Forums" },
+  { slug: "needs-reply", name: "Needs Reply" },
+  { slug: "receipts", name: "Updates › Receipts" },
+  { slug: "shipping", name: "Updates › Shipping" },
+  { slug: "security", name: "Updates › Security" },
+  { slug: "notifications", name: "Updates › Notifications" },
 ] as const;
 
 export const SHORTCUT_MAPS = ["hearth", "superhuman", "gmail"] as const;

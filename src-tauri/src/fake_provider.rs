@@ -116,6 +116,12 @@ impl FakeMailProvider {
             .unwrap_or_default()
     }
 
+    pub fn clear_applied_ops(&self) {
+        if let Ok(mut ops) = self.applied_ops.lock() {
+            ops.clear();
+        }
+    }
+
     pub fn sent_count(&self) -> usize {
         self.sent_messages.lock().map(|g| g.len()).unwrap_or(0)
     }
@@ -191,6 +197,18 @@ impl MailProvider for FakeMailProvider {
                     {
                         ft.thread.category_id = Some(cat.to_string());
                         ft.thread.classification_source =
+                            Some(hearth_core::CLASSIFICATION_SOURCE_MANUAL.to_string());
+                    }
+                }
+                OpKind::SetNeedsReply => {
+                    if let Some(flag) = op
+                        .payload_json
+                        .as_ref()
+                        .and_then(|v| v.get("needs_reply"))
+                        .and_then(|v| v.as_bool())
+                    {
+                        ft.thread.needs_reply = flag;
+                        ft.thread.needs_reply_source =
                             Some(hearth_core::CLASSIFICATION_SOURCE_MANUAL.to_string());
                     }
                 }
@@ -279,6 +297,10 @@ fn make_single_demo_thread(
     body_html: Option<&str>,
     category_id: &str,
     classification_source: &str,
+    sub_category_id: Option<&str>,
+    sub_classification_source: Option<&str>,
+    needs_reply: bool,
+    needs_reply_source: Option<&str>,
     provider_id: &str,
     is_unread: bool,
     is_starred: bool,
@@ -296,6 +318,10 @@ fn make_single_demo_thread(
             snippet: snippet.to_string(),
             participants: vec![from.clone(), to.clone()],
             category_id: Some(category_id.to_string()),
+            sub_category_id: sub_category_id.map(ToString::to_string),
+            sub_classification_source: sub_classification_source.map(ToString::to_string),
+            needs_reply,
+            needs_reply_source: needs_reply_source.map(ToString::to_string),
             is_unread,
             is_starred,
             is_archived: false,
@@ -341,7 +367,7 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
     let empty_labels: Vec<Label> = Vec::new();
 
     let mut threads = vec![
-        // 1. Needs Reply (human direct question — Work, kept newest on work account for smoke/tests)
+        // 1. Primary + Needs Reply (human direct question — Work, kept newest on work account for smoke/tests)
         FetchedThread {
             thread: Thread {
                 id: "thr-demo-1".to_string(),
@@ -353,7 +379,11 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
                     addr("Maya Lin", "maya.lin@northstar-demo.example"),
                     work_me.clone(),
                 ],
-                category_id: Some("cat-needs-reply".to_string()),
+                category_id: Some("cat-primary".to_string()),
+                sub_category_id: None,
+                sub_classification_source: None,
+                needs_reply: true,
+                needs_reply_source: Some("rule".to_string()),
                 is_unread: true,
                 is_starred: true,
                 is_archived: false,
@@ -361,10 +391,15 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
                 snoozed_until: None,
                 last_message_at: now - ChronoDuration::minutes(12),
                 message_count: 2,
-                label_ids: vec!["INBOX".to_string(), "UNREAD".to_string(), "STARRED".to_string()],
-                ai_confidence: Some(0.93),
-                ai_provider_id: Some("local".to_string()),
-                classification_source: Some("model".to_string()),
+                label_ids: vec![
+                    "INBOX".to_string(),
+                    "UNREAD".to_string(),
+                    "STARRED".to_string(),
+                    "CATEGORY_PERSONAL".to_string(),
+                ],
+                ai_confidence: Some(1.0),
+                ai_provider_id: Some("gmail".to_string()),
+                classification_source: Some("gmail_category".to_string()),
                 created_at: now - ChronoDuration::hours(3),
                 updated_at: now - ChronoDuration::minutes(12),
             },
@@ -389,7 +424,7 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
                     is_draft: false,
                     has_attachments: false,
                     headers_json: None,
-                    label_ids: vec!["INBOX".to_string()],
+                    label_ids: vec!["INBOX".to_string(), "CATEGORY_PERSONAL".to_string()],
                     created_at: now - ChronoDuration::hours(3),
                 },
                 Message {
@@ -412,13 +447,17 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
                     is_draft: false,
                     has_attachments: false,
                     headers_json: None,
-                    label_ids: vec!["INBOX".to_string(), "UNREAD".to_string()],
+                    label_ids: vec![
+                        "INBOX".to_string(),
+                        "UNREAD".to_string(),
+                        "CATEGORY_PERSONAL".to_string(),
+                    ],
                     created_at: now - ChronoDuration::minutes(12),
                 },
             ],
             labels: empty_labels,
         },
-        // 2. Needs Reply (allowlisted e-signature request)
+        // 2. Updates > Notifications + Needs Reply (allowlisted e-signature request)
         make_single_demo_thread(
             "thr-demo-esign-req",
             DEMO_WORK_ACCOUNT_ID,
@@ -428,16 +467,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Northstar Ops sent you a document to review and sign.",
             "Please review and sign the Synthetic Vendor NDA 2026 document before Friday.",
             None,
-            "cat-needs-reply",
-            "allowlist",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-notifications"),
+            Some("rule"),
+            true,
+            Some("allowlist"),
             "rules",
             true,
             false,
-            vec!["INBOX", "UNREAD"],
+            vec!["INBOX", "UNREAD", "CATEGORY_UPDATES"],
             Some(serde_json::json!({ "List-Unsubscribe": "<mailto:unsub@docusign.net>" })),
             now - ChronoDuration::minutes(28),
         ),
-        // 3. Notifications (e-signature completed notice — NOT Needs Reply)
+        // 3. Updates > Notifications (e-signature completed notice — NOT Needs Reply)
         make_single_demo_thread(
             "thr-demo-esign-done",
             DEMO_WORK_ACCOUNT_ID,
@@ -447,16 +490,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "All parties have finished signing the document.",
             "Your document Synthetic Vendor NDA 2026 is completed and signed by all parties. No action is needed.",
             None,
-            "cat-notifications",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             Some(serde_json::json!({ "List-Unsubscribe": "<mailto:unsub@docusign.net>" })),
             now - ChronoDuration::minutes(45),
         ),
-        // 4. Needs Reply (allowlisted Swappa buyer comment)
+        // 4. Updates > Notifications + Needs Reply (allowlisted Swappa buyer comment)
         make_single_demo_thread(
             "thr-demo-swappa-comment",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -466,16 +513,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Buyer asked whether the original USB-C cable and box are included.",
             "A buyer left a new comment on your Swappa listing #SYN-4021: Does it include the original box and cable?",
             None,
-            "cat-needs-reply",
-            "allowlist",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-notifications"),
+            Some("rule"),
+            true,
+            Some("allowlist"),
             "rules",
             true,
             false,
-            vec!["INBOX", "UNREAD"],
+            vec!["INBOX", "UNREAD", "CATEGORY_UPDATES"],
             Some(serde_json::json!({ "List-Unsubscribe": "<mailto:unsub@swappa.com>" })),
             now - ChronoDuration::minutes(55),
         ),
-        // 5. Notifications (non-comment Swappa mail — NOT Needs Reply)
+        // 5. Updates > Notifications (non-comment Swappa mail — bulk guard keeps needs_reply = false)
         make_single_demo_thread(
             "thr-demo-swappa-notice",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -485,16 +536,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Average resale prices for laptops shifted 2% this week.",
             "Here is your automated weekly market price summary on Swappa.",
             None,
-            "cat-notifications",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             Some(serde_json::json!({ "List-Unsubscribe": "<mailto:unsub@swappa.com>" })),
             now - ChronoDuration::hours(1),
         ),
-        // 6. Receipts & Purchases (order receipt)
+        // 6. Updates > Receipts (order receipt)
         make_single_demo_thread(
             "thr-demo-3",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -504,16 +559,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Total charged: $28.50 — Single-origin beans shipped via Ground.",
             "Thank you for your order #4821.\n\nItems:\n- 2x Whole Bean Roast (12oz): $28.50\nShipping: Free\nTotal: $28.50",
             Some("<p>Thank you for your order <strong>#4821</strong>.</p><ul><li>2x Whole Bean Roast (12oz): $28.50</li><li>Total: <strong>$28.50</strong></li></ul>"),
-            "cat-receipts",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-receipts"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             None,
             now - ChronoDuration::hours(2),
         ),
-        // 7. Receipts & Purchases (refund / cancellation)
+        // 7. Updates > Receipts (refund / cancellation)
         make_single_demo_thread(
             "thr-demo-receipt-refund",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -523,16 +582,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Your subscription cancellation is confirmed and $19.00 was refunded.",
             "We have processed your refund of $19.00 for invoice #CN-7741 following your subscription cancellation.",
             None,
-            "cat-receipts",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-receipts"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             None,
             now - ChronoDuration::hours(3),
         ),
-        // 8. Shipping & Deliveries (USPS Informed Delivery)
+        // 8. Updates > Shipping (USPS Informed Delivery)
         make_single_demo_thread(
             "thr-demo-shipping-usps",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -542,16 +605,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "1 package expected to arrive by 6:00 PM today.",
             "USPS Informed Delivery Daily Digest: 1 package is out for delivery today. Tracking #9400111899223344556677.",
             None,
-            "cat-shipping",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-shipping"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             true,
             false,
-            vec!["INBOX", "UNREAD"],
+            vec!["INBOX", "UNREAD", "CATEGORY_UPDATES"],
             Some(serde_json::json!({ "Precedence": "bulk" })),
             now - ChronoDuration::hours(3) - ChronoDuration::minutes(15),
         ),
-        // 9. Shipping & Deliveries (UPS shipped)
+        // 9. Updates > Shipping (UPS shipped)
         make_single_demo_thread(
             "thr-demo-shipping-ups",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -561,16 +628,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Scheduled delivery: Thursday by end of day.",
             "Your package from Cedar Ridge Roasters has shipped via UPS Ground. Tracking number: 1Z999AA10123456784.",
             None,
-            "cat-shipping",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-shipping"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             Some(serde_json::json!({ "Precedence": "bulk" })),
             now - ChronoDuration::hours(4),
         ),
-        // 10. Security & Account (2FA / login alert)
+        // 10. Updates > Security (2FA / login alert)
         make_single_demo_thread(
             "thr-demo-security-1",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -580,16 +651,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Use verification code 482910 to confirm your new sign-in.",
             "We noticed a new sign-in on MacBook Pro. Your one-time verification code is 482910. If this wasn't you, reset your password.",
             None,
-            "cat-security",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-security"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             true,
             false,
-            vec!["INBOX", "UNREAD"],
+            vec!["INBOX", "UNREAD", "CATEGORY_UPDATES"],
             None,
             now - ChronoDuration::hours(4) - ChronoDuration::minutes(20),
         ),
-        // 11. Newsletters
+        // 11. Promotions (newsletter folded into Promotions per #112)
         make_single_demo_thread(
             "thr-demo-4",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -599,19 +674,23 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "This week: keeping user data on your Mac, deterministic ops queues, and clean keyboard triage.",
             "Local-First Weekly #112\n\n1. Optimistic UI updates backed by SQLite WAL\n2. Verifiable network logs so users always know what leaves their device\n3. Why keyboard-first triage still wins.",
             None,
-            "cat-newsletters",
-            "rule",
-            "rules",
+            "cat-promotions",
+            "gmail_category",
+            None,
+            None,
+            false,
+            None,
+            "gmail",
             true,
             false,
-            vec!["INBOX", "UNREAD"],
+            vec!["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"],
             Some(serde_json::json!({
                 "List-Unsubscribe": "<mailto:unsub@localfirst-demo.example>",
                 "List-Id": "<weekly.localfirst-demo.example>"
             })),
             now - ChronoDuration::hours(5),
         ),
-        // 12. Promotions
+        // 12. Promotions (sales offer)
         make_single_demo_thread(
             "thr-demo-promo-1",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -622,8 +701,12 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Shop our seasonal flash sale and save 30% off all weekend packs. Limited time offer ends Sunday.",
             None,
             "cat-promotions",
-            "rule",
-            "rules",
+            "gmail_category",
+            None,
+            None,
+            false,
+            None,
+            "gmail",
             false,
             false,
             vec!["INBOX", "CATEGORY_PROMOTIONS"],
@@ -644,11 +727,15 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Jordan Lee invited you to join their professional network on LinkedIn.",
             None,
             "cat-social",
-            "rule",
-            "rules",
+            "gmail_category",
+            None,
+            None,
+            false,
+            None,
+            "gmail",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_SOCIAL"],
             Some(serde_json::json!({ "List-Unsubscribe": "<mailto:unsub@linkedin.com>" })),
             now - ChronoDuration::hours(6),
         ),
@@ -663,18 +750,48 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Here are today's popular discussions in r/rust and r/localfirst on Reddit.",
             None,
             "cat-social",
-            "rule",
-            "rules",
+            "gmail_category",
+            None,
+            None,
+            false,
+            None,
+            "gmail",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_SOCIAL"],
             Some(serde_json::json!({
                 "List-Unsubscribe": "<mailto:unsub@redditmail.com>",
                 "Precedence": "bulk"
             })),
             now - ChronoDuration::hours(6) - ChronoDuration::minutes(20),
         ),
-        // 15. Notifications (CI build update)
+        // 15. Forums (mailing list thread — covers CATEGORY_FORUMS)
+        make_single_demo_thread(
+            "thr-demo-forum-1",
+            DEMO_WORK_ACCOUNT_ID,
+            addr("SQLite Users List", "list@sqlite-forum-demo.example"),
+            work_me.clone(),
+            "[sqlite-users] WAL checkpoint tuning for desktop apps",
+            "Thread discussing incremental WAL checkpoints on Apple Silicon.",
+            "Hi everyone, sharing benchmark numbers for WAL2 checkpoint intervals in local-first desktop apps.",
+            None,
+            "cat-forums",
+            "gmail_category",
+            None,
+            None,
+            false,
+            None,
+            "gmail",
+            false,
+            false,
+            vec!["INBOX", "CATEGORY_FORUMS"],
+            Some(serde_json::json!({
+                "List-Id": "<sqlite-users.sqlite-forum-demo.example>",
+                "Precedence": "list"
+            })),
+            now - ChronoDuration::hours(6) - ChronoDuration::minutes(40),
+        ),
+        // 16. Updates > Notifications (CI build update)
         make_single_demo_thread(
             "thr-demo-5",
             DEMO_WORK_ACCOUNT_ID,
@@ -684,16 +801,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "All workspace unit and integration checks completed cleanly on macOS arm64.",
             "Build #904 passed on macos-arm64.\nDuration: 18s\nArtifacts: Hearth Mail.app",
             None,
-            "cat-notifications",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             None,
             now - ChronoDuration::hours(7),
         ),
-        // 16. Needs Reply (human personal)
+        // 17. Primary + Needs Reply (human personal)
         make_single_demo_thread(
             "thr-demo-6",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -703,16 +824,20 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             "Are we still aiming for 8:30 AM at the north parking lot?",
             "Hey Alex!\n\nAre we still aiming for 8:30 AM at the north parking lot on Saturday? Let me know if I should bring extra thermoses.\n\n— Samira",
             None,
-            "cat-needs-reply",
-            "model",
-            "local",
+            "cat-primary",
+            "gmail_category",
+            None,
+            None,
+            true,
+            Some("rule"),
+            "gmail",
             true,
             true,
-            vec!["INBOX", "UNREAD", "STARRED"],
+            vec!["INBOX", "UNREAD", "STARRED", "CATEGORY_PERSONAL"],
             None,
             now - ChronoDuration::hours(9),
         ),
-        // 17. Spam (Gmail SPAM label)
+        // 18. Spam (Gmail SPAM label)
         make_single_demo_thread(
             "thr-demo-spam-1",
             DEMO_PERSONAL_ACCOUNT_ID,
@@ -724,6 +849,10 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             None,
             "cat-spam",
             "gmail_spam",
+            None,
+            None,
+            false,
+            None,
             "gmail-spam",
             true,
             false,
@@ -733,8 +862,8 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
         ),
     ];
 
-    // 18..24. 7 synthetic Robinhood order alerts on the SAME day with 7 distinct tickers
-    // (for daily per-sender Notifications bundle: 5 tickers + "+2", expands to all 7 alerts).
+    // 19..25. 7 synthetic Robinhood order alerts on the SAME day with 7 distinct tickers
+    // (for daily per-sender Updates > Notifications bundle: 5 tickers + "+2", expands to all 7 alerts).
     let rh_orders = [
         (
             "AAPL",
@@ -783,12 +912,16 @@ fn build_demo_threads(now: chrono::DateTime<Utc>) -> Vec<FetchedThread> {
             body,
             body,
             None,
-            "cat-notifications",
-            "rule",
+            "cat-updates",
+            "gmail_category",
+            Some("cat-notifications"),
+            Some("rule"),
+            false,
+            None,
             "rules",
             false,
             false,
-            vec!["INBOX"],
+            vec!["INBOX", "CATEGORY_UPDATES"],
             Some(serde_json::json!({
                 "List-Unsubscribe": "<mailto:unsub@robinhood.com>",
                 "Precedence": "bulk"

@@ -167,6 +167,7 @@ pub struct AppState {
     pub outlook_provider: Arc<OutlookProvider>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
+    pub v6_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub draft_cancels: DraftCancelRegistry,
 }
 
@@ -222,6 +223,7 @@ impl AppState {
             outlook_provider,
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
             v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
+            v6_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             draft_cancels: DraftCancelRegistry::default(),
         };
 
@@ -287,6 +289,7 @@ impl AppState {
                 details.result.new_sync_cursor.as_deref(),
                 Utc::now(),
             )?;
+            let _ = storage::refresh_gmail_categories_for_account(&self.db, &account.id)?;
         }
         Ok(())
     }

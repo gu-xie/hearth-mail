@@ -4,6 +4,34 @@ use std::collections::HashSet;
 
 use hearth_core::{LabelKind, GMAIL_SPAM_LABEL};
 
+/// Canonical Gmail category label IDs (matching Gmail API `labelIds`).
+pub const GMAIL_CATEGORY_PERSONAL: &str = "CATEGORY_PERSONAL";
+pub const GMAIL_CATEGORY_SOCIAL: &str = "CATEGORY_SOCIAL";
+pub const GMAIL_CATEGORY_PROMOTIONS: &str = "CATEGORY_PROMOTIONS";
+pub const GMAIL_CATEGORY_UPDATES: &str = "CATEGORY_UPDATES";
+pub const GMAIL_CATEGORY_FORUMS: &str = "CATEGORY_FORUMS";
+
+/// Gmail IMAP `X-GM-RAW` category search terms paired with their canonical `CATEGORY_*` label ID.
+pub const GMAIL_IMAP_CATEGORY_QUERIES: &[(&str, &str)] = &[
+    ("primary", GMAIL_CATEGORY_PERSONAL),
+    ("social", GMAIL_CATEGORY_SOCIAL),
+    ("promotions", GMAIL_CATEGORY_PROMOTIONS),
+    ("updates", GMAIL_CATEGORY_UPDATES),
+    ("forums", GMAIL_CATEGORY_FORUMS),
+];
+
+/// Returns `true` if `label` is one of Gmail's 5 canonical `CATEGORY_*` label IDs.
+pub fn is_canonical_gmail_category_label(label: &str) -> bool {
+    matches!(
+        label,
+        GMAIL_CATEGORY_PERSONAL
+            | GMAIL_CATEGORY_SOCIAL
+            | GMAIL_CATEGORY_PROMOTIONS
+            | GMAIL_CATEGORY_UPDATES
+            | GMAIL_CATEGORY_FORUMS
+    )
+}
+
 /// Canonical special-use folder roles discovered via RFC 6154 `LIST` or provider fallbacks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpecialFolders {
@@ -151,8 +179,9 @@ pub fn discover_special_folders(mailboxes: &[ImapMailbox]) -> SpecialFolders {
     out
 }
 
-/// Maps a single Gmail `X-GM-LABELS` token (e.g. `\Inbox`, `\Spam`, `"Work"`) to Hearth's
-/// canonical label ID (matching `GmailProvider` conventions).
+/// Maps a single Gmail `X-GM-LABELS` token (e.g. `\Inbox`, `\Spam`, `"Work"`, or Gmail
+/// category tokens like `CATEGORY_UPDATES`, `\CategoryUpdates`, `^smartlabel_notification`,
+/// `Category/Updates`) to Hearth's canonical label ID (matching `GmailProvider` conventions).
 pub fn gmail_xgm_label_to_hearth(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_matches('"');
     if trimmed.is_empty() {
@@ -171,6 +200,65 @@ pub fn gmail_xgm_label_to_hearth(raw: &str) -> Option<String> {
             Some("DRAFT".to_string())
         }
         "\\important" => Some("IMPORTANT".to_string()),
+        // Canonical Gmail category label encodings over IMAP `X-GM-LABELS`:
+        "category_personal"
+        | "category_primary"
+        | "\\categorypersonal"
+        | "\\categoryprimary"
+        | "\\personal"
+        | "\\primary"
+        | "^smartlabel_personal"
+        | "^smartlabel_primary"
+        | "^sq_ig_i_personal"
+        | "category/personal"
+        | "category/primary"
+        | "categories/personal"
+        | "categories/primary"
+        | "[gmail]/categories/personal"
+        | "[gmail]/categories/primary"
+        | "[google mail]/categories/personal"
+        | "[google mail]/categories/primary" => Some(GMAIL_CATEGORY_PERSONAL.to_string()),
+        "category_social"
+        | "\\categorysocial"
+        | "\\social"
+        | "^smartlabel_social"
+        | "^sq_ig_i_social"
+        | "category/social"
+        | "categories/social"
+        | "[gmail]/categories/social"
+        | "[google mail]/categories/social" => Some(GMAIL_CATEGORY_SOCIAL.to_string()),
+        "category_promotions"
+        | "\\categorypromotions"
+        | "\\promotions"
+        | "^smartlabel_promo"
+        | "^smartlabel_promotions"
+        | "^sq_ig_i_promo"
+        | "category/promotions"
+        | "categories/promotions"
+        | "[gmail]/categories/promotions"
+        | "[google mail]/categories/promotions" => Some(GMAIL_CATEGORY_PROMOTIONS.to_string()),
+        "category_updates"
+        | "\\categoryupdates"
+        | "\\updates"
+        | "^smartlabel_notification"
+        | "^smartlabel_notifications"
+        | "^smartlabel_updates"
+        | "^sq_ig_i_notification"
+        | "category/updates"
+        | "categories/updates"
+        | "[gmail]/categories/updates"
+        | "[google mail]/categories/updates" => Some(GMAIL_CATEGORY_UPDATES.to_string()),
+        "category_forums"
+        | "\\categoryforums"
+        | "\\forums"
+        | "^smartlabel_group"
+        | "^smartlabel_groups"
+        | "^smartlabel_forums"
+        | "^sq_ig_i_group"
+        | "category/forums"
+        | "categories/forums"
+        | "[gmail]/categories/forums"
+        | "[google mail]/categories/forums" => Some(GMAIL_CATEGORY_FORUMS.to_string()),
         "\\all" | "\\allmail" | "[gmail]/all mail" | "[google mail]/all mail" | "\\muted" => None,
         _ => Some(normalized),
     }
@@ -360,5 +448,48 @@ mod tests {
         assert_eq!(special.trash.as_deref(), Some("Deleted Messages"));
         assert_eq!(special.sent.as_deref(), Some("Sent Messages"));
         assert_eq!(special.archive.as_deref(), Some("Archive"));
+    }
+
+    #[test]
+    fn maps_gmail_category_tokens_across_imap_encodings_without_hijacking_user_labels() {
+        let cases = [
+            ("CATEGORY_PERSONAL", GMAIL_CATEGORY_PERSONAL),
+            ("\\CategoryPersonal", GMAIL_CATEGORY_PERSONAL),
+            ("^smartlabel_personal", GMAIL_CATEGORY_PERSONAL),
+            ("Category/Primary", GMAIL_CATEGORY_PERSONAL),
+            ("[Gmail]/Categories/Personal", GMAIL_CATEGORY_PERSONAL),
+            ("CATEGORY_SOCIAL", GMAIL_CATEGORY_SOCIAL),
+            ("\\CategorySocial", GMAIL_CATEGORY_SOCIAL),
+            ("^smartlabel_social", GMAIL_CATEGORY_SOCIAL),
+            ("Category/Social", GMAIL_CATEGORY_SOCIAL),
+            ("CATEGORY_PROMOTIONS", GMAIL_CATEGORY_PROMOTIONS),
+            ("\\CategoryPromotions", GMAIL_CATEGORY_PROMOTIONS),
+            ("^smartlabel_promo", GMAIL_CATEGORY_PROMOTIONS),
+            ("Category/Promotions", GMAIL_CATEGORY_PROMOTIONS),
+            ("CATEGORY_UPDATES", GMAIL_CATEGORY_UPDATES),
+            ("\\CategoryUpdates", GMAIL_CATEGORY_UPDATES),
+            ("^smartlabel_notification", GMAIL_CATEGORY_UPDATES),
+            ("Category/Updates", GMAIL_CATEGORY_UPDATES),
+            ("CATEGORY_FORUMS", GMAIL_CATEGORY_FORUMS),
+            ("\\CategoryForums", GMAIL_CATEGORY_FORUMS),
+            ("^smartlabel_group", GMAIL_CATEGORY_FORUMS),
+            ("Category/Forums", GMAIL_CATEGORY_FORUMS),
+        ];
+
+        for (raw, expected) in cases {
+            let mapped = gmail_xgm_label_to_hearth(raw)
+                .unwrap_or_else(|| panic!("expected category mapping for '{raw}'"));
+            assert_eq!(mapped, expected, "raw token: {raw}");
+            assert!(is_canonical_gmail_category_label(&mapped));
+            assert_eq!(classify_label_kind(&mapped), LabelKind::Category);
+        }
+
+        // Plain user labels must remain user labels rather than being misclassified as Gmail categories.
+        for user_label in ["Personal", "Social", "Promotions", "Updates", "Forums"] {
+            let mapped = gmail_xgm_label_to_hearth(user_label).unwrap();
+            assert_eq!(mapped, user_label);
+            assert!(!is_canonical_gmail_category_label(&mapped));
+            assert_eq!(classify_label_kind(&mapped), LabelKind::User);
+        }
     }
 }

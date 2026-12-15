@@ -223,6 +223,10 @@ pub(crate) fn gmail_thread_to_fetched(
         snippet: thread_snippet.unwrap_or_default(),
         participants,
         category_id,
+        sub_category_id: None,
+        sub_classification_source: None,
+        needs_reply: false,
+        needs_reply_source: None,
         is_unread,
         is_starred,
         is_archived,
@@ -628,6 +632,180 @@ mod tests {
         let dt2 = parse_message_timestamp(None, Some("1734179400000"))
             .expect("internalDate millis should parse");
         assert_eq!(dt2.to_rfc3339(), "2024-12-14T12:30:00+00:00");
+    }
+
+    fn test_account() -> Account {
+        let now = Utc::now();
+        Account {
+            id: "acc-mime".to_string(),
+            provider: hearth_core::MailProviderKind::Gmail,
+            email: "alex@example.com".to_string(),
+            display_name: Some("Alex".to_string()),
+            avatar_url: None,
+            sync_cursor: None,
+            last_sync_at: None,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn captures_all_five_gmail_category_labels_as_category_kind() {
+        let account = test_account();
+        let all_categories = [
+            "CATEGORY_PERSONAL",
+            "CATEGORY_SOCIAL",
+            "CATEGORY_PROMOTIONS",
+            "CATEGORY_UPDATES",
+            "CATEGORY_FORUMS",
+        ];
+
+        for (idx, cat_label) in all_categories.iter().enumerate() {
+            let raw = GmailThreadResource {
+                id: format!("thr-cat-{idx}"),
+                history_id: Some("100".to_string()),
+                snippet: Some("Synthetic snippet".to_string()),
+                messages: Some(vec![GmailMessageResource {
+                    id: format!("msg-cat-{idx}"),
+                    thread_id: Some(format!("thr-cat-{idx}")),
+                    label_ids: Some(vec!["INBOX".to_string(), (*cat_label).to_string()]),
+                    snippet: Some("Synthetic snippet".to_string()),
+                    history_id: Some("100".to_string()),
+                    internal_date: Some("1734179400000".to_string()),
+                    payload: Some(GmailMessagePart {
+                        part_id: None,
+                        mime_type: Some("text/plain".to_string()),
+                        filename: None,
+                        headers: Some(vec![
+                            GmailHeader {
+                                name: "From".to_string(),
+                                value: "Sender <sender@example.com>".to_string(),
+                            },
+                            GmailHeader {
+                                name: "Subject".to_string(),
+                                value: format!("Subject {cat_label}"),
+                            },
+                        ]),
+                        body: None,
+                        parts: None,
+                    }),
+                }]),
+            };
+
+            let fetched = gmail_thread_to_fetched(&account, raw).unwrap();
+            assert!(
+                fetched.messages[0].label_ids.iter().any(|l| l == cat_label),
+                "message must carry {cat_label}"
+            );
+            assert!(
+                fetched.thread.label_ids.iter().any(|l| l == cat_label),
+                "thread must carry {cat_label}"
+            );
+            assert!(
+                fetched
+                    .labels
+                    .iter()
+                    .any(|l| l.provider_label_id == *cat_label && l.kind == LabelKind::Category),
+                "labels list must include {cat_label} with kind Category"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_message_thread_preserves_distinct_category_labels_per_message() {
+        let account = test_account();
+        let raw = GmailThreadResource {
+            id: "thr-multi".to_string(),
+            history_id: Some("200".to_string()),
+            snippet: Some("Latest reply".to_string()),
+            messages: Some(vec![
+                GmailMessageResource {
+                    id: "msg-older".to_string(),
+                    thread_id: Some("thr-multi".to_string()),
+                    label_ids: Some(vec!["INBOX".to_string(), "CATEGORY_UPDATES".to_string()]),
+                    snippet: Some("Order shipped".to_string()),
+                    history_id: Some("199".to_string()),
+                    internal_date: Some("1734179400000".to_string()),
+                    payload: Some(GmailMessagePart {
+                        part_id: None,
+                        mime_type: Some("text/plain".to_string()),
+                        filename: None,
+                        headers: Some(vec![
+                            GmailHeader {
+                                name: "From".to_string(),
+                                value: "Store <orders@example.com>".to_string(),
+                            },
+                            GmailHeader {
+                                name: "Subject".to_string(),
+                                value: "Order #42".to_string(),
+                            },
+                        ]),
+                        body: None,
+                        parts: None,
+                    }),
+                },
+                GmailMessageResource {
+                    id: "msg-newer".to_string(),
+                    thread_id: Some("thr-multi".to_string()),
+                    label_ids: Some(vec![
+                        "INBOX".to_string(),
+                        "UNREAD".to_string(),
+                        "CATEGORY_PERSONAL".to_string(),
+                    ]),
+                    snippet: Some("Following up personally".to_string()),
+                    history_id: Some("200".to_string()),
+                    internal_date: Some("1734183000000".to_string()),
+                    payload: Some(GmailMessagePart {
+                        part_id: None,
+                        mime_type: Some("text/plain".to_string()),
+                        filename: None,
+                        headers: Some(vec![
+                            GmailHeader {
+                                name: "From".to_string(),
+                                value: "Support <agent@example.com>".to_string(),
+                            },
+                            GmailHeader {
+                                name: "Subject".to_string(),
+                                value: "Re: Order #42".to_string(),
+                            },
+                        ]),
+                        body: None,
+                        parts: None,
+                    }),
+                },
+            ]),
+        };
+
+        let fetched = gmail_thread_to_fetched(&account, raw).unwrap();
+        assert_eq!(fetched.messages.len(), 2);
+        assert!(fetched.messages[0]
+            .label_ids
+            .contains(&"CATEGORY_UPDATES".to_string()));
+        assert!(!fetched.messages[0]
+            .label_ids
+            .contains(&"CATEGORY_PERSONAL".to_string()));
+        assert!(fetched.messages[1]
+            .label_ids
+            .contains(&"CATEGORY_PERSONAL".to_string()));
+        assert!(!fetched.messages[1]
+            .label_ids
+            .contains(&"CATEGORY_UPDATES".to_string()));
+        assert!(fetched.messages[1].sent_at > fetched.messages[0].sent_at);
+
+        assert!(fetched
+            .thread
+            .label_ids
+            .contains(&"CATEGORY_UPDATES".to_string()));
+        assert!(fetched
+            .thread
+            .label_ids
+            .contains(&"CATEGORY_PERSONAL".to_string()));
+        assert!(fetched.labels.iter().any(|l| {
+            l.provider_label_id == "CATEGORY_UPDATES" && l.kind == LabelKind::Category
+        }));
+        assert!(fetched.labels.iter().any(|l| {
+            l.provider_label_id == "CATEGORY_PERSONAL" && l.kind == LabelKind::Category
+        }));
     }
 
     fn test_gmail_account() -> Account {

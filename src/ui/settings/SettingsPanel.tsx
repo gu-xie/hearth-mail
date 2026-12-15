@@ -14,6 +14,7 @@ import {
   hearthApi,
   listenHearthEvent,
   type Account,
+  type AccountTabSource,
   type AppConfig,
   type Category,
   type ClassifyBacklogResult,
@@ -141,6 +142,7 @@ export interface SettingsPanelProps {
   config?: AppConfig | null;
   initialTab?: SettingsTabId;
   accounts?: readonly Account[];
+  accountTabSources?: Record<string, AccountTabSource>;
   categories?: readonly Category[];
   networkEntries?: NetworkLogEntry[];
   onConfigChange?: (nextConfig: AppConfig) => void;
@@ -186,6 +188,7 @@ export function SettingsPanel({
   config: controlledConfig,
   initialTab = "accounts",
   accounts: providedAccounts,
+  accountTabSources: providedAccountTabSources,
   categories: providedCategories,
   networkEntries: providedNetworkEntries,
   onConfigChange,
@@ -243,6 +246,9 @@ export function SettingsPanel({
   const [accounts, setAccounts] = useState<Account[]>(
     () => (providedAccounts ? [...providedAccounts] : []),
   );
+  const [accountTabSources, setAccountTabSources] = useState<
+    Record<string, AccountTabSource>
+  >(() => (providedAccountTabSources ? { ...providedAccountTabSources } : {}));
   const [categories, setCategories] = useState<Category[]>(
     () => (providedCategories ? [...providedCategories] : []),
   );
@@ -265,6 +271,12 @@ export function SettingsPanel({
       setAccounts([...providedAccounts]);
     }
   }, [providedAccounts]);
+
+  useEffect(() => {
+    if (providedAccountTabSources) {
+      setAccountTabSources({ ...providedAccountTabSources });
+    }
+  }, [providedAccountTabSources]);
 
   useEffect(() => {
     if (providedCategories) {
@@ -300,6 +312,20 @@ export function SettingsPanel({
         .listAccounts()
         .then((list) => {
           if (active) setAccounts(list);
+        })
+        .catch(() => {});
+    }
+
+    if (!providedAccountTabSources) {
+      hearthApi
+        .listAccountTabSources()
+        .then((list) => {
+          if (!active) return;
+          const map: Record<string, AccountTabSource> = {};
+          for (const item of list) {
+            map[item.account_id] = item.tab_source;
+          }
+          setAccountTabSources(map);
         })
         .catch(() => {});
     }
@@ -355,6 +381,7 @@ export function SettingsPanel({
   }, [
     controlledConfig,
     providedAccounts,
+    providedAccountTabSources,
     providedCategories,
     providedNetworkEntries,
   ]);
@@ -551,6 +578,8 @@ export function SettingsPanel({
       unclassifiedCount: unclassifiedInboxCount,
       onClassifyBacklog,
       onOpenNetworkLog: () => setActiveTab("network_log"),
+      accounts,
+      accountTabSources,
       categories,
       senderRules,
       onUpsertSenderRule,
@@ -563,6 +592,8 @@ export function SettingsPanel({
       classifyError,
       unclassifiedInboxCount,
       onClassifyBacklog,
+      accounts,
+      accountTabSources,
       categories,
       senderRules,
       onUpsertSenderRule,

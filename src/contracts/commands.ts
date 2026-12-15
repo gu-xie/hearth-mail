@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountConnectionCheck,
+  AccountTabSourceInfo,
   AiDiscoveryResult,
   AppConfig,
   AttachmentInfo,
@@ -108,6 +109,7 @@ export const HEARTH_COMMANDS = {
   LIST_SENDER_BUNDLE_PREFS: "list_sender_bundle_prefs",
   SET_SENDER_BUNDLE_ENABLED: "set_sender_bundle_enabled",
   REVERT_MOVE_CATEGORY_SENDER_RULE: "revert_move_category_sender_rule",
+  LIST_ACCOUNT_TAB_SOURCES: "list_account_tab_sources",
   TEST_IMAP_CONNECTION: "test_imap_connection",
   CONNECT_IMAP_ACCOUNT: "connect_imap_account",
   RECONNECT_IMAP_ACCOUNT: "reconnect_imap_account",
@@ -366,6 +368,10 @@ export const hearthApi = {
 
   revertMoveCategorySenderRule: (opId: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.REVERT_MOVE_CATEGORY_SENDER_RULE, { opId }),
+
+  /** Lists per-account tab sources (`"gmail"` -> Tabs from Gmail, `"hearth"` -> Tabs by Hearth). */
+  listAccountTabSources: (): Promise<AccountTabSourceInfo[]> =>
+    invoke(HEARTH_COMMANDS.LIST_ACCOUNT_TAB_SOURCES),
 
   /** Tests IMAP login, folder listing, and SMTP login. Sends nothing and saves nothing. */
   testImapConnection: (

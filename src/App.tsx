@@ -8,6 +8,7 @@ import {
   hearthApi,
   listenHearthEvent,
   type Account,
+  type AccountTabSource,
   type AppConfig,
   type Category,
   type ClassifyBacklogResult,
@@ -27,6 +28,7 @@ import {
 } from "./contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
+  BROWSER_DEMO_ACCOUNT_TAB_SOURCES,
   BROWSER_DEMO_BUNDLE_PREFS,
   BROWSER_DEMO_CATEGORIES,
   BROWSER_DEMO_CONFIG,
@@ -195,6 +197,9 @@ function MainApp() {
   const [accounts, setAccounts] = useState<Account[]>(() =>
     tauri ? [] : BROWSER_DEMO_ACCOUNTS,
   );
+  const [accountTabSources, setAccountTabSources] = useState<
+    Record<string, AccountTabSource>
+  >(() => (tauri ? {} : BROWSER_DEMO_ACCOUNT_TAB_SOURCES));
   const [categories, setCategories] = useState<Category[]>(() =>
     tauri ? [] : BROWSER_DEMO_CATEGORIES,
   );
@@ -514,6 +519,16 @@ function MainApp() {
       hearthApi.listAccounts(), hearthApi.listCategories(), loadInboxPages(),
     ]);
     void loadSpamThreads().catch(() => {});
+    void hearthApi
+      .listAccountTabSources()
+      .then((rows) => {
+        const map: Record<string, AccountTabSource> = {};
+        for (const item of rows) {
+          map[item.account_id] = item.tab_source;
+        }
+        setAccountTabSources(map);
+      })
+      .catch(() => {});
     if (accts.status === "fulfilled") setAccounts(accts.value);
     if (cats.status === "fulfilled") setCategories(cats.value);
     setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
@@ -550,6 +565,14 @@ function MainApp() {
     }).catch(() => {});
     void hearthApi.listSenderRules().then((rows) => {
       if (active) setSenderRules(rows);
+    }).catch(() => {});
+    void hearthApi.listAccountTabSources().then((rows) => {
+      if (!active) return;
+      const map: Record<string, AccountTabSource> = {};
+      for (const item of rows) {
+        map[item.account_id] = item.tab_source;
+      }
+      setAccountTabSources(map);
     }).catch(() => {});
     void hearthApi.listSenderBundlePrefs().then((rows) => {
       if (active && rows.length > 0) setSenderBundlePrefs(rows);
@@ -915,6 +938,9 @@ function MainApp() {
   );
 
   const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
+  const shownAccountTabSources = showDemoData
+    ? BROWSER_DEMO_ACCOUNT_TAB_SOURCES
+    : accountTabSources;
   const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
   const shownThreads = demoInbox ? demoThreads : threads;
   const shownSenderRules = demoInbox ? demoSenderRules : senderRules;
@@ -1002,6 +1028,10 @@ function MainApp() {
               ...thread,
               category_id: nextCat,
               classification_source: nextSource,
+              sub_category_id: decision.sub_category_id,
+              sub_classification_source: decision.sub_classification_source,
+              needs_reply: decision.needs_reply,
+              needs_reply_source: decision.needs_reply_source,
               ai_provider_id: nextSource === "model" ? activeClassifierId : "rules",
               ai_confidence: nextSource === "fallback" ? 0.5 : 0.94,
             };
@@ -1104,8 +1134,9 @@ function MainApp() {
       <SettingsPanel
         initialTab={settingsInitialTab}
         config={config}
-        accounts={accounts}
-        categories={categories}
+        accounts={shownAccounts}
+        accountTabSources={shownAccountTabSources}
+        categories={shownCategories}
         networkEntries={networkEntries}
         onConfigChange={setConfig}
         onSave={handleSaveConfig}
@@ -1144,6 +1175,7 @@ function MainApp() {
         categories={shownCategories}
         threads={combinedShownThreads}
         accounts={shownAccounts}
+        accountTabSources={shownAccountTabSources}
         openThreadRequest={openThreadRequest}
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}

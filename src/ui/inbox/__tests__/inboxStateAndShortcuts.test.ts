@@ -74,21 +74,29 @@ function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
 }
 
 const SAMPLE_THREADS: Thread[] = [
-  makeThread({ id: "t1", account_id: "acc-work", category_id: "security", is_unread: true }),
-  makeThread({ id: "t2", account_id: "acc-personal", category_id: "security", is_unread: false }),
-  makeThread({ id: "t3", account_id: "acc-outlook", category_id: "receipts", is_unread: true }),
-  makeThread({ id: "t4", account_id: "acc-work", category_id: "needs-reply", is_unread: true }),
-  makeThread({ id: "t5", account_id: "acc-work", category_id: "security", is_archived: true }),
+  makeThread({ id: "t1", account_id: "acc-work", category_id: "updates", sub_category_id: "security", is_unread: true }),
+  makeThread({ id: "t2", account_id: "acc-personal", category_id: "updates", sub_category_id: "security", is_unread: false }),
+  makeThread({ id: "t3", account_id: "acc-outlook", category_id: "updates", sub_category_id: "receipts", is_unread: true }),
+  makeThread({ id: "t4", account_id: "acc-work", category_id: "primary", needs_reply: true, is_unread: true }),
+  makeThread({ id: "t5", account_id: "acc-work", category_id: "updates", sub_category_id: "security", is_archived: true }),
 ];
 
 describe("Inbox filtering & optimistic archive/undo reducer", () => {
-  it("filters by account and category while excluding archived/trashed threads", () => {
-    const securityAll = filterInboxThreads(SAMPLE_THREADS, {
+  it("filters by account, top-level tab, Updates sub-label, and cross-category Needs Reply while excluding archived/trashed threads", () => {
+    const updatesSecurity = filterInboxThreads(SAMPLE_THREADS, {
       accountId: ALL_ACCOUNT_ID,
-      categoryId: "security",
+      categoryId: "updates",
+      subCategoryId: "security",
       categories: CATEGORIES,
     });
-    expect(securityAll.map((t) => t.id)).toEqual(["t1", "t2"]);
+    expect(updatesSecurity.map((t) => t.id)).toEqual(["t1", "t2"]);
+
+    const updatesAll = filterInboxThreads(SAMPLE_THREADS, {
+      accountId: ALL_ACCOUNT_ID,
+      categoryId: "updates",
+      categories: CATEGORIES,
+    });
+    expect(updatesAll.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
 
     const workAllCats = filterInboxThreads(SAMPLE_THREADS, {
       accountId: "acc-work",
@@ -98,8 +106,8 @@ describe("Inbox filtering & optimistic archive/undo reducer", () => {
     expect(workAllCats.map((t) => t.id)).toEqual(["t1", "t4"]);
 
     const counts = computeCategoryCounts(SAMPLE_THREADS, CATEGORIES, ALL_ACCOUNT_ID);
-    expect(counts.security).toBe(1);
-    expect(counts.receipts).toBe(1);
+    expect(counts.updates).toBe(2);
+    expect(counts.primary).toBe(1);
     expect(counts["needs-reply"]).toBe(1);
     expect(counts[ALL_CATEGORY_ID]).toBe(3);
 
@@ -342,38 +350,30 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: " ", target: roleButtonTarget }, ctx)).toBeNull();
   });
 
-  it("maps bare 1-9 and 0 to split categories + Spam without conflicting with Ctrl+0..9", () => {
+  it("maps bare 1-5 to tabs, 6 to Needs Reply, 9 to Spam, 0 to All, and supports Updates sub-label shortcuts (AC 13)", () => {
     expect(resolveInboxShortcut({ key: "1" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "needs-reply",
+      categoryId: "primary",
     });
     expect(resolveInboxShortcut({ key: "2" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "receipts",
+      categoryId: "social",
     });
     expect(resolveInboxShortcut({ key: "3" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "shipping",
+      categoryId: "promotions",
     });
     expect(resolveInboxShortcut({ key: "4" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "security",
+      categoryId: "updates",
     });
     expect(resolveInboxShortcut({ key: "5" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "newsletters",
+      categoryId: "forums",
     });
     expect(resolveInboxShortcut({ key: "6" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "promotions",
-    });
-    expect(resolveInboxShortcut({ key: "7" }, ctx)).toEqual({
-      type: "switch_category",
-      categoryId: "social",
-    });
-    expect(resolveInboxShortcut({ key: "8" }, ctx)).toEqual({
-      type: "switch_category",
-      categoryId: "notifications",
+      categoryId: "needs-reply",
     });
     expect(resolveInboxShortcut({ key: "9" }, ctx)).toEqual({
       type: "switch_category",
@@ -382,6 +382,50 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: "0" }, ctx)).toEqual({
       type: "switch_category",
       categoryId: "all",
+    });
+
+    // When Forums is omitted (hidden because empty), 5 is a no-op and 6 still jumps to Needs Reply
+    const withoutForums = {
+      ...ctx,
+      categories: CATEGORIES.filter((c) => c.slug !== "forums"),
+    };
+    expect(resolveInboxShortcut({ key: "5" }, withoutForums)).toBeNull();
+    expect(resolveInboxShortcut({ key: "6" }, withoutForums)).toEqual({
+      type: "switch_category",
+      categoryId: "needs-reply",
+    });
+
+    // Updates sub-label keyboard navigation ([ / ] and Alt/Option+0..4) works only when Updates is active
+    expect(resolveInboxShortcut({ key: "[" }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "]" }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "1", altKey: true }, ctx)).toBeNull();
+
+    const updatesCtx = { ...ctx, updatesSubCategoriesActive: true };
+    expect(resolveInboxShortcut({ key: "[" }, updatesCtx)).toEqual({
+      type: "prev_updates_sub_category",
+    });
+    expect(resolveInboxShortcut({ key: "]" }, updatesCtx)).toEqual({
+      type: "next_updates_sub_category",
+    });
+    expect(resolveInboxShortcut({ key: "0", altKey: true }, updatesCtx)).toEqual({
+      type: "switch_updates_sub_category",
+      subCategoryId: "all",
+    });
+    expect(resolveInboxShortcut({ key: "¡", code: "Digit1", altKey: true }, updatesCtx)).toEqual({
+      type: "switch_updates_sub_category",
+      subCategoryId: "receipts",
+    });
+    expect(resolveInboxShortcut({ key: "™", code: "Digit2", altKey: true }, updatesCtx)).toEqual({
+      type: "switch_updates_sub_category",
+      subCategoryId: "shipping",
+    });
+    expect(resolveInboxShortcut({ key: "£", code: "Digit3", altKey: true }, updatesCtx)).toEqual({
+      type: "switch_updates_sub_category",
+      subCategoryId: "security",
+    });
+    expect(resolveInboxShortcut({ key: "¢", code: "Digit4", altKey: true }, updatesCtx)).toEqual({
+      type: "switch_updates_sub_category",
+      subCategoryId: "notifications",
     });
   });
 

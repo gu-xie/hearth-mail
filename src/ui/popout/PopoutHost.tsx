@@ -31,8 +31,10 @@ import {
   GMAIL_SPAM_LABEL,
   SPAM_CATEGORY_ID,
   isSpamThread,
+  isUpdatesThread,
   resolveCategories,
   resolveThreadCategory,
+  resolveThreadSubCategory,
 } from "../inbox/inboxState";
 import { openTriageChannel, triageId, type TriageMessage } from "../inbox/triageChannel";
 import { isEditableEventTarget } from "../inbox/useInboxShortcuts";
@@ -537,6 +539,13 @@ export function PopoutHost({
     () => resolveThreadCategory(thread?.thread.category_id, resolvedCategories),
     [thread?.thread.category_id, resolvedCategories],
   );
+  const threadSubCategory = useMemo(
+    () =>
+      thread && isUpdatesThread(thread.thread)
+        ? resolveThreadSubCategory(thread.thread, categories)
+        : null,
+    [thread, categories],
+  );
   const threadAiPrivacyBadge = useMemo(
     () => resolveClassifierPrivacyBadge(effectiveConfig, thread?.thread.ai_provider_id),
     [effectiveConfig, thread?.thread.ai_provider_id],
@@ -675,6 +684,7 @@ export function PopoutHost({
           thread={thread}
           account={account ?? null}
           category={threadCategory}
+          subCategory={threadSubCategory}
           isLoading={!thread && !error}
           aiPrivacyBadge={threadAiPrivacyBadge}
           isSpam={threadIsSpam}

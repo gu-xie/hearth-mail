@@ -50,6 +50,7 @@ export interface ThreadViewProps {
   thread?: FetchedThread | null;
   account?: Account | null;
   category?: Category | null;
+  subCategory?: Category | null;
   isLoading?: boolean;
   isPreview?: boolean;
   onRetry?: () => void;
@@ -144,6 +145,7 @@ export function ThreadView({
   thread,
   account,
   category,
+  subCategory = null,
   isLoading = false,
   isPreview = false,
   onRetry,
@@ -445,7 +447,11 @@ export function ThreadView({
     activeThread.category_id === "spam" ||
     Boolean(activeThread.label_ids?.includes("SPAM"));
   const categoryColor = category?.color ?? (isSpamThread ? "var(--red)" : "var(--accent)");
-  const categoryName = category?.name ?? (isSpamThread ? "Spam" : "Uncategorized");
+  const categoryName =
+    category && subCategory
+      ? `${category.name} · ${subCategory.name}`
+      : (category?.name ?? (isSpamThread ? "Spam" : "Uncategorized"));
+  const showNeedsReplyChip = !isSpamThread && Boolean(activeThread.needs_reply);
   const hasSecondaryToolbar = messages.length > 1 || Boolean(onPopout);
   const aiPillBaseTitle = activeThread.ai_provider_id
     ? `AI classification from ${activeThread.ai_provider_id}`
@@ -677,6 +683,11 @@ export function ThreadView({
                     </span>
                   )}
                 </div>
+              )}
+              {showNeedsReplyChip && (
+                <span className="thread-ai-pill needs-reply-pill" data-testid="reader-needs-reply-badge">
+                  Needs Reply
+                </span>
               )}
             </div>
 

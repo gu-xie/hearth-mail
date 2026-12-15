@@ -18,7 +18,7 @@ use hearth_core::{
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::events::{NotificationOpenThreadEvent, EVENT_NOTIFICATION_OPEN_THREAD};
-use crate::sync_scheduler::should_notify_for_message;
+use crate::sync_scheduler::should_notify_for_thread;
 
 /// `app_metadata` key recording the UTC timestamp when notification tracking was first initialized.
 pub const METADATA_NOTIFICATIONS_BASELINE_AT: &str = "notifications_baseline_at";
@@ -55,6 +55,8 @@ pub struct NotificationCandidate {
     pub thread_is_trashed: bool,
     pub thread_is_archived: bool,
     pub category_id: Option<String>,
+    pub sub_category_id: Option<String>,
+    pub needs_reply: bool,
 }
 
 /// Inputs to the pure notification planner for one account sync batch.
@@ -108,6 +110,12 @@ pub fn is_needs_reply_category(category_id: Option<&str>) -> bool {
     };
     let norm = raw.trim().to_ascii_lowercase();
     norm == NEEDS_REPLY_CATEGORY_ID || norm == NEEDS_REPLY_CATEGORY_SLUG
+}
+
+/// Returns `true` when a notification candidate is flagged `needs_reply` (cross-category flag
+/// or legacy `cat-needs-reply` category).
+pub fn is_needs_reply_candidate(candidate: &NotificationCandidate) -> bool {
+    candidate.needs_reply || is_needs_reply_category(candidate.category_id.as_deref())
 }
 
 /// Pure permission prompt decision: ask at most once (never in a loop), only when
@@ -297,10 +305,12 @@ pub fn plan_notifications(
         if !is_eligible_inbound_candidate(candidate, ctx.account_email, ctx.baseline_at) {
             continue;
         }
-        if !should_notify_for_message(
+        if !should_notify_for_thread(
             ctx.config,
             &candidate.account_id,
             candidate.category_id.as_deref(),
+            candidate.sub_category_id.as_deref(),
+            candidate.needs_reply,
             ctx.now_local,
         ) {
             continue;
@@ -332,8 +342,8 @@ pub fn plan_notifications(
 
     let mut groups: Vec<ThreadAlertGroup<'_>> = by_thread.into_values().collect();
     groups.sort_by(|a, b| {
-        let a_nr = is_needs_reply_category(a.lead.category_id.as_deref());
-        let b_nr = is_needs_reply_category(b.lead.category_id.as_deref());
+        let a_nr = is_needs_reply_candidate(a.lead);
+        let b_nr = is_needs_reply_candidate(b.lead);
         b_nr.cmp(&a_nr)
             .then_with(|| b.lead.sent_at.cmp(&a.lead.sent_at))
             .then_with(|| a.lead.message_id.cmp(&b.lead.message_id))
@@ -343,7 +353,7 @@ pub fn plan_notifications(
         groups
             .into_iter()
             .map(|group| {
-                let is_nr = is_needs_reply_category(group.lead.category_id.as_deref());
+                let is_nr = is_needs_reply_candidate(group.lead);
                 let subtitle = match (is_nr, format_subject(group.lead)) {
                     (true, Some(subj)) => Some(format!("Needs Reply · {subj}")),
                     (true, None) => Some("Needs Reply".to_string()),
@@ -366,10 +376,10 @@ pub fn plan_notifications(
         let total = groups.len();
         let needs_reply_count = groups
             .iter()
-            .filter(|g| is_needs_reply_category(g.lead.category_id.as_deref()))
+            .filter(|g| is_needs_reply_candidate(g.lead))
             .count();
         let lead = groups[0].lead;
-        let lead_is_nr = is_needs_reply_category(lead.category_id.as_deref());
+        let lead_is_nr = is_needs_reply_candidate(lead);
 
         let title = if needs_reply_count > 0 && needs_reply_count == total {
             format!("{total} messages need a reply")
@@ -383,7 +393,7 @@ pub fn plan_notifications(
 
         let mut body_lines: Vec<String> = Vec::new();
         for group in groups.iter().skip(1).take(MAX_SUMMARY_EXTRA_LINES) {
-            let is_nr = is_needs_reply_category(group.lead.category_id.as_deref());
+            let is_nr = is_needs_reply_candidate(group.lead);
             body_lines.push(format_summary_line(group.lead, is_nr));
         }
         let shown_count = 1 + groups.iter().skip(1).take(MAX_SUMMARY_EXTRA_LINES).count();
@@ -631,6 +641,8 @@ mod tests {
             thread_is_trashed: false,
             thread_is_archived: false,
             category_id: category_id.map(ToString::to_string),
+            sub_category_id: None,
+            needs_reply: is_needs_reply_category(category_id),
         }
     }
 
@@ -954,6 +966,51 @@ mod tests {
     }
 
     #[test]
+    fn cross_category_needs_reply_flag_and_updates_sub_label_filters_work() {
+        let cfg = NotificationsConfig {
+            enabled: true,
+            accounts: vec![],
+            categories: vec!["needs-reply".to_string(), "security".to_string()],
+            quiet_hours: QuietHoursConfig::default(),
+        };
+        let seen = HashSet::new();
+
+        // Thread in Updates > Notifications with needs_reply = true -> notifies AND ranked first!
+        let mut updates_nr =
+            base_candidate("m-unr", "t-unr", Some("cat-updates"), dt(12, 1, 0));
+        updates_nr.sub_category_id = Some("cat-notifications".to_string());
+        updates_nr.needs_reply = true;
+
+        // Thread in Updates > Security with needs_reply = false -> notifies via `security` sub-label.
+        let mut sec = base_candidate("m-sec", "t-sec", Some("cat-updates"), dt(12, 5, 0));
+        sec.sub_category_id = Some("cat-security".to_string());
+        sec.needs_reply = false;
+
+        // Thread in Updates > Receipts with needs_reply = false -> filtered out.
+        let mut rcpt = base_candidate("m-rcpt", "t-rcpt", Some("cat-updates"), dt(12, 6, 0));
+        rcpt.sub_category_id = Some("cat-receipts".to_string());
+        rcpt.needs_reply = false;
+
+        let plan = plan_notifications(
+            &[sec, rcpt, updates_nr],
+            &NotificationPlanContext {
+                config: &cfg,
+                account_email: "me@example.com",
+                already_seen_message_ids: &seen,
+                baseline_at: Some(dt(12, 0, 0)),
+                now_local: local_time(14, 0),
+                is_initial_sync: false,
+            },
+        );
+
+        assert_eq!(plan.alerts.len(), 2);
+        assert_eq!(plan.alerts[0].thread_id.as_deref(), Some("t-unr"));
+        assert!(plan.alerts[0].is_needs_reply);
+        assert_eq!(plan.alerts[1].thread_id.as_deref(), Some("t-sec"));
+        assert!(!plan.alerts[1].is_needs_reply);
+    }
+
+    #[test]
     fn permission_prompt_gate_never_loops() {
         assert!(should_request_notification_permission(
             true, false, false, true
@@ -1064,6 +1121,10 @@ mod tests {
                         email: sender.to_string(),
                     }],
                     category_id: cat.map(ToString::to_string),
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: is_needs_reply_category(cat),
+                    needs_reply_source: None,
                     is_unread: true,
                     is_starred: false,
                     is_archived: false,

@@ -64,6 +64,9 @@ pub struct FakeMessage {
     pub x_gm_thrid: Option<u64>,
     pub x_gm_msgid: Option<u64>,
     pub x_gm_labels: HashSet<String>,
+    /// Optional Gmail category returned ONLY via `UID SEARCH X-GM-RAW "category:<name>"`
+    /// (e.g. `"primary"`, `"social"`, `"promotions"`, `"updates"`, `"forums"`).
+    pub gmail_raw_category: Option<String>,
     pub raw_rfc822: Vec<u8>,
 }
 
@@ -99,6 +102,7 @@ impl FakeFolder {
 #[derive(Debug, Clone)]
 pub struct FakeServerOptions {
     pub gmail_mode: bool,
+    pub reject_x_gm_raw_with_no: bool,
     pub supports_move: bool,
     pub supports_idle: bool,
     pub imap_tls_mode: ImapTlsMode,
@@ -113,6 +117,7 @@ impl FakeServerOptions {
     pub fn gmail(username: &str, password: &str) -> Self {
         Self {
             gmail_mode: true,
+            reject_x_gm_raw_with_no: false,
             supports_move: true,
             supports_idle: true,
             imap_tls_mode: ImapTlsMode::Tls,
@@ -127,6 +132,7 @@ impl FakeServerOptions {
     pub fn generic(username: &str, password: &str) -> Self {
         Self {
             gmail_mode: false,
+            reject_x_gm_raw_with_no: false,
             supports_move: true,
             supports_idle: true,
             imap_tls_mode: ImapTlsMode::Tls,
@@ -142,6 +148,7 @@ impl FakeServerOptions {
 pub struct FakeMailState {
     pub opts: Mutex<FakeServerOptions>,
     pub folders: Mutex<HashMap<String, FakeFolder>>,
+    pub imap_commands: Mutex<Vec<String>>,
     pub imap_login_attempts: AtomicUsize,
     pub smtp_login_attempts: AtomicUsize,
     pub smtp_mail_from_count: AtomicUsize,
@@ -204,6 +211,7 @@ impl FakeMailState {
         Arc::new(Self {
             opts: Mutex::new(opts),
             folders: Mutex::new(folders),
+            imap_commands: Mutex::new(Vec::new()),
             imap_login_attempts: AtomicUsize::new(0),
             smtp_login_attempts: AtomicUsize::new(0),
             smtp_mail_from_count: AtomicUsize::new(0),
@@ -223,6 +231,18 @@ impl FakeMailState {
         flags: &[&str],
         raw_rfc822: &[u8],
     ) {
+        self.add_gmail_message_with_raw_category(thrid, msgid, labels, flags, None, raw_rfc822);
+    }
+
+    pub fn add_gmail_message_with_raw_category(
+        &self,
+        thrid: u64,
+        msgid: u64,
+        labels: &[&str],
+        flags: &[&str],
+        raw_category: Option<&str>,
+        raw_rfc822: &[u8],
+    ) {
         let mut folders = self.folders.lock().unwrap();
         let label_set: HashSet<String> = labels.iter().map(|s| (*s).to_string()).collect();
         let flag_set: HashSet<String> = flags.iter().map(|s| (*s).to_string()).collect();
@@ -233,6 +253,7 @@ impl FakeMailState {
             x_gm_thrid: Some(thrid),
             x_gm_msgid: Some(msgid),
             x_gm_labels: label_set.clone(),
+            gmail_raw_category: raw_category.map(ToString::to_string),
             raw_rfc822: raw_rfc822.to_vec(),
         };
 
@@ -279,8 +300,13 @@ impl FakeMailState {
             x_gm_thrid: None,
             x_gm_msgid: None,
             x_gm_labels: HashSet::new(),
+            gmail_raw_category: None,
             raw_rfc822: raw_rfc822.to_vec(),
         })
+    }
+
+    pub fn recorded_imap_commands(&self) -> Vec<String> {
+        self.imap_commands.lock().unwrap().clone()
     }
 
     pub fn set_password(&self, new_password: &str) {
@@ -438,6 +464,9 @@ async fn handle_imap_conn<S: AsyncRead + AsyncWrite + Unpin>(
         };
         let rest = rest.trim();
         let upper = rest.to_ascii_uppercase();
+        if !upper.starts_with("LOGIN ") {
+            state.imap_commands.lock().unwrap().push(rest.to_string());
+        }
 
         if upper == "CAPABILITY" {
             let cap = build_capabilities(&state);
@@ -507,16 +536,20 @@ async fn handle_imap_conn<S: AsyncRead + AsyncWrite + Unpin>(
             reader.get_mut().flush().await?;
         } else if upper.starts_with("UID SEARCH ") {
             let criteria = rest[11..].trim();
-            let uids = run_fake_search(&state, selected_folder.as_deref(), criteria);
-            let joined = uids
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let resp = if joined.is_empty() {
-                format!("* SEARCH\r\n{tag} OK UID SEARCH completed\r\n")
-            } else {
-                format!("* SEARCH {joined}\r\n{tag} OK UID SEARCH completed\r\n")
+            let resp = match run_fake_search(&state, selected_folder.as_deref(), criteria) {
+                Ok(uids) => {
+                    let joined = uids
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if joined.is_empty() {
+                        format!("* SEARCH\r\n{tag} OK UID SEARCH completed\r\n")
+                    } else {
+                        format!("* SEARCH {joined}\r\n{tag} OK UID SEARCH completed\r\n")
+                    }
+                }
+                Err(reason) => format!("{tag} NO {reason}\r\n"),
             };
             reader.get_mut().write_all(resp.as_bytes()).await?;
             reader.get_mut().flush().await?;
@@ -640,6 +673,7 @@ async fn handle_imap_conn<S: AsyncRead + AsyncWrite + Unpin>(
                         x_gm_thrid: None,
                         x_gm_msgid: None,
                         x_gm_labels: HashSet::new(),
+                        gmail_raw_category: None,
                         raw_rfc822: buf,
                     });
                 }
@@ -706,17 +740,53 @@ fn build_capabilities(state: &FakeMailState) -> String {
     caps.join(" ")
 }
 
-fn run_fake_search(state: &FakeMailState, folder: Option<&str>, criteria: &str) -> Vec<u32> {
+fn run_fake_search(
+    state: &FakeMailState,
+    folder: Option<&str>,
+    criteria: &str,
+) -> std::result::Result<Vec<u32>, &'static str> {
     let Some(folder_name) = folder else {
-        return Vec::new();
-    };
-    let folders = state.folders.lock().unwrap();
-    let Some(f) = folders.get(folder_name) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let upper = criteria.to_ascii_uppercase();
+    if upper.starts_with("X-GM-RAW ") {
+        let (gmail_mode, reject_raw) = {
+            let o = state.opts.lock().unwrap();
+            (o.gmail_mode, o.reject_x_gm_raw_with_no)
+        };
+        if !gmail_mode || reject_raw {
+            return Err("X-GM-RAW not supported");
+        }
+        let args = parse_imap_args(&criteria[9..]);
+        let query = args
+            .first()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let wanted_cat = query.strip_prefix("category:").map(str::trim);
+        let folders = state.folders.lock().unwrap();
+        let Some(f) = folders.get(folder_name) else {
+            return Ok(Vec::new());
+        };
+        let Some(cat) = wanted_cat else {
+            return Ok(Vec::new());
+        };
+        return Ok(f
+            .messages
+            .values()
+            .filter(|m| {
+                m.gmail_raw_category
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(cat))
+            })
+            .map(|m| m.uid)
+            .collect());
+    }
+    let folders = state.folders.lock().unwrap();
+    let Some(f) = folders.get(folder_name) else {
+        return Ok(Vec::new());
+    };
     if upper == "ALL" {
-        return f.messages.keys().copied().collect();
+        return Ok(f.messages.keys().copied().collect());
     }
     if let Some(rest) = upper.strip_prefix("UID ") {
         let start = rest
@@ -724,30 +794,30 @@ fn run_fake_search(state: &FakeMailState, folder: Option<&str>, criteria: &str) 
             .next()
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(1);
-        return f
+        return Ok(f
             .messages
             .keys()
             .copied()
             .filter(|&u| u >= start)
-            .collect();
+            .collect());
     }
     if let Some(rest) = upper.strip_prefix("X-GM-THRID ") {
         let target = rest.trim().parse::<u64>().ok();
-        return f
+        return Ok(f
             .messages
             .values()
             .filter(|m| m.x_gm_thrid == target)
             .map(|m| m.uid)
-            .collect();
+            .collect());
     }
     if let Some(rest) = upper.strip_prefix("X-GM-MSGID ") {
         let target = rest.trim().parse::<u64>().ok();
-        return f
+        return Ok(f
             .messages
             .values()
             .filter(|m| m.x_gm_msgid == target)
             .map(|m| m.uid)
-            .collect();
+            .collect());
     }
     if upper.starts_with("HEADER MESSAGE-ID ") {
         let args = parse_imap_args(&criteria[18..]);
@@ -755,7 +825,7 @@ fn run_fake_search(state: &FakeMailState, folder: Option<&str>, criteria: &str) 
             .first()
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        return f
+        return Ok(f
             .messages
             .values()
             .filter(|m| {
@@ -763,9 +833,9 @@ fn run_fake_search(state: &FakeMailState, folder: Option<&str>, criteria: &str) 
                 raw.contains(&needle)
             })
             .map(|m| m.uid)
-            .collect();
+            .collect());
     }
-    Vec::new()
+    Ok(Vec::new())
 }
 
 fn run_fake_store(state: &FakeMailState, folder: Option<&str>, tail: &str) {
@@ -1081,6 +1151,7 @@ async fn handle_smtp_conn_after_greeting<S: AsyncRead + AsyncWrite + Unpin>(
                         } else {
                             HashSet::new()
                         },
+                        gmail_raw_category: None,
                         raw_rfc822: body,
                     });
                 }
