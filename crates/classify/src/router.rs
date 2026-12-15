@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::error::{ClassifyError, ClassifyResult};
 use crate::http::{with_call_context, ClassifyCallContext};
 use crate::network_log::{DatabaseNetworkLogSink, NetworkLogSink};
-use crate::providers::build_provider;
+use crate::providers::{build_provider, DEFAULT_JEV_KEYCHAIN_ITEM};
 use crate::rule_config::{
     category_id_for_slug, ALL_CATEGORIES, CAT_NOTIFICATIONS,
 };
@@ -202,6 +202,7 @@ pub struct ConnectionTestReport {
 struct RegisteredProfile {
     kind: ClassifierProfileKind,
     badge: PrivacyBadge,
+    keychain_item: Option<String>,
     provider: Arc<dyn DecisionProvider>,
 }
 
@@ -251,11 +252,25 @@ impl ClassifierRouter {
                 Arc::clone(&network_log),
                 client.clone(),
             )?;
+            let keychain_item = profile
+                .keychain_item
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    if profile.kind == ClassifierProfileKind::Jev {
+                        Some(DEFAULT_JEV_KEYCHAIN_ITEM.to_string())
+                    } else {
+                        None
+                    }
+                });
             profiles.insert(
                 profile_id.clone(),
                 RegisteredProfile {
                     kind: profile.kind,
                     badge,
+                    keychain_item,
                     provider,
                 },
             );
@@ -398,6 +413,15 @@ impl ClassifierRouter {
                     None,
                 ));
             }
+            Err(ClassifyError::CloudApiKeyRequired { .. }) => {
+                return Ok(notifications_fallback(
+                    "no-api-key",
+                    "fallback:cloud_api_key_missing",
+                    false,
+                    false,
+                    None,
+                ));
+            }
             Err(err) => return Err(err),
         };
 
@@ -458,20 +482,29 @@ impl ClassifierRouter {
             });
         }
 
-        let mut attempted = vec![active_id.clone()];
-        let mut last_error: Option<ClassifyError> = match self
-            .execute_provider(&active_id, &active_profile.provider, req.clone(), timeout, false)
-            .await
+        let mut attempted = Vec::new();
+        let mut last_error: Option<ClassifyError> = if self.profile_missing_cloud_key(active_profile)
         {
-            Ok(resp) => {
-                return Ok(self.build_outcome(
-                    resp,
-                    active_profile.badge.clone(),
-                    false,
-                    attempted,
-                ));
+            Some(ClassifyError::CloudApiKeyRequired {
+                profile_id: active_id.clone(),
+                host: active_profile.badge.host.clone(),
+            })
+        } else {
+            attempted.push(active_id.clone());
+            match self
+                .execute_provider(&active_id, &active_profile.provider, req.clone(), timeout, false)
+                .await
+            {
+                Ok(resp) => {
+                    return Ok(self.build_outcome(
+                        resp,
+                        active_profile.badge.clone(),
+                        false,
+                        attempted,
+                    ));
+                }
+                Err(err) => Some(err),
             }
-            Err(err) => Some(err),
         };
 
         for fallback_id in &self.config.classifier.fallback {
@@ -482,6 +515,14 @@ impl ClassifierRouter {
 
             if local_only && fb_profile.badge.is_cloud {
                 last_error = Some(ClassifyError::LocalOnlyModeBlocked {
+                    profile_id: fallback_id.clone(),
+                    host: fb_profile.badge.host.clone(),
+                });
+                continue;
+            }
+
+            if self.profile_missing_cloud_key(fb_profile) {
+                last_error = Some(ClassifyError::CloudApiKeyRequired {
                     profile_id: fallback_id.clone(),
                     host: fb_profile.badge.host.clone(),
                 });
@@ -570,6 +611,19 @@ impl ClassifierRouter {
                     host: secondary_profile.badge.host.clone(),
                 });
             }
+        }
+
+        if self.profile_missing_cloud_key(primary_profile) {
+            return Err(ClassifyError::CloudApiKeyRequired {
+                profile_id: primary_id,
+                host: primary_profile.badge.host.clone(),
+            });
+        }
+        if self.profile_missing_cloud_key(secondary_profile) {
+            return Err(ClassifyError::CloudApiKeyRequired {
+                profile_id: secondary_id,
+                host: secondary_profile.badge.host.clone(),
+            });
         }
 
         let timeout = Duration::from_millis(self.config.classifier.timeout_ms.max(1));
@@ -692,6 +746,21 @@ impl ClassifierRouter {
                 host: profile.badge.host.clone(),
             });
         }
+        if self.profile_missing_cloud_key(profile) {
+            return Ok(ConnectionTestReport {
+                health: ProviderHealth {
+                    provider_id: profile_id.to_string(),
+                    status: HealthStatus::Unavailable,
+                    latency_ms: Some(0),
+                    message: Some(format!(
+                        "Cloud profile '{profile_id}' ({}) requires an API key before connecting",
+                        profile.badge.host
+                    )),
+                    checked_at: Utc::now(),
+                },
+                sample_response: None,
+            });
+        }
 
         match profile.kind {
             ClassifierProfileKind::Off => {
@@ -794,6 +863,19 @@ impl ClassifierRouter {
                     sample_response: None,
                 })
             }
+        }
+    }
+
+    fn profile_missing_cloud_key(&self, profile: &RegisteredProfile) -> bool {
+        if !profile.badge.is_cloud {
+            return false;
+        }
+        let Some(item) = profile.keychain_item.as_deref() else {
+            return true;
+        };
+        match self.secret_store.get_secret(item) {
+            Ok(Some(secret)) => secret.trim().is_empty(),
+            _ => true,
         }
     }
 

@@ -130,6 +130,29 @@ impl OpenAiCompatibleDraftProvider {
         secrets: Arc<dyn SecretStore>,
         network_log: Arc<dyn NetworkLogSink>,
     ) -> Result<Self> {
+        Self::with_http_builder(
+            provider_id,
+            base_url,
+            model,
+            keychain_item,
+            timeout,
+            secrets,
+            network_log,
+            reqwest::Client::builder(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_http_builder(
+        provider_id: impl Into<String>,
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        keychain_item: Option<String>,
+        timeout: Duration,
+        secrets: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self> {
         let provider_id = provider_id.into();
         let raw_base = base_url.into();
         let normalized_base = normalize_base_url(&raw_base)?;
@@ -145,7 +168,7 @@ impl OpenAiCompatibleDraftProvider {
         } else {
             timeout
         };
-        let client = hearth_core::ai_http::build_client(reqwest::Client::builder().timeout(effective_timeout))
+        let client = hearth_core::ai_http::build_client(builder.timeout(effective_timeout))
             .map_err(|e| HearthError::Provider {
                 provider: provider_id.clone(),
                 message: format!("failed to build HTTP client: {e}"),
@@ -179,6 +202,24 @@ impl OpenAiCompatibleDraftProvider {
         secrets: Arc<dyn SecretStore>,
         network_log: Arc<dyn NetworkLogSink>,
     ) -> Result<Self> {
+        Self::from_profile_with_http_builder(
+            provider_id,
+            profile,
+            timeout_ms,
+            secrets,
+            network_log,
+            reqwest::Client::builder(),
+        )
+    }
+
+    pub fn from_profile_with_http_builder(
+        provider_id: impl Into<String>,
+        profile: &DraftProfile,
+        timeout_ms: u64,
+        secrets: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self> {
         let provider_id = provider_id.into();
         if profile.kind != DraftProfileKind::OpenaiCompatible {
             return Err(HearthError::Config(format!(
@@ -194,7 +235,7 @@ impl OpenAiCompatibleDraftProvider {
             .model
             .clone()
             .unwrap_or_else(|| "default".to_string());
-        Self::new(
+        Self::with_http_builder(
             provider_id,
             base_url,
             model,
@@ -202,6 +243,7 @@ impl OpenAiCompatibleDraftProvider {
             Duration::from_millis(timeout_ms.max(1)),
             secrets,
             network_log,
+            builder,
         )
     }
 
@@ -491,6 +533,12 @@ impl OpenAiCompatibleDraftProvider {
 
     fn resolve_bearer_token(&self) -> Result<Option<String>> {
         let Some(item_key) = &self.keychain_item else {
+            if self.privacy_badge.is_cloud {
+                return Err(HearthError::SecretStore(format!(
+                    "cloud drafting profile '{}' (host '{}') requires an API key before any mail text can leave this device",
+                    self.provider_id, self.privacy_badge.host
+                )));
+            }
             return Ok(None);
         };
         let secret = self.secrets.get_secret(item_key)?;

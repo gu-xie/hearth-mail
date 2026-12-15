@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use hearth_core::{
     offline_privacy_badge, AppConfig, DraftProfileKind, DraftProvider, DraftRequest, DraftResponse,
-    HearthError, PrivacyBadge, ProviderHealth, Result, SecretStore,
+    HealthStatus, HearthError, PrivacyBadge, ProviderHealth, Result, SecretStore,
 };
 
 use crate::network_log::NetworkLogSink;
@@ -57,16 +58,18 @@ impl CloudFallbackApprover for AllowCloudFallbackApprover {
 struct RouterEntry {
     provider: Arc<dyn DraftProvider>,
     badge: PrivacyBadge,
+    keychain_item: Option<String>,
     is_off: bool,
 }
 
 /// Routes AI drafting requests across configured profiles with ordered fallback,
-/// timeout enforcement, `local_only_mode`, and `ask_before_cloud_fallback`.
+/// timeout enforcement, `local_only_mode`, `ask_before_cloud_fallback`, and no-key cloud guards.
 pub struct DraftRouter {
     active_id: String,
     fallback_ids: Vec<String>,
     local_only_mode: bool,
     ask_before_cloud_fallback: bool,
+    secrets: Arc<dyn SecretStore>,
     providers: BTreeMap<String, RouterEntry>,
     cloud_approver: Arc<dyn CloudFallbackApprover>,
 }
@@ -91,6 +94,25 @@ impl DraftRouter {
         network_log: Arc<dyn NetworkLogSink>,
         cloud_approver: Arc<dyn CloudFallbackApprover>,
     ) -> Result<Self> {
+        Self::from_config_with_builder(
+            config,
+            secrets,
+            network_log,
+            cloud_approver,
+            reqwest::Client::builder,
+        )
+    }
+
+    pub fn from_config_with_builder<F>(
+        config: &AppConfig,
+        secrets: Arc<dyn SecretStore>,
+        network_log: Arc<dyn NetworkLogSink>,
+        cloud_approver: Arc<dyn CloudFallbackApprover>,
+        mut make_builder: F,
+    ) -> Result<Self>
+    where
+        F: FnMut() -> reqwest::ClientBuilder,
+    {
         let mut providers = BTreeMap::new();
 
         for (id, profile) in &config.drafting.profiles {
@@ -98,20 +120,29 @@ impl DraftRouter {
                 DraftProfileKind::Off => RouterEntry {
                     provider: Arc::new(OffDraftProvider::new()),
                     badge: offline_privacy_badge(),
+                    keychain_item: None,
                     is_off: true,
                 },
                 DraftProfileKind::OpenaiCompatible => {
-                    let provider = OpenAiCompatibleDraftProvider::from_profile(
+                    let provider = OpenAiCompatibleDraftProvider::from_profile_with_http_builder(
                         id.clone(),
                         profile,
                         config.drafting.timeout_ms,
                         Arc::clone(&secrets),
                         Arc::clone(&network_log),
+                        make_builder(),
                     )?;
                     let badge = provider.privacy_badge().clone();
+                    let keychain_item = profile
+                        .keychain_item
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
                     RouterEntry {
                         provider: Arc::new(provider),
                         badge,
+                        keychain_item,
                         is_off: false,
                     }
                 }
@@ -141,6 +172,7 @@ impl DraftRouter {
             local_only_mode: config.privacy.local_only_mode,
             ask_before_cloud_fallback: config.drafting.ask_before_cloud_fallback
                 || config.privacy.ask_before_cloud_fallback,
+            secrets,
             providers,
             cloud_approver,
         })
@@ -163,6 +195,19 @@ impl DraftRouter {
         self.providers.get(profile_id).map(|entry| &entry.badge)
     }
 
+    fn entry_missing_cloud_key(&self, entry: &RouterEntry) -> bool {
+        if !entry.badge.is_cloud {
+            return false;
+        }
+        let Some(item) = entry.keychain_item.as_deref() else {
+            return true;
+        };
+        match self.secrets.get_secret(item) {
+            Ok(Some(secret)) => secret.trim().is_empty(),
+            _ => true,
+        }
+    }
+
     pub async fn health_for(&self, profile_id: &str) -> Result<ProviderHealth> {
         let entry = self.providers.get(profile_id).ok_or_else(|| {
             HearthError::NotFound(format!("drafting profile '{profile_id}' not found"))
@@ -171,6 +216,18 @@ impl DraftRouter {
             return Err(HearthError::ApprovalRequired(format!(
                 "cloud drafting profile '{profile_id}' is blocked by privacy.local_only_mode"
             )));
+        }
+        if self.entry_missing_cloud_key(entry) {
+            return Ok(ProviderHealth {
+                provider_id: profile_id.to_string(),
+                status: HealthStatus::Unavailable,
+                latency_ms: Some(0),
+                message: Some(format!(
+                    "cloud drafting profile '{profile_id}' (host '{}') requires an API key before connecting",
+                    entry.badge.host
+                )),
+                checked_at: Utc::now(),
+            });
         }
         entry.provider.health().await
     }
@@ -186,6 +243,12 @@ impl DraftRouter {
         if self.local_only_mode && entry.badge.is_cloud {
             return Err(HearthError::ApprovalRequired(format!(
                 "cloud drafting profile '{profile_id}' is blocked by privacy.local_only_mode"
+            )));
+        }
+        if self.entry_missing_cloud_key(entry) {
+            return Err(HearthError::SecretStore(format!(
+                "cloud drafting profile '{profile_id}' (host '{}') requires an API key before any mail text can leave this device",
+                entry.badge.host
             )));
         }
         entry.provider.draft(req).await
@@ -234,6 +297,14 @@ impl DraftProvider for DraftRouter {
             if self.local_only_mode && entry.badge.is_cloud {
                 last_error = Some(HearthError::ApprovalRequired(format!(
                     "cloud drafting profile '{profile_id}' is blocked by privacy.local_only_mode"
+                )));
+                continue;
+            }
+
+            if self.entry_missing_cloud_key(entry) {
+                last_error = Some(HearthError::SecretStore(format!(
+                    "cloud drafting profile '{profile_id}' (host '{}') requires an API key before any mail text can leave this device",
+                    entry.badge.host
                 )));
                 continue;
             }
