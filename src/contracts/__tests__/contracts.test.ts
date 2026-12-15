@@ -23,6 +23,7 @@ import {
   type ListThreadsRequest,
   type MacOsContactsPermission,
   type MacOsContactsSourceStatus,
+  type MenuAction,
   type SenderBundlePref,
   type SenderRule,
 } from "../index";
@@ -126,6 +127,9 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS).toBe("dismiss_move_to_applications");
     expect(HEARTH_COMMANDS.RELAUNCH_APP).toBe("relaunch_app");
     expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
+    expect(HEARTH_EVENTS.MENU).toBe("hearth://menu");
+    const menuActions: MenuAction[] = ["settings", "check_updates"];
+    expect(menuActions).toEqual(["settings", "check_updates"]);
   });
 
   it("models Jev-compatible DecisionRequest/DecisionResponse and AppConfig 1:1", () => {
