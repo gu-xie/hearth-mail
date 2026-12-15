@@ -16,6 +16,8 @@ export const ALLOWED_OUTGOING_TAGS = [
   "i",
   "u",
   "s",
+  "code",
+  "pre",
   "a",
   "ul",
   "ol",
@@ -66,7 +68,7 @@ const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
-const FORMATTING_SELECTOR = "strong, b, em, i, u, s, a[href], ul, ol, li, blockquote";
+const FORMATTING_SELECTOR = "strong, b, em, i, u, s, code, pre, a[href], ul, ol, li, blockquote";
 
 const BLOCK_TAGS = new Set([
   "p",
@@ -464,14 +466,14 @@ function normalizeRichSourceFragment(
       }
     } else if (tag === "pre") {
       const doc = el.ownerDocument;
-      const p = doc.createElement("p");
-      const rawText = (el.textContent ?? "").replace(/\r\n/g, "\n");
-      const lines = rawText.split("\n");
-      lines.forEach((line, idx) => {
-        if (idx > 0) p.appendChild(doc.createElement("br"));
-        if (line) p.appendChild(doc.createTextNode(line));
-      });
-      el.parentNode.replaceChild(p, el);
+      const pre = doc.createElement("pre");
+      const code = doc.createElement("code");
+      const rawText = extractPreText(el);
+      if (rawText) {
+        code.appendChild(doc.createTextNode(rawText));
+      }
+      pre.appendChild(code);
+      el.parentNode.replaceChild(pre, el);
     } else if (tag === "hr") {
       el.parentNode.removeChild(el);
     } else if (SEMANTIC_BLOCK_TAGS.has(tag)) {
@@ -601,6 +603,29 @@ function cleanBlockLines(raw: string): string {
     .join("\n");
 }
 
+function extractPreText(el: Element): string {
+  let out = "";
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      out += child.textContent ?? "";
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      const childEl = child as Element;
+      const childTag = childEl.tagName.toLowerCase();
+      if (childTag === "br") {
+        out += "\n";
+      } else {
+        out += extractPreText(childEl);
+      }
+    }
+  }
+  return out.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
+}
+
+function renderPreBlock(el: Element): string {
+  const raw = extractPreText(el);
+  return raw.replace(/\n+$/g, "");
+}
+
 function renderInlineNodes(nodes: Node[]): string {
   let out = "";
   for (const node of nodes) {
@@ -680,6 +705,12 @@ function renderList(listEl: Element, depth: number): string {
                 .join("\n"),
             );
           }
+          continue;
+        }
+        if (tag === "pre") {
+          flushInline();
+          const preText = renderPreBlock(el);
+          if (preText) inlineParts.push(preText);
           continue;
         }
         if (tag === "p" || tag === "div") {
@@ -780,6 +811,12 @@ function renderContainerBlocks(container: ParentNode): string {
       const quoted = renderBlockquote(el);
       if (quoted) {
         blocks.push({ text: quoted, emptyParagraph: false });
+      }
+    } else if (tag === "pre") {
+      flushInlineBuffer();
+      const preText = renderPreBlock(el);
+      if (preText) {
+        blocks.push({ text: preText, emptyParagraph: false });
       }
     } else {
       inlineBuffer.push(el);
