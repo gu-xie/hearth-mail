@@ -163,6 +163,7 @@ pub struct AppState {
     pub gmail_provider: Arc<GmailProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub v4_reclassify_lock: Arc<tokio::sync::Mutex<()>>,
     pub draft_cancels: DraftCancelRegistry,
 }
 
@@ -211,6 +212,7 @@ impl AppState {
             gmail_provider,
             outlook_provider,
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
+            v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
             draft_cancels: DraftCancelRegistry::default(),
         };
 

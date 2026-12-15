@@ -43,6 +43,11 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "classify_thread",
     "classify_backlog",
     "check_classifier_health",
+    "list_sender_rules",
+    "upsert_sender_rule",
+    "delete_sender_rule",
+    "list_sender_bundle_prefs",
+    "set_sender_bundle_enabled",
     "generate_draft",
     "cancel_draft_request",
     "get_config",
@@ -212,6 +217,19 @@ pub fn run() {
 
             let sink: Arc<dyn commands::HearthEventSink> =
                 Arc::new(commands::TauriEventSink::new(app.handle().clone()));
+            if !scheduler_state.demo_mode
+                && scheduler_state.db.needs_v4_reclassify().unwrap_or(false)
+            {
+                let reclass_state = scheduler_state.clone();
+                let reclass_sink = Arc::clone(&sink);
+                tauri::async_runtime::spawn(async move {
+                    let _ = commands::run_v4_reclassify_if_needed(
+                        &reclass_state,
+                        reclass_sink.as_ref(),
+                    )
+                    .await;
+                });
+            }
             let scheduler = sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), sink);
             app.manage(scheduler);
             updater::spawn_auto_checker(app.handle().clone());
@@ -275,6 +293,11 @@ pub fn run() {
             commands::classify_thread,
             commands::classify_backlog,
             commands::check_classifier_health,
+            commands::list_sender_rules,
+            commands::upsert_sender_rule,
+            commands::delete_sender_rule,
+            commands::list_sender_bundle_prefs,
+            commands::set_sender_bundle_enabled,
             commands::generate_draft,
             commands::cancel_draft_request,
             commands::get_config,
@@ -436,7 +459,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         let server_handle = std::thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..16 {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -468,7 +491,7 @@ mod tests {
                         "confidence": 0.94,
                         "scores": [
                             { "label": "needs-reply", "probability": 0.94 },
-                            { "label": "important", "probability": 0.06 }
+                            { "label": "notifications", "probability": 0.06 }
                         ],
                         "raw_score": null,
                         "latency_ms": 12,
@@ -518,7 +541,12 @@ mod tests {
 
         assert_eq!(report.status, "ok");
         assert_eq!(report.accounts_synced, 2);
-        assert!(report.threads_synced >= 6);
+        assert!(report.threads_synced >= 16);
+        assert_eq!(report.visible_categories_count, 9);
+        assert!(report.deterministic_rules_zero_network_verified);
+        assert!(report.sender_learning_and_undo_verified);
+        assert!(report.manual_move_preserved_on_reclassify);
+        assert!(report.robinhood_demo_alerts_count >= 7);
         assert_eq!(report.classified_label.as_deref(), Some("needs-reply"));
         assert!(report.network_log_classify_entries >= 1);
         assert!(report.archived_then_restored);
