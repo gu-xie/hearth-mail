@@ -45,7 +45,7 @@
 }
 
 .toolbar-group-primary {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow: hidden;
 }
 

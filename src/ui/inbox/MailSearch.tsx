@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Account, FetchedThread, ListThreadsRequest, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -17,6 +17,79 @@ interface Props {
   onClose: () => void;
 }
 
+interface ParsedSpotlightQuery {
+  text: string | null;
+  sender: string | null;
+  hasAttachments: boolean;
+  archivedOnly: boolean;
+  unreadOnly: boolean;
+  starredOnly: boolean;
+}
+
+const SPOTLIGHT_TOKEN_RE = /(?:from:(?:"([^"]*)"|'([^']*)'|(\S*))|\S+)/gi;
+
+function parseSpotlightQuery(raw: string): ParsedSpotlightQuery {
+  let sender: string | null = null;
+  let hasAttachments = false;
+  let archivedOnly = false;
+  let unreadOnly = false;
+  let starredOnly = false;
+  const textTokens: string[] = [];
+
+  for (const match of raw.matchAll(SPOTLIGHT_TOKEN_RE)) {
+    const token = match[0];
+    const lower = token.toLowerCase();
+    if (lower.startsWith("from:")) {
+      const value = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+      if (value) sender = value;
+      continue;
+    }
+    if (
+      lower === "has:attachment" ||
+      lower === "has:attachments" ||
+      lower === "has:file" ||
+      lower === "has:files"
+    ) {
+      hasAttachments = true;
+      continue;
+    }
+    if (lower === "is:archived" || lower === "in:archived") {
+      archivedOnly = true;
+      continue;
+    }
+    if (lower === "is:unread") {
+      unreadOnly = true;
+      continue;
+    }
+    if (lower === "is:starred") {
+      starredOnly = true;
+      continue;
+    }
+    textTokens.push(token);
+  }
+
+  return {
+    text: textTokens.length > 0 ? textTokens.join(" ") : null,
+    sender,
+    hasAttachments,
+    archivedOnly,
+    unreadOnly,
+    starredOnly,
+  };
+}
+
+function getInitials(label: string): string {
+  const cleaned = label.trim();
+  if (!cleaned) return "?";
+  const base =
+    cleaned.includes("@") && !cleaned.includes(" ") ? cleaned.split("@")[0] : cleaned;
+  const parts = base.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return base.slice(0, 2).toUpperCase();
+}
+
 export function MailSearch({
   accounts,
   threads,
@@ -28,22 +101,44 @@ export function MailSearch({
   onPopout,
   onClose,
 }: Props) {
-  const [text, setText] = useState("");
-  const [sender, setSender] = useState("");
+  const [rawQuery, setRawQuery] = useState("");
   const [account, setAccount] = useState("");
   const [files, setFiles] = useState(false);
-  const [results, setResults] = useState<Thread[]>([]);
+  const [archivedOnly, setArchivedOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [rawResults, setRawResults] = useState<Thread[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const request = useRef(0);
+  const dismissedOnMouseDown = useRef(false);
   // Native queries read the local store directly. Inbox refreshes should not
   // invalidate a paged search or reset its reading position.
   const demoThreads = search ? undefined : threads;
+  const demoFetched = search ? undefined : fetched;
   const demoResults = useRef<Thread[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const parsed = useMemo(() => parseSpotlightQuery(rawQuery), [rawQuery]);
+  const effectiveHasAttachments = files || parsed.hasAttachments;
+  const effectiveArchived = archivedOnly || parsed.archivedOnly;
+  const effectiveUnread = unreadOnly || parsed.unreadOnly;
+  const effectiveStarred = parsed.starredOnly;
+  const hasActiveFilters =
+    rawQuery.length > 0 || account !== "" || files || archivedOnly || unreadOnly;
+
+  const results = useMemo(
+    () =>
+      rawResults.filter(
+        (thread) =>
+          (!effectiveArchived || thread.is_archived) &&
+          (!effectiveUnread || thread.is_unread) &&
+          (!effectiveStarred || thread.is_starred),
+      ),
+    [rawResults, effectiveArchived, effectiveUnread, effectiveStarred],
+  );
 
   useEffect(() => {
     input.current?.focus();
@@ -53,21 +148,21 @@ export function MailSearch({
     const current = ++request.current;
     setLoading(true);
     setError(false);
-    setResults([]);
+    setRawResults([]);
     setActiveIndex(0);
     setMore(false);
     const timer = window.setTimeout(() => {
       const query: ListThreadsRequest = {
-        text: text.trim() || null,
-        sender: sender.trim() || null,
+        text: parsed.text,
+        sender: parsed.sender,
         account_id: account || null,
-        has_attachments: files,
+        has_attachments: effectiveHasAttachments,
         limit: 100,
         before: null,
       };
       const local = () =>
         (demoThreads ?? []).filter((thread) => {
-          const messages = fetched?.[thread.id]?.messages ?? [];
+          const messages = demoFetched?.[thread.id]?.messages ?? [];
           const haystack = [
             thread.subject,
             thread.snippet,
@@ -80,24 +175,31 @@ export function MailSearch({
           ]
             .join(" ")
             .toLowerCase();
+          const senderTargets = [
+            ...thread.participants,
+            ...messages.map((m) => m.from_addr),
+          ];
           return (
             !thread.is_trashed &&
             (!account || thread.account_id === account) &&
-            (!text.trim() || haystack.includes(text.trim().toLowerCase())) &&
-            (!sender.trim() ||
-              messages.some((m) =>
-                `${m.from_addr.name ?? ""} ${m.from_addr.email}`
+            (!parsed.text || haystack.includes(parsed.text.toLowerCase())) &&
+            (!parsed.sender ||
+              senderTargets.some((p) =>
+                `${p.name ?? ""} ${p.email}`
                   .toLowerCase()
-                  .includes(sender.trim().toLowerCase()),
+                  .includes(parsed.sender!.toLowerCase()),
               )) &&
-            (!files || messages.some((m) => m.has_attachments))
+            (!effectiveHasAttachments || messages.some((m) => m.has_attachments)) &&
+            (!effectiveArchived || thread.is_archived) &&
+            (!effectiveUnread || thread.is_unread) &&
+            (!effectiveStarred || thread.is_starred)
           );
         });
       if (!search) demoResults.current = local();
       void (search ? search(query) : Promise.resolve(demoResults.current.slice(0, 100)))
         .then((items) => {
           if (current !== request.current) return;
-          setResults(items);
+          setRawResults(items);
           setActiveIndex(0);
           setMore(items.length === 100);
           setLoading(false);
@@ -113,7 +215,18 @@ export function MailSearch({
       window.clearTimeout(timer);
       request.current++;
     };
-  }, [text, sender, account, files, search, demoThreads, fetched]);
+  }, [
+    parsed.text,
+    parsed.sender,
+    account,
+    effectiveHasAttachments,
+    search,
+    demoThreads,
+    demoFetched,
+    search ? false : effectiveArchived,
+    search ? false : effectiveUnread,
+    search ? false : effectiveStarred,
+  ]);
 
   useEffect(() => {
     setActiveIndex((idx) =>
@@ -122,25 +235,25 @@ export function MailSearch({
   }, [results.length]);
 
   const loadMore = async () => {
-    const last = results[results.length - 1];
+    const last = rawResults[rawResults.length - 1];
     if (!last || loading) return;
     const current = request.current;
     setLoading(true);
     setError(false);
     try {
       const query: ListThreadsRequest = {
-        text: text.trim() || null,
-        sender: sender.trim() || null,
+        text: parsed.text,
+        sender: parsed.sender,
         account_id: account || null,
-        has_attachments: files,
+        has_attachments: effectiveHasAttachments,
         limit: 100,
         before: [last.last_message_at, last.id],
       };
       const items = search
         ? await search(query)
-        : demoResults.current.slice(results.length, results.length + 100);
+        : demoResults.current.slice(rawResults.length, rawResults.length + 100);
       if (current !== request.current) return;
-      setResults((previous) => [
+      setRawResults((previous) => [
         ...previous,
         ...items.filter((item) => !previous.some((p) => p.id === item.id)),
       ]);
@@ -150,6 +263,15 @@ export function MailSearch({
     } finally {
       if (current === request.current) setLoading(false);
     }
+  };
+
+  const handleClear = () => {
+    setRawQuery("");
+    setAccount("");
+    setFiles(false);
+    setArchivedOnly(false);
+    setUnreadOnly(false);
+    input.current?.focus();
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -186,21 +308,59 @@ export function MailSearch({
   };
 
   return (
-    <div className="mail-search" onKeyDown={handleKeyDown}>
-      <div className="mail-search-header">
-        <div className="mail-search-primary-field">
-          <Icon name="search" size={14} />
+    <div
+      className="mail-search-backdrop"
+      onKeyDown={handleKeyDown}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          dismissedOnMouseDown.current = true;
+          onClose();
+        } else {
+          dismissedOnMouseDown.current = false;
+        }
+      }}
+      onClick={(event) => {
+        if (dismissedOnMouseDown.current) {
+          dismissedOnMouseDown.current = false;
+          return;
+        }
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        className="mail-search"
+        role="dialog"
+        aria-modal="false"
+        aria-label="Search mail"
+      >
+        <div className="mail-search-hero">
+          <span className="mail-search-hero-icon" aria-hidden="true">
+            <Icon name="search" size={16} />
+          </span>
           <label className="mail-search-main-label">
-            <span className="mail-search-sr-label">Search local mail</span>
+            <span className="mail-search-sr-label">Search mail</span>
             <input
               ref={input}
               type="search"
               className="mail-search-main-input"
-              placeholder="Search local mail…"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
+              placeholder="Search mail, people, or subjects…"
+              value={rawQuery}
+              onChange={(e) => setRawQuery(e.target.value)}
             />
           </label>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="mail-search-clear"
+              onClick={handleClear}
+              aria-label="Clear search query"
+              title="Clear search query"
+            >
+              ×
+            </button>
+          )}
           <button
             type="button"
             className="mail-search-close"
@@ -208,120 +368,188 @@ export function MailSearch({
             aria-label="Close search"
             title="Close search (Esc)"
           >
+            <Icon name="close" size={14} />
             <KeyboardHint subtle>Esc</KeyboardHint>
           </button>
         </div>
 
-        <div className="mail-search-fields">
-          <label className="mail-search-filter">
-            <span>Sender</span>
-            <input
-              type="search"
-              placeholder="From…"
-              value={sender}
-              onChange={(e) => setSender(e.target.value)}
-            />
-          </label>
-          <label className="mail-search-filter">
-            <span>Account</span>
-            <select value={account} onChange={(e) => setAccount(e.target.value)}>
-              <option value="">All accounts</option>
+        <div className="mail-search-pills" role="group" aria-label="Search filters">
+          {accounts.length > 1 && (
+            <>
+              <button
+                type="button"
+                className="mail-search-pill"
+                aria-pressed={account === ""}
+                onClick={() => setAccount("")}
+              >
+                All
+              </button>
               {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
+                <button
+                  key={a.id}
+                  type="button"
+                  className="mail-search-pill"
+                  aria-pressed={account === a.id}
+                  onClick={() => setAccount(a.id)}
+                >
                   {a.display_name ?? a.email}
-                </option>
+                </button>
               ))}
-            </select>
-          </label>
-          <label className="mail-search-checkbox">
-            <input
-              type="checkbox"
-              checked={files}
-              onChange={(e) => setFiles(e.target.checked)}
-            />
-            <span>Has files</span>
-          </label>
-        </div>
-      </div>
-
-      <p className="mail-search-scope">
-        Searching locally stored mail across categories, including archived mail.{" "}
-        {incomplete
-          ? "Sync is incomplete; results may be missing."
-          : "Only synced mail is searchable."}
-      </p>
-
-      <div className="mail-search-results" aria-label="Mail search results">
-        <p className="mail-search-status tabular" role="status">
-          {loading
-            ? results.length > 0
-              ? "Loading more local mail…"
-              : "Searching local mail…"
-            : error
-              ? "Search failed. Change a filter to retry."
-              : `${results.length} loaded ${results.length === 1 ? "result" : "results"}${more ? "; more may be available" : ""}`}
-        </p>
-        {!loading && !error && results.length === 0 && (
-          <p className="mail-search-empty">No matching local mail.</p>
-        )}
-        {results.map((thread, idx) => {
-          const isActive = idx === activeIndex;
-          const isSelected = selectedId === thread.id;
-          return (
-            <button
-              key={thread.id}
-              ref={(el) => {
-                resultRefs.current[idx] = el;
-              }}
-              type="button"
-              className={`mail-search-row ${isActive ? "is-active" : ""}`}
-              data-active={isActive ? "true" : undefined}
-              aria-pressed={isSelected}
-              onMouseEnter={() => setActiveIndex(idx)}
-              onDoubleClick={() => onPopout?.(thread)}
-              onClick={() => {
-                setActiveIndex(idx);
-                onSelect(thread);
-              }}
-            >
-              <span className="mail-search-row-top">
-                <strong>{thread.subject || "(No subject)"}</strong>
-                <span className="mail-search-row-time tabular">
-                  {formatTimestamp(thread.last_message_at)}
-                </span>
-              </span>
-              <span className="mail-search-row-meta">
-                {thread.participants.map((p) => p.name || p.email).join(", ")} ·{" "}
-                {accounts.find((a) => a.id === thread.account_id)?.email}
-              </span>
-              {thread.snippet && (
-                <span className="mail-search-row-snippet">{thread.snippet}</span>
-              )}
-            </button>
-          );
-        })}
-        {more && (
+              <span className="mail-search-pills-divider" aria-hidden="true" />
+            </>
+          )}
           <button
             type="button"
-            className="mail-search-more"
-            disabled={loading}
-            onClick={() => void loadMore()}
+            className="mail-search-pill"
+            aria-pressed={files}
+            onClick={() => setFiles((prev) => !prev)}
           >
-            Load more results
+            <Icon name="paperclip" size={14} />
+            <span>Has attachments</span>
           </button>
-        )}
-      </div>
+          <button
+            type="button"
+            className="mail-search-pill"
+            aria-pressed={archivedOnly}
+            onClick={() => setArchivedOnly((prev) => !prev)}
+          >
+            <Icon name="archive" size={14} />
+            <span>Archived</span>
+          </button>
+          <button
+            type="button"
+            className="mail-search-pill"
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((prev) => !prev)}
+          >
+            <span>Unread</span>
+          </button>
+        </div>
 
-      <div className="mail-search-hints" aria-hidden="true">
-        <span>
-          <KeyboardHint subtle>↑</KeyboardHint> <KeyboardHint subtle>↓</KeyboardHint> navigate
-        </span>
-        <span>
-          <KeyboardHint subtle>↵</KeyboardHint> open
-        </span>
-        <span>
-          <KeyboardHint subtle>Esc</KeyboardHint> close
-        </span>
+        <div className="mail-search-results" aria-label="Mail search results">
+          <div className="mail-search-status-row">
+            <p className="mail-search-status tabular" role="status">
+              {loading
+                ? results.length > 0
+                  ? "Loading more local mail…"
+                  : "Searching local mail…"
+                : error
+                  ? "Search failed. Change a filter to retry."
+                  : `${results.length} loaded ${results.length === 1 ? "result" : "results"}${more ? "; more may be available" : ""}`}
+            </p>
+            {incomplete && (
+              <span className="mail-search-incomplete">
+                Sync is incomplete; results may be missing.
+              </span>
+            )}
+          </div>
+          {!loading && !error && results.length === 0 && (
+            <p className="mail-search-empty">No matching local mail.</p>
+          )}
+          {results.map((thread, idx) => {
+            const isActive = idx === activeIndex;
+            const isSelected = selectedId === thread.id;
+            const senderNames = thread.participants
+              .map((p) => p.name || p.email)
+              .filter(Boolean)
+              .join(", ");
+            const primaryParticipant = thread.participants[0];
+            const initials = getInitials(
+              primaryParticipant?.name ||
+                primaryParticipant?.email ||
+                thread.subject ||
+                "?",
+            );
+            const accountEmail = accounts.find((a) => a.id === thread.account_id)?.email;
+            return (
+              <button
+                key={thread.id}
+                ref={(el) => {
+                  resultRefs.current[idx] = el;
+                }}
+                type="button"
+                className={`mail-search-row ${isActive ? "is-active" : ""} ${thread.is_unread ? "is-unread" : ""}`}
+                data-active={isActive ? "true" : undefined}
+                aria-pressed={isSelected}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onDoubleClick={() => onPopout?.(thread)}
+                onClick={() => {
+                  setActiveIndex(idx);
+                  onSelect(thread);
+                }}
+              >
+                <span
+                  className={`mail-search-avatar ${thread.is_unread ? "is-unread" : ""}`}
+                  aria-hidden="true"
+                >
+                  {initials}
+                </span>
+                <span className="mail-search-row-body">
+                  <span className="mail-search-row-top">
+                    <span className="mail-search-row-heading">
+                      {senderNames && (
+                        <span className="mail-search-row-sender">{senderNames}</span>
+                      )}
+                      <strong className="mail-search-row-subject">
+                        {thread.subject || "(No subject)"}
+                      </strong>
+                    </span>
+                    <span className="mail-search-row-right">
+                      {thread.is_archived && (
+                        <span className="mail-search-badge">Archived</span>
+                      )}
+                      <span className="mail-search-row-time tabular">
+                        {formatTimestamp(thread.last_message_at)}
+                      </span>
+                    </span>
+                  </span>
+                  {(thread.snippet || (accounts.length > 1 && accountEmail)) && (
+                    <span className="mail-search-row-sub">
+                      <span className="mail-search-row-snippet">
+                        {thread.snippet || accountEmail}
+                      </span>
+                      {accounts.length > 1 && accountEmail && thread.snippet && (
+                        <span className="mail-search-row-account">{accountEmail}</span>
+                      )}
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+          {more && (
+            <button
+              type="button"
+              className="mail-search-more"
+              disabled={loading}
+              onClick={() => void loadMore()}
+            >
+              Load more results
+            </button>
+          )}
+        </div>
+
+        <div className="mail-search-footer">
+          <div className="mail-search-hints" aria-hidden="true">
+            <span>
+              <KeyboardHint subtle>↑</KeyboardHint>
+              <KeyboardHint subtle>↓</KeyboardHint>
+              Navigate
+            </span>
+            <span>
+              <KeyboardHint subtle>↵</KeyboardHint>
+              Open
+            </span>
+            <span>
+              Click outside or <KeyboardHint subtle>Esc</KeyboardHint> to close
+            </span>
+          </div>
+          <span className="mail-search-footer-count tabular">
+            {loading
+              ? "Searching…"
+              : `${results.length}${more ? "+" : ""} ${results.length === 1 && !more ? "result" : "results"}`}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -509,6 +509,23 @@ export interface ClassifyThreadRequest {
   profile_id?: string | null;
 }
 
+export interface ClassifyBacklogRequest {
+  account_id?: string | null;
+  limit?: number | null;
+  reclassify_all?: boolean | null;
+  profile_id?: string | null;
+}
+
+export interface ClassifyBacklogResult {
+  active_profile: string;
+  total_candidates: number;
+  classified: number;
+  categorized: number;
+  left_in_other: number;
+  failed: number;
+  last_error?: string | null;
+}
+
 export interface AttachmentInfo {
   part_id: string;
   filename: string;

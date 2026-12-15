@@ -8,6 +8,7 @@ import type {
 import { offlinePrivacyBadge, safeClassifyEndpointPrivacy } from "../privacy/privacyBadge";
 import { HearthEmblem } from "../shared/HearthEmblem";
 import { Icon } from "../shared/Icon";
+import { startWindowDragOnMouseDown } from "../shared/windowDrag";
 import { AiServerDiscovery } from "./AiServerDiscovery";
 import { defaultAiDiscoveryApi, type AiDiscoveryApi } from "./aiDiscovery";
 import { GmailClientSetup } from "./GmailClientSetup";
@@ -201,7 +202,11 @@ export function FirstRunWizard({
       className="hearth-settings-root hearth-first-run"
       data-theme={themeAttr}
     >
-      <header className="hearth-settings-topbar hearth-first-run-topbar" data-tauri-drag-region>
+      <header
+        className="hearth-settings-topbar hearth-first-run-topbar"
+        data-tauri-drag-region
+        onMouseDown={startWindowDragOnMouseDown}
+      >
         <div className="hearth-settings-topbar-left">
           <HearthEmblem />
           <span className="hearth-settings-topbar-title">Set up Hearth Mail</span>

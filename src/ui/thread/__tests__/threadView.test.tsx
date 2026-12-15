@@ -7,6 +7,14 @@ import type { Account, Category, FetchedThread, PrivacyBadge } from "../../../co
 import { ThreadView, extractSafeTextFromHtml, renderSafeEmailBody } from "../index";
 import { ThreadMessageActionContext } from "../ThreadView";
 
+const nativeWindow = vi.hoisted(() => ({
+  startDragging: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => nativeWindow,
+}));
+
 const SAMPLE_ACCOUNT: Account = {
   id: "acc-work",
   provider: "gmail",
@@ -166,15 +174,36 @@ describe("ThreadView sanitization & SSR smoke tests", () => {
         .find((button) => button.textContent === "Reply")!;
       await act(async () => { firstReply.click(); });
 
-      const latest = host.querySelector('[data-message-id="m-3"]')!;
-      const latestForward = Array.from(latest.querySelectorAll<HTMLButtonElement>('.msg-actions button'))
+      const second = host.querySelector('[data-message-id="m-2"]')!;
+      await act(async () => { (second.querySelector('.msg-head') as HTMLButtonElement).click(); });
+      const secondForward = Array.from(second.querySelectorAll<HTMLButtonElement>('.msg-actions button'))
         .find((button) => button.textContent === "Forward")!;
-      await act(async () => { latestForward.click(); });
+      await act(async () => { secondForward.click(); });
+
+      const latest = host.querySelector('[data-message-id="m-3"]')!;
+      expect(latest.querySelector(".msg-actions")).toBeNull();
+      expect(host.querySelector(".reader-bottom-actions")).toBeNull();
 
       expect(onMessageAction.mock.calls.map((call) => [call[1].id, call[2]])).toEqual([
         ["m-1", "reply"],
-        ["m-3", "forward"],
+        ["m-2", "forward"],
       ]);
+
+      // Single-message threads never render .msg-actions or .reader-bottom-actions
+      const singleMessageThread: FetchedThread = {
+        ...SAMPLE_FETCHED_THREAD,
+        thread: { ...SAMPLE_FETCHED_THREAD.thread, message_count: 1 },
+        messages: [SAMPLE_FETCHED_THREAD.messages[1]],
+      };
+      await act(async () => {
+        root.render(
+          <ThreadMessageActionContext.Provider value={onMessageAction}>
+            <ThreadView thread={singleMessageThread} />
+          </ThreadMessageActionContext.Provider>,
+        );
+      });
+      expect(host.querySelector(".msg-actions")).toBeNull();
+      expect(host.querySelector(".reader-bottom-actions")).toBeNull();
     } finally {
       await act(async () => { root.unmount(); });
       host.remove();
@@ -391,6 +420,116 @@ describe("ThreadView toolbar integration props & privacy indicator", () => {
       <ThreadView thread={SAMPLE_FETCHED_THREAD} category={SAMPLE_CATEGORY} />,
     );
     expect(withoutBadge).not.toContain("thread-privacy-indicator");
+  });
+
+  it("starts window drag on .reader-toolbar mousedown in Tauri runtime but ignores buttons and non-Tauri runtime", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    nativeWindow.startDragging.mockClear();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    try {
+      // Non-Tauri runtime: mousedown should not call startDragging
+      await act(async () => {
+        root.render(<ThreadView thread={SAMPLE_FETCHED_THREAD} />);
+      });
+      await act(async () => {
+        host.querySelector(".reader-toolbar")!.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 240, clientY: 16 }),
+        );
+      });
+      expect(nativeWindow.startDragging).not.toHaveBeenCalled();
+
+      // Tauri runtime
+      Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+
+      // Clicking a toolbar button does NOT trigger window drag
+      await act(async () => {
+        host.querySelector('.reader-toolbar button[aria-label="Reply"]')!.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 240, clientY: 16 }),
+        );
+      });
+      expect(nativeWindow.startDragging).not.toHaveBeenCalled();
+
+      // Traffic lights zone does NOT trigger window drag
+      await act(async () => {
+        host.querySelector(".reader-toolbar")!.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 24, clientY: 16 }),
+        );
+      });
+      expect(nativeWindow.startDragging).not.toHaveBeenCalled();
+
+      // Clicking open .reader-toolbar triggers startDragging across loaded, loading, and empty states
+      await act(async () => {
+        host.querySelector(".reader-toolbar")!.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 240, clientY: 16 }),
+        );
+      });
+      expect(nativeWindow.startDragging).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        root.render(<ThreadView isLoading />);
+      });
+      await act(async () => {
+        host.querySelector(".reader-toolbar")!.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 240, clientY: 16 }),
+        );
+      });
+      expect(nativeWindow.startDragging).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        root.render(<ThreadView thread={null} />);
+      });
+      await act(async () => {
+        host.querySelector(".reader-toolbar")!.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, button: 0, detail: 1, clientX: 240, clientY: 16 }),
+        );
+      });
+      expect(nativeWindow.startDragging).toHaveBeenCalledTimes(3);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows Move to Inbox on archived threads and invokes onArchive", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onArchive = vi.fn();
+    const archivedThread: FetchedThread = {
+      ...SAMPLE_FETCHED_THREAD,
+      thread: { ...SAMPLE_FETCHED_THREAD.thread, is_archived: true },
+    };
+
+    try {
+      await act(async () => {
+        root.render(<ThreadView thread={archivedThread} onArchive={onArchive} />);
+      });
+
+      const moveBtn = host.querySelector<HTMLButtonElement>('.reader-toolbar button[aria-label="Move to Inbox"]');
+      expect(moveBtn).not.toBeNull();
+      expect(moveBtn!.getAttribute("title")).toBe("Move to Inbox (E)");
+      expect(moveBtn!.textContent).toContain("Move to Inbox");
+      expect(host.querySelector('.reader-toolbar button[aria-label="Archive"]')).toBeNull();
+
+      await act(async () => {
+        moveBtn!.click();
+      });
+      expect(onArchive).toHaveBeenCalledWith(archivedThread.thread);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 import "./connectionMotion.css";
 import {
   hearthApi,
   type AppConfig,
   type ClassifierProfile,
   type ClassifierProfileKind,
+  type ClassifyBacklogResult,
   type DecisionResponse,
   type ProviderHealth,
 } from "../../contracts";
@@ -33,6 +34,21 @@ export interface ClassifierConnectionTestResult {
   error?: string | null;
 }
 
+export interface ClassifierBackfillContextValue {
+  isClassifying?: boolean;
+  lastClassifyResult?: ClassifyBacklogResult | null;
+  classifyNotice?: string | null;
+  classifyError?: string | null;
+  unclassifiedCount?: number;
+  onClassifyBacklog?: (options?: {
+    reclassifyAll?: boolean;
+  }) => Promise<ClassifyBacklogResult | null | void> | void;
+  onOpenNetworkLog?: () => void;
+}
+
+export const ClassifierBackfillContext =
+  createContext<ClassifierBackfillContextValue | null>(null);
+
 export interface AiClassifierSettingsProps {
   config: AppConfig;
   onChange: (nextConfig: AppConfig) => void;
@@ -42,6 +58,15 @@ export interface AiClassifierSettingsProps {
   ) => Promise<ClassifierConnectionTestResult>;
   /** True when rendered inside the unified `AiSettings` wrapper. */
   embedded?: boolean;
+  isClassifying?: boolean;
+  lastClassifyResult?: ClassifyBacklogResult | null;
+  classifyNotice?: string | null;
+  classifyError?: string | null;
+  unclassifiedCount?: number;
+  onClassifyBacklog?: (options?: {
+    reclassifyAll?: boolean;
+  }) => Promise<ClassifyBacklogResult | null | void> | void;
+  onOpenNetworkLog?: () => void;
 }
 
 interface EditorState {
@@ -69,15 +94,68 @@ export function AiClassifierSettings({
   onChange,
   onTestConnection,
   embedded = false,
+  isClassifying,
+  lastClassifyResult,
+  classifyNotice,
+  classifyError,
+  unclassifiedCount,
+  onClassifyBacklog,
+  onOpenNetworkLog,
 }: AiClassifierSettingsProps) {
+  const backfillCtx = useContext(ClassifierBackfillContext);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] =
     useState<ClassifierConnectionTestResult | null>(null);
+  const [localClassifying, setLocalClassifying] = useState(false);
+  const [localClassifyResult, setLocalClassifyResult] =
+    useState<ClassifyBacklogResult | null>(null);
+  const [localClassifyError, setLocalClassifyError] = useState<string | null>(
+    null,
+  );
   const [showCompareAdvanced, setShowCompareAdvanced] = useState<boolean>(
     Boolean(config.classifier.compare?.enabled),
   );
+
+  const effectiveOnClassify = onClassifyBacklog ?? backfillCtx?.onClassifyBacklog;
+  const effectiveIsClassifying =
+    isClassifying ?? backfillCtx?.isClassifying ?? localClassifying;
+  const effectiveResult =
+    lastClassifyResult ?? backfillCtx?.lastClassifyResult ?? localClassifyResult;
+  const effectiveNotice = classifyNotice ?? backfillCtx?.classifyNotice ?? null;
+  const effectiveError =
+    classifyError ?? backfillCtx?.classifyError ?? localClassifyError;
+  const effectiveUnclassifiedCount =
+    unclassifiedCount ?? backfillCtx?.unclassifiedCount;
+  const effectiveOpenNetworkLog =
+    onOpenNetworkLog ?? backfillCtx?.onOpenNetworkLog;
+
+  const activeProfile = config.classifier.profiles[config.classifier.active];
+
+  async function handleRunBackfill(reclassifyAll: boolean) {
+    if (effectiveOnClassify) {
+      await effectiveOnClassify({ reclassifyAll });
+      return;
+    }
+    setLocalClassifying(true);
+    setLocalClassifyError(null);
+    setLocalClassifyResult(null);
+    try {
+      const result = await hearthApi.classifyBacklog({
+        reclassify_all: reclassifyAll,
+        profile_id: config.classifier.active,
+      });
+      setLocalClassifyResult(result);
+      if (result.last_error && result.classified === 0 && result.failed > 0) {
+        setLocalClassifyError(result.last_error);
+      }
+    } catch (err) {
+      setLocalClassifyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalClassifying(false);
+    }
+  }
 
   const profileEntries = useMemo(
     () => Object.entries(config.classifier.profiles),
@@ -361,6 +439,104 @@ export function AiClassifierSettings({
               })
             }
           />
+        </div>
+      </div>
+
+      <div className="hearth-section-card">
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">
+            Classify Existing Mail &amp; Live Status
+          </span>
+          <div className="hearth-btn-row">
+            {effectiveUnclassifiedCount !== undefined &&
+              effectiveUnclassifiedCount > 0 && (
+                <span className="hearth-badge hearth-badge-neutral hearth-tabular">
+                  {effectiveUnclassifiedCount} unclassified
+                </span>
+              )}
+            <span className="hearth-badge badge-mac">
+              Active: {config.classifier.active}
+              {activeProfile?.model ? ` (${activeProfile.model})` : ""}
+            </span>
+          </div>
+        </div>
+
+        <p className="hearth-section-copy">
+          New mail is classified automatically during sync. Run a backfill to
+          triage older unclassified conversations or re-run your active model
+          across loaded mail.
+        </p>
+
+        <div className="hearth-btn-row hearth-section-gap">
+          <button
+            type="button"
+            className="hearth-btn primary"
+            disabled={effectiveIsClassifying}
+            onClick={() => void handleRunBackfill(false)}
+          >
+            {effectiveIsClassifying
+              ? "Classifying…"
+              : "Classify Unclassified Mail"}
+          </button>
+          <button
+            type="button"
+            className="hearth-btn"
+            disabled={effectiveIsClassifying}
+            onClick={() => void handleRunBackfill(true)}
+          >
+            Re-classify Loaded Inbox
+          </button>
+        </div>
+
+        {effectiveIsClassifying && (
+          <div className="hearth-alert-banner hearth-section-gap-sm" role="status">
+            Classifying conversations with {config.classifier.active}…
+          </div>
+        )}
+
+        {effectiveError && (
+          <div className="hearth-alert-banner red hearth-section-gap-sm" role="alert">
+            {effectiveError}
+          </div>
+        )}
+
+        {effectiveResult ? (
+          <div className="hearth-alert-banner green hearth-section-gap-sm" role="status">
+            [{effectiveResult.active_profile}] {effectiveResult.classified}{" "}
+            classified · {effectiveResult.categorized} categorized ·{" "}
+            {effectiveResult.left_in_other} in Other · {effectiveResult.failed}{" "}
+            failed (of {effectiveResult.total_candidates} candidates)
+            {effectiveResult.last_error ? ` · ${effectiveResult.last_error}` : ""}
+          </div>
+        ) : (
+          effectiveNotice && (
+            <div className="hearth-alert-banner green hearth-section-gap-sm" role="status">
+              {effectiveNotice}
+            </div>
+          )
+        )}
+
+        <div className="hearth-toggle-desc">
+          <strong>Verify it is working:</strong>{" "}
+          1) Run <em>Test connection</em> below for a live{" "}
+          <code className="hearth-mono">DecisionResponse</code>. 2) Check Split
+          Inbox category counts and pills update out of{" "}
+          <code className="hearth-mono">Other</code>. 3) Inspect every{" "}
+          <code className="hearth-mono">classify</code> request in{" "}
+          <em>What Left My Mac</em>
+          {effectiveOpenNetworkLog && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="hearth-btn small"
+                onClick={effectiveOpenNetworkLog}
+              >
+                Open Network Log
+              </button>
+            </>
+          )}
+          .
         </div>
       </div>
 

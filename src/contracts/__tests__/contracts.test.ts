@@ -7,6 +7,8 @@ import {
   type AppConfig,
   type AttachmentInfo,
   type AttachmentProgressEvent,
+  type ClassifyBacklogRequest,
+  type ClassifyBacklogResult,
   type DecisionRequest,
   type DecisionResponse,
 } from "../index";
@@ -159,5 +161,28 @@ describe("Hearth Mail Phase 0 contracts", () => {
     };
     expect(cfg.updates.auto_check).toBe(true);
     expect(cfg.classifier.profiles.jev.keychain_item).toBe("hearth.jev");
+  });
+
+  it("exposes classify_backlog command and ClassifyBacklogRequest/Result contracts", () => {
+    expect(HEARTH_COMMANDS.CLASSIFY_BACKLOG).toBe("classify_backlog");
+    expect(typeof hearthApi.classifyBacklog).toBe("function");
+
+    const req: ClassifyBacklogRequest = {
+      account_id: "acc-1",
+      limit: 50,
+      reclassify_all: false,
+      profile_id: "jev",
+    };
+    const res: ClassifyBacklogResult = {
+      active_profile: "jev",
+      total_candidates: 12,
+      classified: 11,
+      categorized: 9,
+      left_in_other: 2,
+      failed: 1,
+      last_error: null,
+    };
+    expect(req.limit).toBe(50);
+    expect(res.classified).toBe(11);
   });
 });

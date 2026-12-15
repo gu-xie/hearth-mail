@@ -7,6 +7,8 @@ import type {
   AttachmentInfo,
   AttachmentSaveResult,
   Category,
+  ClassifyBacklogRequest,
+  ClassifyBacklogResult,
   ClassifyThreadRequest,
   ConnectionsHealth,
   DecisionResponse,
@@ -51,6 +53,7 @@ export const HEARTH_COMMANDS = {
   CHECK_SEND_INTENT: "check_send_intent",
   LIST_PENDING_SEND_INTENTS: "list_pending_send_intents",
   CLASSIFY_THREAD: "classify_thread",
+  CLASSIFY_BACKLOG: "classify_backlog",
   CHECK_CLASSIFIER_HEALTH: "check_classifier_health",
   GENERATE_DRAFT: "generate_draft",
   GET_CONFIG: "get_config",
@@ -156,6 +159,11 @@ export const hearthApi = {
 
   classifyThread: (req: ClassifyThreadRequest): Promise<DecisionResponse> =>
     invoke(HEARTH_COMMANDS.CLASSIFY_THREAD, { req }),
+
+  classifyBacklog: (
+    req: ClassifyBacklogRequest = {},
+  ): Promise<ClassifyBacklogResult> =>
+    invoke(HEARTH_COMMANDS.CLASSIFY_BACKLOG, { req }),
 
   checkClassifierHealth: (profileId?: string): Promise<ProviderHealth> =>
     invoke(HEARTH_COMMANDS.CHECK_CLASSIFIER_HEALTH, {

@@ -5,11 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hearthApi } from "../../../contracts";
 import { readSelfAliases } from "../../compose/selfAliases";
 import {
+  AiClassifierSettings,
+} from "../AiClassifierSettings";
+import {
   AiDraftingSettings,
   type DraftConnectionTestResult,
 } from "../AiDraftingSettings";
 import { SettingsPanel } from "../SettingsPanel";
 import { DEFAULT_APP_CONFIG } from "../configUtils";
+
+const { mockStartDragging } = vi.hoisted(() => ({
+  mockStartDragging: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    startDragging: mockStartDragging,
+    listen: vi.fn().mockResolvedValue(() => {}),
+  }),
+}));
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -51,6 +65,8 @@ function createMemoryStorage(): Storage {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("localStorage", createMemoryStorage());
+  mockStartDragging.mockReset();
+  mockStartDragging.mockResolvedValue(undefined);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -369,5 +385,142 @@ describe("Unified AI settings and SelfAliasesSettings", () => {
     expect(statusEl).not.toBeNull();
     expect(readSelfAliases()).toEqual(["alice@example.com", "work@company.io"]);
     expect(textarea!.value).toBe("alice@example.com, work@company.io");
+  });
+
+  it("renders Classify Existing Mail & Live Status card in Classifier settings and runs backfill", async () => {
+    const onClassifyBacklog = vi.fn().mockResolvedValue({
+      active_profile: "local",
+      total_candidates: 4,
+      classified: 4,
+      categorized: 3,
+      left_in_other: 1,
+      failed: 0,
+      last_error: null,
+    });
+
+    await act(async () => {
+      root.render(
+        <SettingsPanel
+          config={DEFAULT_APP_CONFIG}
+          initialTab="ai"
+          autoSave={false}
+          unclassifiedInboxCount={4}
+          onClassifyBacklog={onClassifyBacklog}
+        />,
+      );
+    });
+
+    const panel = container.querySelector('[role="tabpanel"]')!;
+    expect(panel.textContent).toContain("Classify Existing Mail & Live Status");
+    expect(panel.textContent).toContain("Active: local (clef-flash)");
+    expect(panel.textContent).toContain("4 unclassified");
+    expect(panel.textContent).toContain("Test connection");
+    expect(panel.textContent).toContain("What Left My Mac");
+
+    const classifyBtn = Array.from(
+      panel.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Classify Unclassified Mail")!;
+    const reclassifyBtn = Array.from(
+      panel.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Re-classify Loaded Inbox")!;
+
+    await act(async () => {
+      classifyBtn.click();
+    });
+    expect(onClassifyBacklog).toHaveBeenCalledWith({ reclassifyAll: false });
+
+    await act(async () => {
+      reclassifyBtn.click();
+    });
+    expect(onClassifyBacklog).toHaveBeenCalledWith({ reclassifyAll: true });
+  });
+
+  it("falls back to hearthApi.classifyBacklog when rendered standalone", async () => {
+    const spy = vi
+      .spyOn(hearthApi, "classifyBacklog")
+      .mockResolvedValueOnce({
+        active_profile: "local",
+        total_candidates: 2,
+        classified: 2,
+        categorized: 2,
+        left_in_other: 0,
+        failed: 0,
+        last_error: null,
+      });
+
+    await act(async () => {
+      root.render(
+        <AiClassifierSettings config={DEFAULT_APP_CONFIG} onChange={vi.fn()} />,
+      );
+    });
+
+    const classifyBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((b) => b.textContent?.trim() === "Classify Unclassified Mail")!;
+
+    await act(async () => {
+      classifyBtn.click();
+    });
+
+    expect(spy).toHaveBeenCalledWith({
+      reclassify_all: false,
+      profile_id: "local",
+    });
+    expect(container.textContent).toContain(
+      "[local] 2 classified · 2 categorized · 0 in Other · 0 failed (of 2 candidates)",
+    );
+  });
+
+  it("starts Tauri window dragging on .hearth-settings-topbar outside buttons and traffic lights", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    await act(async () => {
+      root.render(
+        <SettingsPanel config={DEFAULT_APP_CONFIG} autoSave={false} />,
+      );
+    });
+
+    const topbar = container.querySelector<HTMLElement>(".hearth-settings-topbar")!;
+    const backBtn = container.querySelector<HTMLButtonElement>(
+      ".hearth-topbar-back",
+    )!;
+
+    await act(async () => {
+      topbar.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          detail: 1,
+          clientX: 40,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(mockStartDragging).not.toHaveBeenCalled();
+
+    await act(async () => {
+      backBtn.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          detail: 1,
+          clientX: 120,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(mockStartDragging).not.toHaveBeenCalled();
+
+    await act(async () => {
+      topbar.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          detail: 1,
+          clientX: 250,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(mockStartDragging).toHaveBeenCalledTimes(1);
   });
 });

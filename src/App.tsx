@@ -10,6 +10,7 @@ import {
   type Account,
   type AppConfig,
   type Category,
+  type ClassifyBacklogResult,
   type DraftRequest,
   type DraftResponse,
   type Message,
@@ -47,10 +48,16 @@ import {
 } from "./ui/onboarding";
 import {
   ALL_ACCOUNT_ID,
+  DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
   defaultInboxApi,
   type InboxTheme,
 } from "./ui/inbox";
+import {
+  OTHER_CATEGORY_ID,
+  matchesCategory,
+  resolveCategories,
+} from "./ui/inbox/inboxState";
 import {
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
@@ -61,6 +68,7 @@ import {
   DEFAULT_APP_CONFIG,
   SettingsPanel,
   type ClassifierConnectionTestResult,
+  type SettingsTabId,
 } from "./ui/settings";
 import { UpdatePill, shouldShowUpdatePill, useUpdater } from "./ui/updates";
 
@@ -151,6 +159,7 @@ function MainApp() {
   const tauri = isTauriRuntime();
 
   const [view, setView] = useState<AppView>(() => initialView(tauri));
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("accounts");
   // Desktop app only: the sample inbox opened from the first-run wizard. It lives in memory and
   // never touches the real database, so nothing needs cleaning up when the user connects Gmail.
   const [demoInbox, setDemoInbox] = useState(false);
@@ -164,6 +173,7 @@ function MainApp() {
   const [threads, setThreads] = useState<Thread[]>(() =>
     tauri ? [] : BROWSER_DEMO_THREADS,
   );
+  const [demoThreads, setDemoThreads] = useState<Thread[]>(() => BROWSER_DEMO_THREADS);
   const [hasOlderThreads, setHasOlderThreads] = useState(false);
   const [loadingOlderThreads, setLoadingOlderThreads] = useState(false);
   const [olderThreadsError, setOlderThreadsError] = useState(false);
@@ -243,6 +253,10 @@ function MainApp() {
   const [dataIncomplete, setDataIncomplete] = useState(tauri);
   const [syncFailures, setSyncFailures] = useState<Record<string, boolean>>({});
   const [syncProgress, setSyncProgress] = useState<Record<string, { phase: string; processed: number; total?: number | null }>>({});
+  const [isClassifying, setIsClassifying] = useState(false);
+  const [classifyNotice, setClassifyNotice] = useState<string | null>(null);
+  const [classifyError, setClassifyError] = useState<string | null>(null);
+  const [lastClassifyResult, setLastClassifyResult] = useState<ClassifyBacklogResult | null>(null);
   const manualSync = useRef(false);
   const syncProgressRef = useRef<Record<string, { phase: string; processed: number; total?: number | null }>>({});
   const light = useSyncExternalStore(watchAppearance, () => !!systemLight?.matches, () => false);
@@ -271,6 +285,12 @@ function MainApp() {
     const timer = window.setTimeout(() => setSentNotice(null), 3500);
     return () => window.clearTimeout(timer);
   }, [sentNotice]);
+
+  useEffect(() => {
+    if (!classifyNotice) return;
+    const timer = window.setTimeout(() => setClassifyNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [classifyNotice]);
   const updater = useUpdater(tauri);
   const demoUpdateMode = useMemo(() => readDemoUpdateParam(tauri), [tauri]);
   const [demoUpdateInstalling, setDemoUpdateInstalling] = useState(
@@ -405,6 +425,22 @@ function MainApp() {
     );
 
     register(
+      listenHearthEvent(HEARTH_EVENTS.PROVIDER_HEALTH, (payload) => {
+        if (!active) return;
+        const { health } = payload;
+        if (health.status === "unavailable" || health.status === "degraded") {
+          setClassifyError(
+            health.message
+              ? `${health.provider_id}: ${health.message}`
+              : `${health.provider_id} is ${health.status}`,
+          );
+        } else if (health.status === "healthy") {
+          setClassifyError(null);
+        }
+      }),
+    );
+
+    register(
       listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
         if (!active || payload.status !== "connected" || !payload.account) return;
         const accountId = payload.account.id;
@@ -522,6 +558,7 @@ function MainApp() {
       if (e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
+        setSettingsInitialTab("accounts");
         setView("settings");
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
@@ -652,7 +689,150 @@ function MainApp() {
 
   const shownAccounts = demoInbox ? BROWSER_DEMO_ACCOUNTS : accounts;
   const shownCategories = demoInbox ? BROWSER_DEMO_CATEGORIES : categories;
-  const shownThreads = demoInbox ? BROWSER_DEMO_THREADS : threads;
+  const shownThreads = demoInbox ? demoThreads : threads;
+
+  const activeClassifierId = config.classifier.active;
+  const activeClassifierKind =
+    config.classifier.profiles[activeClassifierId]?.kind ?? "off";
+  const resolvedShownCategories = useMemo(
+    () =>
+      resolveCategories(
+        shownCategories.length > 0 ? shownCategories : DEFAULT_SPLIT_CATEGORIES,
+      ),
+    [shownCategories],
+  );
+  const unclassifiedInboxCount = useMemo(
+    () =>
+      shownThreads.filter(
+        (t) =>
+          !t.is_archived &&
+          !t.is_trashed &&
+          matchesCategory(t, OTHER_CATEGORY_ID, resolvedShownCategories),
+      ).length,
+    [shownThreads, resolvedShownCategories],
+  );
+
+  const handleClassifyBacklog = useCallback(
+    async (opts?: {
+      accountId?: string | null;
+      reclassifyAll?: boolean;
+      limit?: number | null;
+      profileId?: string | null;
+    }): Promise<ClassifyBacklogResult | null> => {
+      if (isClassifying) return null;
+      setIsClassifying(true);
+      setClassifyError(null);
+      setClassifyNotice(null);
+      try {
+        if (showDemoData) {
+          const targetAccountId =
+            opts?.accountId && opts.accountId !== ALL_ACCOUNT_ID
+              ? opts.accountId
+              : null;
+          const knownIds = new Set(
+            resolvedShownCategories
+              .filter((c) => c.id !== OTHER_CATEGORY_ID)
+              .map((c) => c.id),
+          );
+          let totalCandidates = 0;
+          let classified = 0;
+          let categorized = 0;
+          let leftInOther = 0;
+          const source = demoInbox ? demoThreads : threads;
+          const next = source.map((thread) => {
+            if (thread.is_archived || thread.is_trashed) return thread;
+            if (targetAccountId && thread.account_id !== targetAccountId) return thread;
+            const isUnclassified = matchesCategory(
+              thread,
+              OTHER_CATEGORY_ID,
+              resolvedShownCategories,
+            );
+            if (!opts?.reclassifyAll && !isUnclassified) return thread;
+
+            totalCandidates += 1;
+            classified += 1;
+            const text = `${thread.subject} ${thread.snippet}`.toLowerCase();
+            let nextCat: string | null = null;
+            if (/receipt|invoice|order|charged|billing/.test(text)) nextCat = "receipts";
+            else if (/newsletter|weekly|digest|subscription/.test(text)) nextCat = "newsletters";
+            else if (/\[ci\]|alert|notification|build|passed/.test(text)) nextCat = "notifications";
+            else if (/\?|confirm|reply|review|please/.test(text)) nextCat = "needs-reply";
+            else if (/urgent|sign-off|release|deadline|important/.test(text)) nextCat = "important";
+
+            if (nextCat && knownIds.has(nextCat)) categorized += 1;
+            else leftInOther += 1;
+
+            return {
+              ...thread,
+              category_id: nextCat,
+              ai_provider_id: activeClassifierId,
+              ai_confidence: nextCat ? 0.91 : null,
+            };
+          });
+          if (demoInbox) setDemoThreads(next);
+          else setThreads(next);
+          const result: ClassifyBacklogResult = {
+            active_profile: activeClassifierId,
+            total_candidates: totalCandidates,
+            classified,
+            categorized,
+            left_in_other: leftInOther,
+            failed: 0,
+            last_error: null,
+          };
+          setLastClassifyResult(result);
+          setClassifyNotice(
+            totalCandidates === 0
+              ? "All loaded inbox threads are already classified."
+              : `${classified} classified with ${activeClassifierId} · ${categorized} categorized`,
+          );
+          return result;
+        }
+
+        const result = await hearthApi.classifyBacklog({
+          account_id:
+            opts?.accountId && opts.accountId !== ALL_ACCOUNT_ID
+              ? opts.accountId
+              : null,
+          limit: opts?.limit ?? null,
+          reclassify_all: opts?.reclassifyAll ?? false,
+          profile_id: opts?.profileId ?? null,
+        });
+        setLastClassifyResult(result);
+        await refreshInboxData();
+        if (result.last_error && result.classified === 0 && result.failed > 0) {
+          setClassifyError(result.last_error);
+        } else if (result.total_candidates === 0) {
+          setClassifyNotice("All loaded inbox threads are already classified.");
+        } else {
+          const parts = [
+            `${result.classified} classified with ${result.active_profile}`,
+            `${result.categorized} categorized`,
+          ];
+          if (result.left_in_other > 0) parts.push(`${result.left_in_other} in Other`);
+          if (result.failed > 0) parts.push(`${result.failed} failed`);
+          setClassifyNotice(parts.join(" · "));
+          if (result.last_error) setClassifyError(result.last_error);
+        }
+        return result;
+      } catch (err) {
+        setClassifyError(err instanceof Error ? err.message : String(err));
+        return null;
+      } finally {
+        setIsClassifying(false);
+      }
+    },
+    [
+      isClassifying,
+      showDemoData,
+      demoInbox,
+      demoThreads,
+      threads,
+      resolvedShownCategories,
+      activeClassifierId,
+      refreshInboxData,
+    ],
+  );
 
   const secondaryView = view === "onboarding" ? (
       <FirstRunWizard
@@ -665,12 +845,16 @@ function MainApp() {
           setView("inbox");
         }}
         onExploreDemo={() => {
-          if (tauri) setDemoInbox(true);
+          if (tauri) {
+            setDemoThreads(BROWSER_DEMO_THREADS);
+            setDemoInbox(true);
+          }
           setView("inbox");
         }}
       />
   ) : view === "settings" ? (
       <SettingsPanel
+        initialTab={settingsInitialTab}
         config={config}
         accounts={accounts}
         categories={categories}
@@ -688,6 +872,12 @@ function MainApp() {
         updateInstallError={effectiveUpdateError}
         onCheckForUpdates={() => void updater.checkNow()}
         onInstallUpdate={handleInstallUpdate}
+        isClassifying={isClassifying}
+        lastClassifyResult={lastClassifyResult}
+        classifyNotice={classifyNotice}
+        classifyError={classifyError}
+        unclassifiedInboxCount={unclassifiedInboxCount}
+        onClassifyBacklog={handleClassifyBacklog}
       />
   ) : null;
 
@@ -722,7 +912,21 @@ function MainApp() {
         shortcutsEnabled={view === "inbox" && !composeOpen && !replyTarget}
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
-        onOpenSettings={() => setView("settings")}
+        activeClassifierId={activeClassifierId}
+        activeClassifierKind={activeClassifierKind}
+        isClassifying={isClassifying}
+        classifyNotice={classifyNotice}
+        classifyError={classifyError}
+        onClassifyBacklog={(opts) => void handleClassifyBacklog(opts)}
+        onDismissClassifyNotice={() => setClassifyNotice(null)}
+        onOpenAiSettings={() => {
+          setSettingsInitialTab("ai");
+          setView("settings");
+        }}
+        onOpenSettings={() => {
+          setSettingsInitialTab("accounts");
+          setView("settings");
+        }}
         onCompose={(accountId) => {
           const sender = accountId ?? shownAccounts[0]?.id ?? "";
           // Native drafts can be resumed independently from the command palette.

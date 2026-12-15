@@ -138,7 +138,7 @@ it("resumes a collapsed reply via R and announces a simulated send after closing
           .find((tab) => tab.textContent?.includes("All"));
       all?.click();
     });
-    expect(host.querySelector(".reader-bottom-actions")).not.toBeNull();
+    expect(host.querySelector('.reader-toolbar button[aria-label="Reply"]')).not.toBeNull();
     await press("r");
     await settleUntil(() => !!host.querySelector(".ai-draft-editor:enabled"));
     const editor = host.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;
@@ -476,8 +476,9 @@ describe("reply envelope, self aliases, per-message targeting, and multi-account
 
     await renderWithThreads([thread], { [thread.id]: fetched });
 
-    const accountTwoBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".nav-item"))
-      .find((btn) => btn.textContent?.includes("Account Two"))!;
+    const accountTwoBtn = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(".nav-item .nav-inbox-btn, button.nav-item"),
+    ).find((btn) => btn.textContent?.includes("Account Two"))!;
     await act(async () => { accountTwoBtn.click(); });
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-compose")!.click(); });
     await settleUntil(() => !!host.querySelector("#compose-from"));
