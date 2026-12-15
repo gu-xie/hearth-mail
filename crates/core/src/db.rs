@@ -29,6 +29,8 @@ pub const METADATA_NEEDS_V6_RECLASSIFY: &str = "needs_v6_reclassify";
 
 /// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v1).
 pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
+/// `app_metadata` key recording completion of the one-time stored-snippet cleanup migration (v2).
+pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -454,7 +456,7 @@ impl Database {
                 }
             }
         }
-        run_snippet_cleanup_v1_if_needed(&mut conn)?;
+        run_snippet_cleanup_v2_if_needed(&mut conn)?;
         Ok(())
     }
 
@@ -2800,11 +2802,11 @@ fn run_v6_data_migration(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn run_snippet_cleanup_v1_if_needed(conn: &mut Connection) -> Result<usize> {
+fn run_snippet_cleanup_v2_if_needed(conn: &mut Connection) -> Result<usize> {
     let already_done: Option<String> = conn
         .query_row(
             "SELECT value FROM app_metadata WHERE key = ?1",
-            params![METADATA_SNIPPET_CLEANUP_V1],
+            params![METADATA_SNIPPET_CLEANUP_V2],
             |row| row.get(0),
         )
         .optional()?;
@@ -2814,14 +2816,17 @@ fn run_snippet_cleanup_v1_if_needed(conn: &mut Connection) -> Result<usize> {
 
     let tx = conn.transaction()?;
     let updated = regenerate_stored_snippets_tx(&tx)?;
-    tx.execute(
-        "INSERT INTO app_metadata (key, value, updated_at)
-         VALUES (?1, '1', ?2)
-         ON CONFLICT(key) DO UPDATE SET
-            value = excluded.value,
-            updated_at = excluded.updated_at",
-        params![METADATA_SNIPPET_CLEANUP_V1, Utc::now().to_rfc3339()],
-    )?;
+    let now = Utc::now().to_rfc3339();
+    for key in [METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2] {
+        tx.execute(
+            "INSERT INTO app_metadata (key, value, updated_at)
+             VALUES (?1, '1', ?2)
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at",
+            params![key, now],
+        )?;
+    }
     tx.commit()?;
     Ok(updated)
 }
@@ -4542,7 +4547,7 @@ mod tests {
         )
         .unwrap();
 
-        // 2. Multipart email where text/plain should be preferred over HTML.
+        // 2. Multipart email whose HTML is CSS-only falls through to text/plain with braces intact.
         conn.execute(
             "INSERT INTO threads (
                 id, account_id, provider_thread_id, subject, snippet, last_message_at,
@@ -4563,7 +4568,7 @@ mod tests {
                 '{\"email\":\"sam@example.test\"}', 'Meeting Notes',
                 'sup { font-size: 100% !important; } body { p...',
                 'Plain text summary with {placeholder} kept intact.',
-                '<style>sup { font-size: 100% !important; }</style><p>HTML fallback</p>',
+                '<style>sup { font-size: 100% !important; }</style>',
                 ?1, ?1
              )",
             params![now],
@@ -4683,5 +4688,195 @@ mod tests {
         );
         assert_eq!(read_snippets("thr-no-body", "msg-no-body"), (t3, m3, 0));
         assert_eq!(read_snippets("thr-clean", "msg-clean"), (t4, m4, 0));
+    }
+
+    #[test]
+    fn snippet_cleanup_v2_reruns_after_v1_rebuilds_url_previews_and_is_idempotent() {
+        // Simulate an already-upgraded database where snippet_cleanup_v1_done = '1'
+        // but snippet_cleanup_v2_done is absent and stored previews contain bracketed URLs,
+        // Markdown markers, and separator runs.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        for migration in MIGRATIONS {
+            let rebuilds_fk_parent = migration.version == 4;
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            }
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute_batch(migration.sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![migration.version, migration.name, now],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            if rebuilds_fk_parent {
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            }
+        }
+
+        // Mark v1 cleanup as already completed (as on an existing install).
+        conn.execute(
+            "INSERT INTO app_metadata (key, value, updated_at) VALUES (?1, '1', ?2)",
+            params![METADATA_SNIPPET_CLEANUP_V1, now],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+             VALUES ('acc-v2', 'gmail', 'reader@example.com', ?1, ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // 1. Multipart marketing email whose old stored snippet was a bracketed image URL.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, is_starred, created_at, updated_at
+             ) VALUES (
+                'thr-promo', 'acc-v2', 'p-1', 'Spring Sale',
+                '[https://cdn.example.com/hero.jpg]', ?1, 1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-promo', 'thr-promo', 'acc-v2', 'pm-1',
+                '{\"email\":\"deals@example.com\"}', 'Spring Sale',
+                '[https://cdn.example.com/hero.jpg]',
+                '[https://cdn.example.com/hero.jpg]\nShop now: https://click.example.com/sale',
+                '<html><body><div style=\"display:none\">Save 25% all weekend&zwnj;&nbsp;&#847;</div><p>Fresh arrivals are live.</p></body></html>',
+                ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 2. Plain-text-only email with separators, Markdown markers, and links.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-plain-md', 'acc-v2', 'p-2', 'Weekly Notes',
+                '---- ## Release Highlights', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-plain-md', 'thr-plain-md', 'acc-v2', 'pm-2',
+                '{\"email\":\"team@example.com\"}', 'Weekly Notes',
+                '---- ## Release Highlights',
+                '-----\n## Release Highlights\n* Read [Changelog](https://example.com/changelog)\n> Details at <https://example.com/docs>',
+                NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // 3. No stored body: stored fallback snippet with bracketed URL gets sanitized.
+        conn.execute(
+            "INSERT INTO threads (
+                id, account_id, provider_thread_id, subject, snippet, last_message_at,
+                message_count, created_at, updated_at
+             ) VALUES (
+                'thr-fallback', 'acc-v2', 'p-3', 'Receipt',
+                '[https://cdn.example.com/logo.png] === Order confirmed', ?1, 1, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (
+                id, thread_id, account_id, provider_message_id, from_json, subject, snippet,
+                body_text, body_html, sent_at, created_at
+             ) VALUES (
+                'msg-fallback', 'thr-fallback', 'acc-v2', 'pm-3',
+                '{\"email\":\"billing@example.com\"}', 'Receipt',
+                '[https://cdn.example.com/logo.png] === Order confirmed',
+                NULL, NULL, ?1, ?1
+             )",
+            params![now],
+        )
+        .unwrap();
+
+        // First launch with v2: rebuilds stored snippets and records snippet_cleanup_v2_done = '1'.
+        let db = Database::init(conn, false).expect("init runs v2 snippet cleanup");
+        assert_eq!(
+            db.get_metadata(METADATA_SNIPPET_CLEANUP_V2)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+
+        let read_pair = |tid: &str, mid: &str| -> (String, String, i64) {
+            db.with_connection(|c| {
+                let (t_snip, starred): (String, i64) = c.query_row(
+                    "SELECT snippet, is_starred FROM threads WHERE id = ?1",
+                    params![tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let m_snip: String = c.query_row(
+                    "SELECT snippet FROM messages WHERE id = ?1",
+                    params![mid],
+                    |r| r.get(0),
+                )?;
+                Ok((t_snip, m_snip, starred))
+            })
+            .unwrap()
+        };
+
+        assert_eq!(
+            read_pair("thr-promo", "msg-promo"),
+            (
+                "Save 25% all weekend Fresh arrivals are live.".to_string(),
+                "Save 25% all weekend Fresh arrivals are live.".to_string(),
+                1
+            )
+        );
+        assert_eq!(
+            read_pair("thr-plain-md", "msg-plain-md"),
+            (
+                "Release Highlights Read Changelog Details at".to_string(),
+                "Release Highlights Read Changelog Details at".to_string(),
+                0
+            )
+        );
+        assert_eq!(
+            read_pair("thr-fallback", "msg-fallback"),
+            (
+                "Order confirmed".to_string(),
+                "Order confirmed".to_string(),
+                0
+            )
+        );
+
+        // Second run: neither run_migrations() nor regenerate_stored_snippets() changes anything.
+        db.run_migrations().expect("second run_migrations is a no-op");
+        assert_eq!(
+            db.regenerate_stored_snippets().unwrap(),
+            0,
+            "second v2 regeneration pass must update zero rows"
+        );
     }
 }
