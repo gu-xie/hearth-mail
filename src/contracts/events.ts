@@ -21,6 +21,7 @@ export const HEARTH_EVENTS = {
   UPDATE_STATUS: "hearth://update-status",
   OAUTH_COMPLETE: "hearth://oauth-complete",
   ACCOUNT_AUTH_CHANGED: "hearth://account-auth-changed",
+  NOTIFICATION_OPEN_THREAD: "hearth://notification-open-thread",
   ATTACHMENT_PROGRESS: "attachment-progress",
 } as const;
 
@@ -75,6 +76,11 @@ export interface AccountAuthChangedEvent {
   updated_at: string;
 }
 
+export interface NotificationOpenThreadEvent {
+  thread_id: string;
+  account_id?: string | null;
+}
+
 export interface AttachmentProgressEvent {
   request_id: string;
   phase: AttachmentDownloadPhase;
@@ -93,6 +99,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.UPDATE_STATUS]: UpdateCheckResult;
   [HEARTH_EVENTS.OAUTH_COMPLETE]: OAuthCompleteEvent;
   [HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED]: AccountAuthChangedEvent;
+  [HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD]: NotificationOpenThreadEvent;
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
 }
 

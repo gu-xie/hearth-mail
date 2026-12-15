@@ -228,6 +228,7 @@ impl AppState {
         if demo_mode {
             state.seed_demo_if_empty()?;
         }
+        let _ = storage::ensure_notification_baseline(&state.db, Utc::now());
 
         Ok(state)
     }
@@ -267,7 +268,19 @@ impl AppState {
         for account in self.fake_provider.demo_accounts() {
             storage::upsert_account(&self.db, &account)?;
             let details = self.fake_provider.sync_detailed(&account)?;
-            storage::upsert_fetched_threads(&self.db, &details.fetched_threads, &[])?;
+            let new_msgs = storage::upsert_fetched_threads_with_new_messages(
+                &self.db,
+                &details.fetched_threads,
+                &[],
+            )?;
+            let ids: Vec<String> = new_msgs.into_iter().map(|m| m.message_id).collect();
+            let _ = storage::mark_messages_notification_seen(
+                &self.db,
+                &account.id,
+                &ids,
+                &std::collections::HashSet::new(),
+                Utc::now(),
+            );
             storage::update_account_sync(
                 &self.db,
                 &account.id,

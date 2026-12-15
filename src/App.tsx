@@ -182,6 +182,12 @@ function MainApp() {
 
   const [view, setView] = useState<AppView>(() => initialView(tauri));
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("accounts");
+  const notificationOpenSeq = useRef(0);
+  const [openThreadRequest, setOpenThreadRequest] = useState<{
+    threadId: string;
+    accountId?: string | null;
+    seq: number;
+  } | null>(null);
   // Desktop app only: the sample inbox opened from the first-run wizard. It lives in memory and
   // never touches the real database, so nothing needs cleaning up when the user connects Gmail.
   const [demoInbox, setDemoInbox] = useState(false);
@@ -629,6 +635,19 @@ function MainApp() {
           ...prev,
           [payload.account_id]: payload.reconnect_required,
         }));
+        void refreshInboxData();
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD, (payload) => {
+        if (!active || !payload.thread_id) return;
+        setView("inbox");
+        setOpenThreadRequest({
+          threadId: payload.thread_id,
+          accountId: payload.account_id ?? null,
+          seq: ++notificationOpenSeq.current,
+        });
         void refreshInboxData();
       }),
     );
@@ -1121,6 +1140,7 @@ function MainApp() {
         categories={shownCategories}
         threads={combinedShownThreads}
         accounts={shownAccounts}
+        openThreadRequest={openThreadRequest}
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
         dense={config.layout.density === "compact"}
