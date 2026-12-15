@@ -11,6 +11,16 @@ import {
   persistIdempotencyKey,
 } from "./sendSafety";
 
+export type DraftOrigin = "ai-drafted" | "ai-assisted" | "hand-written";
+export type DraftSaveStatus = "idle" | "saving" | "saved" | "error";
+
+export interface DraftConflictSnapshot {
+  updatedAt: number;
+  bodyText: string;
+  bodyHtml?: string;
+  sourceLabel?: string;
+}
+
 /** Persisted compose modal draft record (backward-compatible; no IDB schema bump). */
 export interface ComposeLocalDraft {
   accountId: string;
@@ -22,6 +32,10 @@ export interface ComposeLocalDraft {
   bodyHtml?: string;
   tone: DraftTone;
   instruction: string;
+  updatedAt?: number;
+  origin?: DraftOrigin;
+  aiLabel?: string;
+  conflictSnapshot?: DraftConflictSnapshot;
 }
 
 /** Persisted reply/reply-all/forward draft record (backward-compatible; no IDB schema bump). */
@@ -38,6 +52,73 @@ export interface ReplyLocalDraft {
   instruction: string;
   accountId?: string;
   messageId?: string;
+  subject?: string;
+  pendingAiReply?: boolean;
+  quotedReplyExpanded?: boolean;
+  updatedAt?: number;
+  origin?: DraftOrigin;
+  aiLabel?: string;
+  conflictSnapshot?: DraftConflictSnapshot;
+}
+
+export interface LocalDraftListEntry {
+  id: string;
+  accountId: string;
+  kind: "compose" | "reply";
+  threadId: string | null;
+  subject: string;
+  toRaw: string;
+  ccRaw: string;
+  bccRaw: string;
+  bodyText: string;
+  bodyHtml?: string;
+  snippet: string;
+  updatedAt: number;
+  origin: DraftOrigin;
+  aiLabel?: string;
+  pendingAiReply: boolean;
+  replyMode?: ReplyMode;
+  hasConflict: boolean;
+  conflictSnapshot?: DraftConflictSnapshot;
+}
+
+export interface DeletedDraftSnapshot {
+  id: string;
+  value: ComposeLocalDraft | ReplyLocalDraft;
+}
+
+export type DraftConflictChoice = "keep_this" | "keep_other" | "keep_both";
+
+export const LOCAL_DRAFTS_CHANGED_EVENT = "hearth-local-drafts-changed";
+
+const localDraftListeners = new Set<() => void>();
+
+export function notifyLocalDraftsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(LOCAL_DRAFTS_CHANGED_EVENT));
+    return;
+  }
+  for (const listener of localDraftListeners) {
+    try {
+      listener();
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+}
+
+export function subscribeLocalDraftsChanged(listener: () => void): () => void {
+  if (typeof window !== "undefined") {
+    const handler = () => listener();
+    window.addEventListener(LOCAL_DRAFTS_CHANGED_EVENT, handler);
+    return () => {
+      window.removeEventListener(LOCAL_DRAFTS_CHANGED_EVENT, handler);
+    };
+  }
+  localDraftListeners.add(listener);
+  return () => {
+    localDraftListeners.delete(listener);
+  };
 }
 
 /**
@@ -121,13 +202,19 @@ function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, d
   });
 }
 export const readLocalDraft = <T,>(id: string) => transaction<T | undefined>("readonly", (s, done) => { const r = s.get(id); r.onsuccess = () => done(r.result); });
-export const writeLocalDraft = <T,>(id: string, value: T) => transaction<void>("readwrite", (s) => { s.put(value, id); });
-export const deleteLocalDraft = (id: string) => transaction<void>("readwrite", (s) => { s.delete(id); });
+export const writeLocalDraft = async <T,>(id: string, value: T): Promise<void> => {
+  await transaction<void>("readwrite", (s) => { s.put(value, id); });
+  notifyLocalDraftsChanged();
+};
+export const deleteLocalDraft = async (id: string): Promise<void> => {
+  await transaction<void>("readwrite", (s) => { s.delete(id); });
+  notifyLocalDraftsChanged();
+};
 
 /** Deletes all unsent local drafts (and associated lease/send keys) belonging to `accountId`. */
-export function clearAccountLocalDrafts(accountId: string): Promise<void> {
-  if (!globalThis.indexedDB || !accountId) return Promise.resolve();
-  return transaction<void>("readwrite", (s, done) => {
+export async function clearAccountLocalDrafts(accountId: string): Promise<void> {
+  if (!globalThis.indexedDB || !accountId) return;
+  await transaction<void>("readwrite", (s, done) => {
     const req = s.getAllKeys();
     req.onsuccess = () => {
       for (const rawKey of req.result) {
@@ -149,6 +236,7 @@ export function clearAccountLocalDrafts(accountId: string): Promise<void> {
       done(undefined);
     };
   });
+  notifyLocalDraftsChanged();
 }
 
 const leaseKey = (id: string) => `\u0000lease:${id}`;
@@ -156,6 +244,7 @@ const sendKey = (id: string) => `\u0000send:${id}`;
 const LEASE_MS = 30000;
 type Lease = { owner: string; expires: number };
 const valid = (lease: Lease | undefined, owner: string) => lease?.owner === owner && lease.expires > Date.now();
+const localActiveOwners = new Set<string>();
 /** All lease checks and draft mutations happen in the same IndexedDB transaction. */
 export function acquireDraft<T>(id: string, owner: string) {
   return transaction<{ acquired: boolean; value?: T; pendingSend?: boolean }>("readwrite", (s, done) => {
@@ -174,8 +263,8 @@ export function acquireDraft<T>(id: string, owner: string) {
     };
   });
 }
-export function mutateOwnedDraft<T>(id: string, owner: string, value: T | undefined, action: "write" | "delete" | "renew" | "release") {
-  return transaction<boolean>("readwrite", (s, done) => {
+export async function mutateOwnedDraft<T>(id: string, owner: string, value: T | undefined, action: "write" | "delete" | "renew" | "release") {
+  const ok = await transaction<boolean>("readwrite", (s, done) => {
     const r = s.get(leaseKey(id));
     r.onsuccess = () => {
       if (!valid(r.result as Lease | undefined, owner)) { done(false); return; }
@@ -188,10 +277,14 @@ export function mutateOwnedDraft<T>(id: string, owner: string, value: T | undefi
       done(true);
     };
   });
+  if (ok && (action === "write" || action === "delete")) {
+    notifyLocalDraftsChanged();
+  }
+  return ok;
 }
 /** Persist the exact draft and the unresolved delivery together, under the lease. */
-export function beginOwnedSend<T>(id: string, owner: string, value: T) {
-  return transaction<boolean>("readwrite", (s, done) => {
+export async function beginOwnedSend<T>(id: string, owner: string, value: T) {
+  const ok = await transaction<boolean>("readwrite", (s, done) => {
     const lock = s.get(leaseKey(id));
     lock.onsuccess = () => {
       if (!valid(lock.result, owner)) { done(false); return; }
@@ -205,6 +298,8 @@ export function beginOwnedSend<T>(id: string, owner: string, value: T) {
       };
     };
   });
+  if (ok) notifyLocalDraftsChanged();
+  return ok;
 }
 export function recoverOwnedSend(id: string, owner: string) {
   return transaction<boolean>("readwrite", (s, done) => {
@@ -216,8 +311,8 @@ export function recoverOwnedSend(id: string, owner: string) {
     };
   });
 }
-export function migrateOwnedDraft<T>(source: string, destination: string, owner: string, value: T, persist: boolean) {
-  return transaction<boolean>("readwrite", (s, done) => {
+export async function migrateOwnedDraft<T>(source: string, destination: string, owner: string, value: T, persist: boolean) {
+  const ok = await transaction<boolean>("readwrite", (s, done) => {
     const lock = s.get(leaseKey(source));
     lock.onsuccess = () => {
       if (!valid(lock.result as Lease | undefined, owner)) { done(false); return; }
@@ -236,6 +331,8 @@ export function migrateOwnedDraft<T>(source: string, destination: string, owner:
       };
     };
   });
+  if (ok) notifyLocalDraftsChanged();
+  return ok;
 }
 
 type DraftSession = {
@@ -249,12 +346,22 @@ type DraftSession = {
   migrate: Promise<boolean> | null;
 };
 
+function withUpdatedAt<T>(value: T, now: number): T {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return { ...(value as Record<string, unknown>), updatedAt: now } as T;
+  }
+  return value;
+}
+
 export function useLocalDraft<T>(id: string | undefined, value: T, restore: (value: T) => void, initialContent = false) {
   const [ready, setReady] = useState(!id);
   const [owned, setOwned] = useState(!id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pendingSend, setPendingSend] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<DraftSaveStatus>("idle");
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const [conflictDetected, setConflictDetected] = useState(false);
   const pendingRef = useRef(false);
   const busyRef = useRef(false);
   const latestValue = useRef(value);
@@ -285,6 +392,7 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     currentId.current = id; active.current = true; usable.current = !id; cleared.current = false;
     busyRef.current = false; setBusy(false);
     pendingRef.current = false; setPendingSend(false);
+    setSaveStatus("idle"); setLastSavedAt(null); setConflictDetected(false);
     baseline.current = JSON.stringify(value); persisted.current = false;
     initialContentRef.current = initialContent; skipValue.current = null;
     if (!id) { setReady(true); setOwned(true); return () => { currentSession.alive = false; active.current = false; }; }
@@ -293,11 +401,13 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
       if (!currentSession.alive) return result.acquired ? "acquired" : "not-acquired";
       if (!result.acquired) {
         if (!currentSession.closing) {
+          setConflictDetected(true);
           setError("This draft is open in another window.");
           setReady(true);
         }
         return "not-acquired";
       }
+      localActiveOwners.add(owner);
       currentSession.acquired = true;
       pendingRef.current = !!result.pendingSend;
       if (currentSession.closing) {
@@ -313,12 +423,18 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
         persisted.current = true;
         skipValue.current = baseline.current;
         baseline.current = JSON.stringify(result.value);
+        const restoredUpdatedAt = (result.value as { updatedAt?: unknown })?.updatedAt;
+        if (typeof restoredUpdatedAt === "number" && Number.isFinite(restoredUpdatedAt)) {
+          setLastSavedAt(restoredUpdatedAt);
+          setSaveStatus("saved");
+        }
         restoreRef.current(result.value);
       }
-      usable.current = true; setOwned(true); setReady(true);
+      usable.current = true; setOwned(true); setConflictDetected(false); setReady(true);
       return "acquired";
     }).catch((): "error" => {
       if (currentSession.alive && !currentSession.closing) {
+        setSaveStatus("error");
         setError("Could not access local drafts. Changes cannot be saved.");
         setReady(true);
       }
@@ -334,20 +450,25 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
         if (!ok && active.current) {
           usable.current = false;
           currentSession.acquired = false;
+          localActiveOwners.delete(owner);
           setOwned(false);
+          setConflictDetected(true);
           setError("This draft is open in another window.");
         }
       }).catch(() => {
         if (active.current) {
           usable.current = false;
           currentSession.acquired = false;
+          localActiveOwners.delete(owner);
           setOwned(false);
+          setSaveStatus("error");
           setError("Could not access local drafts.");
         }
       });
     }, LEASE_MS / 3);
     return () => {
       currentSession.alive = false; active.current = false; usable.current = false; clearInterval(timer);
+      localActiveOwners.delete(owner);
       // Queue release immediately, but resolve the key after any pending migration.
       void transaction<void>("readwrite", (store) => {
         const key = currentSession.key;
@@ -365,15 +486,73 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     skipValue.current = null;
     if (!persisted.current && !initialContentRef.current && encoded === baseline.current) return;
     persisted.current = true;
-    void mutateOwnedDraft(key, owner, value, "write").then(ok => {
-      if (!ok && active.current) {
+    const now = Date.now();
+    const payload = withUpdatedAt(value, now);
+    setSaveStatus("saving");
+    void mutateOwnedDraft(key, owner, payload, "write").then(ok => {
+      if (!active.current) return;
+      if (!ok) {
         usable.current = false;
         if (session.current) session.current.acquired = false;
+        localActiveOwners.delete(owner);
         setOwned(false);
+        setConflictDetected(true);
+        setSaveStatus("error");
         setError("This draft is open in another window.");
+      } else {
+        setLastSavedAt(now);
+        setSaveStatus("saved");
       }
-    }).catch(() => { if (active.current) setError("Could not save this draft locally. Changes may be lost."); });
+    }).catch(() => {
+      if (active.current) {
+        setSaveStatus("error");
+        setError("Could not save this draft locally. Changes may be lost.");
+      }
+    });
   }, [id, ready, owned, busy, pendingSend, value, owner]);
+  async function saveNow(): Promise<boolean> {
+    if (!id) {
+      const now = Date.now();
+      setLastSavedAt(now);
+      setSaveStatus("saved");
+      return true;
+    }
+    const key = currentId.current;
+    if (!key || !usable.current || cleared.current || busyRef.current || pendingRef.current) {
+      return false;
+    }
+    const now = Date.now();
+    const payload = withUpdatedAt(latestValue.current, now);
+    if (active.current) setSaveStatus("saving");
+    try {
+      const ok = await mutateOwnedDraft(key, owner, payload, "write");
+      if (!ok) {
+        if (active.current) {
+          usable.current = false;
+          if (session.current) session.current.acquired = false;
+          localActiveOwners.delete(owner);
+          setOwned(false);
+          setConflictDetected(true);
+          setSaveStatus("error");
+          setError("This draft is open in another window.");
+        }
+        return false;
+      }
+      persisted.current = true;
+      if (active.current) {
+        setLastSavedAt(now);
+        setSaveStatus("saved");
+        setError(null);
+      }
+      return true;
+    } catch {
+      if (active.current) {
+        setSaveStatus("error");
+        setError("Could not save this draft locally. Changes may be lost.");
+      }
+      return false;
+    }
+  }
   async function ensureOwned() {
     if (!id) return true;
     const key = currentId.current;
@@ -471,14 +650,16 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
         lock.onsuccess = () => {
           if (!valid(lock.result, owner)) { done(false); return; }
           if (shouldWrite) {
-            store.put(currentVal, key);
+            store.put(withUpdatedAt(currentVal, Date.now()), key);
           }
           store.delete(leaseKey(key));
           done(true);
         };
       });
       if (!released) throw new Error("Ownership changed");
+      localActiveOwners.delete(owner);
       currentSession.released = true;
+      if (shouldWrite) notifyLocalDraftsChanged();
       if (currentSession.alive) setOwned(false);
       await open(key);
       return true;
@@ -491,6 +672,7 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
         return false;
       }
       if (claim?.acquired) {
+        localActiveOwners.add(owner);
         currentSession.acquired = true;
         currentSession.released = false;
         if (skipWrite && claim.value !== undefined) {
@@ -545,7 +727,23 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     }
     return commitRelease(currentSession, () => onReady(), failure, currentSession.preserveStoredValue);
   }
-  return { ready: ready && !busy, owned, error, clear, migrate, ensureOwned, handoff, releaseForClose, pendingSend, beginSend, recoverSend };
+  return {
+    ready: ready && !busy,
+    owned,
+    error,
+    clear,
+    migrate,
+    ensureOwned,
+    handoff,
+    releaseForClose,
+    pendingSend,
+    beginSend,
+    recoverSend,
+    saveStatus,
+    lastSavedAt,
+    saveNow,
+    conflictDetected,
+  };
 }
 
 export type DraftCloseRef = React.MutableRefObject<null | (() => Promise<boolean>)>;
@@ -587,6 +785,431 @@ export function savedComposeDrafts(accountIds: string[]) {
       item.continue();
     };
   });
+}
+
+function isValidDraftOrigin(value: unknown): value is DraftOrigin {
+  return value === "ai-drafted" || value === "ai-assisted" || value === "hand-written";
+}
+
+function isValidConflictSnapshot(value: unknown): value is DraftConflictSnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Partial<DraftConflictSnapshot>;
+  return typeof candidate.updatedAt === "number" && typeof candidate.bodyText === "string";
+}
+
+function extractDraftSnippet(bodyText: string): string {
+  const lines = bodyText.split(/\r?\n/);
+  for (const line of lines) {
+    const collapsed = line.replace(/\s+/g, " ").trim();
+    if (collapsed.length > 0) {
+      return collapsed.length > 140 ? `${collapsed.slice(0, 139)}…` : collapsed;
+    }
+  }
+  return "";
+}
+
+function parseDraftKeyParts(rawKey: string): [string, string, "compose" | "reply", string | null] | null {
+  if (!rawKey || rawKey.startsWith("\u0000")) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawKey);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 4 &&
+      (parsed[0] === "live" || parsed[0] === "demo") &&
+      typeof parsed[1] === "string" &&
+      (parsed[2] === "compose" || parsed[2] === "reply")
+    ) {
+      const tail = typeof parsed[3] === "string" ? parsed[3] : null;
+      return [parsed[0], parsed[1], parsed[2], tail];
+    }
+  } catch {
+    // Ignore non-JSON or malformed keys.
+  }
+  return null;
+}
+
+/**
+ * Lists all local compose and reply drafts for `accountIds`, sorted by `updatedAt` descending.
+ * Checks `\u0000lease:${id}` in the same readonly IndexedDB transaction so `hasConflict` is true
+ * whenever another window holds an active lease OR a `conflictSnapshot` is present.
+ */
+export function listAllLocalDrafts(
+  accountIds: string[],
+  options?: { demo?: boolean },
+): Promise<LocalDraftListEntry[]> {
+  if (!globalThis.indexedDB || accountIds.length === 0) {
+    return Promise.resolve([]);
+  }
+  const targetScope = options?.demo ? "demo" : "live";
+  const accountSet = new Set(accountIds);
+
+  return transaction<LocalDraftListEntry[]>("readonly", (store, done) => {
+    const now = Date.now();
+    const activeExternalLeases = new Set<string>();
+    const rawDrafts: Array<{
+      id: string;
+      accountId: string;
+      kind: "compose" | "reply";
+      threadId: string | null;
+      value: Record<string, unknown>;
+    }> = [];
+
+    const cursor = store.openCursor();
+    cursor.onsuccess = () => {
+      const item = cursor.result;
+      if (!item) {
+        const entries: LocalDraftListEntry[] = rawDrafts.map((record) => {
+          const val = record.value;
+          const isCompose = record.kind === "compose";
+          const bodyText = isCompose
+            ? typeof val.bodyText === "string"
+              ? val.bodyText
+              : ""
+            : typeof val.body === "string"
+              ? val.body
+              : "";
+          const bodyHtml =
+            typeof val.bodyHtml === "string" && val.bodyHtml.trim().length > 0
+              ? val.bodyHtml
+              : undefined;
+          const toRaw = isCompose
+            ? typeof val.toRaw === "string"
+              ? val.toRaw
+              : ""
+            : typeof val.to === "string"
+              ? val.to
+              : "";
+          const ccRaw = isCompose
+            ? typeof val.ccRaw === "string"
+              ? val.ccRaw
+              : ""
+            : typeof val.cc === "string"
+              ? val.cc
+              : "";
+          const bccRaw = isCompose
+            ? typeof val.bccRaw === "string"
+              ? val.bccRaw
+              : ""
+            : typeof val.bcc === "string"
+              ? val.bcc
+              : "";
+          const rawSubject = typeof val.subject === "string" ? val.subject.trim() : "";
+          const subject = rawSubject || "(No subject)";
+          const updatedAt =
+            typeof val.updatedAt === "number" && Number.isFinite(val.updatedAt)
+              ? val.updatedAt
+              : 0;
+          const pendingAiReply = !isCompose && Boolean(val.pendingAiReply);
+          const origin: DraftOrigin = isValidDraftOrigin(val.origin)
+            ? val.origin
+            : pendingAiReply
+              ? "ai-drafted"
+              : "hand-written";
+          const aiLabel =
+            typeof val.aiLabel === "string" && val.aiLabel.trim().length > 0
+              ? val.aiLabel
+              : undefined;
+          const replyMode: ReplyMode | undefined = !isCompose
+            ? val.mode === "replyAll" || val.mode === "forward" || val.mode === "reply"
+              ? val.mode
+              : "reply"
+            : undefined;
+          const conflictSnapshot = isValidConflictSnapshot(val.conflictSnapshot)
+            ? val.conflictSnapshot
+            : undefined;
+          const hasConflict =
+            Boolean(conflictSnapshot) || activeExternalLeases.has(record.id);
+
+          return {
+            id: record.id,
+            accountId: record.accountId,
+            kind: record.kind,
+            threadId: record.threadId,
+            subject,
+            toRaw,
+            ccRaw,
+            bccRaw,
+            bodyText,
+            ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+            snippet: extractDraftSnippet(bodyText),
+            updatedAt,
+            origin,
+            ...(aiLabel !== undefined ? { aiLabel } : {}),
+            pendingAiReply,
+            ...(replyMode !== undefined ? { replyMode } : {}),
+            hasConflict,
+            ...(conflictSnapshot !== undefined ? { conflictSnapshot } : {}),
+          };
+        });
+
+        entries.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+        done(entries);
+        return;
+      }
+
+      if (typeof item.key === "string") {
+        if (item.key.startsWith("\u0000lease:")) {
+          const lease = item.value as Lease | undefined;
+          if (lease && lease.expires > now && !localActiveOwners.has(lease.owner)) {
+            activeExternalLeases.add(item.key.slice("\u0000lease:".length));
+          }
+        } else {
+          const parts = parseDraftKeyParts(item.key);
+          if (
+            parts &&
+            parts[0] === targetScope &&
+            accountSet.has(parts[1]) &&
+            typeof item.value === "object" &&
+            item.value !== null
+          ) {
+            rawDrafts.push({
+              id: item.key,
+              accountId: parts[1],
+              kind: parts[2],
+              threadId: parts[2] === "reply" ? parts[3] : null,
+              value: item.value as Record<string, unknown>,
+            });
+          }
+        }
+      }
+      item.continue();
+    };
+  });
+}
+
+export async function savePendingAiReply(params: {
+  demo?: boolean;
+  accountId: string;
+  threadId: string;
+  subject: string;
+  to: string;
+  cc?: string;
+  body: string;
+  bodyHtml?: string;
+  aiLabel?: string;
+  mode?: ReplyMode;
+  messageId?: string;
+}): Promise<string> {
+  const id = localDraftId(Boolean(params.demo), params.accountId, params.threadId);
+  const draft: ReplyLocalDraft = {
+    body: params.body,
+    ...(typeof params.bodyHtml === "string" && params.bodyHtml.trim().length > 0
+      ? { bodyHtml: params.bodyHtml }
+      : {}),
+    to: params.to,
+    cc: params.cc ?? "",
+    bcc: "",
+    mode: params.mode ?? "reply",
+    tone: DEFAULT_DRAFT_TONE,
+    instruction: "",
+    accountId: params.accountId,
+    ...(params.messageId !== undefined ? { messageId: params.messageId } : {}),
+    subject: params.subject,
+    pendingAiReply: true,
+    origin: "ai-drafted",
+    ...(params.aiLabel !== undefined ? { aiLabel: params.aiLabel } : {}),
+    updatedAt: Date.now(),
+  };
+  await writeLocalDraft(id, draft);
+  return id;
+}
+
+export async function softDeleteLocalDraft(id: string): Promise<DeletedDraftSnapshot | null> {
+  if (!globalThis.indexedDB || !id) return null;
+  const snapshot = await transaction<DeletedDraftSnapshot | null>("readwrite", (store, done) => {
+    const read = store.get(id);
+    read.onsuccess = () => {
+      if (read.result === undefined) {
+        done(null);
+        return;
+      }
+      store.delete(id);
+      store.delete(leaseKey(id));
+      store.delete(sendKey(id));
+      done({ id, value: read.result as ComposeLocalDraft | ReplyLocalDraft });
+    };
+  });
+  if (snapshot) {
+    notifyLocalDraftsChanged();
+  }
+  return snapshot;
+}
+
+export async function restoreDeletedLocalDraft(snapshot: DeletedDraftSnapshot): Promise<boolean> {
+  if (!globalThis.indexedDB || !snapshot?.id || snapshot.value === undefined) {
+    return false;
+  }
+  try {
+    await transaction<void>("readwrite", (store, done) => {
+      store.put(snapshot.value, snapshot.id);
+      done(undefined);
+    });
+    notifyLocalDraftsChanged();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isComposeDraftRecord(
+  draft: ComposeLocalDraft | ReplyLocalDraft,
+): draft is ComposeLocalDraft {
+  return "bodyText" in draft;
+}
+
+function stripConflictField<T extends ComposeLocalDraft | ReplyLocalDraft>(
+  draft: T,
+  updatedAtFallback: number,
+): T {
+  const { conflictSnapshot: _removed, ...rest } = draft;
+  return {
+    ...rest,
+    updatedAt:
+      typeof draft.updatedAt === "number" && Number.isFinite(draft.updatedAt)
+        ? draft.updatedAt
+        : updatedAtFallback,
+  } as T;
+}
+
+function applyConflictSnapshotToDraft(
+  base: ComposeLocalDraft | ReplyLocalDraft,
+  snapshot: DraftConflictSnapshot,
+): ComposeLocalDraft | ReplyLocalDraft {
+  const cleaned = stripConflictField(base, snapshot.updatedAt);
+  if (isComposeDraftRecord(cleaned)) {
+    const next: ComposeLocalDraft = {
+      ...cleaned,
+      bodyText: snapshot.bodyText,
+      updatedAt: snapshot.updatedAt,
+    };
+    if (snapshot.bodyHtml !== undefined && snapshot.bodyHtml.trim().length > 0) {
+      next.bodyHtml = snapshot.bodyHtml;
+    } else {
+      delete next.bodyHtml;
+    }
+    return next;
+  }
+  const next: ReplyLocalDraft = {
+    ...cleaned,
+    body: snapshot.bodyText,
+    updatedAt: snapshot.updatedAt,
+  };
+  if (snapshot.bodyHtml !== undefined && snapshot.bodyHtml.trim().length > 0) {
+    next.bodyHtml = snapshot.bodyHtml;
+  } else {
+    delete next.bodyHtml;
+  }
+  return next;
+}
+
+function toComposeCopy(
+  draft: ComposeLocalDraft | ReplyLocalDraft,
+  accountId: string,
+  now: number,
+): ComposeLocalDraft {
+  const cleaned = stripConflictField(draft, now);
+  if (isComposeDraftRecord(cleaned)) {
+    return {
+      ...cleaned,
+      accountId: cleaned.accountId || accountId,
+    };
+  }
+  return {
+    accountId: cleaned.accountId || accountId,
+    toRaw: cleaned.to,
+    ccRaw: cleaned.cc,
+    bccRaw: cleaned.bcc,
+    subject: cleaned.subject || "(No subject)",
+    bodyText: cleaned.body,
+    ...(cleaned.bodyHtml !== undefined ? { bodyHtml: cleaned.bodyHtml } : {}),
+    tone: cleaned.tone,
+    instruction: cleaned.instruction,
+    updatedAt: cleaned.updatedAt ?? now,
+    ...(cleaned.origin !== undefined ? { origin: cleaned.origin } : {}),
+    ...(cleaned.aiLabel !== undefined ? { aiLabel: cleaned.aiLabel } : {}),
+  };
+}
+
+function createCopyDraftId(sourceId: string, fallbackAccountId: string): string {
+  const parts = parseDraftKeyParts(sourceId);
+  const scope = parts?.[0] ?? "live";
+  const accountId = parts?.[1] ?? fallbackAccountId;
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  return JSON.stringify([scope, accountId, "compose", suffix]);
+}
+
+export async function resolveDraftConflict(
+  id: string,
+  choice: DraftConflictChoice,
+  options?: {
+    thisVersion?: ComposeLocalDraft | ReplyLocalDraft;
+    otherVersion?: ComposeLocalDraft | ReplyLocalDraft;
+  },
+): Promise<{ keptId: string; copyId?: string }> {
+  const now = Date.now();
+  const result = await transaction<{ keptId: string; copyId?: string }>(
+    "readwrite",
+    (store, done) => {
+      const read = store.get(id);
+      read.onsuccess = () => {
+        const existing = read.result as ComposeLocalDraft | ReplyLocalDraft | undefined;
+        const baseThis = options?.thisVersion ?? existing;
+        const baseOther =
+          options?.otherVersion ??
+          (existing?.conflictSnapshot
+            ? applyConflictSnapshotToDraft(existing, existing.conflictSnapshot)
+            : existing);
+
+        if (!baseThis && !baseOther) {
+          store.delete(leaseKey(id));
+          done({ keptId: id });
+          return;
+        }
+
+        const cleanThis = baseThis ? stripConflictField(baseThis, now) : undefined;
+        const cleanOther = baseOther ? stripConflictField(baseOther, now) : undefined;
+
+        if (choice === "keep_this") {
+          if (cleanThis) {
+            store.put({ ...cleanThis, updatedAt: now }, id);
+          }
+          store.delete(leaseKey(id));
+          done({ keptId: id });
+          return;
+        }
+
+        if (choice === "keep_other") {
+          const target = cleanOther ?? cleanThis;
+          if (target) {
+            store.put(target, id);
+          }
+          store.delete(leaseKey(id));
+          done({ keptId: id });
+          return;
+        }
+
+        // keep_both: keep this version under `id` and store the other version under a new ID.
+        if (cleanThis) {
+          store.put(cleanThis, id);
+        }
+        store.delete(leaseKey(id));
+
+        const copySource = cleanOther ?? cleanThis!;
+        const fallbackAccount = isComposeDraftRecord(copySource)
+          ? copySource.accountId
+          : (copySource.accountId ?? "");
+        const copyId = createCopyDraftId(id, fallbackAccount);
+        const copyValue = toComposeCopy(copySource, fallbackAccount, now);
+        store.put(copyValue, copyId);
+        done({ keptId: id, copyId });
+      };
+    },
+  );
+  notifyLocalDraftsChanged();
+  return result;
 }
 
 function extractReplyThreadIdFromDraftId(draftId?: string | null): string | null {
@@ -664,6 +1287,7 @@ export async function restoreQueuedSendToLocalDraft(
         ? "replyAll"
         : "reply";
 
+  const now = Date.now();
   const composeDraft: ComposeLocalDraft = {
     accountId: undone.account_id,
     toRaw,
@@ -674,6 +1298,7 @@ export async function restoreQueuedSendToLocalDraft(
     ...(bodyHtml !== undefined ? { bodyHtml } : {}),
     tone: DEFAULT_DRAFT_TONE,
     instruction: "",
+    updatedAt: now,
   };
 
   const replyDraft: ReplyLocalDraft = {
@@ -686,6 +1311,8 @@ export async function restoreQueuedSendToLocalDraft(
     tone: DEFAULT_DRAFT_TONE,
     instruction: "",
     accountId: undone.account_id,
+    subject: undone.request.subject,
+    updatedAt: now,
   };
 
   if (globalThis.indexedDB) {
