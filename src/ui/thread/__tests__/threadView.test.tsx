@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, Category, FetchedThread } from "../../../contracts";
+import type { Account, Category, FetchedThread, PrivacyBadge } from "../../../contracts";
 import { ThreadView, extractSafeTextFromHtml, renderSafeEmailBody } from "../index";
 import { ThreadMessageActionContext } from "../ThreadView";
 
@@ -234,5 +234,344 @@ describe("ThreadView sanitization & SSR smoke tests", () => {
     expect(html).not.toContain("alert(");
     // Reply slot embedded cleanly
     expect(html).toContain("Review-Only AI Draft for t-1");
+  });
+});
+
+function makeThreeMessageThread(): FetchedThread {
+  return {
+    ...SAMPLE_FETCHED_THREAD,
+    thread: { ...SAMPLE_FETCHED_THREAD.thread, message_count: 3 },
+    messages: [
+      SAMPLE_FETCHED_THREAD.messages[0],
+      {
+        ...SAMPLE_FETCHED_THREAD.messages[0],
+        id: "m-2",
+        from_addr: { name: "Bob", email: "bob@pinecone.studio" },
+        sent_at: "2026-12-14T10:00:00Z",
+        is_unread: false,
+      },
+      {
+        ...SAMPLE_FETCHED_THREAD.messages[1],
+        id: "m-3",
+        from_addr: { name: "Carol", email: "carol@pinecone.studio" },
+        sent_at: "2026-12-14T10:42:00Z",
+        is_unread: true,
+      },
+    ],
+  };
+}
+
+describe("ThreadView toolbar integration props & privacy indicator", () => {
+  it("wires optional Reply All, Forward, Trash, Popout, and leadingToolbar props without breaking backward compatibility", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const onReplyAll = vi.fn();
+    const onForward = vi.fn();
+    const onTrash = vi.fn();
+    const onPopout = vi.fn();
+
+    try {
+      // Without optional callbacks, optional toolbar actions stay omitted
+      await act(async () => {
+        root.render(<ThreadView thread={SAMPLE_FETCHED_THREAD} />);
+      });
+      expect(host.querySelector('.reader-toolbar button[aria-label="Reply All"]')).toBeNull();
+      expect(host.querySelector('.reader-toolbar button[aria-label="Forward"]')).toBeNull();
+      expect(host.querySelector('.reader-toolbar button[aria-label="Trash"]')).toBeNull();
+      expect(host.querySelector('.reader-toolbar button[aria-label="Open thread in new window"]')).toBeNull();
+
+      // With optional callbacks + leadingToolbar
+      await act(async () => {
+        root.render(
+          <ThreadView
+            thread={SAMPLE_FETCHED_THREAD}
+            onReplyAll={onReplyAll}
+            onForward={onForward}
+            onTrash={onTrash}
+            onPopout={onPopout}
+            leadingToolbar={
+              <button type="button" data-testid="back-to-inbox">
+                ← Inbox
+              </button>
+            }
+          />,
+        );
+      });
+
+      const toolbar = host.querySelector(".reader-toolbar")!;
+      expect(toolbar.querySelector('[data-testid="back-to-inbox"]')).not.toBeNull();
+
+      await act(async () => {
+        toolbar.querySelector<HTMLButtonElement>('button[aria-label="Reply All"]')!.click();
+        toolbar.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')!.click();
+        toolbar.querySelector<HTMLButtonElement>('button[aria-label="Trash"]')!.click();
+        toolbar.querySelector<HTMLButtonElement>('button[aria-label="Open thread in new window"]')!.click();
+      });
+
+      expect(onReplyAll).toHaveBeenCalledWith(SAMPLE_FETCHED_THREAD.thread);
+      expect(onForward).toHaveBeenCalledWith(SAMPLE_FETCHED_THREAD.thread);
+      expect(onTrash).toHaveBeenCalledWith(SAMPLE_FETCHED_THREAD.thread);
+      expect(onPopout).toHaveBeenCalledWith(SAMPLE_FETCHED_THREAD.thread);
+
+      // leadingToolbar also renders in loading and empty states
+      const loadingHtml = renderToStaticMarkup(
+        <ThreadView
+          isLoading
+          leadingToolbar={<button type="button">Show thread list</button>}
+        />,
+      );
+      expect(loadingHtml).toContain("Show thread list");
+
+      const emptyHtml = renderToStaticMarkup(
+        <ThreadView
+          thread={null}
+          leadingToolbar={<button type="button">← Inbox</button>}
+        />,
+      );
+      expect(emptyHtml).toContain("← Inbox");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders moment-of-action aiPrivacyBadge scope dot and tooltip inside the AI classification pill", () => {
+    const badges: Array<[PrivacyBadge, string]> = [
+      [
+        {
+          scope: "on_this_mac",
+          host: "127.0.0.1",
+          label: "Stays on this Mac",
+          leaves_device: false,
+          is_cloud: false,
+        },
+        "scope-mac",
+      ],
+      [
+        {
+          scope: "on_your_network",
+          host: "mac-mini.local",
+          label: "Stays on your network",
+          leaves_device: true,
+          is_cloud: false,
+        },
+        "scope-lan",
+      ],
+      [
+        {
+          scope: "external_host",
+          host: "api.typesafe.ai",
+          label: "Sends email text to api.typesafe.ai",
+          leaves_device: true,
+          is_cloud: true,
+        },
+        "scope-cloud",
+      ],
+    ];
+
+    for (const [badge, expectedClass] of badges) {
+      const html = renderToStaticMarkup(
+        <ThreadView
+          thread={SAMPLE_FETCHED_THREAD}
+          category={SAMPLE_CATEGORY}
+          aiPrivacyBadge={badge}
+        />,
+      );
+      expect(html).toContain(`data-privacy-scope="${badge.scope}"`);
+      expect(html).toContain(expectedClass);
+      expect(html).toContain(badge.label);
+    }
+
+    const withoutBadge = renderToStaticMarkup(
+      <ThreadView thread={SAMPLE_FETCHED_THREAD} category={SAMPLE_CATEGORY} />,
+    );
+    expect(withoutBadge).not.toContain("thread-privacy-indicator");
+  });
+});
+
+describe("ThreadView keyboard navigation", () => {
+  it("toggles message expand/collapse with Enter and Space, and roves focus with ArrowDown/ArrowUp/Home/End", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const threeMsgThread = makeThreeMessageThread();
+
+    try {
+      await act(async () => {
+        root.render(<ThreadView thread={threeMsgThread} />);
+      });
+
+      const head = (id: string) =>
+        host.querySelector<HTMLButtonElement>(`[data-message-id="${id}"] .msg-head`)!;
+
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("false");
+      expect(head("m-2").getAttribute("aria-expanded")).toBe("false");
+      expect(head("m-3").getAttribute("aria-expanded")).toBe("true");
+
+      // Focus m-1 header and press Enter to expand
+      await act(async () => {
+        head("m-1").focus();
+      });
+      expect(document.activeElement).toBe(head("m-1"));
+      await act(async () => {
+        head("m-1").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("true");
+
+      // Press Space to collapse m-1
+      await act(async () => {
+        head("m-1").dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+      });
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("false");
+
+      // ArrowDown roves focus from m-1 -> m-2 -> m-3 and clamps at m-3
+      await act(async () => {
+        head("m-1").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(head("m-2"));
+
+      await act(async () => {
+        head("m-2").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(head("m-3"));
+
+      const clampedDown = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      await act(async () => {
+        head("m-3").dispatchEvent(clampedDown);
+      });
+      expect(document.activeElement).toBe(head("m-3"));
+      expect(clampedDown.defaultPrevented).toBe(true);
+
+      // ArrowUp roves focus back to m-2, Home jumps to m-1, End jumps to m-3
+      await act(async () => {
+        head("m-3").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(head("m-2"));
+
+      await act(async () => {
+        head("m-2").dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(head("m-1"));
+
+      await act(async () => {
+        head("m-1").dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(head("m-3"));
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("handles o and Shift+O inside the reader while ignoring editable reply inputs", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const threeMsgThread = makeThreeMessageThread();
+
+    try {
+      await act(async () => {
+        root.render(
+          <ThreadView
+            thread={threeMsgThread}
+            renderReplySlot={() => (
+              <div className="inline-reply-test">
+                <input data-testid="reply-input" />
+                <textarea data-testid="reply-textarea" />
+                <select data-testid="reply-select">
+                  <option value="a">A</option>
+                </select>
+                <div data-testid="reply-editable" contentEditable="true" suppressContentEditableWarning />
+              </div>
+            )}
+          />,
+        );
+      });
+
+      const head = (id: string) =>
+        host.querySelector<HTMLButtonElement>(`[data-message-id="${id}"] .msg-head`)!;
+
+      // With focus on a toolbar button (no active message yet), 'o' toggles the last collapsed message (m-2)
+      const replyBtn = host.querySelector<HTMLButtonElement>('.reader-toolbar button[aria-label="Reply"]')!;
+      replyBtn.focus();
+      await act(async () => {
+        replyBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true, cancelable: true }));
+      });
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("false");
+      expect(head("m-2").getAttribute("aria-expanded")).toBe("true");
+      expect(head("m-3").getAttribute("aria-expanded")).toBe("true");
+
+      // Shift+O expands all messages
+      await act(async () => {
+        replyBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "O", shiftKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("true");
+      expect(head("m-2").getAttribute("aria-expanded")).toBe("true");
+      expect(head("m-3").getAttribute("aria-expanded")).toBe("true");
+
+      // Shift+O again collapses older messages leaving latest (m-3) expanded
+      await act(async () => {
+        replyBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "O", shiftKey: true, bubbles: true, cancelable: true }));
+      });
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("false");
+      expect(head("m-2").getAttribute("aria-expanded")).toBe("false");
+      expect(head("m-3").getAttribute("aria-expanded")).toBe("true");
+
+      // Focused on m-1 header, 'o' toggles m-1 directly
+      await act(async () => {
+        head("m-1").focus();
+      });
+      await act(async () => {
+        head("m-1").dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true, cancelable: true }));
+      });
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("true");
+
+      // Typing o / Shift+O inside input, textarea, select, or contenteditable must be ignored
+      for (const selector of [
+        '[data-testid="reply-input"]',
+        '[data-testid="reply-textarea"]',
+        '[data-testid="reply-select"]',
+        '[data-testid="reply-editable"]',
+      ]) {
+        const editable = host.querySelector<HTMLElement>(selector)!;
+        await act(async () => {
+          editable.focus();
+        });
+        const oEvent = new KeyboardEvent("keydown", { key: "o", bubbles: true, cancelable: true });
+        const shiftOEvent = new KeyboardEvent("keydown", {
+          key: "O",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        await act(async () => {
+          editable.dispatchEvent(oEvent);
+          editable.dispatchEvent(shiftOEvent);
+        });
+        expect(oEvent.defaultPrevented, selector).toBe(false);
+        expect(shiftOEvent.defaultPrevented, selector).toBe(false);
+      }
+
+      // State stayed unchanged after typing in editable controls
+      expect(head("m-1").getAttribute("aria-expanded")).toBe("true");
+      expect(head("m-2").getAttribute("aria-expanded")).toBe("false");
+      expect(head("m-3").getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -41,3 +41,22 @@ it("uses the shared components and tokens for interface styling", () => {
   }
   expect(violations).toEqual([]);
 });
+
+it("defines the canonical single-palette Smoked Glass & Cast Iron / Warm Stone & Frosted Paper token contract", () => {
+  const tokensCss = readFileSync(join(sourceRoot, "ui/shared/tokens.css"), "utf8");
+
+  expect(tokensCss).not.toMatch(/\[data-palette\s*=/);
+  expect(tokensCss).toContain("--font-display:");
+  expect(tokensCss).toContain("--font-sans:");
+  expect(tokensCss).toContain("--font-mono:");
+  expect(tokensCss).toContain("--tracking-display:");
+  expect(tokensCss).toContain("--tracking-heading:");
+  expect(tokensCss).toContain("--tracking-ui:");
+  expect(tokensCss).toContain("--tracking-caps:");
+  expect(tokensCss).toContain("--topbar-height: 44px;");
+  expect(tokensCss).toContain("--specular-top:");
+  expect(tokensCss).toContain("--border-specular:");
+  expect(tokensCss).toContain("--border-hairline:");
+  expect(tokensCss).toContain("--border-strong:");
+  expect(tokensCss).toContain("--bg-glass:");
+});

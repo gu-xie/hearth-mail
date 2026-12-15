@@ -527,50 +527,118 @@ export function ReplyDraftCard({
   const showGhostText = Boolean(ghostDraft && bodyText === "");
   const showGhostLoading = Boolean(isAutoDrafting && !showGhostText && bodyText === "");
 
-  if (collapsed) return <button type="button" className="btn-triage" onClick={() => setCollapsed(false)}>Resume reply</button>;
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        className="btn-triage reply-resume-btn"
+        onClick={() => setCollapsed(false)}
+      >
+        <Icon name={mode === "replyAll" ? "replyAll" : mode === "forward" ? "forwardMail" : "reply"} size={14} />
+        <span>Resume reply</span>
+      </button>
+    );
+  }
+
+  const modeIcon =
+    mode === "replyAll"
+      ? "replyAll"
+      : mode === "forward"
+        ? "forwardMail"
+        : "reply";
 
   return (
     <section
       className="hearth-compose-root ai-draft-card"
+      data-reply-mode={mode}
       aria-label="Reply Draft Review"
       onKeyDown={handleEditorKeyDown}
     >
       {localDraft.error && <div className="ai-draft-error" role="status">{localDraft.error}</div>}
-        {localDraft.pendingSend && !isSending && !sent && localDraft.owned && <div className="ai-draft-error" role="alert">
-          <p>Delivery may have completed. Check Sent for this message before deciding whether to retry.</p>
-          <label><input type="checkbox" checked={checkedSent} onChange={e => setCheckedSent(e.target.checked)} /> I checked Sent and this message was not sent</label>
-          <button type="button" className="btn-triage" disabled={!checkedSent} onClick={() => void localDraft.recoverSend().then(ok => { if (ok) { setCheckedSent(false); setErrorMsg(null); } })}>Allow retry</button>
-        </div>}
-      {!localDraft.ready ? <div role="status">Loading local draft…</div> : <fieldset disabled={sent || isDiscarding || !localDraft.owned || localDraft.pendingSend} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      {localDraft.pendingSend && !isSending && !sent && localDraft.owned && (
+        <div className="send-safety-banner" role="alert">
+          <p className="send-safety-message hearth-icon-label">
+            <Icon name="warning" size={14} />
+            <span>
+              Delivery may have completed. Check Sent for this message before deciding whether to retry.
+            </span>
+          </p>
+          <div className="send-safety-manual">
+            <label className="send-safety-check">
+              <input
+                type="checkbox"
+                checked={checkedSent}
+                onChange={(e) => setCheckedSent(e.target.checked)}
+              />{" "}
+              I checked Sent and this message was not sent
+            </label>
+            <button
+              type="button"
+              className="btn-triage"
+              disabled={!checkedSent}
+              onClick={() =>
+                void localDraft.recoverSend().then((ok) => {
+                  if (ok) {
+                    setCheckedSent(false);
+                    setErrorMsg(null);
+                  }
+                })
+              }
+            >
+              Allow retry
+            </button>
+          </div>
+        </div>
+      )}
+      {!localDraft.ready ? <div className="ai-draft-status-bar" role="status">Loading local draft…</div> : <fieldset className="compose-fieldset" disabled={sent || isDiscarding || !localDraft.owned || localDraft.pendingSend}>
       <div className="reply-draft-header">
-        <span className="reply-draft-title">
-          {mode === "replyAll" ? "Reply All Draft" : mode === "forward" ? "Forward Draft" : "Reply Draft"}
-        </span>
-        {onPopout && draftId && (
-          <button
-            type="button"
-            className="btn-triage btn-popout"
-            title="Open in New Window"
-            aria-label="Pop out reply draft into new window"
-            disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
-            onClick={() => void localDraft.handoff((key) => onPopout(key, selectedAccountId))}
-          >
-            <Icon name="popout" size={14} />
-            <span>Pop out</span>
-          </button>
-        )}
-      </div>
-      <div className="form-row">
-        <label className="form-label" htmlFor="reply-mode">Action</label>
-        <select id="reply-mode" className="form-input" value={mode} disabled={isSending} onChange={(e) => changeMode(e.target.value as ReplyMode)}>
-          <option value="reply">Reply</option><option value="replyAll">Reply All</option><option value="forward">Forward</option>
-        </select>
+        <div className="reply-draft-header-left">
+          <span className="reply-mode-badge" data-mode={mode}>
+            <Icon name={modeIcon} size={14} />
+          </span>
+          <span className="reply-draft-title">
+            {mode === "replyAll" ? "Reply All Draft" : mode === "forward" ? "Forward Draft" : "Reply Draft"}
+          </span>
+        </div>
+        <div className="reply-draft-header-actions">
+          <div className="reply-mode-switcher">
+            <select
+              id="reply-mode"
+              aria-label="Reply mode"
+              title="Switch reply mode"
+              className="reply-mode-select"
+              value={mode}
+              disabled={isSending}
+              onChange={(e) => changeMode(e.target.value as ReplyMode)}
+            >
+              <option value="reply">Reply</option>
+              <option value="replyAll">Reply All</option>
+              <option value="forward">Forward</option>
+            </select>
+            <span className="reply-mode-chevron" aria-hidden="true">
+              <Icon name="chevronDown" size={14} />
+            </span>
+          </div>
+          {onPopout && draftId && (
+            <button
+              type="button"
+              className="btn-triage btn-popout"
+              title="Open in New Window"
+              aria-label="Pop out reply draft into new window"
+              disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
+              onClick={() => void localDraft.handoff((key) => onPopout(key, selectedAccountId))}
+            >
+              <Icon name="popout" size={14} />
+              <span>Pop out</span>
+            </button>
+          )}
+        </div>
       </div>
       <div className="form-row">
         <label className="form-label" htmlFor="reply-From">From</label>
         <select
           id="reply-From"
-          className="form-input"
+          className="form-input form-input-mono"
           disabled={isSending}
           value={selectedAccountId}
           onChange={(e) => {
@@ -601,7 +669,7 @@ export function ReplyDraftCard({
           <label className="form-label" htmlFor={`reply-${label}`}>{label}</label>
           <input
             id={`reply-${label}`}
-            className="form-input"
+            className="form-input form-input-mono"
             disabled={isSending}
             value={value}
             placeholder={label === "To" ? "Choose a recipient" : "Optional"}
@@ -702,11 +770,19 @@ export function ReplyDraftCard({
       </div>
 
       {showPreview && <DraftRequestPreview request={draftRequest} badge={privacyBadge} onConfirm={() => void handleGenerateDraft()} onCancel={() => setShowPreview(false)} />}
-      {isGenerating && <div className="ai-draft-review" role="status">Generating draft…</div>}
+      {isGenerating && (
+        <div className="ai-draft-status-bar" role="status">
+          <Icon name="sparkle" size={14} />
+          <span>Generating draft…</span>
+        </div>
+      )}
       <div className={`ghost-editor-wrap ${showGhostText ? "has-ghost" : ""}`}>
         {showGhostLoading && (
           <div className="ghost-editor-overlay ghost-editor-loading" aria-live="polite">
-            Drafting suggested reply…
+            <span className="hearth-icon-label">
+              <Icon name="sparkle" size={14} />
+              <span>Drafting suggested reply…</span>
+            </span>
           </div>
         )}
         {showGhostText && (
@@ -753,12 +829,20 @@ export function ReplyDraftCard({
         onInsert={() => { const el = bodyRef.current; const start = el?.selectionStart ?? bodyText.length; const end = el?.selectionEnd ?? start; setBodyText(bodyText.slice(0, start) + draftResponse.body_text + bodyText.slice(end)); setDraftResponse(null); setAwaitingConfirm(false); }}
         onReplace={() => { setBodyText(draftResponse.body_text); setDraftResponse(null); setAwaitingConfirm(false); }}
         onDismiss={() => setDraftResponse(null)} />}
-      {sent && <div className="ai-draft-review" role="status">Sent</div>}
+      {sent && (
+        <div className="ai-draft-status-bar is-sent" role="status">
+          <Icon name="check" size={14} />
+          <span>Sent</span>
+        </div>
+      )}
       {awaitingConfirm && (
         <div className="ai-draft-confirm" role="alert">
-          <span>
-            Confirm sending reply to {toRaw}? Press{" "}
-            <KeyboardHint>⌘↵</KeyboardHint> again or click Send.
+          <span className="ai-draft-confirm-copy">
+            <Icon name="send" size={14} />
+            <span>
+              Confirm sending reply to <span className="type-mono">{toRaw}</span>? Press{" "}
+              <KeyboardHint>⌘↵</KeyboardHint> again or click Send.
+            </span>
           </span>
           <div className="ai-draft-actions">
             <button
@@ -774,7 +858,8 @@ export function ReplyDraftCard({
               disabled={!canSend}
               onClick={() => void handleExplicitSendClick()}
             >
-              Confirm Send
+              <Icon name="send" size={14} />
+              <span>Confirm Send</span>
             </button>
           </div>
         </div>
@@ -787,9 +872,15 @@ export function ReplyDraftCard({
       )}
 
       <div className="ai-draft-footer">
-        <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
-          Replying as <strong>{selectedAccountEmail || selectedAccountId || "none"}</strong> to{" "}
-          {toRaw || "no recipients"}
+        <span className="ai-draft-footer-hint">
+          Replying as{" "}
+          <strong className="reply-footer-addr type-mono">
+            {selectedAccountEmail || selectedAccountId || "none"}
+          </strong>{" "}
+          to{" "}
+          <span className="reply-footer-addr type-mono">
+            {toRaw || "no recipients"}
+          </span>
         </span>
         <div className="ai-draft-actions">
           <button
@@ -806,7 +897,8 @@ export function ReplyDraftCard({
             disabled={!canSend}
             onClick={() => void handleExplicitSendClick()}
           >
-            {isSending ? "Sending..." : "Send"}{" "}
+            <Icon name="send" size={14} />
+            <span>{isSending ? "Sending..." : "Send"}</span>
             <KeyboardHint>⌘↵</KeyboardHint>
           </button>
         </div>

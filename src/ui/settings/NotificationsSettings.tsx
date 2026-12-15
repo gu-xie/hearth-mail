@@ -93,7 +93,7 @@ export function NotificationsSettings({
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Notify for Categories</span>
-          <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
+          <span className="hearth-section-meta">
             {selectedCategories.length} selected
           </span>
         </div>
@@ -110,14 +110,7 @@ export function NotificationsSettings({
                   onChange={() => toggleCategory(cat.slug)}
                 />
                 <span>{cat.name}</span>
-                <span
-                  className="hearth-mono"
-                  style={{
-                    fontSize: "var(--text-xs)",
-                    color: "var(--text-muted)",
-                    marginLeft: "auto",
-                  }}
-                >
+                <span className="hearth-mono hearth-checkbox-slug">
                   {cat.slug}
                 </span>
               </label>
@@ -129,7 +122,7 @@ export function NotificationsSettings({
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Notify for Accounts</span>
-          <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
+          <span className="hearth-section-meta">
             {selectedAccounts.length === 0
               ? "All connected accounts"
               : `${selectedAccounts.length} account(s) selected`}
@@ -137,7 +130,7 @@ export function NotificationsSettings({
         </div>
 
         {accounts.length === 0 ? (
-          <div style={{ fontSize: "var(--text-md)", color: "var(--text-muted)" }}>
+          <div className="hearth-empty-note">
             No accounts connected yet. When empty, notifications apply to all
             connected accounts.
           </div>
@@ -162,7 +155,7 @@ export function NotificationsSettings({
       </div>
 
       <div className="hearth-section-card">
-        <div className="hearth-toggle-row" style={{ marginBottom: "var(--space-2)" }}>
+        <div className="hearth-toggle-row hearth-section-gap-sm">
           <div>
             <div className="hearth-toggle-title">Quiet Hours</div>
             <div className="hearth-toggle-desc">

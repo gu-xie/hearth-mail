@@ -1,5 +1,57 @@
-.sync-feedback { position: relative; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-1) var(--space-3); color: var(--text-muted); font-size: var(--text-md); }
-.sync-feedback button { color: var(--accent); background: none; border: 0; cursor: pointer; font: inherit; text-decoration: underline; }
-.sync-progress-line { position: absolute; left: 0; top: 0; width: 100%; height: 2px; background: var(--accent); opacity: .65; }
+.sync-feedback {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-surface);
+  border-bottom: var(--hairline) solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+}
 
-.sync-btn.is-syncing svg { animation: none; }
+.sync-feedback-error {
+  color: var(--red);
+}
+
+.sync-feedback button {
+  color: var(--accent-text);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sync-progress-line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0.85;
+  animation: sync-progress-pulse 1.6s var(--ease-snappy) infinite;
+}
+
+@keyframes sync-progress-pulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-progress-line {
+    animation: none;
+    background: var(--accent);
+    opacity: 0.7;
+  }
+}

@@ -23,6 +23,14 @@
           "y": 22
         },
         "hiddenTitle": true,
+        "transparent": true,
+        "visible": false,
+        "windowEffects": {
+          "effects": [
+            "underWindowBackground"
+          ],
+          "state": "followsWindowActiveState"
+        },
         "dragDropEnabled": false
       }
     ],

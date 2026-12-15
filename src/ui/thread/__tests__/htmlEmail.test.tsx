@@ -137,7 +137,9 @@ describe("HtmlEmailBody", () => {
       root!.render(<HtmlEmailBody html={NEWSLETTER} openLink={() => {}} />);
     });
 
-    const frame = document.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
+    const canvas = document.querySelector(".msg-html-canvas");
+    expect(canvas).toBeTruthy();
+    const frame = canvas!.querySelector("iframe.msg-html-frame") as HTMLIFrameElement;
     expect(frame).toBeTruthy();
     // allow-scripts is only for the app's own listeners; the frame CSP forbids every script.
     expect(frame.getAttribute("sandbox")).toBe("allow-same-origin allow-scripts");

@@ -974,6 +974,7 @@ pub async fn save_config(
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     let saved = state.update_config(config)?;
+    crate::window_craft::sync_app_theme(&app, saved.layout.theme);
     let sink = TauriEventSink::new(app);
     sink.emit_config_updated(ConfigUpdatedEvent {
         config: saved.clone(),

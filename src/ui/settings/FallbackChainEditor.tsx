@@ -45,22 +45,13 @@ export function FallbackChainEditor({
     <div className="hearth-section-card">
       <div className="hearth-section-head">
         <span className="hearth-section-title">{title}</span>
-        <span style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}>
+        <span className="hearth-section-meta">
           Drag rows or use Move Up / Move Down
         </span>
       </div>
 
       {fallback.length === 0 ? (
-        <div
-          style={{
-            padding: "var(--space-2) var(--space-3)",
-            borderRadius: "var(--radius-sm)",
-            border: "1px dashed var(--border-strong)",
-            color: "var(--text-muted)",
-            fontSize: "var(--text-md)",
-            marginBottom: "var(--space-2)",
-          }}
-        >
+        <div className="hearth-chain-empty">
           No fallback providers configured.
         </div>
       ) : (
@@ -82,21 +73,11 @@ export function FallbackChainEditor({
                 }}
                 onDragEnd={() => setDragIndex(null)}
               >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "var(--space-2)",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <span
-                    className="hearth-mono hearth-tabular"
-                    style={{ fontSize: "var(--text-sm)", color: "var(--text-muted)" }}
-                  >
+                <div className="hearth-chain-item-info">
+                  <span className="hearth-mono hearth-tabular hearth-chain-rank">
                     #{idx + 1}
                   </span>
-                  <strong className="hearth-mono" style={{ fontSize: "var(--text-md)" }}>
+                  <strong className="hearth-mono hearth-chain-id">
                     {profileId}
                   </strong>
                   {meta?.model && (
@@ -107,13 +88,7 @@ export function FallbackChainEditor({
                   {meta?.badge && <PrivacyBadge badge={meta.badge} />}
                 </div>
 
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "var(--space-1)",
-                  }}
-                >
+                <div className="hearth-chain-actions">
                   <button
                     type="button"
                     className="hearth-btn small"
@@ -148,17 +123,9 @@ export function FallbackChainEditor({
       )}
 
       {addableProfiles.length > 0 && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "var(--space-2)",
-            marginTop: "var(--space-2)",
-          }}
-        >
+        <div className="hearth-chain-add-row">
           <select
-            className="hearth-select"
-            style={{ maxWidth: "240px" }}
+            className="hearth-select compact"
             aria-label="Add fallback provider"
             value={effectiveAddId}
             onChange={(e) => setSelectedToAdd(e.target.value)}

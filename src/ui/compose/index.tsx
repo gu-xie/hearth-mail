@@ -23,26 +23,13 @@ export function ComposeView({
       className="hearth-compose-root compose-shell"
       aria-label="Compose"
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "var(--space-2)",
-        }}
-      >
+      <div className="compose-shell-row">
         <div>
-          <h2 style={{ margin: 0, fontSize: "var(--text-lg)", fontWeight: 600 }}>
+          <h2 className="compose-shell-title">
             Compose &amp; AI Drafting
           </h2>
-          <p
-            style={{
-              margin: "var(--space-0-5) 0 0",
-              fontSize: "var(--text-md)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            Account: {accountId ?? "none"} — {AI_DRAFT_REVIEW_BANNER}
+          <p className="compose-shell-subtitle">
+            Account: <span className="type-mono">{accountId ?? "none"}</span> — {AI_DRAFT_REVIEW_BANNER}
           </p>
         </div>
         <button

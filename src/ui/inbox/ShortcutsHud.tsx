@@ -1,0 +1,176 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
+import "./shortcutsHud.css";
+
+export interface ShortcutsHudProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+interface ShortcutRow {
+  label: string;
+  keys: string[];
+}
+
+interface ShortcutGroup {
+  title: string;
+  rows: ShortcutRow[];
+}
+
+const SHORTCUT_GROUPS: ShortcutGroup[] = [
+  {
+    title: "Navigation",
+    rows: [
+      { label: "Next / previous thread", keys: ["J", "K"] },
+      { label: "Open focused thread", keys: ["↵"] },
+      { label: "Scroll reader down / up", keys: ["Space", "⇧Space"] },
+      { label: "All Inbox", keys: ["0"] },
+      { label: "Jump to split category", keys: ["1–5"] },
+      { label: "Switch account", keys: ["⌃0–⌃9"] },
+      { label: "Search local mail", keys: ["/"] },
+    ],
+  },
+  {
+    title: "Triage",
+    rows: [
+      { label: "Archive", keys: ["E"] },
+      { label: "Trash", keys: ["#"] },
+      { label: "Move to category", keys: ["V"] },
+      { label: "Star / unstar", keys: ["S"] },
+      { label: "Mark read / unread", keys: ["U"] },
+      { label: "Toggle select thread", keys: ["X"] },
+      { label: "Extend selection", keys: ["⇧J", "⇧K"] },
+      { label: "Undo last action", keys: ["Z"] },
+      { label: "Clear selection / close", keys: ["Esc"] },
+    ],
+  },
+  {
+    title: "Compose",
+    rows: [
+      { label: "Compose new message", keys: ["C"] },
+      { label: "Reply", keys: ["R"] },
+      { label: "Reply all", keys: ["A"] },
+      { label: "Forward", keys: ["F"] },
+    ],
+  },
+  {
+    title: "Workspace",
+    rows: [
+      { label: "Command Palette", keys: ["⌘K"] },
+      { label: "Sync now", keys: ["⌘R"] },
+      { label: "Settings & Privacy", keys: ["⌘,"] },
+      { label: "Toggle light / dark", keys: ["L"] },
+      { label: "Toggle sidebar", keys: ["⌘⌥S"] },
+      { label: "Keyboard shortcuts", keys: ["?"] },
+    ],
+  },
+];
+
+export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+
+  const restoreFocus = () => {
+    const focused = document.activeElement;
+    if (
+      previousFocus.current?.isConnected &&
+      (focused === document.body || dialogRef.current?.contains(focused))
+    ) {
+      previousFocus.current.focus();
+    }
+    previousFocus.current = null;
+  };
+
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) {
+      previousFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialogRef.current?.focus({ preventScroll: true });
+    } else if (!open && wasOpen.current) {
+      restoreFocus();
+    }
+    wasOpen.current = open;
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (wasOpen.current) restoreFocus();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" || event.key === "?") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="overlay open shortcuts-hud-overlay"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="shortcuts-hud surface-glass"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard Shortcuts"
+        tabIndex={-1}
+      >
+        <div className="shortcuts-hud-header">
+          <div className="shortcuts-hud-title-wrap">
+            <Icon name="keyboard" size={16} />
+            <h2 className="shortcuts-hud-title type-heading">Keyboard Shortcuts</h2>
+          </div>
+          <div className="shortcuts-hud-header-right">
+            <span className="shortcuts-hud-dismiss-hint">
+              Press <KeyboardHint>?</KeyboardHint> or <KeyboardHint>Esc</KeyboardHint>
+            </span>
+            <button
+              type="button"
+              className="shortcuts-hud-close"
+              onClick={onClose}
+              aria-label="Close keyboard shortcuts"
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="shortcuts-hud-grid">
+          {SHORTCUT_GROUPS.map((group) => (
+            <section key={group.title} className="shortcuts-hud-section">
+              <h3 className="shortcuts-hud-group-title type-caps">{group.title}</h3>
+              <dl className="shortcuts-hud-list">
+                {group.rows.map((row) => (
+                  <div key={row.label} className="shortcuts-hud-row">
+                    <dt className="shortcuts-hud-label">{row.label}</dt>
+                    <dd className="shortcuts-hud-keys">
+                      {row.keys.map((key) => (
+                        <KeyboardHint key={key}>{key}</KeyboardHint>
+                      ))}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

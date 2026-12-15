@@ -117,10 +117,35 @@ it("falls back to demo accounts and demo handlers when popping out compose with 
     const titlebar = element.querySelector<HTMLElement>(".popout-titlebar[data-tauri-drag-region]");
     expect(titlebar).not.toBeNull();
     expect(titlebar?.textContent).toContain("New Message");
+    expect(titlebar?.textContent).toContain("Manual Send Only");
     await act(async () => {
       titlebar!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     });
     expect(nativeWindow.startDragging).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("renders smoked-glass error banner with dismiss and reply error state when thread fails to load", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.mocked(hearthApi.listAccounts).mockResolvedValueOnce(BROWSER_DEMO_ACCOUNTS);
+  vi.mocked(hearthApi.getThread).mockRejectedValueOnce(new Error("offline"));
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "reply", id: "missing" }} />);
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(element.querySelector(".popout-alert")).not.toBeNull();
+    expect(element.querySelector(".popout-state")).not.toBeNull();
+    expect(element.textContent).toContain("Could not load this conversation.");
+
+    const dismiss = element.querySelector<HTMLButtonElement>(".popout-alert-dismiss")!;
+    await act(async () => { dismiss.click(); });
+    expect(element.querySelector(".popout-alert")).toBeNull();
   } finally {
     await act(async () => root.unmount());
   }

@@ -623,4 +623,64 @@ async function settle() { await act(async () => { await new Promise((r) => setTi
     expect(container.querySelector(".ghost-editor-text")?.textContent).toBe("Deferred local ghost");
   });
 
+  it("enforces calm 2-step Cmd+Enter send confirmation and shows privacy destination transparency in DraftRequestPreview", async () => {
+    const send = vi.fn(async () => undefined);
+    const lanBadge: PrivacyBadge = {
+      scope: "on_your_network",
+      host: "10.110.30.99",
+      label: "Stays on your network",
+      leaves_device: true,
+      is_cloud: false,
+    };
+
+    await act(async () => root.render(
+      <ComposeModal
+        isOpen
+        accounts={[]}
+        initialAccountId="acc-work"
+        initialTo="sam@example.com"
+        initialSubject="Quarterly review"
+        initialBody="Ready to ship."
+        privacyBadge={lanBadge}
+        onSend={send}
+      />,
+    ));
+
+    // Preview card displays destination, privacy badge, and payload transparency
+    await click("Draft with AI");
+    const preview = container.querySelector(".ai-draft-preview-card");
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toContain("Stays on your network (10.110.30.99)");
+    expect(preview?.querySelector('[data-privacy-scope="on_your_network"]')).not.toBeNull();
+    expect(preview?.textContent).toContain("chars");
+    await click("Cancel");
+    expect(container.querySelector(".ai-draft-preview-card")).toBeNull();
+
+    // First Cmd+Enter arms confirmation without sending
+    const editor = container.querySelector<HTMLTextAreaElement>("#compose-body")!;
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(container.querySelector(".ai-draft-confirm")?.textContent).toContain("Confirm sending this message?");
+
+    // Escape cancels confirmation without closing or sending
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector(".ai-draft-confirm")).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+
+    // Second 2-step Cmd+Enter sends explicitly
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector(".ai-draft-confirm")).not.toBeNull();
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ user_confirmed_send: true }));
+  });
+
 });

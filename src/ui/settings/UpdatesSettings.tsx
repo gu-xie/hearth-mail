@@ -88,18 +88,14 @@ export function UpdatesSettings({
         <div
           role="status"
           aria-live="polite"
-          style={{
-            margin: "var(--space-3) 0",
-            fontSize: "var(--text-md)",
-            color: installError ? "var(--red)" : "var(--text-secondary)",
-          }}
+          className={`hearth-status-line${installError ? " error" : ""}`}
         >
           {installError
             ? `Update failed: ${installError}`
             : describeUpdateStatus(status, config, { checking, installing })}
         </div>
 
-        <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+        <div className="hearth-btn-row">
           <button
             type="button"
             className="hearth-btn"
@@ -127,13 +123,7 @@ export function UpdatesSettings({
         <div className="hearth-section-head">
           <span className="hearth-section-title">What an update check sends</span>
         </div>
-        <p
-          style={{
-            margin: 0,
-            fontSize: "var(--text-md)",
-            color: "var(--text-secondary)",
-          }}
-        >
+        <p className="hearth-section-copy-tight">
           One request to{" "}
           <code className="hearth-mono">{UPDATE_ENDPOINT}</code> with no
           account, device or usage identifiers. Every check and download is

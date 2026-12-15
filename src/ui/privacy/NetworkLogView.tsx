@@ -5,6 +5,7 @@ import {
   listenHearthEvent,
   type NetworkLogEntry,
 } from "../../contracts";
+import { Icon } from "../shared/Icon";
 import { PrivacyBadge } from "./PrivacyBadge.tsx";
 import {
   NETWORK_LOG_PURPOSES,
@@ -130,6 +131,15 @@ export function NetworkLogView({
     [entries, scopeFilter, purposeFilter, search],
   );
 
+  const hasActiveFilters =
+    scopeFilter !== "all" || purposeFilter !== "all" || search.trim() !== "";
+
+  function resetFilters() {
+    setScopeFilter("all");
+    setPurposeFilter("all");
+    setSearch("");
+  }
+
   return (
     <section
       className="hearth-netlog-root"
@@ -147,31 +157,50 @@ export function NetworkLogView({
 
         <div className="hearth-netlog-controls">
           {localOnlyMode && (
-            <span className="hearth-badge badge-mac">Local-Only Active</span>
+            <span className="hearth-badge badge-mac">
+              <Icon name="lock" size={14} />
+              <span>Local-Only Active</span>
+            </span>
           )}
           <button
             type="button"
-            className="hearth-filter-btn"
+            className="hearth-netlog-refresh"
             onClick={() => void refresh()}
             disabled={loading}
           >
-            {loading ? "Refreshing..." : "Refresh"}
+            <Icon name="sync" size={14} />
+            <span>{loading ? "Refreshing..." : "Refresh"}</span>
           </button>
         </div>
       </div>
 
       <div className="hearth-net-stats">
         <div className="hearth-stat-tile">
-          <div className="hearth-stat-label">Stays on this Mac (Loopback)</div>
-          <div className="hearth-stat-val mac">{summary.onThisMac}</div>
+          <div className="hearth-stat-label">
+            <span className="hearth-stat-dot mac" aria-hidden="true" />
+            <span>Stays on this Mac (Loopback)</span>
+          </div>
+          <div className="hearth-stat-val mac hearth-tabular">
+            {summary.onThisMac}
+          </div>
         </div>
         <div className="hearth-stat-tile">
-          <div className="hearth-stat-label">Stays on your network (LAN)</div>
-          <div className="hearth-stat-val lan">{summary.onYourNetwork}</div>
+          <div className="hearth-stat-label">
+            <span className="hearth-stat-dot lan" aria-hidden="true" />
+            <span>Stays on your network (LAN)</span>
+          </div>
+          <div className="hearth-stat-val lan hearth-tabular">
+            {summary.onYourNetwork}
+          </div>
         </div>
         <div className="hearth-stat-tile">
-          <div className="hearth-stat-label">External / Cloud Hosts</div>
-          <div className="hearth-stat-val cloud">{summary.externalHost}</div>
+          <div className="hearth-stat-label">
+            <span className="hearth-stat-dot cloud" aria-hidden="true" />
+            <span>External / Cloud Hosts</span>
+          </div>
+          <div className="hearth-stat-val cloud hearth-tabular">
+            {summary.externalHost}
+          </div>
         </div>
       </div>
 
@@ -223,7 +252,7 @@ export function NetworkLogView({
       </div>
 
       {loadError && (
-        <div className="hearth-net-error-text" role="alert">
+        <div className="hearth-net-error-banner" role="alert">
           Failed to load network log: {loadError}
         </div>
       )}
@@ -231,9 +260,21 @@ export function NetworkLogView({
       <div className="hearth-net-table-wrap">
         {filteredEntries.length === 0 ? (
           <div className="hearth-net-empty">
-            {entries.length === 0
-              ? "No outbound network requests recorded yet."
-              : "No network log entries match the active filters."}
+            <Icon name="shield" size={20} />
+            <p className="hearth-net-empty-text">
+              {entries.length === 0
+                ? "No outbound network requests recorded yet."
+                : "No network log entries match the active filters."}
+            </p>
+            {entries.length > 0 && hasActiveFilters && (
+              <button
+                type="button"
+                className="hearth-netlog-refresh"
+                onClick={resetFilters}
+              >
+                Reset filters
+              </button>
+            )}
           </div>
         ) : (
           <table className="hearth-net-table">
@@ -244,8 +285,8 @@ export function NetworkLogView({
                 <th>Provider</th>
                 <th>Request</th>
                 <th>Status</th>
-                <th>Bytes (Out / In)</th>
-                <th>Duration</th>
+                <th className="hearth-net-col-num">Bytes (Out / In)</th>
+                <th className="hearth-net-col-num">Duration</th>
                 <th>Scope &amp; Approval</th>
               </tr>
             </thead>
@@ -263,11 +304,17 @@ export function NetworkLogView({
                   (entry.status_code !== null &&
                     entry.status_code !== undefined &&
                     entry.status_code >= 400);
+                const isStatusOk =
+                  !isStatusError &&
+                  entry.status_code !== null &&
+                  entry.status_code !== undefined &&
+                  entry.status_code >= 200 &&
+                  entry.status_code < 300;
 
                 return (
                   <tr key={entry.id}>
                     <td
-                      className="hearth-tabular hearth-mono"
+                      className="hearth-tabular hearth-mono hearth-net-time"
                       title={entry.created_at}
                     >
                       {formatNetworkTimestamp(entry.created_at)}
@@ -277,13 +324,14 @@ export function NetworkLogView({
                         {entry.purpose}
                       </span>
                     </td>
-                    <td>{entry.provider_id}</td>
-                    <td className="hearth-mono">
-                      <div>
-                        <strong>{entry.method}</strong> {entry.host}
-                        <span style={{ color: "var(--text-muted)" }}>
-                          {entry.path}
-                        </span>
+                    <td className="hearth-net-provider">{entry.provider_id}</td>
+                    <td className="hearth-mono hearth-net-request">
+                      <div className="hearth-net-request-line">
+                        <strong className="hearth-net-method">
+                          {entry.method}
+                        </strong>{" "}
+                        <span className="hearth-net-host">{entry.host}</span>
+                        <span className="hearth-net-path">{entry.path}</span>
                       </div>
                       {entry.error && (
                         <div className="hearth-net-error-text">
@@ -296,28 +344,23 @@ export function NetworkLogView({
                         className={`hearth-badge ${
                           isStatusError
                             ? "hearth-badge-error"
-                            : "hearth-badge-neutral"
+                            : isStatusOk
+                              ? "badge-mac"
+                              : "hearth-badge-neutral"
                         }`}
                       >
                         {statusLabel}
                       </span>
                     </td>
-                    <td className="hearth-tabular hearth-mono">
+                    <td className="hearth-tabular hearth-mono hearth-net-col-num hearth-net-metrics">
                       {formatByteCount(entry.bytes_sent)} /{" "}
                       {formatByteCount(entry.bytes_received)}
                     </td>
-                    <td className="hearth-tabular hearth-mono">
+                    <td className="hearth-tabular hearth-mono hearth-net-col-num hearth-net-metrics">
                       {entry.duration_ms}ms
                     </td>
                     <td>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "var(--space-1)",
-                          flexWrap: "wrap",
-                        }}
-                      >
+                      <div className="hearth-net-scope-cell">
                         <PrivacyBadge badge={badge} />
                         {entry.user_approved && (
                           <span className="hearth-badge hearth-badge-neutral">

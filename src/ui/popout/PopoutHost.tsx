@@ -1,8 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { HEARTH_EVENTS, hearthApi, listenHearthEvent, type Account, type FetchedThread, type OpKind, type PrivacyBadge } from "../../contracts";
+import {
+  HEARTH_EVENTS,
+  hearthApi,
+  listenHearthEvent,
+  type Account,
+  type AppConfig,
+  type FetchedThread,
+  type OpKind,
+  type PrivacyBadge,
+  type ThemeMode,
+} from "../../contracts";
 import {
   BROWSER_DEMO_ACCOUNTS,
+  BROWSER_DEMO_CATEGORIES,
+  BROWSER_DEMO_CONFIG,
+  BROWSER_DEMO_FETCHED,
   browserFallbackGenerateDraft,
   browserFallbackSendMessage,
   createBrowserFallbackInboxApi,
@@ -13,24 +26,94 @@ import { messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
 import { openTriageChannel, triageId, type TriageMessage } from "../inbox/triageChannel";
 import { isEditableEventTarget } from "../inbox/useInboxShortcuts";
-import { getDraftProfilePrivacyBadge } from "../privacy";
+import {
+  getClassifierProfilePrivacyBadge,
+  getDraftProfilePrivacyBadge,
+  offlinePrivacyBadge,
+} from "../privacy";
+import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
 import { useWindowMetrics } from "../../windowMetrics";
 import { openPopout, type PopoutRoute } from "./popout";
 import "./popout.css";
 
-export function PopoutHost({ route }: { route: PopoutRoute }) {
+const systemLight = typeof window !== "undefined"
+  ? window.matchMedia?.("(prefers-color-scheme: light)")
+  : undefined;
+
+function watchAppearance(update: () => void) {
+  systemLight?.addEventListener("change", update);
+  return () => systemLight?.removeEventListener("change", update);
+}
+
+function readStoredThemeMode(browserDemo: boolean): ThemeMode {
+  if (typeof window === "undefined") return "system";
+  if (browserDemo) {
+    const param = new URLSearchParams(window.location.search).get("theme");
+    if (param === "dark" || param === "light" || param === "system") return param;
+  }
+  try {
+    const parsed = JSON.parse(localStorage.getItem("hearth.appearance") ?? "{}");
+    if (parsed?.theme === "system" || parsed?.theme === "dark" || parsed?.theme === "light") {
+      return parsed.theme;
+    }
+  } catch {
+    // Storage may be unavailable or contain older data.
+  }
+  return "system";
+}
+
+function resolveClassifierPrivacyBadge(
+  config: AppConfig | null,
+  providerId?: string | null,
+): PrivacyBadge | null {
+  const normalized = providerId?.trim();
+  if (!normalized) return null;
+  if (normalized === "off" || normalized === "local-rules" || normalized === "rules") {
+    return offlinePrivacyBadge();
+  }
+  const profile = config?.classifier.profiles[normalized];
+  return profile ? getClassifierProfilePrivacyBadge(profile) : null;
+}
+
+export function PopoutHost({
+  route,
+  browserDemo = false,
+}: {
+  route: PopoutRoute;
+  browserDemo?: boolean;
+}) {
   const sent = useRef(false);
   const closeRef = useRef<null | (() => Promise<boolean>)>(null);
-  const [privacyBadge, setPrivacyBadge] = useState<PrivacyBadge | null>(null);
-  const [configLoaded, setConfigLoaded] = useState(false);
+  const [config, setConfig] = useState<AppConfig | null>(() =>
+    browserDemo ? BROWSER_DEMO_CONFIG : null,
+  );
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
+    readStoredThemeMode(browserDemo),
+  );
+  const [privacyBadge, setPrivacyBadge] = useState<PrivacyBadge | null>(() => {
+    if (!browserDemo) return null;
+    const profile = BROWSER_DEMO_CONFIG.drafting.profiles[BROWSER_DEMO_CONFIG.drafting.active];
+    return profile ? getDraftProfilePrivacyBadge(profile) : null;
+  });
+  const [configLoaded, setConfigLoaded] = useState(browserDemo);
   const [zoom, setZoom] = useState(() => {
     try { const n = Number(localStorage.getItem("hearth.zoomFactor") ?? 1); return Number.isFinite(n) ? Math.max(0.75, Math.min(1.5, n)) : 1; } catch { return 1; }
   });
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [isDemoFallback, setIsDemoFallback] = useState(false);
+  const [accounts, setAccounts] = useState<Account[]>(() =>
+    browserDemo ? BROWSER_DEMO_ACCOUNTS : [],
+  );
+  const [isDemoFallback, setIsDemoFallback] = useState(browserDemo);
   const demoFallbackPromise = useRef<Promise<boolean> | null>(null);
-  const [thread, setThread] = useState<FetchedThread | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [thread, setThread] = useState<FetchedThread | null>(() =>
+    browserDemo && route.kind !== "compose" ? (BROWSER_DEMO_FETCHED[route.id] ?? null) : null,
+  );
+  const demoUndoSnapshot = useRef<FetchedThread | null>(null);
+  const [error, setError] = useState<string | null>(() =>
+    browserDemo && route.kind !== "compose" && !BROWSER_DEMO_FETCHED[route.id]
+      ? "Could not load this conversation."
+      : null,
+  );
   const errorRef = useRef<string | null>(null);
   errorRef.current = error;
   const [lastOp, setLastOp] = useState<string | null>(null);
@@ -39,9 +122,22 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
   const ownOps = useRef(new Set<string>());
   const triageChannel = useRef<BroadcastChannel | null>(null);
   const refreshGeneration = useRef(0);
-  useWindowMetrics(true, zoom);
-  useEffect(() => { void hearthApi.setZoom(zoom).catch(() => {}); }, [zoom]);
+  const light = useSyncExternalStore(watchAppearance, () => !!systemLight?.matches, () => false);
+  const resolvedTheme = themeMode === "system" ? (light ? "light" : "dark") : themeMode;
+
+  useLayoutEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.theme = resolvedTheme;
+    delete document.documentElement.dataset.palette;
+  }, [resolvedTheme]);
+
+  useWindowMetrics(!browserDemo, zoom);
   useEffect(() => {
+    if (browserDemo) return;
+    void hearthApi.setZoom(zoom).catch(() => {});
+  }, [browserDemo, zoom]);
+  useEffect(() => {
+    if (browserDemo) return;
     let active = true; let dispose: (() => void) | undefined;
     void getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => setZoom((previous) => {
       const next = action === "reset" ? 1 : Math.round(Math.max(0.75, Math.min(1.5, previous + (action === "in" ? 0.1 : -0.1))) * 100) / 100;
@@ -49,19 +145,34 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
       return next;
     })).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
-  }, []);
+  }, [browserDemo]);
   useEffect(() => {
+    if (browserDemo) return;
     let active = true;
-    void hearthApi.getConfig().then((config) => {
-      if (!active) return;
-      const profile = config.drafting.profiles[config.drafting.active];
+    const applyConfig = (cfg: AppConfig) => {
+      setConfig(cfg);
+      setThemeMode(cfg.layout.theme);
+      const profile = cfg.drafting.profiles[cfg.drafting.active];
       setPrivacyBadge(profile ? getDraftProfilePrivacyBadge(profile) : null);
       setConfigLoaded(true);
+    };
+    void hearthApi.getConfig().then((cfg) => {
+      if (active) applyConfig(cfg);
     }).catch(() => {});
-    return () => { active = false; };
-  }, []);
+    let dispose: (() => void) | undefined;
+    void listenHearthEvent(HEARTH_EVENTS.CONFIG_UPDATED, (payload) => {
+      if (active) applyConfig(payload.config);
+    }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
+    return () => { active = false; dispose?.(); };
+  }, [browserDemo]);
   const refresh = useCallback(() => {
     if (route.kind === "compose") return;
+    if (browserDemo) {
+      const found = BROWSER_DEMO_FETCHED[route.id] ?? null;
+      setThread(found);
+      setError(found ? null : "Could not load this conversation.");
+      return;
+    }
     const generation = ++refreshGeneration.current;
     void hearthApi.getThread(route.id).then((result) => {
       if (generation === refreshGeneration.current) setThread(result);
@@ -81,8 +192,9 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
       }
       if (generation === refreshGeneration.current) setError("Could not load this conversation.");
     });
-  }, [route.kind, route.id]);
+  }, [browserDemo, route.kind, route.id]);
   useEffect(() => {
+    if (browserDemo) return;
     let active = true;
     const accountsCheck = hearthApi.listAccounts().then((result) => {
       const demo = result.length === 0;
@@ -98,19 +210,25 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     demoFallbackPromise.current = accountsCheck;
     refresh();
     return () => { active = false; refreshGeneration.current++; };
-  }, [refresh]);
+  }, [browserDemo, refresh]);
   useEffect(() => {
+    if (browserDemo) return;
     let dispose: (() => void) | undefined;
     let active = true;
     void listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, (event) => { if (event.thread_id === route.id) refresh(); }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
-  }, [refresh, route.id]);
+  }, [browserDemo, refresh, route.id]);
   useEffect(() => {
     const title = route.kind === "compose" ? "New Message" : thread?.thread.subject || "Thread";
-    void getCurrentWindow().setTitle(route.kind === "reply" ? `Re: ${title}` : title).catch(() => {});
-  }, [route.kind, thread]);
+    const fullTitle = route.kind === "reply" ? `Re: ${title}` : title;
+    if (browserDemo) {
+      if (typeof document !== "undefined") document.title = fullTitle;
+      return;
+    }
+    void getCurrentWindow().setTitle(fullTitle).catch(() => {});
+  }, [browserDemo, route.kind, thread]);
   useEffect(() => {
-    if (route.kind === "thread") return;
+    if (browserDemo || route.kind === "thread") return;
     let dispose: (() => void) | undefined;
     let active = true;
     void getCurrentWindow().onCloseRequested(async (event) => {
@@ -124,10 +242,13 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
       }
     }).then((fn) => { if (active) dispose = fn; else fn(); });
     return () => { active = false; dispose?.(); };
-  }, [route.kind]);
-  const close = () => { void getCurrentWindow().close(); };
+  }, [browserDemo, route.kind]);
+  const close = () => {
+    if (browserDemo) return;
+    void getCurrentWindow().close();
+  };
   useEffect(() => {
-    if (route.kind !== "thread") return;
+    if (browserDemo || route.kind !== "thread") return;
     const setCurrent = (id: string | null) => { lastOpRef.current = id; setLastOp(id); };
     const channel = openTriageChannel((message) => {
       if (message.type === "history") setCurrent(message.latest);
@@ -156,13 +277,22 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     triageChannel.current = channel;
     channel?.postMessage({ type: "history-request" } satisfies TriageMessage);
     return () => { channel?.close(); if (triageChannel.current === channel) triageChannel.current = null; };
-  }, [refresh, route.kind, route.id]);
+  }, [browserDemo, refresh, route.kind, route.id]);
   const undo = useCallback(() => {
+    if (browserDemo) {
+      if (demoUndoSnapshot.current) {
+        setThread(demoUndoSnapshot.current);
+        demoUndoSnapshot.current = null;
+      }
+      lastOpRef.current = null;
+      setLastOp(null);
+      return;
+    }
     const id = lastOpRef.current;
     if (!id || undoPending.current.has(id) || !triageChannel.current) return;
     undoPending.current.add(id);
     triageChannel.current.postMessage({ type: "undo", id } satisfies TriageMessage);
-  }, []);
+  }, [browserDemo]);
   useEffect(() => {
     if (route.kind !== "thread") return;
     const onKey = (event: KeyboardEvent) => {
@@ -174,6 +304,22 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [route.kind, undo]);
   const triage = (kind: OpKind) => {
+    if (browserDemo) {
+      if (!thread) return;
+      demoUndoSnapshot.current = thread;
+      const nextThread = {
+        ...thread.thread,
+        is_archived: kind === "archive" ? true : kind === "unarchive" ? false : thread.thread.is_archived,
+        is_trashed: kind === "trash" ? true : kind === "untrash" ? false : thread.thread.is_trashed,
+        is_starred: kind === "star" ? true : kind === "unstar" ? false : thread.thread.is_starred,
+        is_unread: kind === "mark_unread" ? true : kind === "mark_read" ? false : thread.thread.is_unread,
+      };
+      setThread({ ...thread, thread: nextThread });
+      const id = triageId();
+      lastOpRef.current = id;
+      setLastOp(id);
+      return;
+    }
     if (!thread || !triageChannel.current) { setError("Could not update this conversation."); return; }
     const id = triageId();
     ownOps.current.add(id);
@@ -188,7 +334,14 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
         ? `Re: ${thread?.thread.subject || "Reply"}`
         : thread?.thread.subject || "Thread";
 
+  const account = accounts.find(
+    (a) => a.id === (route.kind === "compose" ? route.accountId : thread?.thread.account_id),
+  );
+  const titlebarIcon =
+    route.kind === "compose" ? "mail" : route.kind === "reply" ? "reply" : "inbox";
+
   const handleTitlebarMouseDown = (event: React.MouseEvent<HTMLElement>) => {
+    if (browserDemo) return;
     if (event.button !== 0 || event.detail > 1) return;
     if (event.clientX > 0 && event.clientX < 88) return;
     if ((event.target as HTMLElement).closest("button, a, input, select")) return;
@@ -201,16 +354,49 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
       data-tauri-drag-region
       onMouseDown={handleTitlebarMouseDown}
     >
+      <span className="popout-titlebar-icon" aria-hidden="true" data-tauri-drag-region>
+        <Icon name={titlebarIcon} size={14} />
+      </span>
       <span className="popout-title" data-tauri-drag-region>
         {windowTitle}
       </span>
+      <div className="popout-titlebar-meta" data-tauri-drag-region>
+        {route.kind === "compose" && (
+          <span className="popout-titlebar-badge" data-tauri-drag-region>
+            <Icon name="shield" size={14} />
+            <span>Manual Send Only</span>
+          </span>
+        )}
+        {account && (
+          <span className="popout-titlebar-account" data-tauri-drag-region>
+            {account.email}
+          </span>
+        )}
+      </div>
     </header>
   );
 
-  if (route.kind === "compose") return <div className="popout-host">
+  const errorBanner = error ? (
+    <div className="popout-alert" role="alert">
+      <span className="popout-alert-icon" aria-hidden="true">
+        <Icon name="warning" size={14} />
+      </span>
+      <span className="popout-alert-text">{error}</span>
+      <button
+        type="button"
+        className="popout-alert-dismiss"
+        onClick={() => setError(null)}
+        aria-label="Dismiss error"
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  ) : null;
+
+  if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
     <div className="popout-body">
-      {error && <p role="alert">{error}</p>}
+      {errorBanner}
       <ComposeModal
         closeRef={closeRef}
         onDiscard={() => { sent.current = true; }}
@@ -244,14 +430,113 @@ export function PopoutHost({ route }: { route: PopoutRoute }) {
   const effectivePrivacyBadge = isDemoFallback
     ? (privacyBadge ?? demoPrivacyBadge)
     : (configLoaded ? privacyBadge : null);
-  const account = accounts.find((a) => a.id === thread?.thread.account_id);
+  const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
+  const threadCategory = useMemo(() => {
+    const categoryId = thread?.thread.category_id;
+    if (!categoryId) return null;
+    return (
+      BROWSER_DEMO_CATEGORIES.find(
+        (c) => c.id === categoryId || c.slug === categoryId,
+      ) ?? null
+    );
+  }, [thread?.thread.category_id]);
+  const threadAiPrivacyBadge = useMemo(
+    () => resolveClassifierPrivacyBadge(effectiveConfig, thread?.thread.ai_provider_id),
+    [effectiveConfig, thread?.thread.ai_provider_id],
+  );
+  const openReplyWindow = () => {
+    if (!thread) return;
+    if (browserDemo) return;
+    void openPopout({ kind: "reply", id: thread.thread.id, accountId: thread.thread.account_id }).catch(() =>
+      setError("Could not open the reply window."),
+    );
+  };
   const message = thread?.messages[thread.messages.length - 1];
-  return <div className="popout-host">
+  const isReplyRoute = route.kind === "reply";
+  return <div className="popout-host" data-popout-kind={route.kind}>
     {titlebar}
     <div className="popout-body">
-      {error && <p role="alert">{error}</p>}
-      {route.kind === "reply" && thread && account ? <ReplyDraftCard closeRef={closeRef} privacyBadge={effectivePrivacyBadge} autoDraftOnOpen={isDemoFallback || configLoaded} draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)} accounts={accounts} accountId={thread.thread.account_id} accountEmail={account?.email} threadId={thread.thread.id} subject={thread.thread.subject} to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to} message={message} selfEmails={accounts.map((a) => a.email)} inReplyToMessageId={messageHeader(message?.headers_json, "message-id")} threadContext={message?.body_text ?? thread.thread.snippet} onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined} onSend={isDemoFallback ? browserFallbackSendMessage : undefined} onCollapse={close} onDiscard={() => { sent.current = true; close(); }} onSent={() => { sent.current = true; close(); }} /> : <ThreadView thread={thread} account={account ?? null} category={null} isLoading={!thread && !error} onArchive={() => void triage("archive")} onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")} onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")} onReply={() => { if (thread) void openPopout({ kind: "reply", id: thread.thread.id }).catch(() => setError("Could not open the reply window.")); }} />}
-      {lastOp && <button type="button" onClick={undo}>Undo</button>}
+      {errorBanner}
+      {isReplyRoute ? (
+        thread && account ? (
+          <ReplyDraftCard
+            closeRef={closeRef}
+            privacyBadge={effectivePrivacyBadge}
+            autoDraftOnOpen={isDemoFallback || configLoaded}
+            draftId={localDraftId(isDemoFallback, thread.thread.account_id, thread.thread.id)}
+            accounts={accounts}
+            accountId={thread.thread.account_id}
+            accountEmail={account?.email}
+            threadId={thread.thread.id}
+            subject={thread.thread.subject}
+            to={replyEnvelope(message, accounts.map((a) => a.email), "reply").to}
+            message={message}
+            selfEmails={accounts.map((a) => a.email)}
+            inReplyToMessageId={messageHeader(message?.headers_json, "message-id")}
+            threadContext={message?.body_text ?? thread.thread.snippet}
+            onGenerateDraft={isDemoFallback ? browserFallbackGenerateDraft : undefined}
+            onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
+            onCollapse={close}
+            onDiscard={() => { sent.current = true; close(); }}
+            onSent={() => { sent.current = true; close(); }}
+          />
+        ) : (
+          <div className="popout-state" role="status" aria-live="polite">
+            <span className="popout-state-icon" aria-hidden="true">
+              <Icon name={error ? "warning" : "reply"} size={20} />
+            </span>
+            <p className="popout-state-title">
+              {error ? "Unable to open reply" : "Loading conversation…"}
+            </p>
+            <p className="popout-state-detail">
+              {error
+                ? "The conversation could not be loaded right now."
+                : "Preparing the thread context for your reply."}
+            </p>
+            {error && (
+              <button
+                type="button"
+                className="hearth-btn-ghost"
+                onClick={() => {
+                  setError(null);
+                  refresh();
+                }}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )
+      ) : (
+        <ThreadView
+          thread={thread}
+          account={account ?? null}
+          category={threadCategory}
+          isLoading={!thread && !error}
+          aiPrivacyBadge={threadAiPrivacyBadge}
+          onArchive={() => void triage("archive")}
+          onTrash={() => void triage("trash")}
+          onToggleStar={() => void triage(thread?.thread.is_starred ? "unstar" : "star")}
+          onToggleUnread={() => void triage(thread?.thread.is_unread ? "mark_read" : "mark_unread")}
+          onReply={openReplyWindow}
+          onReplyAll={openReplyWindow}
+          onForward={openReplyWindow}
+        />
+      )}
+      {lastOp && (
+        <div className="popout-undo-toast" role="status" aria-live="polite">
+          <span className="popout-undo-label">Action applied</span>
+          <button
+            type="button"
+            className="popout-undo-btn"
+            onClick={undo}
+            title="Undo last action (Z)"
+          >
+            <span>Undo</span>
+            <KeyboardHint>Z</KeyboardHint>
+          </button>
+        </div>
+      )}
     </div>
   </div>;
 }

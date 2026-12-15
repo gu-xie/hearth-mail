@@ -1,6 +1,8 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig, ClassifierProfile, DraftProfile } from "../../../contracts";
 import { EMPTY_GMAIL_CLIENT_STATUS, browserGmailSetupApi } from "../../onboarding";
 import { SelfAliasesSettings } from "../SelfAliasesSettings";
@@ -273,9 +275,36 @@ describe("SettingsPanel SSR smoke tests", () => {
         autoSave: false,
       }),
     );
+    expect(layoutHtml).not.toContain("data-palette=");
+    expect(layoutHtml).not.toContain('name="color-palette"');
+    expect(layoutHtml).toContain("Smoked Glass &amp; Cast Iron");
+    expect(layoutHtml).toContain("Warm Stone &amp; Frosted Paper");
     expect(layoutHtml).toContain("Ctrl+0");
     expect(layoutHtml).toContain("Ctrl+1–9");
     expect(layoutHtml).toContain("Split Inbox tabs");
+    expect(layoutHtml).toContain("Group mail into AI-classified categories in the sidebar.");
+    for (const keycap of [
+      "/",
+      "⌘K",
+      "X",
+      "Shift+J",
+      "Shift+K",
+      "#",
+      "V",
+      "R",
+      "A",
+      "F",
+      "Space",
+      "Shift+Space",
+      "C",
+      "S",
+      "U",
+      "L",
+      "?",
+      "⌘,",
+    ]) {
+      expect(layoutHtml).toContain(`>${keycap}<`);
+    }
 
     const privacyHtml = renderToStaticMarkup(
       createElement(SettingsPanel, {
@@ -358,30 +387,215 @@ describe("SettingsPanel SSR smoke tests", () => {
   });
 });
 
-describe("Color palette preferences", () => {
-  for (const palette of ["hearth", "pine", "indigo"] as const) {
+describe("Appearance theme & backward-compatible config.layout.palette", () => {
+  it("defaults theme to system and renders System, Dark, and Light theme choices without a palette picker", () => {
+    expect(DEFAULT_APP_CONFIG.layout.theme).toBe("system");
+
     for (const theme of ["system", "dark", "light"] as const) {
-      it(`preserves ${palette} with ${theme} appearance`, () => {
-        const config = stripSecretsFromConfig({
-          ...DEFAULT_APP_CONFIG,
-          layout: { ...DEFAULT_APP_CONFIG.layout, theme, palette },
-        });
-        expect(config.layout).toMatchObject({ theme, palette });
-        const html = renderToStaticMarkup(
-          createElement(LayoutSettings, { config, onChange: () => {} }),
-        );
-        const radios = html.match(/<input[^>]+name="color-palette"[^>]*>/g) ?? [];
-        expect(radios).toHaveLength(3);
-        const checked = radios.filter((input) => input.includes("checked"));
-        expect(checked).toHaveLength(1);
-        expect(checked[0]).toContain(`value="${palette}"`);
+      const config = stripSecretsFromConfig({
+        ...DEFAULT_APP_CONFIG,
+        layout: { ...DEFAULT_APP_CONFIG.layout, theme },
       });
+      expect(config.layout.theme).toBe(theme);
+
+      const html = renderToStaticMarkup(
+        createElement(LayoutSettings, { config, onChange: () => {} }),
+      );
+      expect(html).not.toContain('name="color-palette"');
+      expect(html).not.toContain("data-palette=");
+
+      const radios = html.match(/<input[^>]+name="appearance-theme"[^>]*>/g) ?? [];
+      expect(radios).toHaveLength(3);
+      const checked = radios.filter((input) => input.includes("checked"));
+      expect(checked).toHaveLength(1);
+      expect(checked[0]).toContain(`value="${theme}"`);
     }
+  });
+
+  it("passes legacy config.layout.palette values through cleanly when present or absent", () => {
+    for (const palette of ["hearth", "pine", "indigo"] as const) {
+      const candidate: AppConfig = {
+        ...DEFAULT_APP_CONFIG,
+        layout: { ...DEFAULT_APP_CONFIG.layout, palette },
+      };
+      const sanitized = stripSecretsFromConfig(candidate);
+      expect(sanitized.layout.palette).toBe(palette);
+      expect(validateAppConfig(sanitized)).toEqual([]);
+    }
+
+    const layoutWithoutPalette = { ...DEFAULT_APP_CONFIG.layout };
+    delete layoutWithoutPalette.palette;
+    const sanitizedOmitted = stripSecretsFromConfig({
+      ...DEFAULT_APP_CONFIG,
+      layout: layoutWithoutPalette,
+    });
+    expect(sanitizedOmitted.layout.palette).toBe("indigo");
+    expect(validateAppConfig(sanitizedOmitted)).toEqual([]);
+  });
+});
+
+describe("SettingsPanel keyboard navigation", () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function activeTabLabel(): string | null {
+    const active = container.querySelector<HTMLButtonElement>(
+      '.hearth-settings-tab[aria-current="page"] .hearth-settings-tab-label',
+    );
+    return active?.textContent ?? null;
   }
 
-  it("keeps the original palette for older configurations", () => {
-    const layout = { ...DEFAULT_APP_CONFIG.layout };
-    delete layout.palette;
-    expect(stripSecretsFromConfig({ ...DEFAULT_APP_CONFIG, layout }).layout.palette).toBe("indigo");
+  it("cycles through all Settings sections with ArrowDown and ArrowUp and keeps the active tab in view", async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    await act(async () => {
+      root.render(
+        createElement(SettingsPanel, {
+          config: DEFAULT_APP_CONFIG,
+          initialTab: "accounts",
+          autoSave: false,
+        }),
+      );
+    });
+
+    expect(activeTabLabel()).toBe("Accounts & Connections");
+
+    const expectedOrder = [
+      "AI",
+      "Notifications",
+      "Appearance & Shortcuts",
+      "Privacy",
+      "What Left My Mac",
+      "Updates",
+      "Accounts & Connections",
+    ];
+
+    for (const label of expectedOrder) {
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true }),
+        );
+      });
+      expect(activeTabLabel()).toBe(label);
+    }
+
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: "nearest" });
+
+    // ArrowUp wraps back to Updates
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", cancelable: true }),
+      );
+    });
+    expect(activeTabLabel()).toBe("Updates");
+  });
+
+  it("ignores ArrowDown and ArrowUp while focus is inside input, textarea, select, or contenteditable", async () => {
+    await act(async () => {
+      root.render(
+        createElement(SettingsPanel, {
+          config: DEFAULT_APP_CONFIG,
+          initialTab: "ai",
+          autoSave: false,
+        }),
+      );
+    });
+
+    expect(activeTabLabel()).toBe("AI");
+
+    const input = container.querySelector<HTMLInputElement>(
+      "#classifier-timeout-input",
+    )!;
+    const select = container.querySelector<HTMLSelectElement>(
+      "#classifier-active-select",
+    )!;
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    editable.tabIndex = 0;
+    container.appendChild(editable);
+
+    for (const el of [input, select, editable]) {
+      el.focus();
+      act(() => {
+        el.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowDown",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(activeTabLabel()).toBe("AI");
+    }
+
+    // Also test textarea on Accounts tab (SelfAliasesSettings)
+    await act(async () => {
+      root.render(
+        createElement(SettingsPanel, {
+          config: DEFAULT_APP_CONFIG,
+          initialTab: "accounts",
+          autoSave: false,
+        }),
+      );
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("#self-aliases")!;
+    textarea.focus();
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(activeTabLabel()).toBe("Accounts & Connections");
+  });
+
+  it("closes Settings on Escape unless defaultPrevented by a nested dialog/picker", () => {
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(SettingsPanel, {
+          config: DEFAULT_APP_CONFIG,
+          initialTab: "layout",
+          autoSave: false,
+          onClose,
+        }),
+      );
+    });
+
+    const handledEvent = new KeyboardEvent("keydown", {
+      key: "Escape",
+      cancelable: true,
+    });
+    handledEvent.preventDefault();
+    act(() => {
+      window.dispatchEvent(handledEvent);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", cancelable: true }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

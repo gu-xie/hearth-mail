@@ -49,71 +49,129 @@ function contrast(a: Color, b: Color): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
-it("keeps text, semantic badges, UI controls, and color-scheme WCAG AA across all 3 palettes in light and dark modes", () => {
+it("enforces a single signature palette with zero legacy data-palette rules", () => {
+  expect(css).not.toMatch(/\[data-palette\s*=/);
+});
+
+it("keeps text, semantic badges, keycaps, UI controls, and color-scheme WCAG AA in Dark and Light modes", () => {
   const root = declarations(":root");
   const dark = declarations(':root,\n[data-theme="dark"]');
   const light = declarations('[data-theme="light"]');
-  const paletteShared = declarations('[data-palette="hearth"][data-theme],\n[data-palette="pine"][data-theme]');
+  const sharedTheme = declarations(":root,\n[data-theme]");
+
+  const requiredSharedTokens = [
+    "--font-display",
+    "--font-sans",
+    "--font-mono",
+    "--tracking-display",
+    "--tracking-heading",
+    "--tracking-ui",
+    "--tracking-caps",
+    "--topbar-height",
+    "--focus-ring",
+  ] as const;
+
+  for (const token of requiredSharedTokens) {
+    expect(root[token], `Missing :root token ${token}`).toBeTruthy();
+  }
 
   for (const mode of ["dark", "light"] as const) {
-    for (const palette of ["indigo", "hearth", "pine"] as const) {
-      const tokens = {
-        ...root,
-        ...(mode === "dark" ? dark : light),
-        ...(palette === "indigo"
-          ? {}
-          : {
-              ...declarations(`[data-palette="${palette}"][data-theme="${mode}"]`),
-              ...paletteShared,
-            }),
-      };
+    const tokens = {
+      ...root,
+      ...(mode === "dark" ? dark : light),
+      ...sharedTheme,
+    };
 
-      expect(tokens["color-scheme"], `${palette} ${mode}: color-scheme`).toBe(mode);
+    expect(tokens["color-scheme"], `${mode}: color-scheme`).toBe(mode);
+    expect(tokens["--specular-top"], `${mode}: --specular-top`).toBeTruthy();
+    expect(tokens["--border-specular"], `${mode}: --border-specular`).toBeTruthy();
+    expect(tokens["--border-hairline"], `${mode}: --border-hairline`).toBeTruthy();
+    expect(tokens["--border-strong"], `${mode}: --border-strong`).toBeTruthy();
+    expect(tokens["--bg-glass"], `${mode}: --bg-glass`).toBeTruthy();
 
-      const listBg = resolveColor(tokens, "--bg-list");
-      const surfaceBgs = ["--bg-canvas", "--bg-list", "--bg-reader", "--bg-surface", "--bg-surface-hover", "--bg-surface-active", "--bg-elevated", "--bg-input"] as const;
-      for (const bgToken of surfaceBgs) {
+    const listBg = resolveColor(tokens, "--bg-list");
+    const surfaceBgs = [
+      "--bg-canvas",
+      "--bg-sidebar",
+      "--bg-list",
+      "--bg-reader",
+      "--bg-surface",
+      "--bg-surface-hover",
+      "--bg-surface-active",
+      "--bg-elevated",
+      "--bg-input",
+      "--bg-glass",
+    ] as const;
+
+    for (const bgToken of surfaceBgs) {
+      const bg = resolveColor(tokens, bgToken, listBg);
+      for (const fgToken of ["--text-primary", "--text-secondary", "--text-muted", "--accent-text"] as const) {
+        const fg = resolveColor(tokens, fgToken, bg);
+        expect(contrast(fg, bg), `${mode}: ${fgToken} on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
+      }
+      const accentSoft = resolveColor(tokens, "--accent-soft", bg);
+      const accentText = resolveColor(tokens, "--accent-text", accentSoft);
+      expect(
+        contrast(accentText, accentSoft),
+        `${mode}: --accent-text on --accent-soft over ${bgToken}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    for (const bgToken of ["--bg-canvas", "--bg-sidebar", "--bg-list", "--bg-reader", "--bg-surface", "--bg-surface-hover", "--bg-elevated"] as const) {
+      const bg = resolveColor(tokens, bgToken, listBg);
+      const accent = resolveColor(tokens, "--accent", bg);
+      expect(contrast(accent, bg), `${mode}: --accent UI contrast on ${bgToken}`).toBeGreaterThanOrEqual(3.0);
+    }
+
+    for (const [fgToken, softToken] of [
+      ["--green", "--green-soft"],
+      ["--blue", "--blue-soft"],
+      ["--amber", "--amber-soft"],
+      ["--red", "--red-soft"],
+    ] as const) {
+      for (const bgToken of ["--bg-list", "--bg-reader", "--bg-surface", "--bg-elevated", "--bg-glass"] as const) {
         const bg = resolveColor(tokens, bgToken, listBg);
-        for (const fgToken of ["--text-primary", "--text-secondary", "--text-muted", "--accent-text"] as const) {
-          const fg = resolveColor(tokens, fgToken, bg);
-          expect(contrast(fg, bg), `${palette} ${mode}: ${fgToken} on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
-        }
-      }
-
-      for (const bgToken of ["--bg-canvas", "--bg-list", "--bg-reader", "--bg-surface", "--bg-surface-hover"] as const) {
-        const bg = resolveColor(tokens, bgToken, listBg);
-        const accent = resolveColor(tokens, "--accent", bg);
-        expect(contrast(accent, bg), `${palette} ${mode}: --accent UI contrast on ${bgToken}`).toBeGreaterThanOrEqual(3.0);
-      }
-
-      for (const [fgToken, softToken] of [
-        ["--green", "--green-soft"],
-        ["--blue", "--blue-soft"],
-        ["--amber", "--amber-soft"],
-        ["--red", "--red-soft"],
-      ] as const) {
-        for (const bgToken of ["--bg-list", "--bg-reader", "--bg-surface", "--bg-elevated"] as const) {
-          const bg = resolveColor(tokens, bgToken, listBg);
-          const fg = resolveColor(tokens, fgToken, bg);
-          expect(contrast(fg, bg), `${palette} ${mode}: ${fgToken} on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
-          const softBg = resolveColor(tokens, softToken, bg);
-          expect(contrast(fg, softBg), `${palette} ${mode}: ${fgToken} on ${softToken} over ${bgToken}`).toBeGreaterThanOrEqual(4.5);
-        }
-      }
-
-      expect(contrast(resolveColor(tokens, "--text-on-accent"), resolveColor(tokens, "--accent")), `${palette} ${mode}: accent`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(resolveColor(tokens, "--text-on-accent"), resolveColor(tokens, "--accent-hover")), `${palette} ${mode}: accent hover`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(resolveColor(tokens, "--send-fg"), resolveColor(tokens, "--send-bg")), `${palette} ${mode}: send`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(resolveColor(tokens, "--fg-disabled"), resolveColor(tokens, "--bg-disabled")), `${palette} ${mode}: disabled`).toBeGreaterThanOrEqual(4.5);
-
-      if (mode === "light") {
-        const hover = resolveColor(tokens, "--bg-surface-hover", listBg);
-        const active = resolveColor(tokens, "--bg-surface-active", listBg);
-        expect(hover, `${palette} light: hover vs selected distinct`).not.toEqual(active);
-        const delta = Math.abs(hover[0] - active[0]) + Math.abs(hover[1] - active[1]) + Math.abs(hover[2] - active[2]);
-        expect(delta, `${palette} light: hover vs selected color separation`).toBeGreaterThanOrEqual(20);
+        const fg = resolveColor(tokens, fgToken, bg);
+        expect(contrast(fg, bg), `${mode}: ${fgToken} on ${bgToken}`).toBeGreaterThanOrEqual(4.5);
+        const softBg = resolveColor(tokens, softToken, bg);
+        expect(contrast(fg, softBg), `${mode}: ${fgToken} on ${softToken} over ${bgToken}`).toBeGreaterThanOrEqual(4.5);
       }
     }
+
+    const accentBg = resolveColor(tokens, "--accent");
+    const accentHoverBg = resolveColor(tokens, "--accent-hover");
+    const onAccent = resolveColor(tokens, "--text-on-accent");
+    const sendBg = resolveColor(tokens, "--send-bg");
+    const sendHoverBg = resolveColor(tokens, "--send-hover");
+    const sendFg = resolveColor(tokens, "--send-fg");
+
+    expect(contrast(onAccent, accentBg), `${mode}: --text-on-accent on --accent`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(onAccent, accentHoverBg), `${mode}: --text-on-accent on --accent-hover`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(sendFg, sendBg), `${mode}: --send-fg on --send-bg`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(sendFg, sendHoverBg), `${mode}: --send-fg on --send-hover`).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(resolveColor(tokens, "--fg-disabled"), resolveColor(tokens, "--bg-disabled")),
+      `${mode}: --fg-disabled on --bg-disabled`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // Keycap chip contrast on standard surfaces and raised primary buttons
+    for (const bgToken of ["--bg-surface", "--bg-elevated", "--bg-glass"] as const) {
+      const bg = resolveColor(tokens, bgToken, listBg);
+      const kbdBg = resolveColor(tokens, "--kbd-bg", bg);
+      const kbdFg = resolveColor(tokens, "--text-secondary", kbdBg);
+      expect(contrast(kbdFg, kbdBg), `${mode}: .kbd over ${bgToken}`).toBeGreaterThanOrEqual(4.5);
+    }
+    const raisedOnAccent = resolveColor(tokens, "--kbd-raised-bg", accentBg);
+    expect(contrast(onAccent, raisedOnAccent), `${mode}: raised .kbd on --accent`).toBeGreaterThanOrEqual(4.5);
+    const raisedOnSend = resolveColor(tokens, "--kbd-raised-bg", sendBg);
+    expect(contrast(sendFg, raisedOnSend), `${mode}: raised .kbd on --send-bg`).toBeGreaterThanOrEqual(4.5);
+
+    // Hover vs active row visual separation
+    const hover = resolveColor(tokens, "--bg-surface-hover", listBg);
+    const active = resolveColor(tokens, "--bg-surface-active", listBg);
+    expect(hover, `${mode}: hover vs selected distinct`).not.toEqual(active);
+    const delta = Math.abs(hover[0] - active[0]) + Math.abs(hover[1] - active[1]) + Math.abs(hover[2] - active[2]);
+    expect(delta, `${mode}: hover vs selected color separation`).toBeGreaterThanOrEqual(20);
   }
 });
 

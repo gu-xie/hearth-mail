@@ -1,4 +1,6 @@
 import type { DraftRequest, DraftResponse, PrivacyBadge } from "../../contracts/types";
+import { Icon } from "../shared/Icon";
+import { PrivacyBadgePill } from "./PrivacyBadgePill";
 
 export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
   request: DraftRequest;
@@ -6,17 +8,74 @@ export function DraftRequestPreview({ request, badge, onConfirm, onCancel }: {
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  return <section className="ai-draft-review" aria-label="AI request preview">
-    <strong>Review what will be sent to the AI</strong>
-    <p>Configured destination: {badge ? `${badge.label}${badge.host ? ` (${badge.host})` : ""}` : "Unknown"}</p>
-    <p>Account ID: {request.account_id || "none"} · Thread ID: {request.thread_id || "none"} · Tone: {request.tone}</p>
-    <div>Prompt:<pre>{request.prompt}</pre></div>
-    <div>Thread context / current text:<pre>{request.thread_context || "(none)"}</pre></div>
-    <div className="ai-draft-actions">
-      <button type="button" className="btn-triage primary" onClick={onConfirm}>Generate draft</button>
-      <button type="button" className="btn-triage" onClick={onCancel}>Cancel</button>
-    </div>
-  </section>;
+  const destinationLabel = badge
+    ? `${badge.label}${badge.host ? ` (${badge.host})` : ""}`
+    : "Unknown";
+  const payloadChars =
+    request.prompt.length + (request.thread_context?.length ?? 0);
+
+  return (
+    <section
+      className="ai-draft-review ai-draft-preview-card"
+      aria-label="AI request preview"
+    >
+      <div className="ai-draft-review-header">
+        <div className="ai-draft-review-heading">
+          <Icon name="shield" size={14} />
+          <strong className="ai-draft-review-title">
+            Review what will be sent to the AI
+          </strong>
+        </div>
+        {badge && <PrivacyBadgePill badge={badge} />}
+      </div>
+
+      <div className="ai-draft-review-meta">
+        <p className="ai-draft-review-destination">
+          <span className="ai-draft-review-key">Configured destination: </span>
+          <span className="ai-draft-review-val type-mono">{destinationLabel}</span>
+        </p>
+        <p className="ai-draft-review-spec tabular">
+          Account ID: {request.account_id || "none"} · Thread ID:{" "}
+          {request.thread_id || "none"} · Tone: {request.tone} ·{" "}
+          {payloadChars} chars
+        </p>
+      </div>
+
+      <div className="ai-draft-payload-grid">
+        <div className="ai-draft-payload-block">
+          <span className="ai-draft-payload-label type-caps">Prompt</span>
+          <pre className="ai-draft-payload-pre">{request.prompt}</pre>
+        </div>
+        <div className="ai-draft-payload-block">
+          <span className="ai-draft-payload-label type-caps">
+            Thread context / current text
+          </span>
+          <pre className="ai-draft-payload-pre">
+            {request.thread_context || "(none)"}
+          </pre>
+        </div>
+      </div>
+
+      <div className="ai-draft-review-footer">
+        <span className="ai-draft-review-note">
+          Review-only draft — never auto-sent
+        </span>
+        <div className="ai-draft-actions">
+          <button type="button" className="btn-triage" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn-triage primary"
+            onClick={onConfirm}
+          >
+            <Icon name="sparkle" size={14} />
+            <span>Generate draft</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 export function DraftSuggestion({ response, onInsert, onReplace, onDismiss }: {
@@ -25,14 +84,52 @@ export function DraftSuggestion({ response, onInsert, onReplace, onDismiss }: {
   onReplace: () => void;
   onDismiss: () => void;
 }) {
-  return <section className="ai-draft-review" aria-label="AI suggestion">
-    <strong>AI suggestion</strong>
-    {response.subject_suggestion && <p>Suggested subject: {response.subject_suggestion}</p>}
-    <pre>{response.body_text}</pre>
-    <div className="ai-draft-actions">
-      <button type="button" className="btn-triage" onClick={onInsert}>Insert</button>
-      <button type="button" className="btn-triage" onClick={onReplace}>Replace</button>
-      <button type="button" className="btn-triage" onClick={onDismiss}>Dismiss</button>
-    </div>
-  </section>;
+  return (
+    <section
+      className="ai-draft-review ai-draft-suggestion-card"
+      aria-label="AI suggestion"
+    >
+      <div className="ai-draft-review-header">
+        <div className="ai-draft-review-heading">
+          <Icon name="sparkle" size={14} />
+          <strong className="ai-draft-review-title">AI suggestion</strong>
+        </div>
+        <span className="ai-draft-meta tabular">
+          {response.provider_id} · {response.model} · {response.latency_ms}ms
+        </span>
+      </div>
+
+      {response.subject_suggestion && (
+        <p className="ai-draft-suggestion-subject">
+          <span className="ai-draft-review-key">Suggested subject: </span>
+          <strong>{response.subject_suggestion}</strong>
+        </p>
+      )}
+
+      <pre className="ai-draft-payload-pre ai-draft-suggestion-body">
+        {response.body_text}
+      </pre>
+
+      <div className="ai-draft-review-footer">
+        <span className="ai-draft-review-note">
+          Apply to editor before reviewing &amp; sending
+        </span>
+        <div className="ai-draft-actions">
+          <button type="button" className="btn-triage" onClick={onDismiss}>
+            Dismiss
+          </button>
+          <button type="button" className="btn-triage" onClick={onInsert}>
+            Insert
+          </button>
+          <button
+            type="button"
+            className="btn-triage primary"
+            onClick={onReplace}
+          >
+            Replace
+          </button>
+        </div>
+      </div>
+    </section>
+  );
 }

@@ -14,6 +14,7 @@ import {
   ComposeView,
   DEFAULT_DRAFT_TONE,
   DRAFT_TONES,
+  PrivacyBadgePill,
   ReplyDraftCard,
   buildDraftRequest,
   buildSendMessageRequest,
@@ -323,6 +324,56 @@ describe("Workstream F: Compose & AI Draft UI", () => {
       const html = renderToStaticMarkup(<ComposeView />);
       expect(html).toContain("Compose &amp; AI Drafting");
       expect(html).toContain(AI_DRAFT_REVIEW_BANNER);
+    });
+
+    it("renders PrivacyBadgePill with harmonized scope classes and non-duplicated tabular mono host detail", () => {
+      const macHtml = renderToStaticMarkup(
+        <PrivacyBadgePill
+          badge={{
+            scope: "on_this_mac",
+            host: "127.0.0.1",
+            label: "Stays on this Mac",
+            leaves_device: false,
+            is_cloud: false,
+          }}
+        />,
+      );
+      expect(macHtml).toContain('data-privacy-scope="on_this_mac"');
+      expect(macHtml).toContain("badge-mac");
+      expect(macHtml).toContain("Stays on this Mac");
+      expect(macHtml).toContain("privacy-pill-detail");
+      expect(macHtml).toContain("127.0.0.1");
+
+      const lanHtml = renderToStaticMarkup(
+        <PrivacyBadgePill
+          badge={{
+            scope: "on_your_network",
+            host: "10.110.30.99",
+            label: "Stays on your network",
+            leaves_device: true,
+            is_cloud: false,
+          }}
+        />,
+      );
+      expect(lanHtml).toContain('data-privacy-scope="on_your_network"');
+      expect(lanHtml).toContain("badge-lan");
+      expect(lanHtml).toContain("10.110.30.99");
+
+      const cloudHtml = renderToStaticMarkup(
+        <PrivacyBadgePill
+          badge={{
+            scope: "external_host",
+            host: "api.example.com",
+            label: "Sends email text to api.example.com",
+            leaves_device: true,
+            is_cloud: true,
+          }}
+        />,
+      );
+      expect(cloudHtml).toContain('data-privacy-scope="external_host"');
+      expect(cloudHtml).toContain("badge-cloud");
+      expect(cloudHtml).toContain("Sends email text to api.example.com");
+      expect(cloudHtml).not.toContain("privacy-pill-detail");
     });
   });
 });

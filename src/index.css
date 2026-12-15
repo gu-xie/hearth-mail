@@ -1,6 +1,12 @@
 @import "./ui/shared/tokens.css";
 @import "./ui/shared/components.css";
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 html,
 body,
 #root {
@@ -10,8 +16,12 @@ body,
   height: 100%;
   background: var(--bg-canvas);
   font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  letter-spacing: var(--tracking-ui);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 button,
@@ -19,6 +29,7 @@ input,
 select,
 textarea {
   font-family: inherit;
+  letter-spacing: inherit;
 }
 
 button {
@@ -30,4 +41,32 @@ input,
 textarea {
   user-select: text;
   -webkit-user-select: text;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* Native-feel subtle macOS scrollbars */
+::-webkit-scrollbar {
+  width: var(--space-2);
+  height: var(--space-2);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: var(--radius-pill);
+  border: var(--space-0-5) solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: var(--space-0-5) solid transparent;
+  background-clip: content-box;
 }

@@ -1,5 +1,43 @@
 @import "./interactions.css";
 
+/* Typography & tabular utilities */
+.tabular,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.type-display {
+  font-family: var(--font-display);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-tight);
+}
+
+.type-heading {
+  font-family: var(--font-display);
+  letter-spacing: var(--tracking-heading);
+  line-height: var(--leading-tight);
+}
+
+.type-caps {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.type-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shared emblem & icon primitives */
+.hearth-emblem {
+  display: block;
+  flex-shrink: 0;
+  filter: var(--emblem-shadow);
+}
+
 .hearth-icon {
   display: inline-block;
   flex: none;
@@ -21,6 +59,28 @@
   color: var(--text-muted);
 }
 
+/* Unified chrome & smoked-glass / specular surface primitives */
+.topbar-shell {
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  display: flex;
+  align-items: center;
+  border-bottom: var(--hairline) solid var(--border-hairline);
+}
+
+.surface-specular {
+  box-shadow: var(--specular-top);
+}
+
+.surface-glass {
+  background: var(--bg-glass);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border: var(--hairline) solid var(--border-strong);
+  box-shadow: var(--specular-top), var(--shadow-popover);
+}
+
+/* Keycap chips */
 .kbd {
   display: inline-flex;
   box-sizing: border-box;
@@ -33,9 +93,11 @@
   border-radius: var(--radius-xs);
   background: var(--kbd-bg);
   border: var(--hairline) solid var(--kbd-border);
+  box-shadow: var(--specular-top);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   line-height: var(--leading-none);
 }
@@ -45,8 +107,97 @@
 }
 
 .btn-compose .kbd,
-.btn-send-explicit .kbd {
+.btn-send-explicit .kbd,
+.hearth-btn-primary .kbd {
   background: var(--kbd-raised-bg);
   border-color: var(--kbd-raised-border);
+  box-shadow: none;
   color: var(--text-on-accent);
+}
+
+/* Shared button, input & chip primitives for overlays and controls */
+.hearth-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-specular);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: var(--specular-top);
+  font-family: inherit;
+  font-size: var(--text-md);
+  font-weight: 550;
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-none);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.hearth-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--specular-top);
+  font-family: inherit;
+  font-size: var(--text-md);
+  font-weight: 500;
+  letter-spacing: var(--tracking-ui);
+  line-height: var(--leading-none);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-btn-ghost:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.hearth-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  transition: border-color var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-input::placeholder {
+  color: var(--text-muted);
+}
+
+.hearth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-pill);
+  border: var(--hairline) solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--leading-tight);
 }

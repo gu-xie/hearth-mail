@@ -1,3 +1,4 @@
+import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GmailOAuthClientStatus } from "../../contracts";
@@ -160,7 +161,7 @@ export function GmailClientSetup({
         <>
           <button
             type="button"
-            className={`hearth-dropzone ${dragOver ? "over" : ""}`}
+            className={`hearth-dropzone ${dragOver ? "over" : ""}${busy ? " busy" : ""}`}
             aria-label="Choose or drop your client_secret JSON file"
             disabled={busy}
             onClick={() => fileInput.current?.click()}
@@ -175,8 +176,17 @@ export function GmailClientSetup({
               void importFile(e.dataTransfer.files?.[0]);
             }}
           >
+            <span className="hearth-dropzone-icon" aria-hidden="true">
+              <Icon name={dragOver ? "lock" : "paperclip"} size={16} />
+            </span>
             <span className="hearth-dropzone-title">
-              Drop <code className="hearth-mono">client_secret_….json</code> here
+              {busy ? (
+                "Importing into Keychain…"
+              ) : (
+                <>
+                  Drop <code className="hearth-mono">client_secret_….json</code> here
+                </>
+              )}
             </span>
             <span className="hearth-dropzone-sub">
               or press <KeyboardHint>Enter</KeyboardHint> to choose the file · goes
@@ -205,7 +215,7 @@ export function GmailClientSetup({
           ) : (
             <form className="hearth-gmail-paste" onSubmit={(e) => void handlePaste(e)}>
               <input
-                className="hearth-input compact"
+                className="hearth-input compact hearth-mono"
                 aria-label="Google OAuth Client ID"
                 placeholder="1234…apps.googleusercontent.com"
                 autoComplete="off"
@@ -254,17 +264,20 @@ export function GmailClientSetup({
       <div className="hearth-checklist">
         <button
           type="button"
-          className="hearth-link-btn"
+          className="hearth-link-btn hearth-checklist-toggle"
           aria-expanded={showChecklist}
           onClick={() => setShowChecklist((v) => !v)}
         >
-          {showChecklist ? "Hide" : "Show"} the Google Cloud checklist (about 5 minutes)
+          <Icon name={showChecklist ? "chevronDown" : "chevronRight"} size={14} />
+          <span>
+            {showChecklist ? "Hide" : "Show"} the Google Cloud checklist (about 5 minutes)
+          </span>
         </button>
         {showChecklist && (
           <ol className="hearth-checklist-steps">
             {GOOGLE_CLOUD_CHECKLIST.map((step) => (
               <li key={step.id}>
-                <div>
+                <div className="hearth-checklist-copy">
                   <div className="hearth-checklist-title">{step.title}</div>
                   <div className="hearth-checklist-detail">{step.detail}</div>
                 </div>
@@ -276,7 +289,8 @@ export function GmailClientSetup({
                     void api.openUrl(step.url).catch((err) => setError(errorMessage(err)));
                   }}
                 >
-                  {step.linkLabel} ↗
+                  <span>{step.linkLabel}</span>
+                  <Icon name="popout" size={14} />
                 </a>
               </li>
             ))}

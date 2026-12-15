@@ -96,12 +96,15 @@ pub async fn open_popout(app: AppHandle, kind: String, id: String, account_id: O
         }).collect();
         load_clamped_geometry(&path, &areas)
     });
+    let theme_mode = app
+        .try_state::<crate::state::AppState>()
+        .and_then(|state| state.read_config().ok())
+        .map(|cfg| cfg.layout.theme)
+        .unwrap_or_default();
     let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(route.into()))
         .title(title).inner_size(800.0, 700.0).min_inner_size(480.0, 400.0);
     if let Some(g) = geometry { builder = builder.inner_size(g.width, g.height).position(g.x, g.y); }
-    #[cfg(target_os = "macos")]
-    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
+    let builder = crate::window_craft::configure_popout_builder(builder, theme_mode);
     builder.build().map_err(|e| e.to_string())?;
     Ok(())
 }

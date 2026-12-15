@@ -16,10 +16,18 @@ export function UpdatePill({
   error,
   onInstall,
 }: UpdatePillProps) {
+  const pillClass = [
+    "hearth-update-pill",
+    installing ? "is-installing" : "",
+    error ? "is-error" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <div className="hearth-update-pill" role="status" aria-live="polite">
+    <div className={pillClass} role="status" aria-live="polite">
       <span className="hearth-update-pill-dot" aria-hidden="true" />
-      <span className="hearth-update-pill-label">
+      <span className="hearth-update-pill-label tabular">
         {error ? `Update failed: ${error}` : updatePillLabel(result)}
       </span>
       <button
@@ -30,6 +38,7 @@ export function UpdatePill({
       >
         {installing ? "Installing…" : error ? "Retry" : "Download & Restart"}
       </button>
+      {installing && <span className="hearth-update-pill-progress" aria-hidden="true" />}
     </div>
   );
 }

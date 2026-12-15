@@ -1,154 +1,206 @@
+import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import type {
-  AppConfig,
-  ColorPalette,
-  LayoutDensity,
-  ThemeMode,
-} from "../../contracts";
-import {
-  LAYOUT_DENSITIES,
-  SHORTCUT_MAPS,
-  THEME_MODES,
-} from "./configUtils";
-
-const palettes = [
-  { id: "hearth", name: "Hearth" },
-  { id: "pine", name: "Deep Pine" },
-  { id: "indigo", name: "Classic Indigo" },
-] as const satisfies ReadonlyArray<{ id: ColorPalette; name: string }>;
+import type { AppConfig, LayoutDensity, ThemeMode } from "../../contracts";
+import { LAYOUT_DENSITIES, SHORTCUT_MAPS, THEME_MODES } from "./configUtils";
 
 export interface LayoutSettingsProps {
   config: AppConfig;
   onChange: (nextConfig: AppConfig) => void;
 }
 
+interface ThemeOption {
+  id: ThemeMode;
+  title: string;
+  subtitle: string;
+}
+
+const THEME_OPTIONS: ReadonlyArray<ThemeOption> = [
+  {
+    id: "system",
+    title: "System",
+    subtitle: "Follows macOS appearance automatically",
+  },
+  {
+    id: "dark",
+    title: "Dark",
+    subtitle: "Smoked Glass & Cast Iron",
+  },
+  {
+    id: "light",
+    title: "Light",
+    subtitle: "Warm Stone & Frosted Paper",
+  },
+];
+
 interface ShortcutItem {
   action: string;
   keys: string[];
 }
 
-function getShortcutItems(shortcutMap: string): ShortcutItem[] {
-  const base: ShortcutItem[] = [
-    { action: "Next / Previous thread", keys: ["J", "K"] },
-    { action: "Open / Focus thread", keys: ["↵"] },
-    { action: "Archive / Instant Undo", keys: ["E", "Z"] },
-    { action: "Star / Mark Unread", keys: ["S", "U"] },
-    { action: "Reply with AI Review", keys: ["R"] },
-    { action: "Compose / Explicit Send", keys: ["C", "⌘↵"] },
-    { action: "Split Inbox Categories", keys: ["1–9", "0"] },
-    { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
-    { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
-    { action: "Command Palette", keys: ["⌘K", "/"] },
-    { action: "Sync Now / Force Refresh", keys: ["⌘R"] },
-    { action: "Zoom In / Out / Reset", keys: ["⌘+", "⌘-", "⌘0"] },
-    { action: "Toggle Light/Dark & Settings", keys: ["L", "⌘,"] },
+interface ShortcutGroup {
+  label: string;
+  items: ShortcutItem[];
+}
+
+function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
+  const archiveLabel =
+    shortcutMap === "superhuman"
+      ? "Done (Archive) / Instant Undo"
+      : "Archive / Instant Undo";
+  const starUnreadKeys =
+    shortcutMap === "gmail" ? ["S", "Shift+U"] : ["S", "U"];
+  const paletteLabel =
+    shortcutMap === "superhuman" ? "Superhuman Command" : "Command Palette";
+
+  return [
+    {
+      label: "Navigation & Search",
+      items: [
+        { action: "Mail Search", keys: ["/"] },
+        { action: paletteLabel, keys: ["⌘K"] },
+        { action: "Next / Previous thread", keys: ["J", "K"] },
+        { action: "Open / Focus thread", keys: ["↵"] },
+        { action: "Scroll thread reader", keys: ["Space", "Shift+Space"] },
+        { action: "Split Inbox categories", keys: ["1–9", "0"] },
+        { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
+        { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
+      ],
+    },
+    {
+      label: "Triage & Selection",
+      items: [
+        { action: "Multi-select thread", keys: ["X"] },
+        { action: "Range select threads", keys: ["Shift+J", "Shift+K"] },
+        { action: archiveLabel, keys: ["E", "Z"] },
+        { action: "Move to Trash", keys: ["#"] },
+        { action: "Move Category", keys: ["V"] },
+        { action: "Star / Mark Unread", keys: starUnreadKeys },
+      ],
+    },
+    {
+      label: "Compose & Reply",
+      items: [
+        { action: "Compose / Explicit Send", keys: ["C", "⌘↵"] },
+        { action: "Reply with AI Review", keys: ["R"] },
+        { action: "Reply All", keys: ["A"] },
+        { action: "Forward", keys: ["F"] },
+      ],
+    },
+    {
+      label: "View & App",
+      items: [
+        { action: "Toggle Light / Dark Theme", keys: ["L"] },
+        { action: "Keyboard Shortcuts HUD", keys: ["?"] },
+        { action: "Open Settings", keys: ["⌘,"] },
+        { action: "Sync Now / Force Refresh", keys: ["⌘R"] },
+        { action: "Zoom In / Out / Reset", keys: ["⌘+", "⌘-", "⌘0"] },
+      ],
+    },
   ];
-
-  if (shortcutMap === "superhuman") {
-    return base.map((item) => {
-      if (item.action === "Archive / Instant Undo") {
-        return { action: "Done (Archive) / Undo", keys: ["E", "Z"] };
-      }
-      if (item.action === "Command Palette") {
-        return { action: "Superhuman Command", keys: ["⌘K"] };
-      }
-      return item;
-    });
-  }
-
-  if (shortcutMap === "gmail") {
-    return base.map((item) => {
-      if (item.action === "Archive / Instant Undo") {
-        return { action: "Archive / Undo", keys: ["E", "Z"] };
-      }
-      if (item.action === "Star / Mark Unread") {
-        return { action: "Star / Mark Unread", keys: ["S", "Shift+U"] };
-      }
-      return item;
-    });
-  }
-
-  return base;
 }
 
 export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
-  const shortcuts = getShortcutItems(config.layout.shortcut_map);
+  const shortcutGroups = getShortcutGroups(config.layout.shortcut_map);
 
   return (
     <div>
-      <h1 className="hearth-page-h1">Layout &amp; Shortcuts</h1>
+      <h1 className="hearth-page-h1">Appearance &amp; Shortcuts</h1>
       <p className="hearth-page-sub">
-        Choose a color palette and appearance independently. Each palette has
-        a light and dark version.
+        Smoked Glass &amp; Cast Iron in dark mode, Warm Stone &amp; Frosted Paper
+        in light mode. Tune inbox density and zero-mouse shortcuts below.
       </p>
 
-      <fieldset className="hearth-section-card palette-picker">
-        <legend>Color palette</legend>
-        <div className="palette-options">
-          {palettes.map(({ id, name }) => (
-            <label key={id} className="palette-choice">
-              <span className="palette-preview" aria-hidden="true">
-                {(["light", "dark"] as const).map((mode) => (
-                  <span key={mode} data-palette={id} data-theme={mode}>
-                    <i />
-                    <i />
-                    <i />
+      <fieldset className="hearth-section-card hearth-theme-fieldset">
+        <div className="hearth-section-head">
+          <legend className="hearth-section-title hearth-legend-reset">
+            Appearance Theme
+          </legend>
+          <span className="hearth-shortcut-note">
+            <span>Quick toggle</span>
+            <KeyboardHint>L</KeyboardHint>
+          </span>
+        </div>
+
+        <div className="hearth-theme-options">
+          {THEME_OPTIONS.filter((opt) => THEME_MODES.includes(opt.id)).map(
+            (option) => {
+              const selected = config.layout.theme === option.id;
+              return (
+                <label
+                  key={option.id}
+                  className={`hearth-theme-choice${selected ? " selected" : ""}`}
+                >
+                  <span
+                    className="hearth-theme-preview"
+                    aria-hidden="true"
+                  >
+                    {option.id === "system" ? (
+                      <>
+                        <span
+                          className="hearth-theme-swatch"
+                          data-theme="dark"
+                        >
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                        <span
+                          className="hearth-theme-swatch"
+                          data-theme="light"
+                        >
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      </>
+                    ) : (
+                      <span
+                        className="hearth-theme-swatch"
+                        data-theme={option.id}
+                      >
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    )}
                   </span>
-                ))}
-              </span>
-              <span className="palette-name">
-                <input
-                  type="radio"
-                  name="color-palette"
-                  value={id}
-                  checked={(config.layout.palette ?? "indigo") === id}
-                  onChange={() => onChange({
-                    ...config,
-                    layout: { ...config.layout, palette: id },
-                  })}
-                />
-                {name}
-              </span>
-            </label>
-          ))}
+
+                  <span className="hearth-theme-meta">
+                    <span className="hearth-theme-title-row">
+                      <input
+                        type="radio"
+                        name="appearance-theme"
+                        value={option.id}
+                        checked={selected}
+                        onChange={() =>
+                          onChange({
+                            ...config,
+                            layout: { ...config.layout, theme: option.id },
+                          })
+                        }
+                      />
+                      <span className="hearth-theme-title">{option.title}</span>
+                    </span>
+                    <span className="hearth-theme-subtitle">
+                      {option.subtitle}
+                    </span>
+                  </span>
+                </label>
+              );
+            },
+          )}
         </div>
       </fieldset>
 
       <div className="hearth-section-card">
-        <div className="hearth-config-grid" style={{ marginBottom: "var(--space-3)" }}>
-          <div className="hearth-config-field">
-            <label
-              htmlFor="layout-theme-select"
-              className="hearth-config-field-label"
-            >
-              Appearance
-            </label>
-            <select
-              id="layout-theme-select"
-              className="hearth-select"
-              value={config.layout.theme}
-              onChange={(e) =>
-                onChange({
-                  ...config,
-                  layout: {
-                    ...config.layout,
-                    theme: e.target.value as ThemeMode,
-                  },
-                })
-              }
-            >
-              {THEME_MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {mode === "system"
-                    ? "System (Follow macOS)"
-                    : mode === "dark"
-                      ? "Dark"
-                      : "Light"}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">Inbox Layout</span>
+          <span className="hearth-badge hearth-badge-neutral hearth-mono">
+            [layout]
+          </span>
+        </div>
 
+        <div className="hearth-config-grid hearth-section-gap">
           <div className="hearth-config-field">
             <label
               htmlFor="layout-density-select"
@@ -182,10 +234,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
             </select>
           </div>
 
-          <div
-            className="hearth-config-field"
-            style={{ gridColumn: "1 / -1" }}
-          >
+          <div className="hearth-config-field">
             <label
               htmlFor="layout-shortcut-map-select"
               className="hearth-config-field-label"
@@ -219,8 +268,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           <div>
             <div className="hearth-toggle-title">Split Inbox tabs</div>
             <div className="hearth-toggle-desc">
-              Display AI-classified category tabs across the top of the thread
-              list.
+              Group mail into AI-classified categories in the sidebar.
             </div>
           </div>
           <button
@@ -244,24 +292,38 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
-          <span className="hearth-section-title">
-            Keyboard Shortcut Reference (
-            <code className="hearth-mono">
-              shortcut_map = "{config.layout.shortcut_map}"
-            </code>
-            )
+          <span className="hearth-section-title hearth-icon-label">
+            <Icon name="keyboard" size={14} />
+            <span>
+              Keyboard Shortcut Reference (
+              <code className="hearth-mono">
+                shortcut_map = &quot;{config.layout.shortcut_map}&quot;
+              </code>
+              )
+            </span>
+          </span>
+          <span className="hearth-shortcut-note">
+            <span>HUD overlay</span>
+            <KeyboardHint>?</KeyboardHint>
           </span>
         </div>
 
-        <div className="hearth-shortcut-grid">
-          {shortcuts.map((item) => (
-            <div key={item.action} className="hearth-shortcut-row">
-              <span>{item.action}</span>
-              <span style={{ display: "inline-flex", gap: "var(--space-1)" }}>
-                {item.keys.map((k) => (
-                  <KeyboardHint key={k}>{k}</KeyboardHint>
+        <div className="hearth-shortcut-groups">
+          {shortcutGroups.map((group) => (
+            <div key={group.label} className="hearth-shortcut-group">
+              <div className="hearth-shortcut-group-label">{group.label}</div>
+              <div className="hearth-shortcut-grid">
+                {group.items.map((item) => (
+                  <div key={item.action} className="hearth-shortcut-row">
+                    <span className="hearth-shortcut-action">{item.action}</span>
+                    <span className="hearth-shortcut-keys">
+                      {item.keys.map((k) => (
+                        <KeyboardHint key={k}>{k}</KeyboardHint>
+                      ))}
+                    </span>
+                  </div>
                 ))}
-              </span>
+              </div>
             </div>
           ))}
         </div>

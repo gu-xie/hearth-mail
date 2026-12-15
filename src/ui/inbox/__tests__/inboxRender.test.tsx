@@ -101,9 +101,14 @@ describe("Inbox UI SSR smoke & spec checks", () => {
     // Active category shown cleanly in list topbar
     expect(html).toContain('class="list-title" title="Important">Important<');
 
-    // Single Settings button in sidebar footer
+    // Single Settings button + subtle theme & keyboard shortcuts controls in sidebar footer (no static shortcuts legend, no data-palette)
     expect(html).toContain("Settings");
     expect(html).toContain("⌘,");
+    expect(html).toContain('aria-label="Keyboard shortcuts"');
+    expect(html).toContain('aria-label="Toggle theme"');
+    expect(html).not.toContain("shortcuts-legend");
+    expect(html).not.toContain("data-palette=");
+    expect(html).not.toContain("sync-feedback");
 
     // CRITICAL USER DIRECTION: AI & Privacy / What Left My Mac must NOT be in the main inbox sidebar
     expect(html).not.toContain("AI &amp; Privacy");

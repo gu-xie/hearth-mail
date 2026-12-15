@@ -116,3 +116,22 @@ it("handles early Undo before enqueue resolves and retries rejected undo from th
   expect(document.querySelector(`[data-thread-id="${thread.id}"]`)).not.toBeNull();
   vi.useRealTimers();
 });
+
+it("hides idle sync-feedback chrome and puts last-synced status in the Sync button tooltip", () => {
+  act(() => {
+    root.render(
+      <SplitInboxView
+        threads={[BROWSER_DEMO_THREADS[0]]}
+        categories={BROWSER_DEMO_CATEGORIES}
+        accounts={BROWSER_DEMO_ACCOUNTS}
+        lastSyncedAt="2026-12-14T10:42:00Z"
+        initialCategoryId="all"
+      />,
+    );
+  });
+  expect(document.querySelector(".sync-feedback")).toBeNull();
+  expect(document.body.textContent).not.toContain("Last synced");
+  const syncBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Sync now"]')!;
+  expect(syncBtn.getAttribute("title")).toContain("Last synced");
+  expect(syncBtn.getAttribute("title")).toContain("Sync now (⌘R)");
+});

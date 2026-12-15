@@ -122,7 +122,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
       }}
       onClick={(e) => { if (open && e.target === e.currentTarget) onClose(); }}
     >
-      <div className="palette command-palette" role="dialog" aria-modal="true" aria-label="Command Palette"
+      <div className="palette command-palette surface-glass" role="dialog" aria-modal="true" aria-label="Command Palette"
         onKeyDown={handleKeyDown} onKeyUp={(e) => {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") setRepeating(false);
         }}>

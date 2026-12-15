@@ -12,6 +12,7 @@ pub mod state;
 pub mod storage;
 pub mod sync_scheduler;
 pub mod updater;
+pub mod window_craft;
 
 use std::sync::Arc;
 
@@ -190,6 +191,14 @@ pub fn run() {
         .setup(move |app| {
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
+
+            if let Some(main_window) = app.get_webview_window("main") {
+                let initial_theme = scheduler_state
+                    .read_config()
+                    .map(|cfg| cfg.layout.theme)
+                    .unwrap_or_default();
+                window_craft::apply_main_window_startup_craft(&main_window, initial_theme);
+            }
 
             // HEA-25: any send still marked pending after a prior crash has an
             // unknown delivery outcome until verified in Sent.
