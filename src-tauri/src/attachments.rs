@@ -31,8 +31,18 @@ pub async fn open_attachment_in_provider(
         return Err("This message has no available attachment handoff.".into());
     }
     let account = storage::get_account(&state.db, &thread.thread.account_id).map_err(|e| e.to_string())?;
-    if account.provider != MailProviderKind::Gmail {
-        return Err("Opening attachments in this provider is not available yet.".into());
+    let can_open_gmail_web = match account.provider {
+        MailProviderKind::Gmail => true,
+        MailProviderKind::Imap => state
+            .db
+            .get_imap_account_config(&account.id)
+            .ok()
+            .flatten()
+            .is_some_and(|cfg| cfg.preset.is_google()),
+        MailProviderKind::Outlook => false,
+    };
+    if !can_open_gmail_web {
+        return Err("Download or preview attachments directly for this provider.".into());
     }
     open_in_browser(&gmail_thread_url(&account.email, &thread.thread.provider_thread_id)?)
 }
@@ -60,7 +70,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
-use hearth_mail_gmail::attachments::AttachmentInfo;
+use hearth_core::AttachmentInfo;
 
 const MAX_INLINE_PREVIEW_BYTES: usize = 12 * 1024 * 1024;
 const MAX_INLINE_TEXT_BYTES: usize = 512 * 1024;
@@ -211,8 +221,20 @@ fn classify_inline_preview(
     }
 }
 
-fn preview_cache_root() -> PathBuf {
+pub(crate) fn preview_cache_root() -> PathBuf {
     std::env::temp_dir().join("hearth-mail-previews")
+}
+
+pub fn clear_preview_cache() -> Result<(), String> {
+    clear_preview_cache_at(&preview_cache_root())
+}
+
+pub fn clear_preview_cache_at(root: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(root) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not clear attachment preview cache: {e}")),
+    }
 }
 
 fn preview_cache_key(account_id: &str, thread_id: &str, message_id: &str, part_id: &str) -> String {
@@ -439,16 +461,70 @@ fn attachment_context(state: &AppState, thread_id: &str, message_id: &str) -> Re
     let message = thread.messages.iter().find(|m| m.id == message_id && m.has_attachments)
         .ok_or("This message has no available attachments.")?;
     let account = storage::get_account(&state.db, &thread.thread.account_id).map_err(|e| e.to_string())?;
-    if message.account_id != account.id || account.provider != MailProviderKind::Gmail {
+    if message.account_id != account.id
+        || !matches!(account.provider, MailProviderKind::Gmail | MailProviderKind::Imap)
+    {
         return Err("Attachments are unavailable for this provider.".into());
     }
     Ok((account, message.provider_message_id.clone()))
 }
 
+async fn list_provider_attachments(
+    state: &AppState,
+    account: &hearth_core::Account,
+    provider_id: &str,
+) -> Result<Vec<AttachmentInfo>, String> {
+    match account.provider {
+        MailProviderKind::Gmail => state
+            .gmail_provider
+            .list_attachments(account, provider_id)
+            .await
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|a| AttachmentInfo {
+                        part_id: a.part_id,
+                        filename: a.filename,
+                        size: a.size,
+                        mime_type: a.mime_type,
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.to_string()),
+        MailProviderKind::Imap => state
+            .imap_provider
+            .list_attachments(account, provider_id)
+            .await
+            .map_err(|e| e.to_string()),
+        MailProviderKind::Outlook => Err("Attachments are unavailable for this provider.".into()),
+    }
+}
+
+async fn download_provider_attachment(
+    state: &AppState,
+    account: &hearth_core::Account,
+    provider_id: &str,
+    part_id: &str,
+) -> Result<Vec<u8>, String> {
+    match account.provider {
+        MailProviderKind::Gmail => state
+            .gmail_provider
+            .download_attachment(account, provider_id, part_id)
+            .await
+            .map_err(|e| e.to_string()),
+        MailProviderKind::Imap => state
+            .imap_provider
+            .download_attachment(account, provider_id, part_id)
+            .await
+            .map_err(|e| e.to_string()),
+        MailProviderKind::Outlook => Err("Attachments are unavailable for this provider.".into()),
+    }
+}
+
 #[tauri::command]
 pub async fn list_message_attachments(state: State<'_, AppState>, thread_id: String, message_id: String) -> Result<Vec<AttachmentInfo>, String> {
     let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
-    state.gmail_provider.list_attachments(&account, &provider_id).await.map_err(|e| e.to_string())
+    list_provider_attachments(&state, &account, &provider_id).await
 }
 
 fn safe_filename(name: &str) -> String {
@@ -523,7 +599,7 @@ pub async fn save_message_attachment(app: AppHandle, state: State<'_, AppState>,
         progress(&app, &request_id, "preparing");
         let entries = tokio::select! {
             _ = &mut cancelled => return Ok("cancelled".into()),
-            result = state.gmail_provider.list_attachments(&account, &provider_id) => result.map_err(|e| e.to_string())?,
+            result = list_provider_attachments(&state, &account, &provider_id) => result?,
         };
         let entry = entries.iter().find(|entry| entry.part_id == part_id).ok_or("Attachment no longer available.")?;
         let filename = safe_filename(&entry.filename);
@@ -537,7 +613,7 @@ pub async fn save_message_attachment(app: AppHandle, state: State<'_, AppState>,
         progress(&app, &request_id, "downloading");
         let bytes = tokio::select! {
             _ = &mut cancelled => return Ok("cancelled".into()),
-            result = state.gmail_provider.download_attachment(&account, &provider_id, &part_id) => result.map_err(|e| e.to_string())?,
+            result = download_provider_attachment(&state, &account, &provider_id, &part_id) => result?,
         };
         if cancelled.try_recv().is_ok() { return Ok("cancelled".into()); }
         progress(&app, &request_id, "saving");
@@ -573,9 +649,7 @@ pub async fn preview_message_attachment(
             progress(&app, &request_id, "preparing");
             let entries = tokio::select! {
                 _ = &mut cancelled => return Err("Preview cancelled.".into()),
-                result = state.gmail_provider.list_attachments(&account, &provider_id) => {
-                    result.map_err(|e| e.to_string())?
-                }
+                result = list_provider_attachments(&state, &account, &provider_id) => result?,
             };
             let entry = entries
                 .iter()
@@ -587,9 +661,7 @@ pub async fn preview_message_attachment(
             progress(&app, &request_id, "downloading");
             let bytes = tokio::select! {
                 _ = &mut cancelled => return Err("Preview cancelled.".into()),
-                result = state.gmail_provider.download_attachment(&account, &provider_id, &part_id) => {
-                    result.map_err(|e| e.to_string())?
-                }
+                result = download_provider_attachment(&state, &account, &provider_id, &part_id) => result?,
             };
             if cancelled.try_recv().is_ok() {
                 return Err("Preview cancelled.".into());
@@ -746,6 +818,14 @@ mod extra_tests {
         let (acc, provider_msg_id) = attachment_context(&state, "thr-3", "msg-3").unwrap();
         assert_eq!(acc.id, "acc-gmail");
         assert_eq!(provider_msg_id, "g-msg-3");
+
+        let imap = sample_account("acc-imap", MailProviderKind::Imap);
+        storage::upsert_account(&state.db, &imap).unwrap();
+        let imap_thread = sample_thread(&imap, "4", true);
+        storage::upsert_fetched_threads(&state.db, &[imap_thread], &[]).unwrap();
+        let (imap_acc, imap_msg_id) = attachment_context(&state, "thr-4", "msg-4").unwrap();
+        assert_eq!(imap_acc.id, "acc-imap");
+        assert_eq!(imap_msg_id, "g-msg-4");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

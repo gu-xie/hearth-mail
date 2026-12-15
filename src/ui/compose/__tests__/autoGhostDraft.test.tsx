@@ -758,7 +758,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     }
   });
 
-  it("renders default Jev Cloud PrivacyBadgePill in calm green (badge-mac) while keeping third-party cloud amber", async () => {
+  it("renders all cloud PrivacyBadgePills (including Jev and third-party cloud) in amber (badge-cloud)", async () => {
     await act(async () => {
       root.render(
         <>
@@ -766,7 +766,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
             badge={{
               scope: "external_host",
               host: "api.typesafe.ai",
-              label: "Jev Cloud",
+              label: "Sends email text to api.typesafe.ai",
               leaves_device: true,
               is_cloud: true,
             }}
@@ -785,8 +785,9 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     });
     const pills = container.querySelectorAll(".privacy-pill");
     expect(pills).toHaveLength(2);
-    expect(pills[0].classList.contains("badge-mac")).toBe(true);
-    expect(pills[0].getAttribute("data-jev-default")).toBe("true");
+    expect(pills[0].classList.contains("badge-cloud")).toBe(true);
+    expect(pills[0].classList.contains("badge-mac")).toBe(false);
+    expect(pills[0].getAttribute("data-jev-default")).toBeNull();
     expect(pills[1].classList.contains("badge-cloud")).toBe(true);
     expect(pills[1].getAttribute("data-jev-default")).toBeNull();
   });

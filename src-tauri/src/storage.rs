@@ -3,17 +3,14 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use hearth_classify::RuleInput;
 use hearth_core::{
-    Account, Database, EmailAddress, FetchedThread, HearthError, LabelKind, MailProviderKind,
+    Account, Database, EmailAddress, FetchedThread, HearthError, ImapAccountConfig, LabelKind,
     Message, NetworkLogEntry, NetworkLogPurpose, Result, Thread, CLASSIFICATION_SOURCE_GMAIL_SPAM,
     CLASSIFICATION_SOURCE_MANUAL,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn upsert_account(db: &Database, account: &Account) -> Result<()> {
-    let provider_str = match account.provider {
-        MailProviderKind::Gmail => "gmail",
-        MailProviderKind::Outlook => "outlook",
-    };
+    let provider_str = account.provider.as_str();
     let last_sync_at = account.last_sync_at.map(|dt| dt.to_rfc3339());
     let created_at = account.created_at.to_rfc3339();
     let updated_at = account.updated_at.to_rfc3339();
@@ -57,12 +54,23 @@ pub fn get_account(db: &Database, account_id: &str) -> Result<Account> {
 
 pub fn delete_account(db: &Database, account_id: &str) -> Result<()> {
     db.with_connection(|conn| {
-        let affected = conn.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
+        let tx = conn.unchecked_transaction()?;
+        // Tables without ON DELETE CASCADE foreign keys onto `accounts` are cleaned up explicitly.
+        tx.execute(
+            "DELETE FROM send_intents WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sender_rules WHERE account_id = ?1",
+            params![account_id],
+        )?;
+        let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {
             return Err(HearthError::NotFound(format!(
                 "account '{account_id}' not found"
             )));
         }
+        tx.commit()?;
         Ok(())
     })
 }
@@ -90,6 +98,73 @@ pub fn update_account_sync(
         }
         Ok(())
     })
+}
+
+/// Atomically switches an existing account (e.g. Gmail OAuth) to `provider = 'imap'`, clearing
+/// the legacy sync cursor (Gmail API `historyId` is incompatible with IMAP `UIDVALIDITY:UIDNEXT`)
+/// while preserving `account.id`, `email`, and all cached `threads` (whose `provider_thread_id`
+/// matches Gmail `X-GM-THRID` hex).
+pub fn switch_account_provider_to_imap(
+    db: &Database,
+    account_id: &str,
+    cfg: &ImapAccountConfig,
+    now: DateTime<Utc>,
+) -> Result<Account> {
+    let now_str = now.to_rfc3339();
+    let failed_json = serde_json::to_string(&cfg.failed_auth_timestamps)
+        .map_err(|e| HearthError::Serialization(e.to_string()))?;
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE accounts
+             SET provider = 'imap',
+                 sync_cursor = NULL,
+                 updated_at = ?2
+             WHERE id = ?1",
+            params![account_id, now_str],
+        )?;
+        if affected == 0 {
+            return Err(HearthError::NotFound(format!(
+                "account '{account_id}' not found"
+            )));
+        }
+        tx.execute(
+            "INSERT INTO imap_accounts (
+                account_id, preset, imap_host, imap_port, imap_tls_mode,
+                smtp_host, smtp_port, smtp_tls_mode, username,
+                reconnect_required, reconnect_reason, failed_auth_timestamps_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, NULL, ?10, ?11)
+             ON CONFLICT(account_id) DO UPDATE SET
+                preset = excluded.preset,
+                imap_host = excluded.imap_host,
+                imap_port = excluded.imap_port,
+                imap_tls_mode = excluded.imap_tls_mode,
+                smtp_host = excluded.smtp_host,
+                smtp_port = excluded.smtp_port,
+                smtp_tls_mode = excluded.smtp_tls_mode,
+                username = excluded.username,
+                reconnect_required = 0,
+                reconnect_reason = NULL,
+                failed_auth_timestamps_json = excluded.failed_auth_timestamps_json,
+                updated_at = excluded.updated_at",
+            params![
+                cfg.account_id,
+                cfg.preset.as_str(),
+                cfg.imap_host,
+                i64::from(cfg.imap_port),
+                cfg.imap_tls_mode.as_str(),
+                cfg.smtp_host,
+                i64::from(cfg.smtp_port),
+                cfg.smtp_tls_mode.as_str(),
+                cfg.username,
+                failed_json,
+                cfg.updated_at.to_rfc3339(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    get_account(db, account_id)
 }
 
 pub fn resolve_category_id(db: &Database, slug_or_id: &str) -> Result<Option<String>> {
@@ -181,7 +256,7 @@ pub fn upsert_fetched_threads(
                     category_id = CASE
                         WHEN excluded.category_id = 'cat-spam' THEN 'cat-spam'
                         WHEN threads.category_id = 'cat-spam'
-                             AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id = 'gmail-spam')
+                             AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id IN ('gmail-spam', 'imap-spam'))
                              AND ?20 = 1 THEN excluded.category_id
                         ELSE COALESCE(threads.category_id, excluded.category_id)
                     END,
@@ -196,14 +271,14 @@ pub fn upsert_fetched_threads(
                     ai_provider_id = CASE
                         WHEN excluded.category_id = 'cat-spam' THEN COALESCE(excluded.ai_provider_id, 'gmail-spam')
                         WHEN threads.category_id = 'cat-spam'
-                             AND threads.ai_provider_id = 'gmail-spam'
+                             AND threads.ai_provider_id IN ('gmail-spam', 'imap-spam')
                              AND ?20 = 1 THEN excluded.ai_provider_id
                         ELSE COALESCE(threads.ai_provider_id, excluded.ai_provider_id)
                     END,
                     classification_source = CASE
                         WHEN excluded.category_id = 'cat-spam' THEN COALESCE(excluded.classification_source, 'gmail_spam')
                         WHEN threads.category_id = 'cat-spam'
-                             AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id = 'gmail-spam' OR threads.classification_source = 'gmail_spam')
+                             AND (threads.ai_provider_id IS NULL OR threads.ai_provider_id IN ('gmail-spam', 'imap-spam') OR threads.classification_source = 'gmail_spam')
                              AND ?20 = 1 THEN excluded.classification_source
                         ELSE COALESCE(threads.classification_source, excluded.classification_source)
                     END,

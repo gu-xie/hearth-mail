@@ -321,6 +321,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-1-5);
+  text-decoration: none;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-snappy),
     border-color var(--dur-fast) var(--ease-snappy),

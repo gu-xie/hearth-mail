@@ -395,11 +395,11 @@ describe("ThreadView toolbar integration props & privacy indicator", () => {
         {
           scope: "external_host",
           host: "api.typesafe.ai",
-          label: "Jev Cloud",
+          label: "Sends email text to api.typesafe.ai",
           leaves_device: true,
           is_cloud: true,
         },
-        "scope-mac",
+        "scope-cloud",
       ],
       [
         {

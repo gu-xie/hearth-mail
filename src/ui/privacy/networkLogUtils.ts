@@ -4,7 +4,7 @@ import type {
   PrivacyBadge,
   PrivacyScope,
 } from "../../contracts";
-import { classifyNetworkEntryPrivacy, isDefaultJevHost } from "./privacyBadge";
+import { classifyNetworkEntryPrivacy } from "./privacyBadge";
 
 export type NetworkScopeFilter = "all" | PrivacyScope;
 export type NetworkPurposeFilter = "all" | NetworkLogPurpose;
@@ -39,7 +39,6 @@ export interface NetworkLogSummary {
 export interface NetworkTrafficDistribution {
   total: number;
   onThisMac: number;
-  jevCloud: number;
   onYourNetwork: number;
   externalCloud: number;
   bytesSent: number;
@@ -53,7 +52,6 @@ export interface DestinationSummary {
   key: string;
   host: string;
   badge: PrivacyBadge;
-  isDefaultJev: boolean;
   purposes: NetworkLogPurpose[];
   providers: string[];
   requestCount: number;
@@ -152,7 +150,6 @@ export function groupNetworkLogByDestination(
     {
       host: string;
       badge: PrivacyBadge;
-      isDefaultJev: boolean;
       purposeSet: Set<NetworkLogPurpose>;
       providerSet: Set<string>;
       requestCount: number;
@@ -179,7 +176,6 @@ export function groupNetworkLogByDestination(
       group = {
         host: displayHost,
         badge,
-        isDefaultJev: isDefaultJevHost(badge.host),
         purposeSet: new Set<NetworkLogPurpose>(),
         providerSet: new Set<string>(),
         requestCount: 0,
@@ -219,7 +215,6 @@ export function groupNetworkLogByDestination(
       key,
       host: g.host,
       badge: g.badge,
-      isDefaultJev: g.isDefaultJev,
       purposes: Array.from(g.purposeSet),
       providers: Array.from(g.providerSet),
       requestCount: g.requestCount,
@@ -241,14 +236,13 @@ export function groupNetworkLogByDestination(
 
 /**
  * Summarizes dashboard KPIs and segmented traffic distribution across:
- * On This Mac (green), Jev Cloud (green), Local Network (blue), and External Cloud (amber).
+ * On This Mac (green), Local Network (blue), and External Cloud (amber).
  */
 export function summarizeTrafficDistribution(
   entries: readonly NetworkLogEntry[],
 ): NetworkTrafficDistribution {
   const destinations = new Set<string>();
   let onThisMac = 0;
-  let jevCloud = 0;
   let onYourNetwork = 0;
   let externalCloud = 0;
   let bytesSent = 0;
@@ -264,8 +258,6 @@ export function summarizeTrafficDistribution(
       onThisMac += 1;
     } else if (badge.scope === "on_your_network") {
       onYourNetwork += 1;
-    } else if (isDefaultJevHost(badge.host)) {
-      jevCloud += 1;
     } else {
       externalCloud += 1;
     }
@@ -281,7 +273,6 @@ export function summarizeTrafficDistribution(
   return {
     total: entries.length,
     onThisMac,
-    jevCloud,
     onYourNetwork,
     externalCloud,
     bytesSent,

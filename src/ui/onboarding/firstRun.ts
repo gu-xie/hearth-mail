@@ -663,7 +663,8 @@ export async function runPreflight(
       set("sync", "ok", "Syncing in the background.");
       return;
     }
-    set("sync", "pending", "Contacting Gmail…");
+    const hasImap = accounts.some((a) => a.provider === "imap");
+    set("sync", "pending", hasImap ? "Checking mail server…" : "Contacting Gmail…");
     try {
       const results = await Promise.all(accounts.map((a) => probe(a.id)));
       const slowest = Math.max(...results.map((r) => r.latency_ms));

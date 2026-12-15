@@ -26,6 +26,11 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_accounts",
     "start_oauth_login",
     "remove_account",
+    "test_imap_connection",
+    "connect_imap_account",
+    "reconnect_imap_account",
+    "switch_account_to_app_password",
+    "list_imap_account_configs",
     "trigger_sync",
     "check_account_connection",
     "list_categories",
@@ -281,6 +286,11 @@ pub fn run() {
             commands::list_accounts,
             commands::start_oauth_login,
             commands::remove_account,
+            commands::test_imap_connection,
+            commands::connect_imap_account,
+            commands::reconnect_imap_account,
+            commands::switch_account_to_app_password,
+            commands::list_imap_account_configs,
             commands::trigger_sync,
             commands::check_account_connection,
             commands::list_categories,
@@ -438,6 +448,8 @@ mod tests {
     fn provider_factory_returns_expected_mail_provider() {
         let gmail = commands::provider_for_kind(hearth_core::MailProviderKind::Gmail);
         assert_eq!(gmail.id(), "gmail");
+        let imap = commands::provider_for_kind(hearth_core::MailProviderKind::Imap);
+        assert_eq!(imap.id(), "imap");
         let outlook = commands::provider_for_kind(hearth_core::MailProviderKind::Outlook);
         assert_eq!(outlook.id(), "outlook");
     }
@@ -458,6 +470,7 @@ mod tests {
             events::EVENT_CONFIG_UPDATED,
             events::EVENT_UPDATE_STATUS,
             events::EVENT_OAUTH_COMPLETE,
+            events::EVENT_ACCOUNT_AUTH_CHANGED,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));

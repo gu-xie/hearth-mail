@@ -11,13 +11,18 @@ import type {
   ClassifyBacklogRequest,
   ClassifyBacklogResult,
   ClassifyThreadRequest,
+  ConnectImapAccountResult,
   ConnectionsHealth,
   DecisionResponse,
+  DisconnectAccountResult,
   DraftRequest,
   DraftResponse,
   EnqueueOpRequest,
   FetchedThread,
   GmailOAuthClientStatus,
+  ImapAccountConfig,
+  ImapConnectionParams,
+  ImapConnectionTestResult,
   InstallLocationStatus,
   ListThreadsRequest,
   MailProviderKind,
@@ -26,6 +31,8 @@ import type {
   Operation,
   PrivacyBadge,
   ProviderHealth,
+  ReconnectImapAccountRequest,
+  ReconnectImapAccountResult,
   SenderBundlePref,
   SenderRule,
   SenderRuleSource,
@@ -33,6 +40,8 @@ import type {
   SendIntentRecord,
   SendMessageRequest,
   SendResult,
+  SwitchAccountToAppPasswordRequest,
+  SwitchAccountToAppPasswordResult,
   SyncResult,
   Thread,
   UpdateCheckResult,
@@ -93,6 +102,11 @@ export const HEARTH_COMMANDS = {
   LIST_SENDER_BUNDLE_PREFS: "list_sender_bundle_prefs",
   SET_SENDER_BUNDLE_ENABLED: "set_sender_bundle_enabled",
   REVERT_MOVE_CATEGORY_SENDER_RULE: "revert_move_category_sender_rule",
+  TEST_IMAP_CONNECTION: "test_imap_connection",
+  CONNECT_IMAP_ACCOUNT: "connect_imap_account",
+  RECONNECT_IMAP_ACCOUNT: "reconnect_imap_account",
+  SWITCH_ACCOUNT_TO_APP_PASSWORD: "switch_account_to_app_password",
+  LIST_IMAP_ACCOUNT_CONFIGS: "list_imap_account_configs",
 } as const;
 
 export const hearthApi = {
@@ -102,7 +116,7 @@ export const hearthApi = {
   startOAuthLogin: (provider: MailProviderKind): Promise<OAuthLoginStart> =>
     invoke(HEARTH_COMMANDS.START_OAUTH_LOGIN, { provider }),
 
-  removeAccount: (accountId: string): Promise<void> =>
+  removeAccount: (accountId: string): Promise<DisconnectAccountResult> =>
     invoke(HEARTH_COMMANDS.REMOVE_ACCOUNT, { accountId }),
 
   triggerSync: (accountId: string): Promise<SyncResult> =>
@@ -329,4 +343,32 @@ export const hearthApi = {
 
   revertMoveCategorySenderRule: (opId: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.REVERT_MOVE_CATEGORY_SENDER_RULE, { opId }),
+
+  /** Tests IMAP login, folder listing, and SMTP login. Sends nothing and saves nothing. */
+  testImapConnection: (
+    req: ImapConnectionParams,
+  ): Promise<ImapConnectionTestResult> =>
+    invoke(HEARTH_COMMANDS.TEST_IMAP_CONNECTION, { req }),
+
+  /** Tests and connects an IMAP account, storing the app password only in Keychain. */
+  connectImapAccount: (
+    req: ImapConnectionParams,
+  ): Promise<ConnectImapAccountResult> =>
+    invoke(HEARTH_COMMANDS.CONNECT_IMAP_ACCOUNT, { req }),
+
+  /** Updates the Keychain app password for an IMAP account needing reconnect. */
+  reconnectImapAccount: (
+    req: ReconnectImapAccountRequest,
+  ): Promise<ReconnectImapAccountResult> =>
+    invoke(HEARTH_COMMANDS.RECONNECT_IMAP_ACCOUNT, { req }),
+
+  /** Switches an existing Gmail OAuth account to IMAP + app password, preserving thread IDs. */
+  switchAccountToAppPassword: (
+    req: SwitchAccountToAppPasswordRequest,
+  ): Promise<SwitchAccountToAppPasswordResult> =>
+    invoke(HEARTH_COMMANDS.SWITCH_ACCOUNT_TO_APP_PASSWORD, { req }),
+
+  /** Lists non-secret IMAP connection configs stored in SQLite. */
+  listImapAccountConfigs: (): Promise<ImapAccountConfig[]> =>
+    invoke(HEARTH_COMMANDS.LIST_IMAP_ACCOUNT_CONFIGS),
 };

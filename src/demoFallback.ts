@@ -3,15 +3,23 @@ import type {
   AppConfig,
   AttachmentInfo,
   AttachmentSaveResult,
+  ConnectImapAccountResult,
   DraftRequest,
   DraftResponse,
   FetchedThread,
+  ImapAccountConfig,
+  ImapConnectionParams,
+  ImapConnectionTestResult,
   NetworkLogEntry,
   Operation,
+  ReconnectImapAccountRequest,
+  ReconnectImapAccountResult,
   SenderBundlePref,
   SenderRule,
   SendMessageRequest,
   SendResult,
+  SwitchAccountToAppPasswordRequest,
+  SwitchAccountToAppPasswordResult,
   Thread,
   UpsertSenderRuleRequest,
 } from "./contracts/types";
@@ -1033,3 +1041,143 @@ export const browserFallbackPreflightApi: PreflightApi = {
     message: `Demo profile '${profileId}' ready`,
   }),
 };
+
+export async function browserFallbackTestImapConnection(
+  req: ImapConnectionParams,
+): Promise<ImapConnectionTestResult> {
+  const isGoogle = req.preset === "gmail" || req.preset === "google_workspace";
+  const imapHost = req.imap_host?.trim() || (isGoogle ? "imap.gmail.com" : "imap.example.test");
+  const imapPort = req.imap_port ?? 993;
+  const imapTls = req.imap_tls_mode ?? "tls";
+  const smtpHost = req.smtp_host?.trim() || (isGoogle ? "smtp.gmail.com" : "smtp.example.test");
+  const smtpPort = req.smtp_port ?? (req.preset === "icloud" ? 587 : 465);
+  const smtpTls = req.smtp_tls_mode ?? (req.preset === "icloud" ? "starttls" : "tls");
+
+  return {
+    ok: true,
+    steps: [
+      { step: "imap_connect", ok: true, latency_ms: 12, error: null },
+      { step: "imap_auth", ok: true, latency_ms: 20, error: null },
+      { step: "imap_folders", ok: true, latency_ms: 14, error: null },
+      { step: "smtp_connect", ok: true, latency_ms: 15, error: null },
+      { step: "smtp_auth", ok: true, latency_ms: 18, error: null },
+    ],
+    failed_step: null,
+    error: null,
+    is_google_auth_failure: false,
+    is_auth_failure: false,
+    supports_idle: true,
+    is_gmail_ext: isGoogle,
+    resolved_imap_host: imapHost,
+    resolved_imap_port: imapPort,
+    resolved_imap_tls_mode: imapTls,
+    resolved_smtp_host: smtpHost,
+    resolved_smtp_port: smtpPort,
+    resolved_smtp_tls_mode: smtpTls,
+    folders: {
+      inbox: "INBOX",
+      sent: isGoogle ? "[Gmail]/Sent Mail" : "Sent",
+      trash: isGoogle ? "[Gmail]/Trash" : "Trash",
+      junk: isGoogle ? "[Gmail]/Spam" : "Junk",
+      all_mail: isGoogle ? "[Gmail]/All Mail" : null,
+      drafts: isGoogle ? "[Gmail]/Drafts" : "Drafts",
+      folder_count: 6,
+    },
+  };
+}
+
+export async function browserFallbackConnectImapAccount(
+  req: ImapConnectionParams,
+): Promise<ConnectImapAccountResult> {
+  const test_result = await browserFallbackTestImapConnection(req);
+  const now = new Date().toISOString();
+  const id = `acc-demo-imap-${Date.now()}`;
+  const account: Account = {
+    id,
+    provider: "imap",
+    email: req.email.trim(),
+    display_name: req.display_name?.trim() || req.email.trim(),
+    created_at: now,
+    updated_at: now,
+  };
+  const imap_config: ImapAccountConfig = {
+    account_id: id,
+    preset: req.preset,
+    imap_host: test_result.resolved_imap_host,
+    imap_port: test_result.resolved_imap_port,
+    imap_tls_mode: test_result.resolved_imap_tls_mode,
+    smtp_host: test_result.resolved_smtp_host,
+    smtp_port: test_result.resolved_smtp_port,
+    smtp_tls_mode: test_result.resolved_smtp_tls_mode,
+    username: req.username?.trim() || req.email.trim(),
+    reconnect_required: false,
+    reconnect_reason: null,
+    failed_auth_timestamps: [],
+    updated_at: now,
+  };
+  return { account, imap_config, test_result };
+}
+
+export async function browserFallbackReconnectImapAccount(
+  req: ReconnectImapAccountRequest,
+): Promise<ReconnectImapAccountResult> {
+  const existing =
+    BROWSER_DEMO_ACCOUNTS.find((a) => a.id === req.account_id) ?? BROWSER_DEMO_ACCOUNTS[0];
+  const test_result = await browserFallbackTestImapConnection({
+    preset: "gmail",
+    email: existing.email,
+    app_password: req.app_password,
+  });
+  const now = new Date().toISOString();
+  const imap_config: ImapAccountConfig = {
+    account_id: existing.id,
+    preset: "gmail",
+    imap_host: test_result.resolved_imap_host,
+    imap_port: test_result.resolved_imap_port,
+    imap_tls_mode: test_result.resolved_imap_tls_mode,
+    smtp_host: test_result.resolved_smtp_host,
+    smtp_port: test_result.resolved_smtp_port,
+    smtp_tls_mode: test_result.resolved_smtp_tls_mode,
+    username: existing.email,
+    reconnect_required: false,
+    reconnect_reason: null,
+    failed_auth_timestamps: [],
+    updated_at: now,
+  };
+  return { ok: true, account: existing, imap_config, test_result };
+}
+
+export async function browserFallbackSwitchAccountToAppPassword(
+  req: SwitchAccountToAppPasswordRequest,
+): Promise<SwitchAccountToAppPasswordResult> {
+  const existing =
+    BROWSER_DEMO_ACCOUNTS.find((a) => a.id === req.account_id) ?? BROWSER_DEMO_ACCOUNTS[0];
+  const preset = req.preset ?? "gmail";
+  const test_result = await browserFallbackTestImapConnection({
+    preset,
+    email: existing.email,
+    app_password: req.app_password,
+  });
+  const now = new Date().toISOString();
+  const account: Account = { ...existing, provider: "imap", updated_at: now };
+  const imap_config: ImapAccountConfig = {
+    account_id: existing.id,
+    preset,
+    imap_host: test_result.resolved_imap_host,
+    imap_port: test_result.resolved_imap_port,
+    imap_tls_mode: test_result.resolved_imap_tls_mode,
+    smtp_host: test_result.resolved_smtp_host,
+    smtp_port: test_result.resolved_smtp_port,
+    smtp_tls_mode: test_result.resolved_smtp_tls_mode,
+    username: existing.email,
+    reconnect_required: false,
+    reconnect_reason: null,
+    failed_auth_timestamps: [],
+    updated_at: now,
+  };
+  return { ok: true, account, imap_config, test_result };
+}
+
+export async function browserFallbackListImapAccountConfigs(): Promise<ImapAccountConfig[]> {
+  return [];
+}

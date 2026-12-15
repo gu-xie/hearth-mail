@@ -623,6 +623,17 @@ function MainApp() {
     );
 
     register(
+      listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, (payload) => {
+        if (!active) return;
+        setSyncFailures((prev) => ({
+          ...prev,
+          [payload.account_id]: payload.reconnect_required,
+        }));
+        void refreshInboxData();
+      }),
+    );
+
+    register(
       listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
         if (!active || payload.status !== "connected" || !payload.account) return;
         const accountId = payload.account.id;
@@ -1046,9 +1057,14 @@ function MainApp() {
         config={config}
         accounts={accounts}
         onSaveConfig={handleSaveConfig}
+        onAccountConnected={() => {
+          setDemoInbox(false);
+          void refreshInboxData();
+        }}
         preflightApi={tauri ? undefined : browserFallbackPreflightApi}
         onFinish={() => {
           setDemoInbox(false);
+          void refreshInboxData();
           setView("inbox");
         }}
         onExploreDemo={() => {

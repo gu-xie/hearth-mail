@@ -29,20 +29,25 @@ pub use outbox::{
     NewSendIntent, SendIntent, SendIntentStatus,
 };
 pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
-pub use secrets::{InMemorySecretStore, KeychainSecretStore};
+pub use secrets::{
+    imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
+    KeychainSecretStore,
+};
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{
-    extract_email_domain, is_spam_category_ref, matches_sender_key, matches_subject_pattern,
-    normalize_sender_key, Account, Category, DecisionRequest, DecisionResponse, DecisionTaskKind,
-    DraftReplyMode, DraftRequest, DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress,
-    FetchedThread, HealthStatus, Label, LabelKind, LabelScore, MailProviderKind, Message,
-    NetworkLogEntry, NetworkLogPurpose, OpKind, OpStatus, Operation, PrivacyBadge, PrivacyScope,
-    ProviderHealth, SendResult, SenderBundlePref, SenderRule, SenderRuleSource,
-    SiblingThreadSnapshot, SyncResult, Thread, UpsertSenderRule, UpsertSenderRuleOutcome,
-    UserInitiatedSend, CLASSIFICATION_SOURCE_ALLOWLIST, CLASSIFICATION_SOURCE_FALLBACK,
-    CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL, CLASSIFICATION_SOURCE_MODEL,
-    CLASSIFICATION_SOURCE_RULE, CLASSIFICATION_SOURCE_SENDER_RULE, GMAIL_SPAM_LABEL,
-    IMPORTANT_CATEGORY_ID, IMPORTANT_CATEGORY_SLUG, NEEDS_REPLY_CATEGORY_ID,
+    all_imap_presets, extract_email_domain, imap_preset_defaults, is_spam_category_ref,
+    matches_sender_key, matches_subject_pattern, normalize_sender_key, Account, AttachmentInfo,
+    Category, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftReplyMode, DraftRequest,
+    DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread, HealthStatus,
+    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapDiscoveredFolders,
+    ImapPreset, ImapPresetDefaults, ImapTestStep, ImapTestStepResult, ImapTlsMode, Label,
+    LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind,
+    OpStatus, Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SenderBundlePref,
+    SenderRule, SenderRuleSource, SiblingThreadSnapshot, SyncResult, Thread, UpsertSenderRule,
+    UpsertSenderRuleOutcome, UserInitiatedSend, CLASSIFICATION_SOURCE_ALLOWLIST,
+    CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
+    CLASSIFICATION_SOURCE_MODEL, CLASSIFICATION_SOURCE_RULE, CLASSIFICATION_SOURCE_SENDER_RULE,
+    GMAIL_SPAM_LABEL, IMPORTANT_CATEGORY_ID, IMPORTANT_CATEGORY_SLUG, NEEDS_REPLY_CATEGORY_ID,
     NEEDS_REPLY_CATEGORY_SLUG, NEWSLETTERS_CATEGORY_ID, NEWSLETTERS_CATEGORY_SLUG,
     NOTIFICATIONS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_SLUG, PROMOTIONS_CATEGORY_ID,
     PROMOTIONS_CATEGORY_SLUG, RECEIPTS_CATEGORY_ID, RECEIPTS_CATEGORY_SLUG, SECURITY_CATEGORY_ID,
@@ -264,5 +269,96 @@ mod tests {
                 serde_json::from_value(val).expect("deserialize DraftRequest");
             assert_eq!(decoded, req);
         }
+    }
+
+    #[test]
+    fn imap_presets_match_spec_and_redacted_debug_hides_app_password() {
+        let gmail = imap_preset_defaults(ImapPreset::Gmail).unwrap();
+        assert_eq!(gmail.imap_host, "imap.gmail.com");
+        assert_eq!(gmail.imap_port, 993);
+        assert_eq!(gmail.imap_tls_mode, ImapTlsMode::Tls);
+        assert_eq!(gmail.smtp_host, "smtp.gmail.com");
+        assert_eq!(gmail.smtp_port, 465);
+        assert_eq!(gmail.smtp_tls_mode, ImapTlsMode::Tls);
+        assert_eq!(gmail.smtp_fallback_port, Some(587));
+        assert_eq!(gmail.smtp_fallback_tls_mode, Some(ImapTlsMode::StartTls));
+
+        let ws = imap_preset_defaults(ImapPreset::GoogleWorkspace).unwrap();
+        assert_eq!(ws.imap_host, "imap.gmail.com");
+        assert_eq!(ws.smtp_host, "smtp.gmail.com");
+        assert!(ImapPreset::Gmail.is_google());
+        assert!(ImapPreset::GoogleWorkspace.is_google());
+        assert!(!ImapPreset::Icloud.is_google());
+
+        let icloud = imap_preset_defaults(ImapPreset::Icloud).unwrap();
+        assert_eq!(icloud.imap_host, "imap.mail.me.com");
+        assert_eq!(icloud.imap_port, 993);
+        assert_eq!(icloud.imap_tls_mode, ImapTlsMode::Tls);
+        assert_eq!(icloud.smtp_host, "smtp.mail.me.com");
+        assert_eq!(icloud.smtp_port, 587);
+        assert_eq!(icloud.smtp_tls_mode, ImapTlsMode::StartTls);
+
+        let fastmail = imap_preset_defaults(ImapPreset::Fastmail).unwrap();
+        assert_eq!(fastmail.imap_host, "imap.fastmail.com");
+        assert_eq!(fastmail.imap_port, 993);
+        assert_eq!(fastmail.smtp_host, "smtp.fastmail.com");
+        assert_eq!(fastmail.smtp_port, 465);
+        assert_eq!(fastmail.smtp_fallback_port, Some(587));
+
+        let yahoo = imap_preset_defaults(ImapPreset::Yahoo).unwrap();
+        assert_eq!(yahoo.imap_host, "imap.mail.yahoo.com");
+        assert_eq!(yahoo.imap_port, 993);
+        assert_eq!(yahoo.smtp_host, "smtp.mail.yahoo.com");
+        assert_eq!(yahoo.smtp_port, 465);
+        assert_eq!(yahoo.smtp_fallback_port, Some(587));
+
+        assert!(imap_preset_defaults(ImapPreset::Other).is_none());
+        assert_eq!(all_imap_presets().len(), 5);
+        assert!(ImapTlsMode::parse("none").is_none());
+        assert!(serde_json::from_str::<ImapTlsMode>("\"plain\"").is_err());
+
+        // Verify exact IPC serde wire strings match src/contracts/types.ts.
+        assert_eq!(serde_json::to_string(&ImapTlsMode::Tls).unwrap(), "\"tls\"");
+        assert_eq!(
+            serde_json::to_string(&ImapTlsMode::StartTls).unwrap(),
+            "\"starttls\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ImapTlsMode>("\"tls\"").unwrap(),
+            ImapTlsMode::Tls
+        );
+        assert_eq!(
+            serde_json::from_str::<ImapTlsMode>("\"starttls\"").unwrap(),
+            ImapTlsMode::StartTls
+        );
+        assert_eq!(
+            serde_json::to_string(&ImapPreset::GoogleWorkspace).unwrap(),
+            "\"google_workspace\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ImapTestStep::SmtpAuth).unwrap(),
+            "\"smtp_auth\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MailProviderKind::Imap).unwrap(),
+            "\"imap\""
+        );
+
+        let params = ImapConnectionParams {
+            preset: ImapPreset::Gmail,
+            email: "synthetic@example.test".to_string(),
+            username: None,
+            display_name: None,
+            app_password: "synthetic-super-secret-pass".to_string(),
+            imap_host: None,
+            imap_port: None,
+            imap_tls_mode: None,
+            smtp_host: None,
+            smtp_port: None,
+            smtp_tls_mode: None,
+        };
+        let dbg = format!("{params:?}");
+        assert!(!dbg.contains("synthetic-super-secret-pass"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

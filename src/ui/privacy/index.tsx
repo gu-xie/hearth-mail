@@ -4,6 +4,7 @@ import { PrivacyBadge } from "./PrivacyBadge.tsx";
 
 export {
   DEFAULT_JEV_BASE_URL,
+  PRIVACY_POLICY_URL,
   classifyEndpointPrivacy,
   classifyHostPrivacy,
   classifyNetworkEntryPrivacy,
@@ -11,10 +12,10 @@ export {
   getClassifierProfileEffectiveUrl,
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
-  isDefaultJevHost,
   isLanHost,
   isLoopbackHost,
   offlinePrivacyBadge,
+  openPrivacyPolicy,
   privacyScopeShortLabel,
   safeClassifyEndpointPrivacy,
 } from "./privacyBadge";

@@ -13,6 +13,8 @@ pub const EVENT_CONFIG_UPDATED: &str = "hearth://config-updated";
 pub const EVENT_UPDATE_STATUS: &str = "hearth://update-status";
 /// Payload: [`OAuthCompleteEvent`], emitted when a background Gmail OAuth sign-in finishes.
 pub const EVENT_OAUTH_COMPLETE: &str = "hearth://oauth-complete";
+/// Payload: [`AccountAuthChangedEvent`], emitted when an account's auth/reconnect state changes.
+pub const EVENT_ACCOUNT_AUTH_CHANGED: &str = "hearth://account-auth-changed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -64,4 +66,15 @@ pub struct OAuthCompleteEvent {
     pub status: String,
     pub account: Option<Account>,
     pub error: Option<String>,
+}
+
+/// Emitted whenever an account enters or recovers from a Reconnect-required auth state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountAuthChangedEvent {
+    pub account_id: String,
+    pub provider: MailProviderKind,
+    pub reconnect_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub updated_at: DateTime<Utc>,
 }

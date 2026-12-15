@@ -1,6 +1,5 @@
 import { Icon } from "../shared/Icon";
 import type { PrivacyBadge } from "../../contracts/types";
-import { isDefaultJevHost } from "../privacy/privacyBadge";
 import { resolvePrivacyBadge } from "./helpers";
 
 export interface PrivacyBadgePillProps {
@@ -14,11 +13,9 @@ export function PrivacyBadgePill({
   leavesDevice,
   detail,
 }: PrivacyBadgePillProps) {
-  const isJevDefault = isDefaultJevHost(badge?.host);
   const resolved = resolvePrivacyBadge(badge, leavesDevice);
-  const icon = isJevDefault
-    ? "check"
-    : resolved.scope === "external_host"
+  const icon =
+    resolved.scope === "external_host"
       ? "warning"
       : resolved.scope === "on_this_mac"
         ? "lock"
@@ -35,7 +32,6 @@ export function PrivacyBadgePill({
     <span
       className={`badge privacy-pill ${resolved.className}`}
       data-privacy-scope={resolved.scope}
-      data-jev-default={isJevDefault ? "true" : undefined}
       title={tooltip}
     >
       <Icon name={icon} size={14} />

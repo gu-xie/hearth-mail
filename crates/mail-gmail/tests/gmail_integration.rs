@@ -1498,3 +1498,81 @@ async fn apply_op_mark_spam_and_unmark_spam_modify_gmail_labels() {
         json!({ "addLabelIds": ["INBOX"], "removeLabelIds": ["SPAM"] })
     );
 }
+
+#[tokio::test]
+async fn oauth_revoke_prefers_refresh_token_falls_back_to_access_token_and_logs_without_secret() {
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST" && req.target == "/revoke" {
+            let params: HashMap<String, String> =
+                url::form_urlencoded::parse(req.body.as_bytes())
+                    .into_owned()
+                    .collect();
+            if params.get("token").map(String::as_str) == Some("bad-token") {
+                return (
+                    400,
+                    json!({ "error": "invalid_token", "error_description": "Token expired or revoked" })
+                        .to_string(),
+                );
+            }
+            return (200, "{}".to_string());
+        }
+        (404, json!({ "error": "not_found" }).to_string())
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let log_sink = Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new());
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            oauth_revoke_url: format!("{}/revoke", server.base_url),
+            ..Default::default()
+        },
+        secrets.clone(),
+        log_sink.clone(),
+    );
+
+    // 1. Account with no stored OAuth token -> returns Ok(false) with zero HTTP calls.
+    assert!(!provider.revoke_tokens("acc-no-token").await.unwrap());
+    assert!(server.requests().is_empty());
+
+    // 2. Account with refresh + access tokens -> revokes refresh_token and logs without leaking token.
+    store_valid_tokens(secrets.as_ref(), "acc-refresh", "synthetic-access-only");
+    assert!(provider.revoke_tokens("acc-refresh").await.unwrap());
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(reqs[0].target, "/revoke");
+    assert_eq!(reqs[0].body, "token=synthetic-refresh-token");
+
+    let logs = log_sink.entries();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].purpose, NetworkLogPurpose::OAuth);
+    assert_eq!(logs[0].path, "/revoke");
+    assert!(!logs[0].path.contains("synthetic-refresh-token"));
+
+    // 3. Account with access_token only -> revokes access_token.
+    let access_only = OAuthTokens {
+        access_token: "synthetic-access-fallback".to_string(),
+        refresh_token: None,
+        token_type: "Bearer".to_string(),
+        scope: None,
+        expires_at: None,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-access", &access_only).unwrap();
+    assert!(provider.revoke_tokens("acc-access").await.unwrap());
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[1].body, "token=synthetic-access-fallback");
+
+    // 4. Non-2xx response from Google -> returns structured error.
+    let bad = OAuthTokens {
+        access_token: "bad-token".to_string(),
+        refresh_token: None,
+        token_type: "Bearer".to_string(),
+        scope: None,
+        expires_at: None,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-bad", &bad).unwrap();
+    let err = provider.revoke_tokens("acc-bad").await.unwrap_err();
+    assert!(err.to_string().contains("invalid_token"));
+}

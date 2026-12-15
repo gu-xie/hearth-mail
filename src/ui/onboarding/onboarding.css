@@ -1285,7 +1285,355 @@ button.hearth-step-pill:hover:not(:disabled) {
   color: var(--red);
 }
 
+/* No-setup IMAP onboarding: provider picker, app password steps, sign-in & Workspace fallbacks */
+
+.hearth-provider-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+/* Reserved layout slot above provider tiles for a future "Sign in with Google" primary option */
+.hearth-provider-picker-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.hearth-provider-picker-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hearth-provider-picker-hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.hearth-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2-5);
+}
+
+.hearth-provider-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: var(--space-3) var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--specular-top);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-snappy),
+    background var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-provider-tile:hover:not(:disabled),
+.hearth-provider-tile:focus-visible {
+  border-color: var(--accent);
+  background: var(--bg-surface-hover);
+  box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+  transform: translateY(-1px);
+}
+
+.hearth-provider-tile.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: var(--specular-top), 0 0 0 1px var(--accent-outline);
+}
+
+.hearth-provider-tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: var(--space-2);
+}
+
+.hearth-provider-tile-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--specular-top);
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.hearth-provider-tile-title {
+  font-family: var(--font-display);
+  font-size: var(--text-base);
+  font-weight: 600;
+  letter-spacing: var(--tracking-heading);
+  color: var(--text-primary);
+}
+
+.hearth-provider-tile-sub {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: var(--leading-normal);
+}
+
+.hearth-provider-advanced-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-2-5) var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  margin-bottom: var(--space-3);
+}
+
+.hearth-provider-advanced-copy {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-app-password-open-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+
+.hearth-provider-note {
+  margin-top: var(--space-3);
+  padding: var(--space-2-5) var(--space-3);
+  border: var(--hairline) solid var(--amber-outline);
+  border-radius: var(--radius-sm);
+  background: var(--amber-soft);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
+.hearth-imap-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.hearth-password-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.hearth-password-input-wrap .hearth-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.hearth-preset-server-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.hearth-imap-server-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) 96px 132px;
+  gap: var(--space-2);
+}
+
+.hearth-imap-server-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.hearth-imap-server-group-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hearth-conn-test-card {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.hearth-workspace-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border: var(--hairline) solid var(--red-outline);
+  border-radius: var(--radius-md);
+  background: var(--red-soft);
+}
+
+.hearth-workspace-fallback-msg {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+}
+
+.hearth-workspace-fallback-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.hearth-admin-note-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.hearth-admin-note-text {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.hearth-workspace-internal-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-3);
+  border: var(--hairline) solid var(--blue-outline);
+  border-radius: var(--radius-md);
+  background: var(--blue-soft);
+}
+
+.hearth-workspace-internal-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-md);
+  color: var(--text-primary);
+}
+
+.hearth-workspace-internal-body {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+
+.hearth-account-item-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.hearth-account-inline-panel {
+  margin-top: var(--space-1);
+  padding: var(--space-3);
+  border: var(--hairline) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--specular-top);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.hearth-account-inline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.hearth-account-inline-title {
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: var(--tracking-heading);
+}
+
+.hearth-account-meta-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.hearth-accounts-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.hearth-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.hearth-wizard-footer-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 @media (max-width: 680px) {
+  .hearth-provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hearth-imap-server-grid {
+    grid-template-columns: 1fr;
+  }
   .hearth-wizard-card {
     padding: var(--space-4);
   }

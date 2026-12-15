@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/core/ops",
     "crates/mail-gmail",
+    "crates/mail-imap",
     "crates/mail-outlook",
     "crates/classify",
     "crates/draft",
@@ -11,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.11.4"
+version = "0.11.5"
 edition = "2021"
 publish = false
 license = "AGPL-3.0-only"

@@ -320,4 +320,20 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(rule.source).toBe("allowlist");
     expect(pref.enabled).toBe(true);
   });
+
+  it("exposes IMAP no-setup onboarding commands and account-auth-changed event", () => {
+    expect(HEARTH_COMMANDS.TEST_IMAP_CONNECTION).toBe("test_imap_connection");
+    expect(HEARTH_COMMANDS.CONNECT_IMAP_ACCOUNT).toBe("connect_imap_account");
+    expect(HEARTH_COMMANDS.RECONNECT_IMAP_ACCOUNT).toBe("reconnect_imap_account");
+    expect(HEARTH_COMMANDS.SWITCH_ACCOUNT_TO_APP_PASSWORD).toBe(
+      "switch_account_to_app_password",
+    );
+    expect(HEARTH_COMMANDS.LIST_IMAP_ACCOUNT_CONFIGS).toBe("list_imap_account_configs");
+    expect(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED).toBe("hearth://account-auth-changed");
+    expect(typeof hearthApi.testImapConnection).toBe("function");
+    expect(typeof hearthApi.connectImapAccount).toBe("function");
+    expect(typeof hearthApi.reconnectImapAccount).toBe("function");
+    expect(typeof hearthApi.switchAccountToAppPassword).toBe("function");
+    expect(typeof hearthApi.listImapAccountConfigs).toBe("function");
+  });
 });

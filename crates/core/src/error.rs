@@ -22,6 +22,9 @@ pub enum HearthError {
     #[error("provider error ({provider}): {message}")]
     Provider { provider: String, message: String },
 
+    #[error("authentication required ({provider}): {message}")]
+    AuthRequired { provider: String, message: String },
+
     #[error("not found: {0}")]
     NotFound(String),
 

@@ -20,6 +20,8 @@ export interface GmailClientSetupProps {
   initialStatus?: GmailOAuthClientStatus;
   /** Show the Google Cloud checklist expanded (default: only while not configured). */
   checklistOpen?: boolean;
+  /** Show Google Workspace Internal OAuth client guidance prominently. */
+  showWorkspaceGuidance?: boolean;
   onStatusChange?: (status: GmailOAuthClientStatus) => void;
 }
 
@@ -32,6 +34,7 @@ export function GmailClientSetup({
   api = defaultGmailSetupApi(),
   initialStatus,
   checklistOpen,
+  showWorkspaceGuidance = false,
   onStatusChange,
 }: GmailClientSetupProps) {
   const [status, setStatus] = useState<GmailOAuthClientStatus>(
@@ -258,6 +261,28 @@ export function GmailClientSetup({
       {notice && !error && (
         <div role="status" className="hearth-alert-banner green">
           {notice}
+        </div>
+      )}
+
+      {showWorkspaceGuidance && (
+        <div
+          className="hearth-workspace-internal-note"
+          data-testid="workspace-internal-client-guidance"
+        >
+          <div className="hearth-workspace-internal-head">
+            <Icon name="shield" size={14} />
+            <strong>Google Workspace: Bring-your-own Internal client</strong>
+          </div>
+          <p className="hearth-workspace-internal-body">
+            When your organization&apos;s Google Cloud project uses OAuth user type{" "}
+            <strong>Internal</strong>, it needs no Google verification and has no 100-user cap.
+            Ask your Workspace admin to create a <strong>Desktop app</strong> OAuth client in an
+            Internal Cloud project, mark it trusted under{" "}
+            <span className="hearth-mono">
+              Admin console → Security → API controls → Internal apps
+            </span>
+            , and share the client JSON or Client ID to import below.
+          </p>
         </div>
       )}
 

@@ -85,10 +85,7 @@ mod tests {
     #[async_trait]
     impl MailProvider for FakeMailProvider {
         fn id(&self) -> &str {
-            match self.kind {
-                MailProviderKind::Gmail => "gmail",
-                MailProviderKind::Outlook => "outlook",
-            }
+            self.kind.as_str()
         }
 
         fn kind(&self) -> MailProviderKind {

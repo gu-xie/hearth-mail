@@ -1,4 +1,117 @@
-export type MailProviderKind = "gmail" | "outlook";
+export type MailProviderKind = "gmail" | "outlook" | "imap";
+
+export type ImapPreset =
+  | "gmail"
+  | "google_workspace"
+  | "icloud"
+  | "fastmail"
+  | "yahoo"
+  | "other";
+
+export type ImapTlsMode = "tls" | "starttls";
+
+export interface ImapAccountConfig {
+  account_id: string;
+  preset: ImapPreset;
+  imap_host: string;
+  imap_port: number;
+  imap_tls_mode: ImapTlsMode;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_tls_mode: ImapTlsMode;
+  username: string;
+  reconnect_required: boolean;
+  reconnect_reason?: string | null;
+  failed_auth_timestamps: string[];
+  updated_at: string;
+}
+
+export interface ImapConnectionParams {
+  preset: ImapPreset;
+  email: string;
+  username?: string | null;
+  display_name?: string | null;
+  app_password: string;
+  imap_host?: string | null;
+  imap_port?: number | null;
+  imap_tls_mode?: ImapTlsMode | null;
+  smtp_host?: string | null;
+  smtp_port?: number | null;
+  smtp_tls_mode?: ImapTlsMode | null;
+}
+
+export type ImapTestStep =
+  | "imap_connect"
+  | "imap_auth"
+  | "imap_folders"
+  | "smtp_connect"
+  | "smtp_auth";
+
+export interface ImapTestStepResult {
+  step: ImapTestStep;
+  ok: boolean;
+  latency_ms: number;
+  error?: string | null;
+}
+
+export interface ImapDiscoveredFolders {
+  inbox: string;
+  sent?: string | null;
+  trash?: string | null;
+  junk?: string | null;
+  all_mail?: string | null;
+  drafts?: string | null;
+  folder_count: number;
+}
+
+export interface ImapConnectionTestResult {
+  ok: boolean;
+  steps: ImapTestStepResult[];
+  failed_step?: ImapTestStep | null;
+  error?: string | null;
+  is_google_auth_failure: boolean;
+  is_auth_failure: boolean;
+  supports_idle: boolean;
+  is_gmail_ext: boolean;
+  resolved_imap_host: string;
+  resolved_imap_port: number;
+  resolved_imap_tls_mode: ImapTlsMode;
+  resolved_smtp_host: string;
+  resolved_smtp_port: number;
+  resolved_smtp_tls_mode: ImapTlsMode;
+  folders?: ImapDiscoveredFolders | null;
+}
+
+export interface ConnectImapAccountResult {
+  account: Account;
+  imap_config: ImapAccountConfig;
+  test_result: ImapConnectionTestResult;
+}
+
+export interface ReconnectImapAccountRequest {
+  account_id: string;
+  app_password: string;
+}
+
+export interface ReconnectImapAccountResult {
+  ok: boolean;
+  account: Account;
+  imap_config: ImapAccountConfig;
+  test_result: ImapConnectionTestResult;
+}
+
+export interface SwitchAccountToAppPasswordRequest {
+  account_id: string;
+  app_password: string;
+  preset?: ImapPreset | null;
+}
+
+export interface SwitchAccountToAppPasswordResult {
+  ok: boolean;
+  account: Account;
+  imap_config?: ImapAccountConfig | null;
+  test_result: ImapConnectionTestResult;
+}
 
 export interface EmailAddress {
   name?: string | null;
@@ -197,6 +310,13 @@ export interface AccountConnectionCheck {
   account_id: string;
   email: string | null;
   latency_ms: number;
+}
+
+/** Result of disconnecting an account (`remove_account`): token revocation + local cleanup. */
+export interface DisconnectAccountResult {
+  account_id: string;
+  revoked: boolean;
+  revoke_error?: string | null;
 }
 
 export interface SyncResult {
@@ -509,6 +629,7 @@ export type TokenHealth =
   | "refreshable"
   | "expired"
   | "missing"
+  | "reconnect_required"
   | "demo"
   | "unsupported";
 
@@ -526,6 +647,11 @@ export interface AccountHealth {
   address_unknown: boolean;
   needs_attention: boolean;
   detail: string;
+  imap_preset?: ImapPreset | null;
+  imap_host?: string | null;
+  smtp_host?: string | null;
+  reconnect_required: boolean;
+  reconnect_reason?: string | null;
 }
 
 export interface AiEndpointHealth {
