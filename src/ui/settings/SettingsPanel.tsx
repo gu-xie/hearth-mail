@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "../shared/Icon";
+import { whatLeftMyDeviceTitle } from "../shared/platform";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import {
   useCallback,
@@ -561,7 +562,7 @@ export function SettingsPanel({
         },
         {
           id: "network_log",
-          label: "What Left My Mac",
+          label: whatLeftMyDeviceTitle(),
           icon: "server",
           meta: String(networkEntries.length),
         },

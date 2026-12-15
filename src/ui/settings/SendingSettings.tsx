@@ -4,6 +4,7 @@ import {
   formatSendDelayLabel,
   resolveSendingDelaySeconds,
 } from "./configUtils";
+import { deviceNoun } from "../shared/platform";
 
 export interface SendingSettingsProps {
   config: AppConfig;
@@ -20,7 +21,7 @@ export function SendingSettings({ config, onChange }: SendingSettingsProps) {
     <div>
       <h1 className="hearth-page-h1">Sending</h1>
       <p className="hearth-page-sub">
-        Hold outgoing mail briefly in Outbox before it leaves your Mac so you
+        Hold outgoing mail briefly in Outbox before it leaves your {deviceNoun()} so you
         can undo, edit, or send immediately.
       </p>
 

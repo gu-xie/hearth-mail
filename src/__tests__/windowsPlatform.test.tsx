@@ -1,0 +1,742 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
+import { HEARTH_EVENTS, hearthApi, type AppConfig } from "../contracts";
+import {
+  BROWSER_DEMO_ACCOUNTS,
+  BROWSER_DEMO_CATEGORIES,
+  BROWSER_DEMO_CONFIG,
+  BROWSER_DEMO_THREADS,
+} from "../demoFallback";
+import { App } from "../App";
+import { useWindowMetrics } from "../windowMetrics";
+import {
+  altKeyLabel,
+  applyPlatformAttribute,
+  formatAccountShortcut,
+  formatShortcut,
+  formatUpdatesSubShortcut,
+  getPlatform,
+  isMac,
+  isWindows,
+  modKeyLabel,
+  setPlatformOverrideForTest,
+} from "../ui/shared/platform";
+import {
+  ALL_ACCOUNT_ID,
+  DEFAULT_SPLIT_CATEGORIES,
+  ShortcutsHud,
+  SplitInboxView,
+  buildCommandPaletteItems,
+} from "../ui/inbox";
+import { ComposeModal } from "../ui/compose";
+import { FormatToolbar } from "../ui/compose/FormatToolbar";
+import {
+  NetworkLogView,
+  PrivacyBadge,
+  classifyEndpointPrivacy,
+  offlinePrivacyBadge,
+} from "../ui/privacy";
+import {
+  KeychainSecretControl,
+  LayoutSettings,
+  NotificationsSettings,
+  PrivacyControlsSettings,
+  SettingsPanel,
+} from "../ui/settings";
+import { GmailClientSetup } from "../ui/onboarding/GmailClientSetup";
+import * as popoutModule from "../ui/popout/popout";
+
+const windowHandlers = vi.hoisted(
+  () => new Map<string, (event: { payload: unknown }) => void>(),
+);
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async () => () => {},
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    label: "main",
+    listen: async (
+      name: string,
+      handler: (event: { payload: unknown }) => void,
+    ) => {
+      windowHandlers.set(name, handler);
+      return () => {
+        if (windowHandlers.get(name) === handler) windowHandlers.delete(name);
+      };
+    },
+    isFullscreen: async () => false,
+    scaleFactor: async () => 1,
+    innerSize: async () => ({ width: 1280, height: 800 }),
+    setTitle: async () => {},
+    onResized: async () => () => {},
+    onScaleChanged: async () => () => {},
+  }),
+}));
+
+async function dispatchKey(
+  key: string,
+  init: KeyboardEventInit = {},
+  target: EventTarget = document.activeElement ?? document.body,
+) {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+function stubTauriApis(
+  config: AppConfig = { ...BROWSER_DEMO_CONFIG, onboarding: { completed: true } },
+) {
+  Object.defineProperty(window, "__TAURI_INTERNALS__", {
+    configurable: true,
+    value: {},
+  });
+  vi.spyOn(hearthApi, "listAccounts").mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+  vi.spyOn(hearthApi, "listAccountTabSources").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "listCategories").mockResolvedValue(
+    BROWSER_DEMO_CATEGORIES,
+  );
+  vi.spyOn(hearthApi, "listThreads").mockResolvedValue(BROWSER_DEMO_THREADS);
+  vi.spyOn(hearthApi, "getConfig").mockResolvedValue(config);
+  vi.spyOn(hearthApi, "saveConfig").mockImplementation(async (next) => next);
+  vi.spyOn(hearthApi, "listNetworkLog").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "listSenderRules").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "listSenderBundlePrefs").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
+  vi.spyOn(hearthApi, "setContactSelfAliases").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "getUpdateStatus").mockResolvedValue({
+    status: "idle",
+    current_version: "0.11.23",
+  });
+  vi.spyOn(hearthApi, "getInstallLocationStatus").mockResolvedValue({
+    kind: "applications",
+    current_path: "C:\\Users\\test\\AppData\\Local\\Hearth Mail\\hearth-mail.exe",
+    target_path: "C:\\Users\\test\\AppData\\Local\\Hearth Mail\\hearth-mail.exe",
+    should_offer_move: false,
+    read_only_location: false,
+  });
+  vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
+    accounts: [],
+    gmail_client: {
+      configured: false,
+      source: "none",
+      client_id_hint: null,
+      has_client_secret: false,
+      project_id: null,
+      hearth_oauth_available: true,
+    },
+    demo_mode: false,
+    checked_at: "2026-12-15T12:00:00Z",
+  });
+  vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
+    configured: false,
+    source: "none",
+    client_id_hint: null,
+    has_client_secret: false,
+    project_id: null,
+    hearth_oauth_available: true,
+  });
+  vi.spyOn(hearthApi, "listImapAccountConfigs").mockResolvedValue([]);
+  vi.spyOn(hearthApi, "openMainSettings").mockResolvedValue(undefined);
+}
+
+describe("Windows platform support", () => {
+  let root: ReturnType<typeof createRoot> | null = null;
+  let container: HTMLDivElement | null = null;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const data = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+      clear: () => data.clear(),
+    });
+    windowHandlers.clear();
+    setPlatformOverrideForTest(null);
+    delete document.documentElement.dataset.platform;
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.tauri;
+    document.documentElement.style.removeProperty("--titlebar-inset");
+    document.documentElement.style.removeProperty("--hairline");
+    window.history.replaceState({}, "", "/");
+    document.body.innerHTML = '<div id="app"></div>';
+    container = document.getElementById("app") as HTMLDivElement;
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    setPlatformOverrideForTest(null);
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    delete document.documentElement.dataset.platform;
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.tauri;
+    document.documentElement.style.removeProperty("--titlebar-inset");
+    document.documentElement.style.removeProperty("--hairline");
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("detects Windows from navigator.platform/userAgent and formats shortcuts per platform", () => {
+    const platformSpy = vi
+      .spyOn(window.navigator, "platform", "get")
+      .mockReturnValue("Win32");
+    expect(isWindows()).toBe(true);
+    expect(isMac()).toBe(false);
+    expect(getPlatform()).toBe("windows");
+    expect(modKeyLabel()).toBe("Ctrl");
+    expect(altKeyLabel()).toBe("Alt");
+    expect(formatShortcut({ mod: true, key: "K" })).toBe("Ctrl+K");
+    expect(formatShortcut({ mod: true, key: "," })).toBe("Ctrl+,");
+    expect(formatShortcut({ mod: true, alt: true, key: "S" })).toBe("Ctrl+Alt+S");
+    expect(formatShortcut({ mod: true, shift: true, key: "N" })).toBe("Ctrl+Shift+N");
+    expect(formatShortcut({ mod: true, shift: true, key: "O" })).toBe("Ctrl+Shift+O");
+    expect(formatShortcut({ mod: true, key: "Enter" })).toBe("Ctrl+Enter");
+    expect(formatAccountShortcut(0)).toBe("Ctrl+0");
+    expect(formatUpdatesSubShortcut(2)).toBe("Alt+2");
+    expect(applyPlatformAttribute()).toBe("windows");
+    expect(document.documentElement.dataset.platform).toBe("windows");
+
+    platformSpy.mockReturnValue("MacIntel");
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
+    expect(isWindows()).toBe(false);
+    expect(isMac()).toBe(true);
+    expect(getPlatform()).toBe("macos");
+    expect(modKeyLabel()).toBe("⌘");
+    expect(altKeyLabel()).toBe("⌥");
+    expect(formatShortcut({ mod: true, key: "K" })).toBe("⌘K");
+    expect(formatShortcut({ mod: true, key: "," })).toBe("⌘,");
+    expect(formatShortcut({ mod: true, alt: true, key: "S" })).toBe("⌘⌥S");
+    expect(formatShortcut({ mod: true, shift: true, key: "N" })).toBe("⌘⇧N");
+    expect(formatShortcut({ mod: true, shift: true, key: "O" })).toBe("⌘⇧O");
+    expect(formatShortcut({ mod: true, key: "Enter" })).toBe("⌘↵");
+    expect(formatAccountShortcut(0)).toBe("⌃0");
+    expect(formatUpdatesSubShortcut(2)).toBe("⌥2");
+    expect(applyPlatformAttribute()).toBe("macos");
+    expect(document.documentElement.dataset.platform).toBe("macos");
+  });
+
+  it("sets data-platform=windows, keeps --titlebar-inset at 0px on Windows, and preserves 88px on macOS", async () => {
+    function MetricsProbe({ zoom }: { zoom: number }) {
+      useWindowMetrics(true, zoom);
+      return null;
+    }
+
+    setPlatformOverrideForTest("windows");
+    applyPlatformAttribute();
+    expect(document.documentElement.dataset.platform).toBe("windows");
+    for (const zoom of [0.75, 1, 1.25, 1.5]) {
+      await act(async () => root!.render(<MetricsProbe zoom={zoom} />));
+      expect(document.documentElement.style.getPropertyValue("--titlebar-inset")).toBe("0px");
+    }
+
+    setPlatformOverrideForTest("macos");
+    applyPlatformAttribute();
+    expect(document.documentElement.dataset.platform).toBe("macos");
+    await act(async () => root!.render(<MetricsProbe zoom={1} />));
+    expect(document.documentElement.style.getPropertyValue("--titlebar-inset")).toBe("88px");
+  });
+
+  it("defines Windows Segoe UI fonts, 0px inset, and WCAG AA (>= 4.5:1) contrast over solid canvas and Mica", async () => {
+    const fsMod = "node:fs";
+    const pathMod = "node:path";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsMod)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const { resolve } = (await import(/* @vite-ignore */ pathMod)) as {
+      resolve: (...parts: string[]) => string;
+    };
+    const tokensCss = readFileSync(resolve("src/ui/shared/tokens.css"), "utf8");
+    expect(tokensCss).toContain(':root[data-platform="windows"]');
+    expect(tokensCss).toContain('"Segoe UI Variable", "Segoe UI", system-ui, sans-serif');
+    expect(tokensCss).toContain("--titlebar-inset: 0px;");
+    expect(tokensCss).toContain("--titlebar-inset: 88px;");
+
+    const extractDecls = (selector: string): Record<string, string> => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = tokensCss.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+      expect(match, `Missing CSS block ${selector}`).not.toBeNull();
+      return Object.fromEntries(
+        [...match![1].matchAll(/([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]),
+      );
+    };
+    const darkTokens = {
+      ...extractDecls(':root,\n[data-theme="dark"]'),
+      ...extractDecls(':root[data-platform="windows"],\n:root[data-platform="windows"][data-theme="dark"]'),
+    };
+    const lightTokens = {
+      ...extractDecls('[data-theme="light"]'),
+      ...extractDecls(':root[data-platform="windows"][data-theme="light"]'),
+    };
+
+    type Rgb = [number, number, number];
+    const parseColor = (val: string, backdrop?: Rgb): Rgb => {
+      const hexMatch = /^#([0-9a-f]{6})$/i.exec(val);
+      if (hexMatch) {
+        return [
+          parseInt(hexMatch[1].slice(0, 2), 16),
+          parseInt(hexMatch[1].slice(2, 4), 16),
+          parseInt(hexMatch[1].slice(4, 6), 16),
+        ];
+      }
+      const rgbaMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(val);
+      if (!rgbaMatch) throw new Error(`Unexpected color: ${val}`);
+      const fg: Rgb = [Number(rgbaMatch[1]), Number(rgbaMatch[2]), Number(rgbaMatch[3])];
+      const alpha = rgbaMatch[4] === undefined ? 1 : Number(rgbaMatch[4]);
+      if (alpha >= 1 || !backdrop) return fg;
+      return [
+        fg[0] * alpha + backdrop[0] * (1 - alpha),
+        fg[1] * alpha + backdrop[1] * (1 - alpha),
+        fg[2] * alpha + backdrop[2] * (1 - alpha),
+      ];
+    };
+    const lum = (rgb: Rgb) =>
+      rgb.reduce((sum, ch, idx) => {
+        const v = ch / 255;
+        return (
+          sum +
+          [0.2126, 0.7152, 0.0722][idx] *
+            (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+        );
+      }, 0);
+    const ratio = (a: Rgb, b: Rgb) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+
+    const surfaceKeys = ["--bg-sidebar", "--bg-list", "--bg-reader", "--bg-surface"] as const;
+    const textKeys = ["--text-primary", "--text-secondary", "--text-muted", "--text-faint"] as const;
+
+    const darkBackdrops: Rgb[] = [parseColor(darkTokens["--bg-canvas"]), [32, 32, 32], [48, 50, 56]];
+    for (const fgKey of textKeys) {
+      const fg = parseColor(darkTokens[fgKey]);
+      for (const backdrop of darkBackdrops) {
+        for (const bgKey of surfaceKeys) {
+          const bg = parseColor(darkTokens[bgKey], backdrop);
+          expect(ratio(fg, bg), `dark ${fgKey} on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+
+    const lightBackdrops: Rgb[] = [parseColor(lightTokens["--bg-canvas"]), [243, 243, 243], [218, 224, 232]];
+    for (const fgKey of textKeys) {
+      const fg = parseColor(lightTokens[fgKey]);
+      for (const backdrop of lightBackdrops) {
+        for (const bgKey of surfaceKeys) {
+          const bg = parseColor(lightTokens[bgKey], backdrop);
+          expect(ratio(fg, bg), `light ${fgKey} on ${bgKey}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it("opens Settings with Ctrl+, on Windows in Tauri (and dedupes with hearth://menu)", async () => {
+    setPlatformOverrideForTest("windows");
+    stubTauriApis();
+
+    await act(async () => root!.render(<App />));
+    expect(document.documentElement.dataset.platform).toBe("windows");
+    expect(document.querySelector(".hearth-settings-root")).toBeNull();
+
+    const event = await dispatchKey(",", { ctrlKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+
+    // Subsequent menu event within dedupe window should not break or reopen
+    const menuHandler = windowHandlers.get(HEARTH_EVENTS.MENU);
+    expect(menuHandler).toBeDefined();
+    await act(async () => {
+      menuHandler!({ payload: "settings" });
+    });
+    expect(document.querySelectorAll(".hearth-settings-root")).toHaveLength(1);
+  });
+
+  it("toggles sidebar with Ctrl+Alt+S on Windows", async () => {
+    setPlatformOverrideForTest("windows");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+
+    await act(async () =>
+      root!.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          accounts={BROWSER_DEMO_ACCOUNTS}
+          threads={BROWSER_DEMO_THREADS}
+          api={{ enqueueOp: vi.fn(), undoOp: vi.fn() }}
+        />,
+      ),
+    );
+
+    const shell = document.querySelector(".app-shell")!;
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+
+    const collapseEvent = await dispatchKey(
+      "s",
+      { ctrlKey: true, altKey: true, code: "KeyS" },
+      document,
+    );
+    expect(collapseEvent.defaultPrevented).toBe(true);
+    expect(shell.getAttribute("data-sidebar")).toBe("rail");
+
+    const expandEvent = await dispatchKey(
+      "s",
+      { ctrlKey: true, altKey: true, code: "KeyS" },
+      document,
+    );
+    expect(expandEvent.defaultPrevented).toBe(true);
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+  });
+
+  it("switches accounts with Ctrl+0..9 on Windows, prevents default on Ctrl+0, and never resets zoom", async () => {
+    setPlatformOverrideForTest("windows");
+    await act(async () => root!.render(<App />));
+
+    // Zoom in with Ctrl+= on Windows
+    const zoomInEvent = await dispatchKey("=", { ctrlKey: true });
+    expect(zoomInEvent.defaultPrevented).toBe(true);
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
+
+    // Ctrl+1 switches to first account
+    const acct1Btn = () =>
+      document.querySelector<HTMLButtonElement>(
+        `[data-testid="sidebar-account-${BROWSER_DEMO_ACCOUNTS[0].id}"]`,
+      )!;
+    const allAcctBtn = () =>
+      document.querySelector<HTMLButtonElement>('[data-testid="sidebar-account-all"]')!;
+
+    const switch1 = await dispatchKey("1", { ctrlKey: true });
+    expect(switch1.defaultPrevented).toBe(true);
+    expect(acct1Btn().getAttribute("aria-pressed")).toBe("true");
+
+    // Ctrl+0 switches back to All Accounts, calls preventDefault(), and keeps zoom at 1.1
+    const switch0 = await dispatchKey("0", { ctrlKey: true });
+    expect(switch0.defaultPrevented).toBe(true);
+    expect(allAcctBtn().getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
+
+    // Even inside Settings (outside inbox shortcuts), Ctrl+0 still calls preventDefault() and keeps zoom at 1.1
+    await dispatchKey(",", { ctrlKey: true });
+    expect(document.querySelector(".hearth-settings-root")).not.toBeNull();
+    const settingsCtrl0 = await dispatchKey("0", { ctrlKey: true });
+    expect(settingsCtrl0.defaultPrevented).toBe(true);
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
+
+    // Ctrl+- zooms back down to 1 on Windows
+    const zoomOutEvent = await dispatchKey("-", { ctrlKey: true });
+    expect(zoomOutEvent.defaultPrevented).toBe(true);
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1");
+  });
+
+  it("preserves Cmd+0 zoom reset and Ctrl+0 account switch on macOS", async () => {
+    setPlatformOverrideForTest("macos");
+    await act(async () => root!.render(<App />));
+
+    await dispatchKey("=", { metaKey: true });
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
+
+    const ctrl0 = await dispatchKey("0", { ctrlKey: true });
+    expect(ctrl0.defaultPrevented).toBe(true);
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1.1");
+
+    const cmd0 = await dispatchKey("0", { metaKey: true });
+    expect(cmd0.defaultPrevented).toBe(true);
+    expect(localStorage.getItem("hearth.zoomFactor")).toBe("1");
+  });
+
+  it("handles Ctrl+K, Ctrl+N, Ctrl+Shift+N, Ctrl+Shift+O, and Ctrl+Enter on Windows", async () => {
+    setPlatformOverrideForTest("windows");
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: {},
+    });
+    const onCompose = vi.fn();
+    const openPopoutSpy = vi
+      .spyOn(popoutModule, "openPopout")
+      .mockResolvedValue(undefined);
+
+    await act(async () =>
+      root!.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          accounts={BROWSER_DEMO_ACCOUNTS}
+          threads={BROWSER_DEMO_THREADS}
+          enableTauriEvents={true}
+          onCompose={onCompose}
+          api={{ enqueueOp: vi.fn(), undoOp: vi.fn() }}
+        />,
+      ),
+    );
+
+    // Ctrl+N opens inline compose
+    const ctrlN = await dispatchKey("n", { ctrlKey: true });
+    expect(ctrlN.defaultPrevented).toBe(true);
+    expect(onCompose).toHaveBeenCalledTimes(1);
+
+    // Ctrl+Shift+N opens pop-out compose
+    const ctrlShiftN = await dispatchKey("N", { ctrlKey: true, shiftKey: true });
+    expect(ctrlShiftN.defaultPrevented).toBe(true);
+    expect(openPopoutSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "compose" }),
+    );
+
+    // Ctrl+Shift+O opens selected thread in pop-out window
+    const ctrlShiftO = await dispatchKey("O", { ctrlKey: true, shiftKey: true });
+    expect(ctrlShiftO.defaultPrevented).toBe(true);
+    expect(openPopoutSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "thread" }),
+    );
+
+    // Ctrl+K opens Command Palette
+    const ctrlK = await dispatchKey("k", { ctrlKey: true });
+    expect(ctrlK.defaultPrevented).toBe(true);
+    expect(document.querySelector(".command-palette-overlay.is-open")).not.toBeNull();
+    await dispatchKey("Escape");
+
+    // Ctrl+Enter triggers explicit send confirmation in ComposeModal
+    const sendSpy = vi.fn().mockResolvedValue({
+      provider_message_id: "msg-1",
+      provider_thread_id: "thr-1",
+      sent_at: "2026-12-15T12:00:00Z",
+    });
+    await act(async () =>
+      root!.render(
+        <ComposeModal
+          isOpen={true}
+          accounts={BROWSER_DEMO_ACCOUNTS}
+          initialAccountId={BROWSER_DEMO_ACCOUNTS[0].id}
+          initialTo="recipient@example.com"
+          initialSubject="Windows check"
+          initialBody="Hello from Windows"
+          onClose={() => {}}
+          onSend={sendSpy}
+        />,
+      ),
+    );
+    const modal = document.querySelector(".compose-modal")!;
+    expect(modal.textContent).toContain("Ctrl+Enter");
+    expect(modal.textContent).not.toContain("⌘");
+
+    await dispatchKey("Enter", { ctrlKey: true }, modal);
+    expect(document.querySelector(".ai-draft-confirm")).not.toBeNull();
+    await dispatchKey("Enter", { ctrlKey: true }, modal);
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders Ctrl/Alt/Shift shortcut hints and never ⌘ on Windows, while keeping ⌘ on macOS", () => {
+    setPlatformOverrideForTest("windows");
+    const winHud = renderToStaticMarkup(<ShortcutsHud open={true} onClose={() => {}} />);
+    expect(winHud).toContain("Ctrl+K");
+    expect(winHud).toContain("Ctrl+,");
+    expect(winHud).toContain("Ctrl+R");
+    expect(winHud).toContain("Ctrl+A");
+    expect(winHud).toContain("Ctrl+Alt+S");
+    expect(winHud).toContain("Ctrl+0–9");
+    expect(winHud).toContain("Alt+0–4");
+    expect(winHud).toContain("Hold Ctrl");
+    expect(winHud).not.toMatch(/[⌘⌥⌃⇧]/);
+
+    const winLayout = renderToStaticMarkup(
+      <LayoutSettings config={BROWSER_DEMO_CONFIG} onChange={() => {}} />,
+    );
+    expect(winLayout).toContain("Ctrl+K");
+    expect(winLayout).toContain("Ctrl+,");
+    expect(winLayout).toContain("Ctrl+R");
+    expect(winLayout).toContain("Ctrl+Enter");
+    expect(winLayout).toContain("Ctrl+=");
+    expect(winLayout).toContain("Ctrl+-");
+    expect(winLayout).toContain("Follows Windows appearance automatically");
+    expect(winLayout).not.toContain("Zoom In / Out / Reset");
+    expect(winLayout).not.toMatch(/[⌘⌥⌃⇧]/);
+
+    const winPaletteItems = buildCommandPaletteItems({
+      categories: DEFAULT_SPLIT_CATEGORIES,
+      accounts: BROWSER_DEMO_ACCOUNTS,
+      selectedThread: BROWSER_DEMO_THREADS[0],
+      canUndo: false,
+      onCompose: () => {},
+      onReply: () => {},
+      onArchive: () => {},
+      onTrash: () => {},
+      onToggleStar: () => {},
+      onToggleUnread: () => {},
+      onUndo: () => {},
+      onSwitchCategory: () => {},
+      onSwitchUpdatesSubCategory: () => {},
+      onSwitchAccount: () => {},
+      onOpenSettings: () => {},
+      onToggleTheme: () => {},
+    });
+    expect(winPaletteItems.find((i) => i.id === "select-all")?.hint).toBe("Ctrl+A");
+    expect(winPaletteItems.find((i) => i.id === "sync-now")?.hint).toBe("Ctrl+R");
+    expect(winPaletteItems.find((i) => i.id === "open-settings")?.hint).toBe("Ctrl+,");
+    expect(winPaletteItems.find((i) => i.id === "acct-all")?.hint).toBe("Ctrl+0");
+    expect(winPaletteItems.some((i) => /[⌘⌥⌃⇧]/.test(`${i.label} ${i.hint ?? ""}`))).toBe(false);
+
+    const winToolbar = renderToStaticMarkup(
+      <FormatToolbar
+        editor={null}
+        linkEditorOpen={false}
+        onOpenLinkEditor={() => {}}
+        onCloseLinkEditor={() => {}}
+      />,
+    );
+    expect(winToolbar).toContain("Bold (Ctrl+B)");
+    expect(winToolbar).toContain("Strikethrough (Ctrl+Shift+S)");
+    expect(winToolbar).not.toContain("⌘");
+
+    const winInbox = renderToStaticMarkup(
+      <SplitInboxView
+        categories={DEFAULT_SPLIT_CATEGORIES}
+        accounts={BROWSER_DEMO_ACCOUNTS}
+        threads={BROWSER_DEMO_THREADS}
+      />,
+    );
+    expect(winInbox).toContain("Open Command Palette (Ctrl+K)");
+    expect(winInbox).toContain("Open Settings (Ctrl+,)");
+    expect(winInbox).toContain("Collapse sidebar (Ctrl+Alt+S)");
+    expect(winInbox).toContain("All Accounts (Ctrl+0)");
+    expect(winInbox).not.toMatch(/[⌘⌥⌃⇧]/);
+
+    // Switch back to macOS and verify symbols remain untouched
+    setPlatformOverrideForTest("macos");
+    const macHud = renderToStaticMarkup(<ShortcutsHud open={true} onClose={() => {}} />);
+    expect(macHud).toContain("⌘K");
+    expect(macHud).toContain("⌘,");
+    expect(macHud).toContain("⌘⌥S");
+    expect(macHud).toContain("⌃0–⌃9");
+    expect(macHud).toContain("Hold ⌃");
+
+    const macLayout = renderToStaticMarkup(
+      <LayoutSettings config={BROWSER_DEMO_CONFIG} onChange={() => {}} />,
+    );
+    expect(macLayout).toContain("⌘K");
+    expect(macLayout).toContain("⌘0");
+    expect(macLayout).toContain("Follows macOS appearance automatically");
+  });
+
+  it("renders PC and Windows Credential Manager copy on Windows while preserving macOS copy on macOS", () => {
+    setPlatformOverrideForTest("windows");
+
+    const winNetLog = renderToStaticMarkup(
+      <NetworkLogView entries={[]} autoSync={false} />,
+    );
+    expect(winNetLog).toContain("What Left My PC");
+    expect(winNetLog).toContain("On This PC");
+    expect(winNetLog).not.toContain("What Left My Mac");
+    expect(winNetLog).not.toContain("On This Mac");
+
+    const winPrivacy = renderToStaticMarkup(
+      <PrivacyControlsSettings
+        config={BROWSER_DEMO_CONFIG}
+        onChange={() => {}}
+      />,
+    );
+    expect(winPrivacy).toContain("What Left My PC");
+    expect(winPrivacy).toContain("Windows Credential Manager");
+    expect(winPrivacy).toContain("Credential Manager Hygiene");
+    expect(winPrivacy).toContain("locally on your PC");
+    expect(winPrivacy).not.toContain("What Left My Mac");
+    expect(winPrivacy).not.toContain("macOS Keychain");
+
+    const winSettings = renderToStaticMarkup(
+      <SettingsPanel
+        config={BROWSER_DEMO_CONFIG}
+        onSave={async (c) => c}
+        initialTab="privacy_controls"
+      />,
+    );
+    expect(winSettings).toContain("What Left My PC");
+    expect(winSettings).not.toContain("What Left My Mac");
+
+    expect(classifyEndpointPrivacy("http://127.0.0.1:11434").label).toBe("Stays on this PC");
+    expect(offlinePrivacyBadge().label).toBe("Stays on this PC");
+    const normalizedBackendBadge = renderToStaticMarkup(
+      <PrivacyBadge
+        badge={{
+          scope: "on_this_mac",
+          host: "127.0.0.1",
+          label: "Stays on this Mac",
+          leaves_device: false,
+          is_cloud: false,
+        }}
+      />,
+    );
+    expect(normalizedBackendBadge).toContain("Stays on this PC");
+    expect(normalizedBackendBadge).toContain("stays strictly on this PC");
+    expect(normalizedBackendBadge).not.toContain("Mac");
+
+    const winKeychain = renderToStaticMarkup(
+      <KeychainSecretControl
+        itemKey="hearth.jev"
+        suggestedItemKey="hearth.jev"
+        initialHasSecret={true}
+      />,
+    );
+    expect(winKeychain).toContain("Stored in Credential Manager");
+    expect(winKeychain).toContain("Save to Credential Manager");
+    expect(winKeychain).not.toContain("Keychain");
+
+    const winGmailSetup = renderToStaticMarkup(
+      <GmailClientSetup
+        initialStatus={{
+          configured: false,
+          source: "none",
+          client_id_hint: null,
+          has_client_secret: false,
+          project_id: null,
+          hearth_oauth_available: true,
+        }}
+        checklistOpen={true}
+      />,
+    );
+    expect(winGmailSetup).toContain("straight to Credential Manager");
+    expect(winGmailSetup).toContain("directly from this PC");
+    expect(winGmailSetup).not.toContain("Keychain");
+    expect(winGmailSetup).not.toContain("this Mac");
+
+    const winNotif = renderToStaticMarkup(
+      <NotificationsSettings config={BROWSER_DEMO_CONFIG} onChange={() => {}} />,
+    );
+    expect(winNotif).toContain("native Windows notifications");
+    expect(winNotif).not.toContain("macOS");
+
+    // Verify macOS copy remains untouched on macOS
+    setPlatformOverrideForTest("macos");
+    const macNetLog = renderToStaticMarkup(
+      <NetworkLogView entries={[]} autoSync={false} />,
+    );
+    expect(macNetLog).toContain("What Left My Mac");
+    expect(macNetLog).toContain("On This Mac");
+
+    const macPrivacy = renderToStaticMarkup(
+      <PrivacyControlsSettings
+        config={BROWSER_DEMO_CONFIG}
+        onChange={() => {}}
+      />,
+    );
+    expect(macPrivacy).toContain("What Left My Mac");
+    expect(macPrivacy).toContain("macOS Keychain");
+    expect(classifyEndpointPrivacy("http://127.0.0.1:11434").label).toBe("Stays on this Mac");
+    expect(ALL_ACCOUNT_ID).toBe("all");
+  });
+});

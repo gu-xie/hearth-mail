@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isWindows } from "./platform";
 
 export interface WindowDragMouseDownEvent {
   button: number;
@@ -22,6 +23,7 @@ export function startWindowDragOnMouseDown(event: WindowDragMouseDownEvent): voi
     return;
   }
   if (
+    !isWindows() &&
     event.clientX >= 0 &&
     event.clientX < 76 &&
     event.clientY >= 0 &&

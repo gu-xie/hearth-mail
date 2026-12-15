@@ -1,13 +1,14 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { secretStoreShortName } from "../shared/platform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { GmailOAuthClientStatus } from "../../contracts";
 import {
   EMPTY_GMAIL_CLIENT_STATUS,
-  GOOGLE_CLOUD_CHECKLIST,
   defaultGmailSetupApi,
   describeGmailClientStatus,
   errorMessage,
+  getGoogleCloudChecklist,
   looksLikeClientSecretFile,
   looksLikeGoogleClientId,
   type GmailSetupApi,
@@ -103,7 +104,7 @@ export function GmailClientSetup({
       return;
     }
     const text = await file.text();
-    await run(() => api.importJson(text), "Client imported into Keychain.");
+    await run(() => api.importJson(text), `Client imported into ${secretStoreShortName()}.`);
   }
 
   async function handlePaste(e: React.FormEvent) {
@@ -111,15 +112,17 @@ export function GmailClientSetup({
     const trimmed = clientId.trim();
     if (trimmed.startsWith("{")) {
       // Pasted the whole JSON file into the field.
-      await run(() => api.importJson(trimmed), "Client imported into Keychain.");
+      await run(() => api.importJson(trimmed), `Client imported into ${secretStoreShortName()}.`);
       return;
     }
     await run(
       () => api.setClientId(trimmed, clientSecret.trim() || null),
-      "Client ID saved to Keychain.",
+      `Client ID saved to ${secretStoreShortName()}.`,
     );
   }
 
+  const storeLabel = secretStoreShortName();
+  const checklist = getGoogleCloudChecklist();
   const summary = describeGmailClientStatus(status);
   const showImport = !status.configured || replacing || status.source === "env";
 
@@ -151,7 +154,7 @@ export function GmailClientSetup({
             <button
               type="button"
               className="hearth-btn small danger"
-              onClick={() => void run(() => api.clear(), "Client removed from Keychain.")}
+              onClick={() => void run(() => api.clear(), `Client removed from ${storeLabel}.`)}
               disabled={busy}
             >
               Remove
@@ -184,7 +187,7 @@ export function GmailClientSetup({
             </span>
             <span className="hearth-dropzone-title">
               {busy ? (
-                "Importing into Keychain…"
+                `Importing into ${storeLabel}…`
               ) : (
                 <>
                   Drop <code className="hearth-mono">client_secret_….json</code> here
@@ -193,7 +196,7 @@ export function GmailClientSetup({
             </span>
             <span className="hearth-dropzone-sub">
               or press <KeyboardHint>Enter</KeyboardHint> to choose the file · goes
-              straight to Keychain
+              straight to {storeLabel}
             </span>
           </button>
           <input
@@ -246,7 +249,7 @@ export function GmailClientSetup({
                   !(looksLikeGoogleClientId(clientId) || clientId.trim().startsWith("{"))
                 }
               >
-                Save to Keychain
+                Save to {storeLabel}
               </button>
             </form>
           )}
@@ -300,7 +303,7 @@ export function GmailClientSetup({
         </button>
         {showChecklist && (
           <ol className="hearth-checklist-steps">
-            {GOOGLE_CLOUD_CHECKLIST.map((step) => (
+            {checklist.map((step) => (
               <li key={step.id}>
                 <div className="hearth-checklist-copy">
                   <div className="hearth-checklist-title">{step.title}</div>

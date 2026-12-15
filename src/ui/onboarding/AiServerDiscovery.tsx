@@ -7,6 +7,11 @@ import type {
 import { badgeClassForScope } from "../privacy/PrivacyBadge.tsx";
 import { Icon } from "../shared/Icon";
 import {
+  deviceNoun,
+  staysOnDeviceLabel,
+  whatLeftMyDeviceTitle,
+} from "../shared/platform";
+import {
   applyDiscoveredServer,
   defaultAiDiscoveryApi,
   defaultModelFor,
@@ -84,7 +89,7 @@ export function AiServerDiscovery({
           disabled={scanning !== null}
           onClick={() => void scan("mac")}
         >
-          {scanning === "mac" ? "Scanning…" : "Scan this Mac"}
+          {scanning === "mac" ? "Scanning…" : `Scan this ${deviceNoun()}`}
         </button>
         <form
           className="hearth-ai-discovery-host"
@@ -115,7 +120,7 @@ export function AiServerDiscovery({
       </div>
       <p className="hearth-toggle-desc">
         Checks Ollama (11434), LM Studio (1234), llama.cpp (8080, 8081) and vLLM (8000) only when
-        you click. Public hosts are never scanned; each probe shows in What Left My Mac.
+        you click. Public hosts are never scanned; each probe shows in {whatLeftMyDeviceTitle()}.
       </p>
 
       {error && (
@@ -176,7 +181,9 @@ function ServerRow({
           <span className="hearth-ai-server-name">{server.label}</span>
         </span>
         <span className={`hearth-badge ${badgeClassForScope(server.badge.scope, server.badge.host)}`}>
-          {server.badge.label}
+          {server.badge.scope === "on_this_mac" && server.badge.label === "Stays on this Mac"
+            ? staysOnDeviceLabel()
+            : server.badge.label}
         </span>
         <span className="hearth-ai-server-url hearth-mono tabular">
           {server.base_url} · {server.latency_ms} ms

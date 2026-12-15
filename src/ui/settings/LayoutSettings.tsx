@@ -1,5 +1,11 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import {
+  enterKeyLabel,
+  formatShortcut,
+  isWindows,
+  osName,
+} from "../shared/platform";
 import type { AppConfig, LayoutDensity, ThemeMode } from "../../contracts";
 import { LAYOUT_DENSITIES, SHORTCUT_MAPS, THEME_MODES } from "./configUtils";
 
@@ -14,23 +20,25 @@ interface ThemeOption {
   subtitle: string;
 }
 
-const THEME_OPTIONS: ReadonlyArray<ThemeOption> = [
-  {
-    id: "system",
-    title: "System",
-    subtitle: "Follows macOS appearance automatically",
-  },
-  {
-    id: "dark",
-    title: "Dark",
-    subtitle: "Smoked Glass & Graphite",
-  },
-  {
-    id: "light",
-    title: "Light",
-    subtitle: "Frosted Glass & Mist Grey",
-  },
-];
+function getThemeOptions(): ThemeOption[] {
+  return [
+    {
+      id: "system",
+      title: "System",
+      subtitle: `Follows ${osName()} appearance automatically`,
+    },
+    {
+      id: "dark",
+      title: "Dark",
+      subtitle: "Smoked Glass & Graphite",
+    },
+    {
+      id: "light",
+      title: "Light",
+      subtitle: "Frosted Glass & Mist Grey",
+    },
+  ];
+}
 
 interface ShortcutItem {
   action: string;
@@ -43,6 +51,7 @@ interface ShortcutGroup {
 }
 
 function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
+  const win = isWindows();
   const archiveLabel =
     shortcutMap === "superhuman"
       ? "Done (Archive) / Instant Undo"
@@ -57,13 +66,16 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
       label: "Navigation & Search",
       items: [
         { action: "Mail Search", keys: ["/"] },
-        { action: paletteLabel, keys: ["⌘K"] },
+        { action: paletteLabel, keys: [formatShortcut({ mod: true, key: "K" })] },
         { action: "Next / Previous thread", keys: ["J", "K"] },
-        { action: "Open / Focus thread", keys: ["↵"] },
+        { action: "Open / Focus thread", keys: [enterKeyLabel()] },
         { action: "Scroll thread reader", keys: ["Space", "Shift+Space"] },
         { action: "Inbox tabs (Primary–Forums) / All", keys: ["1–5", "0"] },
         { action: "Needs Reply / Spam", keys: ["6", "9"] },
-        { action: "Updates sub-labels", keys: ["[", "]", "⌥0–⌥4"] },
+        {
+          action: "Updates sub-labels",
+          keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
+        },
         { action: "Previous / Next category", keys: ["←", "→"] },
         { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
         { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
@@ -83,7 +95,10 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
     {
       label: "Compose & Reply",
       items: [
-        { action: "Compose / Explicit Send", keys: ["C", "⌘↵"] },
+        {
+          action: "Compose / Explicit Send",
+          keys: ["C", formatShortcut({ mod: true, key: "Enter" })],
+        },
         { action: "Reply with AI Review", keys: ["R"] },
         { action: "Reply All", keys: ["A"] },
         { action: "Forward", keys: ["F"] },
@@ -94,15 +109,24 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
       items: [
         { action: "Toggle Light / Dark Theme", keys: ["L"] },
         { action: "Keyboard Shortcuts HUD", keys: ["?"] },
-        { action: "Open Settings", keys: ["⌘,"] },
-        { action: "Sync Now / Force Refresh", keys: ["⌘R"] },
-        { action: "Zoom In / Out / Reset", keys: ["⌘+", "⌘-", "⌘0"] },
+        {
+          action: "Open Settings",
+          keys: [formatShortcut({ mod: true, key: "," })],
+        },
+        {
+          action: "Sync Now / Force Refresh",
+          keys: [formatShortcut({ mod: true, key: "R" })],
+        },
+        win
+          ? { action: "Zoom In / Out", keys: ["Ctrl+=", "Ctrl+-"] }
+          : { action: "Zoom In / Out / Reset", keys: ["⌘+", "⌘-", "⌘0"] },
       ],
     },
   ];
 }
 
 export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
+  const themeOptions = getThemeOptions();
   const shortcutGroups = getShortcutGroups(config.layout.shortcut_map);
 
   return (
@@ -125,7 +149,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
         </div>
 
         <div className="hearth-theme-options">
-          {THEME_OPTIONS.filter((opt) => THEME_MODES.includes(opt.id)).map(
+          {themeOptions.filter((opt) => THEME_MODES.includes(opt.id)).map(
             (option) => {
               const selected = config.layout.theme === option.id;
               return (

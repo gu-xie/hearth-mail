@@ -167,7 +167,7 @@ const BASE_STYLE = `
     margin: 0;
     padding: 4px 2px 8px;
     color: #1f2328;
-    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
     overflow-wrap: anywhere;
     word-break: normal;
   }

@@ -1,4 +1,5 @@
 import { hearthApi } from "../../contracts/commands";
+import { staysOnDeviceLabel } from "../shared/platform";
 import type {
   DraftReplyMode,
   DraftRequest,
@@ -49,10 +50,14 @@ export function resolvePrivacyBadge(
   leavesDevice?: boolean,
 ): { scope: PrivacyScope; className: string; label: string } {
   if (badge) {
+    const label =
+      badge.scope === "on_this_mac" && badge.label === "Stays on this Mac"
+        ? staysOnDeviceLabel()
+        : badge.label;
     return {
       scope: badge.scope,
       className: privacyBadgeClass(badge.scope, badge.host),
-      label: badge.label,
+      label,
     };
   }
   if (leavesDevice) {
@@ -65,7 +70,7 @@ export function resolvePrivacyBadge(
   return {
     scope: "on_this_mac",
     className: "badge-mac",
-    label: "Stays on this Mac",
+    label: staysOnDeviceLabel(),
   };
 }
 

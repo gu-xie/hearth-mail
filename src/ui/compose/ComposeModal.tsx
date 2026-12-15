@@ -1,5 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { formatShortcut } from "../shared/platform";
 import {
   useCallback,
   useEffect,
@@ -822,7 +823,11 @@ export function ComposeModal({
               type="button"
               className="btn-icon"
               aria-label="Close compose modal"
-              title={onPopout ? "Close and keep edits locally. Resume drafts from the command palette (⌘K)." : "Close"}
+              title={
+                onPopout
+                  ? `Close and keep edits locally. Resume drafts from the command palette (${formatShortcut({ mod: true, key: "K" })}).`
+                  : "Close"
+              }
               disabled={isSending}
               onClick={handleClose}
             >
@@ -1192,7 +1197,7 @@ export function ComposeModal({
             <span className="ai-draft-confirm-copy">
               <Icon name="send" size={14} />
               <span>
-                Confirm sending this message? Press <KeyboardHint>⌘↵</KeyboardHint>{" "}
+                Confirm sending this message? Press <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>{" "}
                 again or click Send.
               </span>
             </span>
@@ -1241,7 +1246,7 @@ export function ComposeModal({
             >
               <Icon name="send" size={14} />
               <span>{isSending ? "Sending..." : "Send"}</span>
-              <KeyboardHint>⌘↵</KeyboardHint>
+              <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>
             </button>
           </div>
         </div>

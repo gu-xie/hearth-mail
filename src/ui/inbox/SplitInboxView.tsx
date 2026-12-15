@@ -26,6 +26,12 @@ import { HearthEmblem } from "../shared/HearthEmblem";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { Icon } from "../shared/Icon";
 import {
+  formatAccountShortcut,
+  formatShortcut,
+  formatUpdatesSubShortcut,
+  isPlatformModOnly,
+} from "../shared/platform";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -264,7 +270,8 @@ function buildSyncButtonTooltip(options: {
   nowMs: number;
 }): string {
   const { isSyncing, lastSyncedAt, accounts, activeAccountId, syncFailures, nowMs } = options;
-  if (isSyncing) return "Syncing… (⌘R)";
+  const syncKey = formatShortcut({ mod: true, key: "R" });
+  if (isSyncing) return `Syncing… (${syncKey})`;
   const scopedAccounts = accounts.filter(
     (account) => activeAccountId === ALL_ACCOUNT_ID || account.id === activeAccountId,
   );
@@ -277,7 +284,7 @@ function buildSyncButtonTooltip(options: {
         formatAccountSyncStatus(account.display_name ?? account.email, issue, nowMs),
       )
       .join(" · ");
-    return `${summary} · Retry sync (⌘R)`;
+    return `${summary} · Retry sync (${syncKey})`;
   }
   const latestAccountSync = scopedAccounts
     .map((account) => account.last_sync_at)
@@ -290,12 +297,12 @@ function buildSyncButtonTooltip(options: {
       hour: "numeric",
       minute: "2-digit",
     });
-    return `Last synced ${formatted} · Sync now (⌘R)`;
+    return `Last synced ${formatted} · Sync now (${syncKey})`;
   }
   if (scopedAccounts.length > 0) {
-    return "Not synced yet · Sync now (⌘R)";
+    return `Not synced yet · Sync now (${syncKey})`;
   }
-  return "Sync now (⌘R)";
+  return `Sync now (${syncKey})`;
 }
 
 function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
@@ -437,11 +444,30 @@ export function SplitInboxView({
     document.addEventListener("keydown", back);
     return () => document.removeEventListener("keydown", back);
   }, [searchOpen, shortcutsEnabled, narrow, reading, setReading]);
+  const lastSidebarMenuToggleAtRef = useRef<number | null>(null);
+  const lastSidebarKeyToggleAtRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!shortcutsEnabled || nativeWindow) return;
+    if (!shortcutsEnabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey && event.altKey && !event.ctrlKey && event.key.toLowerCase() === "s") {
+      if (
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        isPlatformModOnly(event) &&
+        event.altKey &&
+        !event.shiftKey &&
+        (event.key.toLowerCase() === "s" || event.code === "KeyS")
+      ) {
         event.preventDefault();
+        if (event.repeat) return;
+        if (nativeWindow) {
+          const now = Date.now();
+          const lastMenuAt = lastSidebarMenuToggleAtRef.current;
+          if (lastMenuAt !== null && now - lastMenuAt < 300) {
+            lastSidebarMenuToggleAtRef.current = null;
+            return;
+          }
+          lastSidebarKeyToggleAtRef.current = now;
+        }
         toggleSidebar();
       }
     };
@@ -453,7 +479,16 @@ export function SplitInboxView({
     let active = true;
     let unlisten: (() => void) | undefined;
     void getCurrentWindow().listen<string>("hearth://pane", ({ payload }) => {
-      if (payload === "sidebar") toggleSidebar();
+      if (payload === "sidebar") {
+        const now = Date.now();
+        const lastKeyAt = lastSidebarKeyToggleAtRef.current;
+        if (lastKeyAt !== null && now - lastKeyAt < 300) {
+          lastSidebarKeyToggleAtRef.current = null;
+          return;
+        }
+        lastSidebarMenuToggleAtRef.current = now;
+        toggleSidebar();
+      }
       if (payload === "list") setLayout((prev) => ({ ...prev, listHidden: !prev.listHidden }));
     }).then((stop) => { if (active) unlisten = stop; else stop(); });
     return () => { active = false; unlisten?.(); };
@@ -2165,10 +2200,10 @@ export function SplitInboxView({
     if (nativeWindow && enableTauriEvents) {
       const accountId = state.accountId === ALL_ACCOUNT_ID ? accounts[0]?.id : state.accountId;
       windows.push({
-        id: "popout-thread", label: "Open in New Window", group: "Navigation", hint: "⌘⇧O",
+        id: "popout-thread", label: "Open in New Window", group: "Navigation", hint: formatShortcut({ mod: true, shift: true, key: "O" }),
         disabled: !selectedThread, run: () => { if (selectedThread) handlePopout(selectedThread); },
       }, {
-        id: "popout-compose", label: "New Message in New Window", group: "App", hint: "⌘⇧N",
+        id: "popout-compose", label: "New Message in New Window", group: "App", hint: formatShortcut({ mod: true, shift: true, key: "N" }),
         disabled: !accountId, run: () => {
           if (accountId) void openPopout({ kind: "compose", id: newComposeId(accountId), accountId })
             .catch(() => setPopoutError(true));
@@ -2734,7 +2769,7 @@ export function SplitInboxView({
               aria-pressed={state.accountId === ALL_ACCOUNT_ID}
               data-testid="sidebar-account-all"
               onClick={() => handleSwitchAccount(ALL_ACCOUNT_ID)}
-              title="All Accounts (⌃0)"
+              title={`All Accounts (${formatAccountShortcut(0)})`}
             >
               <span className="nav-item-left">
                 <span
@@ -2747,7 +2782,7 @@ export function SplitInboxView({
               </span>
               <span className="nav-item-right">
                 {ctrlHeld ? (
-                  <KeyboardHint subtle>⌃0</KeyboardHint>
+                  <KeyboardHint subtle>{formatAccountShortcut(0)}</KeyboardHint>
                 ) : (
                   <span className="count-pill tabular">
                     {accountUnread.totalUnread || ""}
@@ -2761,7 +2796,7 @@ export function SplitInboxView({
               const active = state.accountId === account.id;
               const unread = accountUnread.byAccount[account.id] ?? 0;
               const label = account.display_name ?? account.email;
-              const shortcut = idx < 9 ? `⌃${idx + 1}` : null;
+              const shortcut = idx < 9 ? formatAccountShortcut(idx + 1) : null;
 
               return (
                 <button
@@ -2814,13 +2849,13 @@ export function SplitInboxView({
             type="button"
             className="settings-launch-btn"
             onClick={handleOpenSettings}
-            title="Open Settings (⌘,)"
+            title={`Open Settings (${formatShortcut({ mod: true, key: "," })})`}
           >
             <span className="nav-item-left">
               <Icon name="settings" />
               <span>Settings</span>
             </span>
-            <KeyboardHint>⌘,</KeyboardHint>
+            <KeyboardHint>{formatShortcut({ mod: true, key: "," })}</KeyboardHint>
           </button>
           <div className="sidebar-footer-utils">
             <button
@@ -2855,7 +2890,11 @@ export function SplitInboxView({
               <button
                 type="button"
                 className="pane-control pane-control-icon"
-                title={sidebar === "expanded" ? "Collapse sidebar (⌘⌥S)" : "Expand sidebar (⌘⌥S)"}
+                title={
+                  sidebar === "expanded"
+                    ? `Collapse sidebar (${formatShortcut({ mod: true, alt: true, key: "S" })})`
+                    : `Expand sidebar (${formatShortcut({ mod: true, alt: true, key: "S" })})`
+                }
                 aria-label={sidebar === "expanded" ? "Collapse sidebar" : "Expand sidebar"}
                 aria-expanded={sidebar === "expanded"}
                 aria-controls="inbox-sidebar"
@@ -2914,10 +2953,10 @@ export function SplitInboxView({
                 type="button"
                 className="cmd-trigger"
                 onClick={() => dispatch({ type: "SET_PALETTE_OPEN", open: true })}
-                aria-label="Open Command Palette (⌘K)"
-                title="Open Command Palette (⌘K)"
+                aria-label={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
+                title={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
               >
-                <KeyboardHint>⌘K</KeyboardHint>
+                <KeyboardHint>{formatShortcut({ mod: true, key: "K" })}</KeyboardHint>
               </button>
             </div>
           </div>
@@ -2975,7 +3014,7 @@ export function SplitInboxView({
                     tabIndex={allActive ? 0 : -1}
                     data-testid="updates-sublabel-all"
                     className={`updates-sublabel-tab ${allActive ? "active" : ""}`}
-                    title="All Updates (⌥0 · [ / ])"
+                    title={`All Updates (${formatUpdatesSubShortcut(0)} · [ / ])`}
                     onClick={() => handleSwitchUpdatesSubCategory(ALL_CATEGORY_ID)}
                   >
                     <span>All</span>
@@ -3006,7 +3045,7 @@ export function SplitInboxView({
                     tabIndex={subActive ? 0 : -1}
                     data-testid={`updates-sublabel-${sub.slug}`}
                     className={`updates-sublabel-tab ${subActive ? "active" : ""}`}
-                    title={`${sub.name} (⌥${idx + 1} · [ / ])`}
+                    title={`${sub.name} (${formatUpdatesSubShortcut(idx + 1)} · [ / ])`}
                     onClick={() => handleSwitchUpdatesSubCategory(sub.id)}
                   >
                     <span

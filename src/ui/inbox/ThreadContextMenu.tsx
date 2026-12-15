@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { formatShortcut } from "../shared/platform";
 import {
   isNeedsReplyCategory,
   isSpamThread,
@@ -567,7 +568,7 @@ export function ThreadContextMenu({
                   <Icon name="popout" />
                   <span className="thread-context-item-label">Open in New Window</span>
                 </span>
-                <KeyboardHint subtle>⌘⇧O</KeyboardHint>
+                <KeyboardHint subtle>{formatShortcut({ mod: true, shift: true, key: "O" })}</KeyboardHint>
               </button>
             )}
 

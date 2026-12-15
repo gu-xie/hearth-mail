@@ -1,4 +1,5 @@
 import type { AppConfig, UpdateCheckResult } from "../../contracts";
+import { whatLeftMyDeviceTitle } from "../shared/platform";
 import {
   ReleaseNotes,
   useReleaseNotes,
@@ -174,7 +175,7 @@ export function UpdatesSettings({
           <code className="hearth-mono">{RELEASES_API_ENDPOINT}</code> (at most
           once per version per session) with no account, device or usage
           identifiers. Every check, release-notes request and download is listed
-          in What Left My Mac. Downloads are verified against the Hearth Mail
+          in {whatLeftMyDeviceTitle()}. Downloads are verified against the Hearth Mail
           signing key before they are installed.
           {!allowed && " Checks are off while local-only mode is on."}
         </p>
