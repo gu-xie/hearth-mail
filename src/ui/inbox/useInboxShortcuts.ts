@@ -61,6 +61,15 @@ export function isEditableEventTarget(
 ): boolean {
   if (!target || typeof target !== "object") return false;
   const el = target as ElementLike;
+  if (typeof el.closest === "function") {
+    try {
+      if (el.closest("[inert], .is-exiting")) {
+        return false;
+      }
+    } catch {
+      // Ignore invalid selector in non-DOM mocks
+    }
+  }
   const tag = (el.tagName ?? "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") {
     return true;
@@ -91,6 +100,15 @@ export function isModalOrPopoverTarget(
 ): boolean {
   if (!target || typeof target !== "object") return false;
   const el = target as ElementLike;
+  if (typeof el.closest === "function") {
+    try {
+      if (el.closest("[inert], .is-exiting")) {
+        return false;
+      }
+    } catch {
+      // Ignore invalid selector in non-DOM mocks
+    }
+  }
   const role = (el.getAttribute?.("role") ?? "").toLowerCase();
   if (role === "dialog" || role === "alertdialog" || role === "menu") {
     return true;

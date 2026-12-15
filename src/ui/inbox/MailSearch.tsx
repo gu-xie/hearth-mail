@@ -131,15 +131,29 @@ export function MailSearch({
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
 
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   const restoreFocus = () => {
     const focused = document.activeElement;
+    const prev = previousFocus.current;
+    previousFocus.current = null;
     if (
-      previousFocus.current?.isConnected &&
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
       (focused === document.body || backdropRef.current?.contains(focused))
     ) {
-      previousFocus.current.focus();
+      prev.focus();
     }
-    previousFocus.current = null;
+    if (
+      document.activeElement instanceof HTMLElement &&
+      backdropRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
   };
 
   const parsed = useMemo(() => parseSpotlightQuery(rawQuery), [rawQuery]);
@@ -179,6 +193,9 @@ export function MailSearch({
       input.current?.focus();
     } else if (!open && wasOpen.current) {
       restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
     }
     wasOpen.current = open;
   }, [open]);

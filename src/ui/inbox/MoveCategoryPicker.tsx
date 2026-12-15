@@ -27,10 +27,16 @@ export function MoveCategoryPicker({
   const [activeIndex, setActiveIndex] = useState(0);
   const [present, setPresent] = useState(open && targetThreads.length > 0);
   const [renderedThreads, setRenderedThreads] = useState<Thread[]>(targetThreads);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
+
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const isOpen = open && targetThreads.length > 0;
   if (isOpen && targetThreads !== renderedThreads) {
@@ -39,13 +45,22 @@ export function MoveCategoryPicker({
 
   const restoreFocus = () => {
     const focused = document.activeElement;
-    if (
-      previousFocus.current?.isConnected &&
-      (focused === document.body || dialogRef.current?.contains(focused))
-    ) {
-      previousFocus.current.focus();
-    }
+    const prev = previousFocus.current;
     previousFocus.current = null;
+    if (
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
+      (focused === document.body || overlayRef.current?.contains(focused))
+    ) {
+      prev.focus();
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      overlayRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
   };
 
   useLayoutEffect(() => {
@@ -63,6 +78,9 @@ export function MoveCategoryPicker({
       dialogRef.current?.focus({ preventScroll: true });
     } else if (!isOpen && wasOpen.current) {
       restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
     }
     wasOpen.current = isOpen;
   }, [isOpen, assignable, targetThreads]);
@@ -169,6 +187,7 @@ export function MoveCategoryPicker({
 
   return (
     <div
+      ref={overlayRef}
       className={`overlay open move-picker-overlay ${isOpen ? "is-open" : "is-exiting"}`}
       aria-hidden={!isOpen || undefined}
       inert={!isOpen || undefined}

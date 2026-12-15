@@ -476,6 +476,14 @@ describe("Inbox interactive folder switching, search toggle, and window dragging
       searchBtn.click();
     });
     expect(searchBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector(".mail-search-backdrop.is-open")).toBeNull();
+    const exitingSearch = container.querySelector<HTMLElement>(".mail-search-backdrop.is-exiting");
+    if (exitingSearch) {
+      expect(exitingSearch.hasAttribute("inert")).toBe(true);
+      await act(async () => {
+        exitingSearch.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+    }
     expect(container.querySelector(".mail-search")).toBeNull();
   });
 

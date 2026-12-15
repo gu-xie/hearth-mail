@@ -70,19 +70,34 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
 
 export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
   const [present, setPresent] = useState(open);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
 
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   const restoreFocus = () => {
     const focused = document.activeElement;
-    if (
-      previousFocus.current?.isConnected &&
-      (focused === document.body || dialogRef.current?.contains(focused))
-    ) {
-      previousFocus.current.focus();
-    }
+    const prev = previousFocus.current;
     previousFocus.current = null;
+    if (
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
+      (focused === document.body || overlayRef.current?.contains(focused))
+    ) {
+      prev.focus();
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      overlayRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
   };
 
   useLayoutEffect(() => {
@@ -93,6 +108,9 @@ export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
       dialogRef.current?.focus({ preventScroll: true });
     } else if (!open && wasOpen.current) {
       restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
     }
     wasOpen.current = open;
   }, [open]);
@@ -133,6 +151,7 @@ export function ShortcutsHud({ open, onClose }: ShortcutsHudProps) {
 
   return (
     <div
+      ref={overlayRef}
       className={`overlay open shortcuts-hud-overlay ${open ? "is-open" : "is-exiting"}`}
       aria-hidden={!open || undefined}
       inert={!open || undefined}

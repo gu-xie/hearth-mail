@@ -153,15 +153,29 @@ export function ComposeModal({
   const previousFocus = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
 
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   const restoreFocus = () => {
     const focused = document.activeElement;
+    const prev = previousFocus.current;
+    previousFocus.current = null;
     if (
-      previousFocus.current?.isConnected &&
+      prev &&
+      prev !== document.body &&
+      prev.isConnected &&
       (focused === document.body || overlayRef.current?.contains(focused))
     ) {
-      previousFocus.current.focus();
+      prev.focus();
     }
-    previousFocus.current = null;
+    if (
+      document.activeElement instanceof HTMLElement &&
+      overlayRef.current?.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
+    }
   };
 
   useLayoutEffect(() => {
@@ -171,6 +185,9 @@ export function ComposeModal({
       setPresent(true);
     } else if (!isOpen && wasOpen.current) {
       restoreFocus();
+      if (prefersReducedMotion()) {
+        setPresent(false);
+      }
     }
     wasOpen.current = isOpen;
   }, [isOpen]);
