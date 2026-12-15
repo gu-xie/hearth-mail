@@ -2028,6 +2028,48 @@ mod tests {
     }
 
     #[test]
+    fn cleans_leading_label_with_bare_tracking_url_in_plain_text_and_multipart() {
+        // 1. Plain-text-only: leading label + bare tracking URL + body text.
+        let plain_with_copy = concat!(
+            "Sender: https://click.e.example.com/u/?qs=abc123\n",
+            "Your monthly account summary is ready."
+        );
+        let plain_snippet = build_snippet(Some(plain_with_copy), None, None);
+        assert_eq!(plain_snippet, "Sender: Your monthly account summary is ready.");
+        assert!(!plain_snippet.contains("https://"));
+        assert!(!plain_snippet.contains("click.e.example.com"));
+
+        // 2. Plain-text-only: leading label + bare tracking URL only (including truncated ellipsis).
+        let label_only = "Sender: https://click.e.example.com/u/?qs=abc123";
+        let label_snippet = build_snippet(Some(label_only), None, None);
+        assert_eq!(label_snippet, "Sender:");
+        assert!(!label_snippet.contains("https://"));
+
+        let truncated_url = "Sender: https://click.e.example.com/u/?qs=…";
+        assert_eq!(build_snippet(Some(truncated_url), None, None), "Sender:");
+
+        // 3. Multipart with HTML: prefers HTML preheader/copy over leading-label bare tracking URL,
+        //    and strips any leftover bare tracking URL inside HTML text as well.
+        let html = concat!(
+            "<html><head><style>body { margin: 0; }</style></head><body>",
+            "<div style=\"display:none\">Your monthly credit alert is ready&zwnj;&nbsp;&#847;</div>",
+            "<p>Review recent activity at https://click.e.example.com/u/?qs=def456 today.</p>",
+            "</body></html>"
+        );
+        let multipart_snippet = build_snippet(
+            Some(label_only),
+            Some(html),
+            Some(label_only),
+        );
+        assert_eq!(
+            multipart_snippet,
+            "Your monthly credit alert is ready Review recent activity at today."
+        );
+        assert!(!multipart_snippet.contains("https://"));
+        assert!(!multipart_snippet.contains("click.e.example.com"));
+    }
+
+    #[test]
     fn plain_text_removes_leading_markdown_markers_and_separator_runs() {
         let plain = concat!(
             "========================================\n",

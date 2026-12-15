@@ -552,6 +552,47 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     );
   });
 
+  it("strips bracketed and bare tracking URLs in message-list row previews", async () => {
+    const threads = [
+      makeThread(0, {
+        id: "t-bracketed-url",
+        participants: [{ name: "Store", email: "deals@example.com" }],
+        subject: "Spring Offer",
+        snippet:
+          "[https://cdn.example.com/hero.jpg] ----- Save 25% on spring essentials today.",
+      }),
+      makeThread(1, {
+        id: "t-bare-tracking-url",
+        participants: [{ name: "Alerts", email: "alerts@example.com" }],
+        subject: "Monthly Report",
+        snippet:
+          "Sender: https://click.e.example.com/u/?qs=abc123 Your monthly alert is ready.",
+      }),
+    ];
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const rowSnippet = (id: string) =>
+      container.querySelector(`[data-thread-id="${id}"] .row-snippet`)?.textContent ?? "";
+
+    const first = rowSnippet("t-bracketed-url");
+    expect(first).toBe("Save 25% on spring essentials today.");
+    expect(first).not.toMatch(/https?:\/\//i);
+
+    const second = rowSnippet("t-bare-tracking-url");
+    expect(second).toBe("Sender: Your monthly alert is ready.");
+    expect(second).not.toMatch(/https?:\/\//i);
+  });
+
   it("auto-loads older threads when scrolling near bottom and shows only a subtle spinner while loading", async () => {
     const threads = Array.from({ length: 25 }, (_, i) => makeThread(i));
     const onLoadOlderThreads = vi.fn();
