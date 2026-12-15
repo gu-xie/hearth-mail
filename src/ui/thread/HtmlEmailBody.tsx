@@ -10,6 +10,21 @@ export interface HtmlEmailBodyProps {
 
 const MIN_HEIGHT = 48;
 
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+
+/**
+ * Where a click inside the email should go: a URL to open outside the app, `"in-page"` for
+ * `#fragment` links (left to the frame), or `null` when the click was not on a link. Covers
+ * HTML `<a>`/`<area>` and SVG `<a href|xlink:href>`.
+ */
+export function linkTargetForClick(target: Element | null): string | "in-page" | null {
+  const anchor = target?.closest?.("a, area");
+  if (!anchor) return null;
+  const href = (anchor.getAttribute("href") ?? anchor.getAttributeNS(XLINK_NS, "href") ?? "").trim();
+  if (!href) return null;
+  return href.startsWith("#") ? "in-page" : href;
+}
+
 function defaultOpenLink(url: string) {
   void hearthApi.openEmailLink(url).catch(() => {});
 }
@@ -45,13 +60,10 @@ export function HtmlEmailBody({ html, openLink = defaultOpenLink }: HtmlEmailBod
     measure();
 
     const onClick = (event: MouseEvent) => {
-      const target = event.target as Element | null;
-      const anchor = target?.closest?.("a[href]");
-      if (!anchor) return;
-      const href = anchor.getAttribute("href")?.trim() ?? "";
-      if (href.startsWith("#")) return;
+      const target = linkTargetForClick(event.target as Element | null);
+      if (!target || target === "in-page") return;
       event.preventDefault();
-      if (href) openLinkRef.current(href);
+      openLinkRef.current(target);
     };
     doc.addEventListener("click", onClick);
 

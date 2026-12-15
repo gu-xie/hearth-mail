@@ -21,7 +21,15 @@ export interface PreparedEmailHtml {
   blockedRemoteImages: number;
 }
 
-const REMOTE_URL = /^\s*(https?:)?\/\//i;
+/**
+ * Inline (`data:`) sources are the only ones loaded without asking. Browsers drop ASCII
+ * whitespace and control characters inside URLs (`ht&#9;tps:`), so strip them before checking,
+ * and treat every other value (remote, protocol-relative, relative, `cid:`) as remote.
+ */
+function isInlineUrl(value: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /^data:/i.test(value.replace(/[\u0000-\u0020\u007f]/g, ""));
+}
 
 const FORBID_TAGS = [
   "script",
@@ -83,22 +91,33 @@ export function prepareEmailHtml(
   let blockedRemoteImages = 0;
 
   const holdBackRemote = (node: Element) => {
-    if (node.tagName === "IMG") {
-      const src = node.getAttribute("src") ?? "";
+    const tag = node.nodeName.toLowerCase();
+    if (tag === "img") {
       const srcset = node.getAttribute("srcset");
-      if (srcset && (REMOTE_URL.test(srcset) || !allowRemoteImages)) node.removeAttribute("srcset");
-      if (REMOTE_URL.test(src) && !allowRemoteImages) {
+      if (srcset && !allowRemoteImages) node.removeAttribute("srcset");
+      const src = node.getAttribute("src");
+      if (src && !allowRemoteImages && !isInlineUrl(src)) {
         node.setAttribute("data-hearth-src", src);
         node.removeAttribute("src");
         blockedRemoteImages += 1;
       }
     }
+    // SVG `<image href|xlink:href>` is another image source.
+    if (tag === "image" && !allowRemoteImages) {
+      for (const attr of ["href", "xlink:href"]) {
+        const value = node.getAttribute(attr);
+        if (value && !isInlineUrl(value)) {
+          node.removeAttribute(attr);
+          blockedRemoteImages += 1;
+        }
+      }
+    }
     // Legacy table/body `background="https://…"` attributes are another remote-load vector.
     const background = node.getAttribute("background");
-    if (background && REMOTE_URL.test(background) && !allowRemoteImages) {
+    if (background && !allowRemoteImages && !isInlineUrl(background)) {
       node.removeAttribute("background");
     }
-    if (node.tagName === "A") {
+    if (tag === "a" || tag === "area") {
       node.setAttribute("rel", "noopener noreferrer");
       node.removeAttribute("target");
       node.removeAttribute("ping");
@@ -131,6 +150,8 @@ export function prepareEmailHtml(
   const document =
     "<!doctype html><html><head><meta charset=\"utf-8\">" +
     `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(contentSecurityPolicy(allowRemoteImages))}">` +
+    // CSP does not cover DNS prefetch of link hostnames, which could signal an open.
+    '<meta http-equiv="x-dns-prefetch-control" content="off">' +
     `<style>${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
 
   return { document, blockedRemoteImages };

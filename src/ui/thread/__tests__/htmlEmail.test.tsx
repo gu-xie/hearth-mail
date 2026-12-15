@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HtmlEmailBody } from "../HtmlEmailBody";
+import { HtmlEmailBody, linkTargetForClick } from "../HtmlEmailBody";
 import { hasRenderableHtml, prepareEmailHtml } from "../htmlEmail";
 
 const NEWSLETTER = `<!doctype html><html><head>
@@ -78,6 +78,41 @@ describe("prepareEmailHtml", () => {
     expect(tricky).not.toMatch(/<\/style><script/i);
   });
 
+  it("holds back obfuscated, relative and SVG image sources and disables DNS prefetch", () => {
+    const tricky = [
+      '<img src="ht&#9;tps://track.example.com/a.gif">',
+      '<img src="&#1;https://track.example.com/b.gif">',
+      '<img src="//track.example.com/c.gif">',
+      '<img src="cid:logo@example.com">',
+      '<svg><image href="https://track.example.com/d.png"></image></svg>',
+      '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">',
+    ].join("");
+    const blocked = prepareEmailHtml(tricky, { allowRemoteImages: false });
+    expect(blocked.blockedRemoteImages).toBe(5);
+    expect(blocked.document).not.toMatch(/\s(src|href)="[^"]*track\.example\.com/);
+    expect(blocked.document).toContain('src="data:image/gif;base64,R0lGODlhAQABAAAAACw="');
+    expect(blocked.document).toContain('x-dns-prefetch-control" content="off"');
+  });
+
+  it("keeps srcset once remote images are allowed, and drops it before", () => {
+    const html = '<img src="https://cdn.example.com/a.png" srcset="https://cdn.example.com/a@2x.png 2x">';
+    expect(prepareEmailHtml(html, { allowRemoteImages: false }).document).not.toContain("srcset");
+    expect(prepareEmailHtml(html, { allowRemoteImages: true }).document).toContain(
+      'srcset="https://cdn.example.com/a@2x.png 2x"',
+    );
+  });
+
+  it("marks image-map areas like links", () => {
+    const { document: doc } = prepareEmailHtml(
+      '<map name="m"><area href="https://example.com/x" target="_blank" ping="https://t.example.com"></map>',
+      { allowRemoteImages: false },
+    );
+    expect(doc).toContain('href="https://example.com/x"');
+    expect(doc).toContain('rel="noopener noreferrer"');
+    expect(doc).not.toContain("ping=");
+    expect(doc).not.toContain('target="_blank"');
+  });
+
   it("detects HTML bodies", () => {
     expect(hasRenderableHtml("<p>hi</p>")).toBe(true);
     expect(hasRenderableHtml("plain text only")).toBe(false);
@@ -113,5 +148,27 @@ describe("HtmlEmailBody", () => {
     await act(async () => loadBtn.click());
     expect(document.body.textContent).not.toContain("Remote images are hidden");
     expect(frame.getAttribute("srcdoc")).toContain('src="https://cdn.example.com/hero.png"');
+  });
+});
+
+describe("linkTargetForClick", () => {
+  it("resolves HTML anchors, image-map areas and SVG links", () => {
+    document.body.innerHTML = `
+      <a id="a" href=" https://example.com/a "><span id="inner">x</span></a>
+      <map name="m"><area id="area" href="https://example.com/area"></map>
+      <svg><a id="svg" href="https://example.com/svg"><text id="svgtext">t</text></a></svg>
+      <svg><a id="xl" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.com/xl"><text id="xltext">t</text></a></svg>
+      <a id="frag" href="#section">jump</a>
+      <a id="nohref">plain</a>
+      <p id="p">text</p>`;
+    const el = (id: string) => document.getElementById(id);
+    expect(linkTargetForClick(el("inner"))).toBe("https://example.com/a");
+    expect(linkTargetForClick(el("area"))).toBe("https://example.com/area");
+    expect(linkTargetForClick(el("svgtext"))).toBe("https://example.com/svg");
+    expect(linkTargetForClick(el("xltext"))).toBe("https://example.com/xl");
+    expect(linkTargetForClick(el("frag"))).toBe("in-page");
+    expect(linkTargetForClick(el("nohref"))).toBeNull();
+    expect(linkTargetForClick(el("p"))).toBeNull();
+    expect(linkTargetForClick(null)).toBeNull();
   });
 });
