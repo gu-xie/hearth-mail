@@ -268,7 +268,7 @@ describe("Sent sidebar placement, Outbox badge, and Sent list rendering", () => 
     vi.unstubAllGlobals();
   });
 
-  it("places Sent directly under Inbox (above categories) and shows Outbox badge only when > 0", async () => {
+  it("places Sent below the Inbox categories (directly above Archived) and shows Outbox badge only when > 0", async () => {
     const threads: Thread[] = [
       makeThread({
         id: "t-inbox",
@@ -319,11 +319,19 @@ describe("Sent sidebar placement, Outbox badge, and Sent list rendering", () => 
     const sentBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-sent-nav"]',
     )!;
+    const archivedBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-archived-nav"]',
+    )!;
     const catList = container.querySelector<HTMLElement>("#inbox-category-list")!;
+    const mailboxList = container.querySelector<HTMLElement>(".nav-mailbox-list")!;
 
-    // Product Decision #1: Sent sits DIRECTLY under Inbox and ABOVE categories
-    expect(inboxBtn.nextElementSibling).toBe(sentBtn);
-    expect(sentBtn.nextElementSibling).toBe(catList);
+    // Sent sits below Inbox categories at the top of .nav-mailbox-list, directly above Archived (#162)
+    expect(inboxBtn.nextElementSibling).toBe(catList);
+    expect(catList.nextElementSibling).toBe(mailboxList);
+    expect(mailboxList.firstElementChild).toBe(sentBtn);
+    expect(sentBtn.nextElementSibling).toBe(archivedBtn);
+    expect(sentBtn.classList.contains("nav-mailbox-item")).toBe(true);
+    expect(sentBtn.classList.contains("nav-category-item")).toBe(false);
     expect(sentBtn.querySelector("svg.hearth-icon")?.getAttribute("width")).toBe("14");
     expect(container.querySelector('[data-testid="sidebar-sent-outbox-badge"]')).toBeNull();
 

@@ -2634,31 +2634,6 @@ export function SplitInboxView({
               </span>
             </button>
 
-            <button
-              type="button"
-              className={`nav-item nav-sent-row nav-mailbox-item ${state.folder === "sent" ? "active" : ""}`}
-              data-testid="sidebar-sent-nav"
-              onClick={() => handleSelectFolder("sent")}
-              aria-current={state.folder === "sent" ? "page" : undefined}
-              title={`Sent${scopedOutboxCount > 0 ? ` · ${scopedOutboxCount} in Outbox` : ""}`}
-            >
-              <span className="nav-item-left">
-                <Icon name="send" size={14} />
-                <span className="truncate">Sent</span>
-              </span>
-              {scopedOutboxCount > 0 ? (
-                <span className="nav-item-right">
-                  <span
-                    className="count-pill outbox-count-pill tabular"
-                    data-testid="sidebar-sent-outbox-badge"
-                    aria-label={`${scopedOutboxCount} in Outbox`}
-                  >
-                    {scopedOutboxCount}
-                  </span>
-                </span>
-              ) : null}
-            </button>
-
             <div id="inbox-category-list" className="nav-category-list">
               {sidebarCategories.map(({ cat, shortcut }) => {
                 const count = categoryCounts[cat.id] ?? 0;
@@ -2702,6 +2677,31 @@ export function SplitInboxView({
             </div>
 
             <div className="nav-mailbox-list">
+              <button
+                type="button"
+                className={`nav-item nav-sent-row nav-mailbox-item ${state.folder === "sent" ? "active" : ""}`}
+                data-testid="sidebar-sent-nav"
+                onClick={() => handleSelectFolder("sent")}
+                aria-current={state.folder === "sent" ? "page" : undefined}
+                title={`Sent${scopedOutboxCount > 0 ? ` · ${scopedOutboxCount} in Outbox` : ""}`}
+              >
+                <span className="nav-item-left">
+                  <Icon name="send" size={14} />
+                  <span className="truncate">Sent</span>
+                </span>
+                {scopedOutboxCount > 0 ? (
+                  <span className="nav-item-right">
+                    <span
+                      className="count-pill outbox-count-pill tabular"
+                      data-testid="sidebar-sent-outbox-badge"
+                      aria-label={`${scopedOutboxCount} in Outbox`}
+                    >
+                      {scopedOutboxCount}
+                    </span>
+                  </span>
+                ) : null}
+              </button>
+
               <button
                 type="button"
                 className={`nav-item nav-mailbox-item ${state.folder === "archived" ? "active" : ""}`}
