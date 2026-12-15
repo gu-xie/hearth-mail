@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   Account,
   AppConfig,
@@ -48,7 +48,7 @@ import {
   type PreflightCheck,
   type SecretApi,
 } from "./firstRun";
-import { useGmailConnect } from "./useGmailConnect";
+import { classifyGoogleSignInError, useGmailConnect } from "./useGmailConnect";
 import "../privacy/privacy.css";
 import "../settings/settings.css";
 import "./onboarding.css";
@@ -174,7 +174,7 @@ export function FirstRunWizard({
   );
 
   useEffect(() => {
-    if (initialClientStatus || clientStatus !== null || step !== "gmail") return;
+    if (initialClientStatus) return;
     let active = true;
     gmailSetupApi
       .getStatus()
@@ -185,7 +185,9 @@ export function FirstRunWizard({
     return () => {
       active = false;
     };
-  }, [gmailSetupApi, initialClientStatus, clientStatus, step]);
+  }, [gmailSetupApi, initialClientStatus]);
+
+  const hearthOAuthAvailable = Boolean(clientStatus?.hearth_oauth_available);
 
   const activeSteps = usingAdvancedOAuth ? OAUTH_STEPS : DEFAULT_STEPS;
 
@@ -338,6 +340,8 @@ export function FirstRunWizard({
                 <MailAccountStep
                   accounts={mergedAccounts}
                   imapApi={imapSetupApi}
+                  gmailApi={gmailSetupApi}
+                  hearthOAuthAvailable={hearthOAuthAvailable}
                   onAccountConnected={(account) => {
                     handleAccountConnected(account);
                     setLastMailStep("mail");
@@ -468,6 +472,8 @@ export function FirstRunWizard({
 function MailAccountStep({
   accounts,
   imapApi,
+  gmailApi,
+  hearthOAuthAvailable,
   onAccountConnected,
   onUseGoogleSignInAdvanced,
   onContinue,
@@ -476,15 +482,30 @@ function MailAccountStep({
 }: {
   accounts: readonly Account[];
   imapApi: ImapSetupApi;
+  gmailApi: GmailSetupApi;
+  hearthOAuthAvailable: boolean;
   onAccountConnected: (account: Account) => void;
   onUseGoogleSignInAdvanced: () => void;
   onContinue: () => void;
   onSkipMail: () => void;
   onExploreDemo: () => void;
 }) {
-  const [stage, setStage] = useState<"picker" | "app_password" | "signin">("picker");
+  const [stage, setStage] = useState<"picker" | "google_choice" | "app_password" | "signin">(
+    "picker",
+  );
   const [selectedPreset, setSelectedPreset] = useState<ImapPreset | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const gmail = useGmailConnect(gmailApi);
+  const handledAccountIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (gmail.phase === "connected" && gmail.account) {
+      if (handledAccountIdRef.current !== gmail.account.id) {
+        handledAccountIdRef.current = gmail.account.id;
+        onAccountConnected(gmail.account);
+      }
+    }
+  }, [gmail.phase, gmail.account, onAccountConnected]);
 
   const meta = selectedPreset ? getImapPresetMeta(selectedPreset) : null;
 
@@ -492,8 +513,166 @@ function MailAccountStep({
     const info = getImapPresetMeta(preset);
     setSelectedPreset(preset);
     setOpenError(null);
+    gmail.reset();
+    if (hearthOAuthAvailable && info.isGoogle) {
+      setStage("google_choice");
+      return;
+    }
     setStage(info.skipsAppPasswordGuide ? "signin" : "app_password");
   };
+
+  if (stage === "google_choice" && selectedPreset && meta && hearthOAuthAvailable) {
+    const signingIn = gmail.phase === "starting" || gmail.phase === "waiting";
+    const classifiedError =
+      gmail.phase === "failed" && gmail.error
+        ? classifyGoogleSignInError(gmail.error)
+        : null;
+
+    return (
+      <section aria-labelledby="first-run-google-choice" data-testid="google-signin-choice">
+        <div className="hearth-wizard-step-head hearth-hero-animate">
+          <h1 id="first-run-google-choice" className="hearth-page-h1">
+            Connect {meta.label}
+          </h1>
+          <p className="hearth-page-sub">
+            Choose how to connect your {meta.label} account. Both options sync directly from Google
+            to this Mac — no Google Cloud Console setup needed.
+          </p>
+        </div>
+
+        <div
+          className="hearth-google-choice-grid hearth-stagger-item"
+          style={staggerStyle(0)}
+          role="group"
+          aria-label={`Choose how to connect ${meta.label}`}
+        >
+          <div
+            className="hearth-google-choice-card primary"
+            data-testid="google-choice-hearth-oauth"
+          >
+            <div className="hearth-google-choice-head">
+              <span className="hearth-google-choice-title">Sign in with Google</span>
+              <span className="hearth-recommended-pill">Recommended</span>
+            </div>
+            <p className="hearth-google-choice-desc">
+              Authorize in your browser with Hearth Mail&apos;s official Google sign-in. OAuth
+              tokens stay only in your macOS Keychain.
+            </p>
+            <button
+              type="button"
+              className="hearth-btn primary hearth-google-choice-btn"
+              data-testid="hearth-google-signin-btn"
+              disabled={signingIn}
+              onClick={() => void gmail.connect("hearth")}
+            >
+              <span>
+                {gmail.phase === "starting"
+                  ? "Opening Google…"
+                  : gmail.phase === "waiting"
+                    ? "Waiting for Google…"
+                    : "Sign in with Google"}
+              </span>
+              {!signingIn && <Icon name="popout" size={14} />}
+            </button>
+          </div>
+
+          <div className="hearth-google-choice-card" data-testid="google-choice-app-password">
+            <div className="hearth-google-choice-head">
+              <span className="hearth-google-choice-title">Use an app password</span>
+            </div>
+            <p className="hearth-google-choice-desc">
+              Connect over IMAP &amp; SMTP with a 16-letter Google app password. Works offline-first
+              without OAuth tokens.
+            </p>
+            <button
+              type="button"
+              className="hearth-btn hearth-google-choice-btn"
+              data-testid="google-choice-app-password-btn"
+              onClick={() => {
+                gmail.reset();
+                setStage("app_password");
+              }}
+            >
+              <span>Use an app password</span>
+              <Icon name="forward" size={14} />
+            </button>
+          </div>
+        </div>
+
+        {gmail.phase === "waiting" && (
+          <div
+            role="status"
+            className="hearth-alert-banner hearth-gmail-banner"
+            data-testid="google-signin-waiting"
+          >
+            Finish signing in in your browser. Hearth Mail is listening on 127.0.0.1 for
+            Google&apos;s redirect.
+          </div>
+        )}
+
+        {classifiedError && gmail.error && (
+          <div
+            role="alert"
+            className="hearth-google-signin-fallback"
+            data-testid="google-signin-error-fallback"
+          >
+            <div className="hearth-google-signin-fallback-title">{classifiedError.title}</div>
+            <p className="hearth-google-signin-fallback-msg">{classifiedError.message}</p>
+            <p className="hearth-google-signin-fallback-detail hearth-mono">{gmail.error}</p>
+            <div className="hearth-workspace-fallback-actions">
+              <button
+                type="button"
+                className="hearth-btn small primary"
+                data-testid="google-signin-fallback-app-password"
+                onClick={() => {
+                  gmail.reset();
+                  setStage("app_password");
+                }}
+              >
+                Use an app password instead
+              </button>
+              <button
+                type="button"
+                className="hearth-btn small"
+                onClick={() => void gmail.connect("hearth")}
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="hearth-provider-advanced-bar hearth-stagger-item" style={staggerStyle(1)}>
+          <span className="hearth-provider-advanced-copy">
+            Have your own Google Cloud OAuth client?
+          </span>
+          <button
+            type="button"
+            className="hearth-link-btn"
+            onClick={() => {
+              gmail.reset();
+              onUseGoogleSignInAdvanced();
+            }}
+          >
+            Use custom OAuth (Advanced)
+          </button>
+        </div>
+
+        <div className="hearth-first-run-actions hearth-first-run-actions-split">
+          <button
+            type="button"
+            className="hearth-btn"
+            onClick={() => {
+              gmail.reset();
+              setStage("picker");
+            }}
+          >
+            Back
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   if (stage === "app_password" && meta) {
     return (
@@ -558,7 +737,7 @@ function MailAccountStep({
             className="hearth-btn"
             onClick={() => {
               setOpenError(null);
-              setStage("picker");
+              setStage(hearthOAuthAvailable && meta.isGoogle ? "google_choice" : "picker");
             }}
           >
             Back
@@ -617,8 +796,9 @@ function MailAccountStep({
           Connect your mail
         </h1>
         <p className="hearth-page-sub hearth-hero-sub">
-          Choose your mail provider to connect directly from this Mac over TLS. App passwords stay
-          only in your macOS Keychain.
+          {hearthOAuthAvailable
+            ? "Choose your mail provider to connect directly from this Mac. Credentials stay only in your macOS Keychain."
+            : "Choose your mail provider to connect directly from this Mac over TLS. App passwords stay only in your macOS Keychain."}
         </p>
       </div>
 
@@ -651,8 +831,16 @@ function MailAccountStep({
         data-provider-picker-slot="primary-auth"
       >
         <div className="hearth-provider-picker-slot">
-          <span className="hearth-provider-picker-label">Choose a provider (IMAP + app password)</span>
-          <span className="hearth-provider-picker-hint">No Cloud Console setup required</span>
+          <span className="hearth-provider-picker-label">
+            {hearthOAuthAvailable
+              ? "Choose a provider"
+              : "Choose a provider (IMAP + app password)"}
+          </span>
+          <span className="hearth-provider-picker-hint">
+            {hearthOAuthAvailable
+              ? "Google sign-in or app password — no Cloud Console setup"
+              : "No Cloud Console setup required"}
+          </span>
         </div>
         <div className="hearth-provider-grid" role="group" aria-label="Mail providers">
           {IMAP_PROVIDER_PRESETS.map((provider) => (

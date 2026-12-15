@@ -594,6 +594,8 @@ export interface InstallLocationStatus {
 
 export type GmailOAuthClientSource = "keychain" | "env" | "none";
 
+export type GmailOAuthClientKind = "hearth" | "bring_your_own";
+
 export type AiServerKind =
   | "ollama"
   | "lm_studio"
@@ -652,6 +654,7 @@ export interface AccountHealth {
   smtp_host?: string | null;
   reconnect_required: boolean;
   reconnect_reason?: string | null;
+  oauth_client_kind?: GmailOAuthClientKind | null;
 }
 
 export interface AiEndpointHealth {
@@ -687,6 +690,8 @@ export interface GmailOAuthClientStatus {
   client_id_hint?: string | null;
   has_client_secret: boolean;
   project_id?: string | null;
+  /** True only when an official Hearth Google OAuth client was embedded at build time. */
+  hearth_oauth_available?: boolean;
 }
 
 export interface OAuthLoginStart {

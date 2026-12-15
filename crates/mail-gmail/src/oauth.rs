@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
 
+use crate::client_config::GmailOAuthClientKind;
 use crate::crypto::{generate_oauth_state, generate_pkce_s256};
 use crate::network::{execute_logged_request, LoggedRequest, NetworkLogSink};
 
@@ -21,6 +22,8 @@ pub const DEFAULT_GMAIL_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/gmail.send",
 ];
+/// Minimal scope requested by the official Hearth Google OAuth client.
+pub const HEARTH_GMAIL_SCOPES: &[&str] = &["https://www.googleapis.com/auth/gmail.modify"];
 
 /// Returns the `SecretStore` key used to store OAuth tokens for a Gmail account.
 pub fn token_secret_key(account_id: &str) -> String {
@@ -35,6 +38,8 @@ pub struct OAuthTokens {
     pub token_type: String,
     pub scope: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub client_kind: GmailOAuthClientKind,
 }
 
 impl fmt::Debug for OAuthTokens {
@@ -48,6 +53,7 @@ impl fmt::Debug for OAuthTokens {
             .field("token_type", &self.token_type)
             .field("scope", &self.scope)
             .field("expires_at", &self.expires_at)
+            .field("client_kind", &self.client_kind)
             .finish()
     }
 }
@@ -127,11 +133,13 @@ impl OAuthFlowSession {
                 let mut code: Option<String> = None;
                 let mut state: Option<String> = None;
                 let mut oauth_error: Option<String> = None;
+                let mut oauth_error_description: Option<String> = None;
                 for (k, v) in parsed.query_pairs() {
                     match k.as_ref() {
                         "code" => code = Some(v.into_owned()),
                         "state" => state = Some(v.into_owned()),
                         "error" => oauth_error = Some(v.into_owned()),
+                        "error_description" => oauth_error_description = Some(v.into_owned()),
                         _ => {}
                     }
                 }
@@ -143,9 +151,17 @@ impl OAuthFlowSession {
                         "<html><body>Authorization was denied or cancelled. You may close this window.</body></html>",
                     )
                     .await;
+                    let detail = match oauth_error_description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(desc) => format!("OAuth authorization error: {err}: {desc}"),
+                        None => format!("OAuth authorization error: {err}"),
+                    };
                     return Err(HearthError::Provider {
                         provider: "gmail".to_string(),
-                        message: format!("OAuth authorization error: {err}"),
+                        message: detail,
                     });
                 }
 
@@ -288,7 +304,8 @@ pub fn build_authorize_url(
     Ok(url.into())
 }
 
-/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in `SecretStore`.
+/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in `SecretStore`
+/// tagged as `GmailOAuthClientKind::BringYourOwn`.
 #[allow(clippy::too_many_arguments)]
 pub async fn exchange_code(
     client: &reqwest::Client,
@@ -302,6 +319,40 @@ pub async fn exchange_code(
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
+) -> Result<OAuthTokens> {
+    exchange_code_for_kind(
+        client,
+        sink,
+        secrets,
+        provider_id,
+        oauth_token_url,
+        client_id,
+        client_secret,
+        account_id,
+        code,
+        code_verifier,
+        redirect_uri,
+        GmailOAuthClientKind::BringYourOwn,
+    )
+    .await
+}
+
+/// Exchanges an OAuth authorization code + PKCE `code_verifier` for tokens and stores them in `SecretStore`
+/// with the specified `client_kind`.
+#[allow(clippy::too_many_arguments)]
+pub async fn exchange_code_for_kind(
+    client: &reqwest::Client,
+    sink: &dyn NetworkLogSink,
+    secrets: &dyn SecretStore,
+    provider_id: &str,
+    oauth_token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    account_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+    client_kind: GmailOAuthClientKind,
 ) -> Result<OAuthTokens> {
     let form_body = {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
@@ -347,6 +398,7 @@ pub async fn exchange_code(
         expires_at: parsed
             .expires_in
             .map(|secs| Utc::now() + ChronoDuration::seconds(secs)),
+        client_kind,
     };
 
     save_tokens(secrets, account_id, &tokens)?;
@@ -415,6 +467,7 @@ pub async fn refresh_access_token(
         expires_at: parsed
             .expires_in
             .map(|secs| Utc::now() + ChronoDuration::seconds(secs)),
+        client_kind: existing.client_kind,
     };
 
     save_tokens(secrets, account_id, &updated)?;

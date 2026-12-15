@@ -134,17 +134,21 @@ export function summarizeHealth(health: ConnectionsHealth): HealthChip[] {
             };
 
   const c = health.gmail_client;
-  const hasGmailOAuthAccount = accounts.some((a) => a.provider === "gmail");
-  const client: HealthChip = !c.configured
-    ? {
-        id: "client",
-        label: "OAuth client",
-        value: "Not set up",
-        tone: hasGmailOAuthAccount ? "error" : "neutral",
-      }
-    : c.source === "env"
+  const hasByoGmailAccount = accounts.some(
+    (a) => a.provider === "gmail" && a.oauth_client_kind !== "hearth",
+  );
+  const client: HealthChip = c.configured
+    ? c.source === "env"
       ? { id: "client", label: "OAuth client", value: "From environment", tone: "warn" }
-      : { id: "client", label: "OAuth client", value: "In Keychain", tone: "ok" };
+      : { id: "client", label: "OAuth client", value: "In Keychain", tone: "ok" }
+    : c.hearth_oauth_available && !hasByoGmailAccount
+      ? { id: "client", label: "OAuth client", value: "Built-in Google sign-in", tone: "ok" }
+      : {
+          id: "client",
+          label: "OAuth client",
+          value: "Not set up",
+          tone: hasByoGmailAccount ? "error" : "neutral",
+        };
 
   return [
     mail,

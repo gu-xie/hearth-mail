@@ -113,6 +113,7 @@ impl GmailProvider {
             token_type: "Bearer".into(),
             scope: None,
             expires_at: Some(now + chrono::Duration::hours(1)),
+            client_kind: crate::GmailOAuthClientKind::default(),
         };
         secrets
             .set_secret(&token_secret_key(&account.id), &serde_json::to_string(&tokens).unwrap())
