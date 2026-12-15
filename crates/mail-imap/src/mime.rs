@@ -925,7 +925,7 @@ mod tests {
             Some("application/pdf")
         );
         assert_eq!(parsed.attachments[0].bytes, b"%PDF-1.4\n");
-        assert_eq!(parsed.snippet, "Hello Alex, Line two.");
+        assert_eq!(parsed.snippet, "Hello Alex");
     }
 
     #[test]
@@ -964,11 +964,11 @@ mod tests {
     }
 
     #[test]
-    fn multipart_mime_prefers_text_plain_over_styled_html() {
+    fn multipart_mime_prefers_html_preheader_over_bracketed_plain_url_matching_gmail() {
         let raw = concat!(
-            "From: \"Updates\" <updates@example.test>\r\n",
-            "To: reader@example.test\r\n",
-            "Subject: Build Status\r\n",
+            "From: \"Store\" <deals@example.com>\r\n",
+            "To: reader@example.com\r\n",
+            "Subject: Spring Deals\r\n",
             "Date: Tue, 15 Dec 2026 11:30:00 +0000\r\n",
             "MIME-Version: 1.0\r\n",
             "Content-Type: multipart/alternative; boundary=\"alt-bound\"\r\n",
@@ -976,16 +976,59 @@ mod tests {
             "--alt-bound\r\n",
             "Content-Type: text/plain; charset=\"UTF-8\"\r\n",
             "\r\n",
-            "Build succeeded for {release_tag}.\r\n",
+            "[https://cdn.example.com/banner.jpg]\r\n",
+            "Shop now: https://click.example.com/offer\r\n",
             "--alt-bound\r\n",
             "Content-Type: text/html; charset=\"UTF-8\"\r\n",
             "\r\n",
-            "<style>body { margin: 0; }</style><p>HTML body text</p>\r\n",
+            "<html><head><style>body { margin: 0; }</style></head><body>",
+            "<div style=\"display:none\">Early access to spring deals&zwnj;&nbsp;&#847;</div>",
+            "<a href=\"https://click.example.com/offer\"><img src=\"https://cdn.example.com/banner.jpg\"></a>",
+            "<p>Save 20% through Sunday.</p>",
+            "</body></html>\r\n",
             "--alt-bound--\r\n"
         );
 
         let parsed = parse_raw_mime_message(raw.as_bytes());
+        assert_eq!(
+            parsed.snippet,
+            "Early access to spring deals Save 20% through Sunday."
+        );
+        assert!(!parsed.snippet.contains("https://"));
+    }
+
+    #[test]
+    fn plain_text_only_mime_message_preserves_plain_text_and_cleans_urls_and_markup() {
+        let raw = concat!(
+            "From: \"Updates\" <updates@example.com>\r\n",
+            "To: reader@example.com\r\n",
+            "Subject: Build Status\r\n",
+            "Date: Tue, 15 Dec 2026 11:30:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/plain; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "Build succeeded for {release_tag}.\r\n"
+        );
+
+        let parsed = parse_raw_mime_message(raw.as_bytes());
         assert_eq!(parsed.snippet, "Build succeeded for {release_tag}.");
+
+        let raw_links = concat!(
+            "From: \"Digest\" <digest@example.com>\r\n",
+            "To: reader@example.com\r\n",
+            "Subject: Weekly Links\r\n",
+            "Date: Tue, 15 Dec 2026 11:35:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/plain; charset=\"UTF-8\"\r\n",
+            "\r\n",
+            "[https://cdn.example.com/logo.png]\r\n",
+            "-----\r\n",
+            "## Top Story\r\n",
+            "* Read [Full Guide](https://example.com/guide)\r\n",
+            "> More at <https://example.com/more> and https://example.com/bare\r\n"
+        );
+        let parsed_links = parse_raw_mime_message(raw_links.as_bytes());
+        assert_eq!(parsed_links.snippet, "Top Story Read Full Guide More at and");
     }
 
     #[test]

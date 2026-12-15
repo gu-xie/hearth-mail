@@ -236,25 +236,29 @@ const KNOWN_CSS_PROPERTIES: &[&str] = &[
 /// Builds a clean preview snippet from a message's MIME parts and optional provider snippet.
 ///
 /// Precedence:
-/// 1. `body_text` (`text/plain`), if non-empty after cleaning.
-/// 2. `body_html` (`text/html`), extracting visible text with non-visible elements, comments,
-///    MSO conditionals, and CSS stripped, entities decoded, and whitespace collapsed.
+/// 1. `body_html` (`text/html`), extracting visible text (keeping preheaders while stripping
+///    non-visible elements, comments, MSO conditionals, CSS, URLs, leading Markdown markers,
+///    and separator runs), decoding entities, and collapsing whitespace.
+/// 2. `body_text` (`text/plain`), cleaned of CSS, `[url]`, `<url>`, `[alt](url)` (keeping alt),
+///    bare `http(s)://` URLs, leading Markdown markers, and separator runs.
 /// 3. `fallback_snippet` (e.g., provider-supplied snippet or previously stored snippet), cleaned
-///    through the same sanitizer so raw CSS/HTML never leaks.
+///    through the same sanitizer so raw CSS/HTML/URLs/markup never leak.
+///
+/// If cleaning empties a source, falls through to the next source.
 pub fn build_snippet(
     body_text: Option<&str>,
     body_html: Option<&str>,
     fallback_snippet: Option<&str>,
 ) -> String {
-    if let Some(text) = body_text.map(str::trim).filter(|s| !s.is_empty()) {
-        let cleaned = clean_plain_text_for_snippet(text);
+    if let Some(html) = body_html.map(str::trim).filter(|s| !s.is_empty()) {
+        let cleaned = clean_html_for_snippet(html);
         if !cleaned.is_empty() {
             return truncate_snippet(&cleaned);
         }
     }
 
-    if let Some(html) = body_html.map(str::trim).filter(|s| !s.is_empty()) {
-        let cleaned = extract_visible_text_from_html(html);
+    if let Some(text) = body_text.map(str::trim).filter(|s| !s.is_empty()) {
+        let cleaned = clean_plain_text_for_snippet(text);
         if !cleaned.is_empty() {
             return truncate_snippet(&cleaned);
         }
@@ -272,7 +276,8 @@ pub fn build_snippet(
 
 /// Sanitizes an arbitrary snippet string (such as a provider snippet or legacy DB snippet)
 /// by stripping any HTML markup/comments/style/script/head/MSO blocks, decoding entities,
-/// scrubbing leftover CSS rules/at-rules, and collapsing whitespace.
+/// scrubbing leftover CSS rules/at-rules, removing URLs/Markdown markers/separator runs,
+/// and collapsing whitespace.
 pub fn sanitize_snippet_text(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -281,7 +286,8 @@ pub fn sanitize_snippet_text(raw: &str) -> String {
     let without_html = strip_html_to_text(trimmed);
     let decoded = decode_html_entities(&without_html);
     let without_css = strip_css_blocks(&decoded);
-    let normalized = collapse_whitespace_and_invisibles(&without_css);
+    let cleaned = clean_markdown_and_urls(&without_css);
+    let normalized = collapse_whitespace_and_invisibles(&cleaned);
     truncate_snippet(&normalized)
 }
 
@@ -300,12 +306,24 @@ pub fn extract_visible_text_from_html(html: &str) -> String {
     collapse_whitespace_and_invisibles(&without_css)
 }
 
+fn clean_html_for_snippet(html: &str) -> String {
+    if html.trim().is_empty() {
+        return String::new();
+    }
+    let without_html = strip_html_to_text(html);
+    let decoded = decode_html_entities(&without_html);
+    let without_css = strip_css_blocks(&decoded);
+    let cleaned = clean_markdown_and_urls(&without_css);
+    collapse_whitespace_and_invisibles(&cleaned)
+}
+
 fn clean_plain_text_for_snippet(text: &str) -> String {
     if looks_like_html_document(text) {
-        return extract_visible_text_from_html(text);
+        return clean_html_for_snippet(text);
     }
     let without_css = strip_css_blocks(text);
-    collapse_whitespace_and_invisibles(&without_css)
+    let cleaned = clean_markdown_and_urls(&without_css);
+    collapse_whitespace_and_invisibles(&cleaned)
 }
 
 fn looks_like_html_document(text: &str) -> bool {
@@ -363,6 +381,443 @@ fn is_invisible_spacer(ch: char) -> bool {
         | '\u{2060}' // word joiner
         | '\u{FEFF}' // zero-width no-break space / BOM
     )
+}
+
+/// Removes Markdown links (`[alt](url)` keeping `alt`), bracketed/angle-bracketed/parenthesized
+/// URLs (`[url]`, `<url>`, `(url)`), bare `http(s)://` URLs, separator runs of 3+ `-`, `=`, `_`,
+/// or `*`, and leading Markdown markers (`#`, `*`, `>`) per line.
+fn clean_markdown_and_urls(input: &str) -> String {
+    let without_invisibles: std::borrow::Cow<'_, str> = if input.chars().any(is_invisible_spacer) {
+        std::borrow::Cow::Owned(
+            input
+                .chars()
+                .filter(|&c| !is_invisible_spacer(c))
+                .collect::<String>(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(input)
+    };
+    let without_md_links = replace_markdown_links(&without_invisibles);
+    let without_urls = strip_urls(&without_md_links);
+    let without_seps = strip_separator_runs(&without_urls);
+    strip_leading_markdown_markers(&without_seps)
+}
+
+fn starts_with_http_scheme(s: &str) -> bool {
+    starts_with_ignore_ascii_case(s, "http://") || starts_with_ignore_ascii_case(s, "https://")
+}
+
+fn push_space_between_tokens(out: &mut String, next_char: Option<char>) {
+    if out.is_empty() || out.ends_with(char::is_whitespace) {
+        return;
+    }
+    if let Some(ch) = next_char {
+        if !ch.is_whitespace() && !matches!(ch, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']') {
+            out.push(' ');
+        }
+    }
+}
+
+/// Replaces Markdown links/images (`[alt](http(s)://...)` and `![alt](http(s)://...)`)
+/// with their `alt` text. Runs up to 4 passes to unwrap nested forms such as
+/// `[![Logo](https://cdn.example.com/logo.png)](https://click.example.com/go)`.
+fn replace_markdown_links(input: &str) -> String {
+    if !input.contains('[') || !input.contains('(') {
+        return input.to_string();
+    }
+
+    let mut current = input.to_string();
+    for _ in 0..4 {
+        let (next, changed) = replace_markdown_links_once(&current);
+        current = next;
+        if !changed {
+            break;
+        }
+    }
+    current
+}
+
+fn replace_markdown_links_once(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut changed = false;
+
+    while i < len {
+        let bracket_open = if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
+            Some(i + 1)
+        } else if bytes[i] == b'[' {
+            Some(i)
+        } else {
+            None
+        };
+
+        if let Some(open) = bracket_open {
+            if let Some((alt_start, alt_end, after_link)) = try_parse_markdown_link(input, open) {
+                let alt = &input[alt_start..alt_end];
+                if alt.trim().is_empty() {
+                    let next_ch = input[after_link..].chars().next();
+                    push_space_between_tokens(&mut out, next_ch);
+                } else {
+                    out.push_str(alt);
+                }
+                i = after_link;
+                changed = true;
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, changed)
+}
+
+fn try_parse_markdown_link(input: &str, bracket_open: usize) -> Option<(usize, usize, usize)> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut p = bracket_open + 1;
+    let max_alt_end = (p + 1024).min(len);
+    let mut depth = 1usize;
+
+    while p < max_alt_end {
+        match bytes[p] {
+            b'\\' if p + 1 < max_alt_end => {
+                p += 2;
+                continue;
+            }
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            b'\n' if p + 1 < max_alt_end && bytes[p + 1] == b'\n' => return None,
+            b'\r'
+                if p + 3 < max_alt_end
+                    && bytes[p + 1] == b'\n'
+                    && bytes[p + 2] == b'\r'
+                    && bytes[p + 3] == b'\n' =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        p += 1;
+    }
+
+    if depth != 0 || p >= len || bytes[p] != b']' {
+        return None;
+    }
+
+    let bracket_close = p;
+    if bytes.get(bracket_close + 1) != Some(&b'(') {
+        return None;
+    }
+
+    let after_link = parse_markdown_link_dest(input, bracket_close + 1)?;
+    Some((bracket_open + 1, bracket_close, after_link))
+}
+
+fn parse_markdown_link_dest(input: &str, paren_open: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut p = paren_open + 1;
+
+    while p < len && matches!(bytes[p], b' ' | b'\t') {
+        p += 1;
+    }
+    if p >= len {
+        return None;
+    }
+
+    let angle_wrapped = if bytes[p] == b'<' {
+        p += 1;
+        true
+    } else {
+        false
+    };
+
+    if !starts_with_http_scheme(&input[p..]) {
+        return None;
+    }
+
+    let mut q = p;
+    if angle_wrapped {
+        while q < len {
+            let b = bytes[q];
+            if b == b'>' {
+                q += 1;
+                break;
+            }
+            if b.is_ascii_whitespace() {
+                return None;
+            }
+            q += 1;
+        }
+    } else {
+        let mut paren_depth = 0usize;
+        while q < len {
+            let ch = input[q..].chars().next().unwrap();
+            if ch.is_whitespace() {
+                break;
+            }
+            if ch == '(' {
+                paren_depth += 1;
+            } else if ch == ')' {
+                if paren_depth == 0 {
+                    break;
+                }
+                paren_depth -= 1;
+            }
+            q += ch.len_utf8();
+        }
+    }
+
+    // Truncated right inside the URL at EOF (e.g., stored fallback snippet cut off at 180 chars).
+    if q == len {
+        return Some(len);
+    }
+
+    while q < len && matches!(bytes[q], b' ' | b'\t') {
+        q += 1;
+    }
+    if q < len && bytes[q] == b')' {
+        return Some(q + 1);
+    }
+
+    // Optional quoted link title: `[alt](https://example.com "Title")`
+    if q < len && matches!(bytes[q], b'"' | b'\'') {
+        let quote = bytes[q];
+        q += 1;
+        while q < len {
+            let b = bytes[q];
+            if b == b'\n' || b == b'\r' {
+                return None;
+            }
+            if b == b'\\' && q + 1 < len {
+                q += 2;
+                continue;
+            }
+            if b == quote {
+                q += 1;
+                break;
+            }
+            q += 1;
+        }
+        while q < len && matches!(bytes[q], b' ' | b'\t') {
+            q += 1;
+        }
+        if q < len && bytes[q] == b')' {
+            return Some(q + 1);
+        }
+    }
+
+    None
+}
+
+/// Removes `[url]`, `<url>`, `(url)`, and bare `http(s)://` URLs while preserving newlines
+/// and surrounding readable text in order.
+fn strip_urls(input: &str) -> String {
+    if !input.contains("://") {
+        return input.to_string();
+    }
+
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        // 1. Wrapped URLs: `[url]`, `<url>`, `(url)` (including truncated at EOF).
+        if matches!(bytes[i], b'[' | b'<' | b'(') {
+            if let Some(after) = try_skip_wrapped_url(input, i) {
+                let next_ch = input[after..].chars().next();
+                push_space_between_tokens(&mut out, next_ch);
+                i = after;
+                continue;
+            }
+        }
+
+        // 2. Bare `http://` or `https://` URLs.
+        if (bytes[i] == b'h' || bytes[i] == b'H')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && starts_with_http_scheme(&input[i..])
+        {
+            if let Some(after) = scan_bare_url_end(input, i) {
+                let next_ch = input[after..].chars().next();
+                push_space_between_tokens(&mut out, next_ch);
+                i = after;
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn try_skip_wrapped_url(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let close_byte = match bytes[start] {
+        b'[' => b']',
+        b'<' => b'>',
+        b'(' => b')',
+        _ => return None,
+    };
+
+    let mut p = start + 1;
+    while p < len && matches!(bytes[p], b' ' | b'\t') {
+        p += 1;
+    }
+    if p >= len || !starts_with_http_scheme(&input[p..]) {
+        return None;
+    }
+
+    let mut q = p;
+    let mut paren_depth = 0usize;
+    while q < len {
+        let ch = input[q..].chars().next().unwrap();
+        if ch.is_whitespace() {
+            break;
+        }
+        if close_byte == b')' {
+            if ch == '(' {
+                paren_depth += 1;
+            } else if ch == ')' {
+                if paren_depth == 0 {
+                    break;
+                }
+                paren_depth -= 1;
+            }
+        } else if ch as u32 == u32::from(close_byte) {
+            break;
+        }
+        q += ch.len_utf8();
+    }
+
+    let mut r = q;
+    while r < len && matches!(bytes[r], b' ' | b'\t') {
+        r += 1;
+    }
+
+    if r < len && bytes[r] == close_byte {
+        return Some(r + 1);
+    }
+    // Truncated wrapped URL at EOF (e.g., `[https://cdn.example.com/very/long/trun...`).
+    if r == len {
+        return Some(len);
+    }
+    None
+}
+
+fn scan_bare_url_end(input: &str, start: usize) -> Option<usize> {
+    let len = input.len();
+    let scheme_len = if starts_with_ignore_ascii_case(&input[start..], "https://") {
+        8
+    } else if starts_with_ignore_ascii_case(&input[start..], "http://") {
+        7
+    } else {
+        return None;
+    };
+
+    let mut q = start + scheme_len;
+    let mut paren_depth = 0usize;
+    while q < len {
+        let ch = input[q..].chars().next().unwrap();
+        if ch.is_whitespace() || matches!(ch, '<' | '>' | '[' | ']' | '"' | '\'' | '{' | '}') {
+            break;
+        }
+        if ch == '(' {
+            paren_depth += 1;
+        } else if ch == ')' {
+            if paren_depth == 0 {
+                break;
+            }
+            paren_depth -= 1;
+        }
+        q += ch.len_utf8();
+    }
+
+    // Require at least one character after `://` unless truncated right at EOF.
+    if q == start + scheme_len && q < len {
+        return None;
+    }
+    Some(q)
+}
+
+/// Removes separator runs of 3 or more consecutive `-`, `=`, `_`, or `*` characters
+/// while preserving newlines.
+fn strip_separator_runs(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '-' | '=' | '_' | '*') {
+            let mut count = 1usize;
+            while chars.peek() == Some(&ch) {
+                chars.next();
+                count += 1;
+            }
+            if count >= 3 {
+                push_space_between_tokens(&mut out, chars.peek().copied());
+            } else {
+                for _ in 0..count {
+                    out.push(ch);
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+
+    out
+}
+
+/// Strips leading Markdown markers (`#`, `*`, `>`) from the beginning of each line.
+fn strip_leading_markdown_markers(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut first = true;
+    for line in input.split('\n') {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        out.push_str(strip_leading_markdown_markers_from_line(line));
+    }
+    out
+}
+
+fn strip_leading_markdown_markers_from_line(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim_start_matches([' ', '\t', '\r', '\u{00A0}']);
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            line = rest;
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            let after_hashes = trimmed.trim_start_matches('#');
+            if after_hashes.is_empty() || after_hashes.starts_with([' ', '\t', '\r', '\u{00A0}']) {
+                line = after_hashes;
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix('*') {
+            if rest.is_empty() || rest.starts_with([' ', '\t', '\r', '\u{00A0}']) {
+                line = rest;
+                continue;
+            }
+        }
+        return trimmed;
+    }
 }
 
 /// Strips HTML tags, comments, MSO conditionals, and non-visible container elements
@@ -1385,14 +1840,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefers_text_plain_over_html_when_present() {
-        let plain = "Quarterly engineering sync moved to Thursday at 2pm.\nSee agenda attached.";
+    fn prefers_html_over_text_plain_when_present() {
+        let plain = "[https://cdn.example.com/banner.png]\nPlain fallback text.";
         let html = "<html><head><style>body { width: 600px; }</style></head><body><p>HTML version</p></body></html>";
         let snippet = build_snippet(Some(plain), Some(html), Some("Provider fallback"));
-        assert_eq!(
-            snippet,
-            "Quarterly engineering sync moved to Thursday at 2pm. See agenda attached."
-        );
+        assert_eq!(snippet, "HTML version");
     }
 
     #[test]
@@ -1518,5 +1970,152 @@ mod tests {
             build_snippet(Some(plain), Some(html), None),
             "Actual newsletter text."
         );
+    }
+
+    #[test]
+    fn multipart_marketing_email_uses_html_preheader_instead_of_bracketed_plain_url() {
+        let plain = concat!(
+            "[https://cdn.example.com/images/hero-banner.jpg]\n",
+            "Shop the spring collection: https://click.example.com/t/12345\n"
+        );
+        let html = concat!(
+            "<!DOCTYPE html><html><head><style>body { margin: 0; }</style></head><body>",
+            "<div style=\"display:none;max-height:0;overflow:hidden;\">",
+            "Early access: save 25% on spring essentials&zwnj;&nbsp;&#847;&nbsp;&zwnj;",
+            "</div>",
+            "<a href=\"https://click.example.com/t/12345\">",
+            "<img src=\"https://cdn.example.com/images/hero-banner.jpg\" alt=\"Spring Banner\">",
+            "</a>",
+            "<p>Limited-time offer ends Sunday.</p>",
+            "</body></html>"
+        );
+        let snippet = build_snippet(
+            Some(plain),
+            Some(html),
+            Some("[https://cdn.example.com/images/hero-banner.jpg]"),
+        );
+        assert!(
+            snippet.starts_with("Early access: save 25% on spring essentials"),
+            "expected preheader first, got: {snippet}"
+        );
+        assert_eq!(
+            snippet,
+            "Early access: save 25% on spring essentials Limited-time offer ends Sunday."
+        );
+        assert!(!snippet.contains("http://"));
+        assert!(!snippet.contains("https://"));
+        assert!(!snippet.contains("cdn.example.com"));
+    }
+
+    #[test]
+    fn plain_text_removes_bracketed_angle_markdown_and_bare_urls_preserving_order() {
+        let plain = concat!(
+            "[https://cdn.example.com/logo.png]\n",
+            "First sentence. ",
+            "Check [Spring Sale](https://click.example.com/sale?ref=1) ",
+            "or <https://example.com/catalog> ",
+            "and visit https://example.com/help for details. ",
+            "[![Hero Deal](https://cdn.example.com/hero.png)](https://click.example.com/hero) ",
+            "Final note (https://example.com/terms) [Urgent] stays intact."
+        );
+        let snippet = build_snippet(Some(plain), None, None);
+        assert_eq!(
+            snippet,
+            "First sentence. Check Spring Sale or and visit for details. Hero Deal Final note [Urgent] stays intact."
+        );
+        assert!(!snippet.contains("http://"));
+        assert!(!snippet.contains("https://"));
+    }
+
+    #[test]
+    fn plain_text_removes_leading_markdown_markers_and_separator_runs() {
+        let plain = concat!(
+            "========================================\n",
+            "## Weekly Engineering Digest\n",
+            "----------------------------------------\n",
+            "* First highlight\n",
+            "  * Nested bullet\n",
+            "> Quoted status update\n",
+            ">> Deeply quoted follow-up\n",
+            "> # Quoted heading\n",
+            "****************************************\n",
+            "________________________________________\n",
+            "#42 is ready; 2 * 3 = 6; keep a--b and __init__ and 5 > 3.\n"
+        );
+        let snippet = build_snippet(Some(plain), None, None);
+        assert_eq!(
+            snippet,
+            "Weekly Engineering Digest First highlight Nested bullet Quoted status update Deeply quoted follow-up Quoted heading #42 is ready; 2 * 3 = 6; keep a--b and __init__ and 5 > 3."
+        );
+    }
+
+    #[test]
+    fn falls_through_when_cleaning_empties_html_or_plain_text() {
+        // 1. Image-only HTML falls through to plain text.
+        let image_only_html =
+            "<html><body><a href=\"https://example.com/c\"><img src=\"https://cdn.example.com/i.png\"></a></body></html>";
+        let plain = "Quarterly engineering sync moved to Thursday at 2pm.\nSee agenda attached.";
+        assert_eq!(
+            build_snippet(Some(plain), Some(image_only_html), Some("Fallback")),
+            "Quarterly engineering sync moved to Thursday at 2pm. See agenda attached."
+        );
+
+        // 2. Empty/CSS-only HTML and URL/separator-only plain text fall through to fallback.
+        let css_only_html = "<style>body { margin: 0; }</style>";
+        let noise_only_plain = concat!(
+            "[https://cdn.example.com/banner.png]\n",
+            "-----\n",
+            "<https://example.com/track>\n",
+            "=====\n",
+            "> ***\n",
+            "[https://cdn.example.com/img.png](https://click.example.com/go)\n"
+        );
+        assert_eq!(
+            build_snippet(
+                Some(noise_only_plain),
+                Some(css_only_html),
+                Some("Provider readable preview")
+            ),
+            "Provider readable preview"
+        );
+
+        // 3. URL-only HTML falls through to plain text.
+        let url_only_html = "<html><body><p><a href=\"https://example.com/go\">https://example.com/go</a></p></body></html>";
+        assert_eq!(
+            build_snippet(Some("Readable plain copy"), Some(url_only_html), None),
+            "Readable plain copy"
+        );
+    }
+
+    #[test]
+    fn fallback_sanitizer_cleans_urls_markdown_and_separators() {
+        let raw = concat!(
+            "[https://cdn.example.com/hero.png] ----- ",
+            "## Weekend Offer: [Save 20%](https://example.com/offer) ",
+            "&lt;https://example.com/track&gt; ",
+            "https://example.com/bare"
+        );
+        assert_eq!(sanitize_snippet_text(raw), "Weekend Offer: Save 20%");
+
+        // Truncated bracketed URL at EOF empties cleanly.
+        assert_eq!(
+            sanitize_snippet_text("[https://cdn.example.com/very/long/tracking/url/truncated..."),
+            ""
+        );
+    }
+
+    #[test]
+    fn snippet_is_capped_at_180_chars_with_invisibles_and_whitespace_cleaned() {
+        let long_body = format!(
+            "## Title\n{}\u{200B}\u{FEFF}   {}",
+            "word ".repeat(50),
+            "tail"
+        );
+        let snippet = build_snippet(Some(&long_body), None, None);
+        assert_eq!(snippet.chars().count(), MAX_SNIPPET_CHARS);
+        assert!(!snippet.contains('\u{200B}'));
+        assert!(!snippet.contains('\u{FEFF}'));
+        assert!(!snippet.contains("  "));
+        assert!(!snippet.starts_with('#'));
     }
 }

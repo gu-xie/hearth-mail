@@ -39,7 +39,7 @@ pub use db::{
     refile_inbox_threads_for_sender_rule_conn, resolve_gmail_category_for_thread_conn,
     resolve_visible_category_id_conn, restore_sender_rule_conn, set_account_tab_source_conn,
     upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY, METADATA_NEEDS_V6_RECLASSIFY,
-    METADATA_SNIPPET_CLEANUP_V1,
+    METADATA_SNIPPET_CLEANUP_V1, METADATA_SNIPPET_CLEANUP_V2,
 };
 pub use error::{HearthError, Result};
 pub use outbox::{
