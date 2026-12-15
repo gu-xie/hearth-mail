@@ -302,7 +302,7 @@
   overflow-y: auto;
 }
 
-/* Redundant in standalone popout: title, account, and Manual Send Only badge live in .popout-titlebar */
+/* Redundant in standalone popout: title lives in .popout-titlebar */
 .popout-body > .hearth-compose-root.overlay .compose-modal .modal-header {
   display: none;
 }

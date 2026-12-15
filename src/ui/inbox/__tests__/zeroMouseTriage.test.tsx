@@ -226,17 +226,46 @@ describe("Zero-mouse keyboard triage workflow", () => {
     }
     expect(document.querySelector('[role="dialog"][aria-label="Move to Category"]')).toBeNull();
 
-    // 5. # trashes focused thread (t-3) optimistically, Z restores it
-    await press("#", { shiftKey: true });
-    expect(api.enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: "t-3", kind: "trash" }));
-    expect(document.querySelector('[data-thread-id="t-3"]')).toBeNull();
-    expect(document.querySelector(".toast.visible")?.textContent).toContain("Trashed");
+    // 5. Delete, Backspace, D, and # (Gmail alias) all trash focused thread optimistically, Z restores it
+    for (const trashPress of [
+      () => press("Delete"),
+      () => press("Backspace"),
+      () => press("d"),
+      () => press("#", { shiftKey: true }),
+    ]) {
+      await trashPress();
+      expect(api.enqueueOp).toHaveBeenCalledWith(expect.objectContaining({ thread_id: "t-3", kind: "trash" }));
+      expect(document.querySelector('[data-thread-id="t-3"]')).toBeNull();
+      expect(document.querySelector(".toast.visible")?.textContent).toContain("Trashed");
 
-    await press("z");
-    expect(api.undoOp).toHaveBeenCalled();
-    expect(document.querySelector('[data-thread-id="t-3"]')).not.toBeNull();
+      await press("z");
+      expect(api.undoOp).toHaveBeenCalled();
+      expect(document.querySelector('[data-thread-id="t-3"]')).not.toBeNull();
+    }
 
-    // 6. ? opens Smoked Glass Shortcuts HUD and pauses triage shortcuts until closed
+    // 5b. Delete, Backspace, D, and # do NOT fire when focus is in an input/textarea/contenteditable
+    const callsBeforeEditable = vi.mocked(api.enqueueOp).mock.calls.length;
+    const tempInput = document.createElement("input");
+    const tempEditable = document.createElement("div");
+    tempEditable.setAttribute("contenteditable", "true");
+    document.body.appendChild(tempInput);
+    document.body.appendChild(tempEditable);
+    try {
+      for (const field of [tempInput, tempEditable]) {
+        field.focus();
+        await press("Backspace", {}, field);
+        await press("Delete", {}, field);
+        await press("d", {}, field);
+        await press("#", { shiftKey: true }, field);
+      }
+      expect(vi.mocked(api.enqueueOp).mock.calls.length).toBe(callsBeforeEditable);
+      expect(document.querySelector('[data-thread-id="t-3"]')).not.toBeNull();
+    } finally {
+      tempInput.remove();
+      tempEditable.remove();
+    }
+
+    // 6. ? opens Smoked Glass Shortcuts HUD showing Delete / D for Trash and pauses triage shortcuts until closed
     await press("?", { shiftKey: true });
     const hud = document.querySelector('[role="dialog"][aria-label="Keyboard Shortcuts"]');
     expect(hud).not.toBeNull();
@@ -244,6 +273,8 @@ describe("Zero-mouse keyboard triage workflow", () => {
     expect(hud?.textContent).toContain("Triage");
     expect(hud?.textContent).toContain("Compose");
     expect(hud?.textContent).toContain("Workspace");
+    expect(hud?.textContent).toContain("Delete");
+    expect(hud?.textContent).toContain("D");
 
     const enqueueCallsBefore = vi.mocked(api.enqueueOp).mock.calls.length;
     await press("e");

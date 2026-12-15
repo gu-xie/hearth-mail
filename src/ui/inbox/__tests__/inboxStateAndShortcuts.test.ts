@@ -310,7 +310,16 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: "a" }, ctx)).toEqual({ type: "reply_all" });
     expect(resolveInboxShortcut({ key: "f" }, ctx)).toEqual({ type: "forward" });
     expect(resolveInboxShortcut({ key: "v" }, ctx)).toEqual({ type: "open_move_picker" });
+    expect(resolveInboxShortcut({ key: "Delete" }, ctx)).toEqual({ type: "trash" });
+    expect(resolveInboxShortcut({ key: "Backspace" }, ctx)).toEqual({ type: "trash" });
+    expect(resolveInboxShortcut({ key: "d" }, ctx)).toEqual({ type: "trash" });
+    expect(resolveInboxShortcut({ key: "D", shiftKey: false }, ctx)).toEqual({ type: "trash" });
     expect(resolveInboxShortcut({ key: "#", shiftKey: true }, ctx)).toEqual({ type: "trash" });
+    expect(resolveInboxShortcut({ key: "D", shiftKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "d", metaKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "d", ctrlKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "Backspace", metaKey: true }, ctx)).toBeNull();
+    expect(resolveInboxShortcut({ key: "Delete", shiftKey: true }, ctx)).toBeNull();
     expect(resolveInboxShortcut({ key: "?", shiftKey: true }, ctx)).toEqual({
       type: "toggle_shortcuts_hud",
     });
@@ -413,6 +422,14 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: "1", target: contentEditableTarget }, ctx)).toBeNull();
     expect(resolveInboxShortcut({ key: "1", ctrlKey: true, target: inputTarget }, ctx)).toBeNull();
 
+    // Trash keys (Delete, Backspace, D, #) must never fire in text fields or contenteditable
+    for (const target of [inputTarget, textareaTarget, contentEditableTarget]) {
+      expect(resolveInboxShortcut({ key: "Delete", target }, ctx)).toBeNull();
+      expect(resolveInboxShortcut({ key: "Backspace", target }, ctx)).toBeNull();
+      expect(resolveInboxShortcut({ key: "d", target }, ctx)).toBeNull();
+      expect(resolveInboxShortcut({ key: "#", shiftKey: true, target }, ctx)).toBeNull();
+    }
+
     // Global shortcuts still work
     expect(resolveInboxShortcut({ key: "k", metaKey: true, target: inputTarget }, ctx)).toEqual({
       type: "toggle_palette",
@@ -468,7 +485,7 @@ describe("CommandPalette fuzzy filtering", () => {
     expect(syncMatches[0]?.id).toBe("sync-now");
     expect(syncMatches[0]?.hint).toBe("⌘R");
 
-    expect(items.find((i) => i.id === "trash")?.hint).toBe("#");
+    expect(items.find((i) => i.id === "trash")?.hint).toBe("Delete");
     expect(items.find((i) => i.id === "move-category")?.hint).toBe("V");
     expect(items.find((i) => i.id === "reply-all")?.hint).toBe("A");
     expect(items.find((i) => i.id === "forward")?.hint).toBe("F");

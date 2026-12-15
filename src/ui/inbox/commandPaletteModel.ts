@@ -170,8 +170,8 @@ export function buildCommandPaletteItems(
       id: "trash",
       label: "Trash Selected Thread",
       group: "Triage",
-      hint: "#",
-      keywords: "delete remove bin trash",
+      hint: "Delete",
+      keywords: "delete remove bin trash backspace d #",
       disabled: !selectedThread,
       run: () => {
         if (selectedThread) opts.onTrash?.(selectedThread);

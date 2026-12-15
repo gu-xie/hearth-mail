@@ -5,8 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Operation, Thread } from "../../../contracts";
 import { SplitInboxView } from "../SplitInboxView";
 import { animateUndo } from "../triageMotion";
-import { decodeHtmlEntities } from "../VirtualizedThreadList";
-import { DEFAULT_SPLIT_CATEGORIES, type InboxApiAdapter } from "../inboxState";
+import {
+  ACCOUNT_PALETTE,
+  buildAccountColorMap,
+  decodeHtmlEntities,
+} from "../VirtualizedThreadList";
+import {
+  DEFAULT_SPLIT_CATEGORIES,
+  SPAM_CATEGORY,
+  type InboxApiAdapter,
+} from "../inboxState";
 
 const ACCOUNTS: Account[] = [
   {
@@ -389,13 +397,46 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
 });
 
 describe("Duplicative account/category labels, HTML entity decoding, sync feedback, and auto-load-on-scroll", () => {
-  it("shows account badges ONLY in multi-account All Accounts view and hides them when scoped to one account or with a single account", async () => {
+  it("replaces account email chips with left vertical account color bars in every view, switches the selected row bar to the selection token, and stays stable/accessible (#114)", async () => {
     const threads = [
       makeThread(0, { account_id: "acc-personal", category_id: "needs-reply" }),
-      makeThread(1, { account_id: "acc-work", category_id: "receipts" }),
+      makeThread(1, { account_id: "acc-personal", category_id: "receipts" }),
+      makeThread(2, { account_id: "acc-work", category_id: "custom-label-from-112" }),
     ];
 
-    // Multi-account + All Accounts + All Inbox: account tags AND category pills shown
+    // Palette never reuses any category dot color (UI defaults, Spam, or SQLite defaults) or selection tokens
+    const categoryColors = new Set(
+      [
+        ...DEFAULT_SPLIT_CATEGORIES.map((c) => c.color),
+        SPAM_CATEGORY.color,
+        "#dc2626",
+        "#059669",
+        "#0284c7",
+        "#ea580c",
+        "#2563eb",
+        "#9333ea",
+        "#0d9488",
+        "#6b7280",
+        "#ef4444",
+        "#d97706",
+      ]
+        .filter(Boolean)
+        .map((c) => c!.toLowerCase()),
+    );
+    const selectionColors = new Set(["#2d333d", "#6a7280", "#dde3ed", "#000000", "#ffffff"]);
+    for (const color of ACCOUNT_PALETTE) {
+      expect(categoryColors.has(color.toLowerCase())).toBe(false);
+      expect(selectionColors.has(color.toLowerCase())).toBe(false);
+    }
+
+    // Account colors are distinct and stable across restarts regardless of input array order
+    const forwardColors = buildAccountColorMap(ACCOUNTS);
+    const reversedColors = buildAccountColorMap([...ACCOUNTS].reverse());
+    expect(forwardColors.get("acc-personal")).toBe(reversedColors.get("acc-personal"));
+    expect(forwardColors.get("acc-work")).toBe(reversedColors.get("acc-work"));
+    expect(forwardColors.get("acc-personal")).not.toBe(forwardColors.get("acc-work"));
+
+    // Multi-account + All Accounts + All Inbox: zero email chips, bars on every row, category pills incl. arbitrary label strings
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -406,35 +447,81 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
         />,
       );
     });
-    expect(container.querySelectorAll(".acct-tag")).toHaveLength(2);
-    expect(container.querySelectorAll(".cat-pill")).toHaveLength(2);
+    expect(container.querySelectorAll(".acct-tag")).toHaveLength(0);
+    expect(container.querySelectorAll(".cat-pill")).toHaveLength(3);
+    expect(
+      Array.from(container.querySelectorAll(".cat-pill")).map((el) => el.textContent),
+    ).toContain("custom-label-from-112");
 
-    // Scoped to a specific category -> redundant category pills hidden
-    await press("ArrowRight"); // Important
+    // Sidebar account avatars use the exact same account colors
+    const sidebarAvatars = Array.from(
+      container.querySelectorAll<HTMLElement>(".acct-monogram:not(.unified)"),
+    );
+    expect(sidebarAvatars).toHaveLength(2);
+    const personalColor = forwardColors.get("acc-personal")!;
+    const workColor = forwardColors.get("acc-work")!;
+
+    const bars = Array.from(container.querySelectorAll<HTMLElement>(".row-account-bar"));
+    expect(bars).toHaveLength(3);
+
+    // Row 0 is selected: its bar switches to var(--accent), while unselected Row 1 (same account) keeps personalColor
+    expect(bars[0].dataset.barState).toBe("selected");
+    expect(bars[0].style.background).toBe("var(--accent)");
+    expect(bars[0].getAttribute("title")).toBe("maya@hearthdemo.dev");
+    expect(bars[0].getAttribute("role")).toBe("img");
+    expect(bars[0].getAttribute("aria-label")).toBe("Account: maya@hearthdemo.dev");
+
+    expect(bars[1].dataset.barState).toBe("account");
+    expect(bars[1].dataset.accountColor).toBe(personalColor);
+    expect(bars[1].style.background).not.toBe("var(--accent)");
+    expect(bars[1].getAttribute("title")).toBe("maya@hearthdemo.dev");
+    expect(bars[1].getAttribute("aria-label")).toBe("Account: maya@hearthdemo.dev");
+
+    expect(bars[2].dataset.barState).toBe("account");
+    expect(bars[2].dataset.accountColor).toBe(workColor);
+    expect(bars[2].style.background).not.toBe("var(--accent)");
+    expect(bars[2].getAttribute("title")).toBe("maya@pinecone.studio");
+    expect(bars[2].getAttribute("aria-label")).toBe("Account: maya@pinecone.studio");
+
+    // Moving selection down switches Row 0 back to its account color and Row 1 to var(--accent)
+    await press("j");
+    const movedBars = Array.from(container.querySelectorAll<HTMLElement>(".row-account-bar"));
+    expect(movedBars[0].dataset.barState).toBe("account");
+    expect(movedBars[0].style.background).not.toBe("var(--accent)");
+    expect(movedBars[1].dataset.barState).toBe("selected");
+    expect(movedBars[1].style.background).toBe("var(--accent)");
+
+    // Scoped to a specific category -> redundant category pills hidden, account bars stay
+    await press("ArrowRight");
     expect(container.querySelectorAll(".cat-pill")).toHaveLength(0);
-    expect(container.querySelectorAll(".acct-tag")).toHaveLength(1);
+    expect(container.querySelectorAll(".acct-tag")).toHaveLength(0);
+    expect(container.querySelectorAll(".row-account-bar")).toHaveLength(1);
 
-    // Scoped to a single account via Ctrl+1 -> account badges hidden
+    // Scoped to a single account via Ctrl+1 -> account bars STILL shown (no email chip)
     await press("1", { ctrlKey: true });
     expect(container.querySelectorAll(".acct-tag")).toHaveLength(0);
+    expect(container.querySelectorAll(".row-account-bar")).toHaveLength(1);
 
-    // Switching back to All Accounts via Ctrl+0 restores account badges
-    await press("0", { ctrlKey: true });
-    expect(container.querySelectorAll(".acct-tag")).toHaveLength(1);
-
-    // Only 1 account total even in All Accounts -> account badges hidden
+    // Only 1 account total -> still shows left bar, never email chip
     await act(async () => {
       root.render(
         <SplitInboxView
           key="single-account"
           categories={DEFAULT_SPLIT_CATEGORIES}
-          threads={[threads[0]]}
+          threads={[threads[0], threads[1]]}
           accounts={[ACCOUNTS[0]]}
           initialCategoryId="all"
         />,
       );
     });
     expect(container.querySelectorAll(".acct-tag")).toHaveLength(0);
+    const singleAccountBars = Array.from(
+      container.querySelectorAll<HTMLElement>(".row-account-bar"),
+    );
+    expect(singleAccountBars).toHaveLength(2);
+    expect(singleAccountBars[0].dataset.barState).toBe("selected");
+    expect(singleAccountBars[1].dataset.barState).toBe("account");
+    expect(singleAccountBars[1].getAttribute("title")).toBe("maya@hearthdemo.dev");
   });
 
   it("decodes HTML entities in thread row snippets and subjects", async () => {
@@ -1022,7 +1109,7 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(container.querySelector('[data-thread-id="spam-w1"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="spam-p1"]')).toBeNull();
 
-    // Now mount accounts with display_name: null and verify unified Spam renders .acct-tag email chips just like Inbox rows
+    // Now mount accounts with display_name: null and verify unified Inbox & Spam show account color bars (no .acct-tag email chips) with email tooltips/labels
     await act(async () => {
       root.render(
         <SplitInboxView
@@ -1036,10 +1123,11 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
       );
     });
 
-    const inboxChips = Array.from(container.querySelectorAll(".acct-tag")).map(
-      (el) => el.textContent,
-    );
-    expect(inboxChips).toEqual(["guxie04@gmail.com", "znender@gmail.com"]);
+    expect(container.querySelectorAll(".acct-tag")).toHaveLength(0);
+    const inboxBarEmails = Array.from(
+      container.querySelectorAll<HTMLElement>(".row-account-bar"),
+    ).map((el) => el.getAttribute("title"));
+    expect(inboxBarEmails).toEqual(["guxie04@gmail.com", "znender@gmail.com"]);
 
     const spamNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-spam-nav"]')!;
     expect(spamNav.querySelector(".count-pill-muted")?.textContent).toBe("3");
@@ -1052,10 +1140,11 @@ describe("Spam carve-out UI, optimistic mark/unmark spam with Undo, and remote i
     expect(container.querySelector('[data-thread-id="spam-p2"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="spam-w1"]')).not.toBeNull();
 
-    const spamChips = Array.from(container.querySelectorAll(".acct-tag")).map(
-      (el) => el.textContent,
-    );
-    expect(spamChips).toEqual([
+    expect(container.querySelectorAll(".acct-tag")).toHaveLength(0);
+    const spamBarEmails = Array.from(
+      container.querySelectorAll<HTMLElement>(".row-account-bar"),
+    ).map((el) => el.getAttribute("title"));
+    expect(spamBarEmails).toEqual([
       "guxie04@gmail.com",
       "guxie04@gmail.com",
       "znender@gmail.com",

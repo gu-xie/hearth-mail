@@ -20,7 +20,6 @@ import type {
   SendResult,
 } from "../../contracts/types";
 import {
-  AI_DRAFT_REVIEW_BANNER,
   DEFAULT_DRAFT_TONE,
   DRAFT_TONES,
   buildDraftRequest,
@@ -29,7 +28,6 @@ import {
   validateComposeSend,
 } from "./helpers";
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
-import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { draftIdForAccount, useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
 import {
@@ -657,10 +655,6 @@ export function ComposeModal({
                 <span>Pop out</span>
               </button>
             )}
-            <span className="badge badge-neutral">
-              <Icon name="shield" size={14} />
-              <span>Manual Send Only</span>
-            </span>
             <button
               type="button"
               className="btn-icon"
@@ -886,19 +880,6 @@ export function ComposeModal({
           />
         </div>
 
-        <div className="ai-draft-banner">
-          <span className="hearth-icon-label"><Icon name="warning" /> {AI_DRAFT_REVIEW_BANNER}</span>
-          <div className="ai-draft-banner-right">
-            {draftResponse && (
-              <span className="ai-draft-meta tabular">
-                {draftResponse.provider_id} · {draftResponse.model} ·{" "}
-                {draftResponse.latency_ms}ms
-              </span>
-            )}
-            {privacyBadge && <PrivacyBadgePill badge={privacyBadge} />}
-          </div>
-        </div>
-
         <div className="ai-draft-controls">
           <div className="tone-pills" role="group" aria-label="Compose tone">
             <span className="tone-label">Tone:</span>
@@ -924,7 +905,7 @@ export function ComposeModal({
             }}
           >
             {!isGenerating && <Icon name="sparkle" />}
-            {isGenerating ? "Generating..." : "Draft with AI (Review Only)"}
+            {isGenerating ? "Generating..." : "Draft with AI"}
           </button>
         </div>
 
@@ -972,7 +953,7 @@ export function ComposeModal({
             placeholder={
               ghost.ghostText
                 ? ""
-                : "Write your message, or generate a review-only AI draft..."
+                : "Write your message, or draft with AI…"
             }
             value={bodyText}
             onKeyDown={ghost.handleTextareaKeyDown}
@@ -1083,9 +1064,6 @@ export function ComposeModal({
         )}
 
         <div className="ai-draft-footer">
-          <span className="ai-draft-footer-hint">
-            Review recipients &amp; text before pressing Send
-          </span>
           <div className="ai-draft-actions">
             <button
               type="button"
