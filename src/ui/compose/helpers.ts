@@ -2,6 +2,7 @@ import { hearthApi } from "../../contracts/commands";
 import type {
   DraftReplyMode,
   DraftRequest,
+  DraftSuggestionKind,
   DraftTone,
   EmailAddress,
   Message,
@@ -226,6 +227,8 @@ export function buildDraftRequest(params: {
   subject?: string | null;
   selfAddress?: string | null;
   category?: string | null;
+  suggestionKind?: DraftSuggestionKind | null;
+  typedPrefix?: string | null;
 }): DraftRequest {
   const req: DraftRequest = {
     request_id: params.requestId ?? createDraftRequestId(),
@@ -252,6 +255,12 @@ export function buildDraftRequest(params: {
   }
   if (params.category !== undefined) {
     req.category = params.category;
+  }
+  if (params.suggestionKind !== undefined) {
+    req.suggestion_kind = params.suggestionKind;
+  }
+  if (params.typedPrefix !== undefined) {
+    req.typed_prefix = params.typedPrefix;
   }
   return req;
 }

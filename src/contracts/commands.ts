@@ -58,6 +58,7 @@ export const HEARTH_COMMANDS = {
   CLASSIFY_BACKLOG: "classify_backlog",
   CHECK_CLASSIFIER_HEALTH: "check_classifier_health",
   GENERATE_DRAFT: "generate_draft",
+  CANCEL_DRAFT_REQUEST: "cancel_draft_request",
   GET_CONFIG: "get_config",
   SAVE_CONFIG: "save_config",
   GET_PRIVACY_BADGE: "get_privacy_badge",
@@ -189,6 +190,9 @@ export const hearthApi = {
 
   generateDraft: (req: DraftRequest): Promise<DraftResponse> =>
     invoke(HEARTH_COMMANDS.GENERATE_DRAFT, { req }),
+
+  cancelDraftRequest: (requestId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.CANCEL_DRAFT_REQUEST, { requestId }),
 
   getConfig: (): Promise<AppConfig> => invoke(HEARTH_COMMANDS.GET_CONFIG),
 

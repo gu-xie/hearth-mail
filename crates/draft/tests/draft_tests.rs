@@ -6,8 +6,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use hearth_core::{
     AppConfig, Database, DraftProfile, DraftProfileKind, DraftProvider, DraftReplyMode,
-    DraftRequest, DraftTone, DraftingConfig, HealthStatus, HearthError, InMemorySecretStore,
-    NetworkLogPurpose, PrivacyBadge, PrivacyConfig, SecretStore,
+    DraftRequest, DraftSuggestionKind, DraftTone, DraftingConfig, HealthStatus, HearthError,
+    InMemorySecretStore, NetworkLogPurpose, PrivacyBadge, PrivacyConfig, SecretStore,
 };
 use hearth_draft::{
     sqlite_network_log_sink, AllowCloudFallbackApprover, CloudFallbackApprover,
@@ -790,6 +790,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         subject: Some("Re: Q3 deck".to_string()),
         self_address: Some("Gu Xie <gu@hearth.test>".to_string()),
         category: None,
+        ..DraftRequest::default()
     };
     let reply_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_req);
     assert_eq!(reply_msgs.len(), 2);
@@ -821,6 +822,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         subject: Some("Re: Launch date".to_string()),
         self_address: Some("gu@hearth.test".to_string()),
         category: None,
+        ..DraftRequest::default()
     };
     let ra_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&reply_all_req);
     assert!(ra_msgs[0].content.contains("Action: Reply All."));
@@ -846,6 +848,7 @@ fn build_chat_messages_encodes_reply_reply_all_and_forward_with_recipients() {
         subject: Some("Fwd: Invoice #42".to_string()),
         self_address: Some("gu@hearth.test".to_string()),
         category: None,
+        ..DraftRequest::default()
     };
     let fwd_msgs = OpenAiCompatibleDraftProvider::build_chat_messages(&forward_req);
     assert!(fwd_msgs[0].content.contains("Action: Forward."));
@@ -942,6 +945,7 @@ async fn draft_applies_category_guidance_trims_long_context_and_sets_fast_max_to
             subject: Some("Re: Q4 release".to_string()),
             self_address: Some("Gu <gu@hearth.test>".to_string()),
             category: Some("Important".to_string()),
+            ..DraftRequest::default()
         })
         .await
         .expect("important auto-ghost draft succeeds");
@@ -961,6 +965,7 @@ async fn draft_applies_category_guidance_trims_long_context_and_sets_fast_max_to
             subject: Some("Fwd: Weekly Digest".to_string()),
             self_address: Some("Gu <gu@hearth.test>".to_string()),
             category: Some("Newsletters".to_string()),
+            ..DraftRequest::default()
         })
         .await
         .expect("newsletter forward draft succeeds");
@@ -984,4 +989,125 @@ async fn draft_applies_category_guidance_trims_long_context_and_sets_fast_max_to
     let usr2 = second_body["messages"][1]["content"].as_str().unwrap();
     assert!(sys2.contains("1-sentence sharing note"));
     assert!(usr2.contains("Category: Newsletters"));
+    assert_eq!(first_body["reasoning_effort"], "none");
+    assert!(sys1.contains("2–4 short sentences max"));
+    assert!(second_body.get("reasoning_effort").is_none());
+}
+
+#[tokio::test]
+async fn continuation_ghost_supports_compose_subject_only_typed_prefix_truncation_and_cleaning() {
+    let (base_url, captured) = spawn_mock_server(vec![
+        // 1) Compose continuation with subject only (no thread_context, no prompt, no typed_prefix)
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{ "message": { "content": "  Hi team, here is a quick update on Q4 planning.  " } }]
+        })),
+        // 2) Continuation with only typed_prefix (> 1,000 Unicode chars with trailing space)
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{ "message": { "content": "  for sending the revised timeline." } }]
+        })),
+        // 3) Continuation where model echoes code fence + markers + prefix without trailing space
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "content": "```text\n<<<DRAFT_START>>>\nHi Alice, thanks<<<CURSOR>>> for the quick review.\n```"
+                }
+            }]
+        })),
+    ])
+    .await;
+
+    let db = Database::open_in_memory().expect("db");
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "local",
+        &base_url,
+        "qwen4-35b-q4",
+        None,
+        Duration::from_secs(5),
+        Arc::new(InMemorySecretStore::new()),
+        sqlite_network_log_sink(db),
+    )
+    .expect("provider");
+
+    // 0) Completely empty request is still rejected.
+    let empty_err = provider
+        .draft(DraftRequest {
+            request_id: "req-empty".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect_err("empty continuation without subject or typed_prefix must fail");
+    assert!(matches!(empty_err, HearthError::Provider { .. }));
+
+    // 1) Subject-only compose continuation succeeds.
+    let subject_only = provider
+        .draft(DraftRequest {
+            request_id: "req-compose-subj".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            subject: Some("Q4 planning sync".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("compose continuation with subject only succeeds");
+    assert_eq!(
+        subject_only.body_text,
+        "Hi team, here is a quick update on Q4 planning."
+    );
+
+    // 2) Typed-prefix-only continuation with > 1,000 UTF-8 chars and trailing space.
+    let long_prefix = format!("{}café ☕ Thanks ", "x".repeat(1_050));
+    let typed_only = provider
+        .draft(DraftRequest {
+            request_id: "req-typed-only".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            typed_prefix: Some(long_prefix),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("continuation with typed_prefix only succeeds");
+    // Trailing space in typed_prefix collapses duplicate leading spaces in continuation.
+    assert_eq!(typed_only.body_text, "for sending the revised timeline.");
+
+    // 3) Preserves needed leading space and strips code fence / sentinel markers.
+    let cleaned = provider
+        .draft(DraftRequest {
+            request_id: "req-cleaned".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Reply,
+            typed_prefix: Some("Hi Alice, thanks".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("continuation cleaning succeeds");
+    assert_eq!(cleaned.body_text, " for the quick review.");
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+
+    let b0: serde_json::Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(b0["max_tokens"], 60);
+    assert_eq!(b0["reasoning_effort"], "none");
+    assert_eq!(b0["stop"], serde_json::json!(["\n\n"]));
+    let sys0 = b0["messages"][0]["content"].as_str().unwrap();
+    let usr0 = b0["messages"][1]["content"].as_str().unwrap();
+    assert!(sys0.contains("Action: New email."));
+    assert!(usr0.contains("Action: New email"));
+    assert!(usr0.contains("Subject: Q4 planning sync"));
+    assert!(usr0.contains("<<<DRAFT_START>>>\n<<<CURSOR>>>"));
+
+    let b1: serde_json::Value = serde_json::from_str(&reqs[1].body).unwrap();
+    let usr1 = b1["messages"][1]["content"].as_str().unwrap();
+    let start_idx = usr1.find("<<<DRAFT_START>>>\n").unwrap() + "<<<DRAFT_START>>>\n".len();
+    let after_start = &usr1[start_idx..];
+    let end_rel = after_start.find("<<<CURSOR>>>").unwrap();
+    let sent_tail = &after_start[..end_rel];
+    assert_eq!(sent_tail.chars().count(), 1_000);
+    assert!(sent_tail.ends_with("café ☕ Thanks "));
 }

@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use hearth_core::{
     classify_endpoint_privacy, DraftProfile, DraftProfileKind, DraftProvider, DraftReplyMode,
-    DraftRequest, DraftResponse, DraftTone, HealthStatus, HearthError, PrivacyBadge,
-    ProviderHealth, Result, SecretStore,
+    DraftRequest, DraftResponse, DraftSuggestionKind, DraftTone, HealthStatus, HearthError,
+    PrivacyBadge, ProviderHealth, Result, SecretStore,
 };
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -15,8 +15,13 @@ use crate::network_log::{build_draft_network_log_entry, NetworkLogSink};
 
 const DEFAULT_TEMPERATURE: f32 = 0.4;
 const MAX_THREAD_CONTEXT_CHARS: usize = 2_800;
-const AUTO_GHOST_MAX_TOKENS: u32 = 240;
+const MAX_TYPED_PREFIX_CHARS: usize = 1_000;
+const INITIAL_GHOST_MAX_TOKENS: u32 = 240;
+const CONTINUATION_GHOST_MAX_TOKENS: u32 = 60;
 const PROMPTED_DRAFT_MAX_TOKENS: u32 = 512;
+const DRAFT_START_MARKER: &str = "<<<DRAFT_START>>>";
+const CURSOR_MARKER: &str = "<<<CURSOR>>>";
+const CONTINUATION_STOP_SEQUENCES: &[&str] = &["\n\n"];
 
 /// Computes `PrivacyBadge` strictly from a provider URL.
 pub fn privacy_badge_for_url(base_url: &str) -> Result<PrivacyBadge> {
@@ -73,6 +78,10 @@ struct ChatCompletionsRequest<'a> {
     temperature: f32,
     max_tokens: u32,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop: Option<&'static [&'static str]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,8 +226,69 @@ impl OpenAiCompatibleDraftProvider {
         self.timeout
     }
 
+    /// Resolves the effective `DraftSuggestionKind` for a request, preserving
+    /// backward compatibility when `suggestion_kind` is omitted.
+    pub fn effective_suggestion_kind(req: &DraftRequest) -> DraftSuggestionKind {
+        if let Some(kind) = req.suggestion_kind {
+            return kind;
+        }
+        if req
+            .typed_prefix
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            DraftSuggestionKind::ContinuationGhost
+        } else if req.prompt.trim().is_empty() {
+            DraftSuggestionKind::InitialGhost
+        } else {
+            DraftSuggestionKind::Manual
+        }
+    }
+
+    /// Returns the output token cap for a `DraftRequest`.
+    pub fn max_tokens_for_request(req: &DraftRequest) -> u32 {
+        match Self::effective_suggestion_kind(req) {
+            DraftSuggestionKind::InitialGhost => INITIAL_GHOST_MAX_TOKENS,
+            DraftSuggestionKind::ContinuationGhost => CONTINUATION_GHOST_MAX_TOKENS,
+            DraftSuggestionKind::Manual => PROMPTED_DRAFT_MAX_TOKENS,
+        }
+    }
+
+    fn build_chat_completions_request(&self, req: &DraftRequest) -> ChatCompletionsRequest<'_> {
+        let effective_kind = Self::effective_suggestion_kind(req);
+        let max_tokens = Self::max_tokens_for_request(req);
+        // Suppress hidden reasoning tokens on local/LAN OpenAI-compatible servers (e.g. Qwen4/Gufo)
+        // for ghost suggestions; omit on cloud profiles because non-reasoning cloud models
+        // (e.g. gpt-4o) reject `reasoning_effort` with HTTP 400.
+        let reasoning_effort = if !self.privacy_badge.is_cloud
+            && matches!(
+                effective_kind,
+                DraftSuggestionKind::InitialGhost | DraftSuggestionKind::ContinuationGhost
+            ) {
+            Some("none")
+        } else {
+            None
+        };
+        let stop = if effective_kind == DraftSuggestionKind::ContinuationGhost {
+            Some(CONTINUATION_STOP_SEQUENCES)
+        } else {
+            None
+        };
+
+        ChatCompletionsRequest {
+            model: &self.model,
+            messages: Self::build_chat_messages(req),
+            temperature: self.temperature,
+            max_tokens,
+            stream: false,
+            reasoning_effort,
+            stop,
+        }
+    }
+
     /// Builds the OpenAI chat messages array for a `DraftRequest`.
     pub fn build_chat_messages(req: &DraftRequest) -> Vec<ChatMessage> {
+        let effective_kind = Self::effective_suggestion_kind(req);
         let tone_instruction = match req.tone {
             Some(DraftTone::Concise) => {
                 "Tone: concise. Keep the draft brief, clear, and free of filler."
@@ -257,6 +327,13 @@ impl OpenAiCompatibleDraftProvider {
                  If To is not yet specified, avoid inventing a specific recipient name.",
                 "Draft a brief, natural forwarding introduction note for the recipient(s) in To and Cc \
                  explaining context or next steps, without repeating the forwarded email verbatim.",
+            ),
+            DraftReplyMode::Compose => (
+                "New email",
+                "Action: New email. Draft a concise, natural email for the recipient(s) in To and Cc \
+                 matching the subject and context. If To is not yet specified, avoid inventing a \
+                 specific recipient name.",
+                "Draft a concise, natural email for the recipient(s) in To and Cc for human review.",
             ),
         };
 
@@ -300,14 +377,41 @@ impl OpenAiCompatibleDraftProvider {
             .map(|g| format!(" {g}"))
             .unwrap_or_default();
 
-        let system_prompt = format!(
-            "You draft email replies and forwarding notes for human review only (never sent automatically). \
-             {mode_instruction}{category_instruction} \
-             {voice_instruction} \
-             {tone_instruction} \
-             Output ONLY the plain email body text ready to insert directly into the compose editor. \
-             Do not include a Subject: line, email headers, markdown code fences, or any preamble like 'Here is a draft:'."
-        );
+        let system_prompt = match effective_kind {
+            DraftSuggestionKind::ContinuationGhost => format!(
+                "You provide inline email autocomplete suggestions for human review only (never sent automatically). \
+                 {mode_instruction}{category_instruction} \
+                 {voice_instruction} \
+                 {tone_instruction} \
+                 Continue directly from the exact end of the user's current draft at {CURSOR_MARKER}. \
+                 Write only 1 short phrase or 1-2 sentences that naturally continue the text. \
+                 NEVER repeat any text already written before {CURSOR_MARKER}. \
+                 Start your output with {CURSOR_MARKER} followed immediately by the exact continuation characters \
+                 (preserving any needed leading space): \
+                 e.g. 'par{CURSOR_MARKER}' -> '{CURSOR_MARKER}tial delivery.', \
+                 'works{CURSOR_MARKER}' -> '{CURSOR_MARKER} for me.', \
+                 'tonight {CURSOR_MARKER}' -> '{CURSOR_MARKER}after 8 PM.'. \
+                 Output ONLY that anchored continuation. \
+                 Do not include a Subject: line, email headers, markdown code fences, {DRAFT_START_MARKER}, or any preamble."
+            ),
+            DraftSuggestionKind::InitialGhost => format!(
+                "You draft email replies and forwarding notes for human review only (never sent automatically). \
+                 {mode_instruction}{category_instruction} \
+                 {voice_instruction} \
+                 {tone_instruction} \
+                 Keep the reply very brief: 2–4 short sentences max (~40–75 words). \
+                 Output ONLY the plain email body text ready to insert directly into the compose editor. \
+                 Do not include a Subject: line, email headers, markdown code fences, or any preamble like 'Here is a draft:'."
+            ),
+            DraftSuggestionKind::Manual => format!(
+                "You draft email replies and forwarding notes for human review only (never sent automatically). \
+                 {mode_instruction}{category_instruction} \
+                 {voice_instruction} \
+                 {tone_instruction} \
+                 Output ONLY the plain email body text ready to insert directly into the compose editor. \
+                 Do not include a Subject: line, email headers, markdown code fences, or any preamble like 'Here is a draft:'."
+            ),
+        };
 
         let mut meta_lines = vec![format!("Action: {action_label}")];
         if let Some(cat) = category {
@@ -318,7 +422,7 @@ impl OpenAiCompatibleDraftProvider {
         }
         if !to_list.is_empty() {
             meta_lines.push(format!("To: {}", to_list.join(", ")));
-        } else if req.reply_mode == DraftReplyMode::Forward {
+        } else if matches!(req.reply_mode, DraftReplyMode::Forward | DraftReplyMode::Compose) {
             meta_lines.push("To: (not yet specified)".to_string());
         }
         if !cc_list.is_empty() {
@@ -339,18 +443,37 @@ impl OpenAiCompatibleDraftProvider {
             let trimmed_ctx = trim_thread_context(ctx, MAX_THREAD_CONTEXT_CHARS);
             let ctx_heading = match req.reply_mode {
                 DraftReplyMode::Forward => "Forwarded email context:",
-                DraftReplyMode::Reply | DraftReplyMode::ReplyAll => "Thread context:",
+                DraftReplyMode::Reply | DraftReplyMode::ReplyAll | DraftReplyMode::Compose => {
+                    "Thread context:"
+                }
             };
             sections.push(format!("{ctx_heading}\n{trimmed_ctx}"));
         }
 
-        let instr = req.prompt.trim();
-        let instructions_body = if instr.is_empty() {
-            default_instruction
+        if effective_kind == DraftSuggestionKind::ContinuationGhost {
+            let tail = truncate_typed_prefix_tail(
+                req.typed_prefix.as_deref().unwrap_or(""),
+                MAX_TYPED_PREFIX_CHARS,
+            );
+            sections.push(format!(
+                "Current draft (continue immediately after {CURSOR_MARKER}):\n{DRAFT_START_MARKER}\n{tail}{CURSOR_MARKER}"
+            ));
+            let instr = req.prompt.trim();
+            let instructions_body = if instr.is_empty() {
+                "Continue the user's draft directly from <<<CURSOR>>> with 1 short phrase or 1-2 natural sentences. Do not repeat anything before <<<CURSOR>>>."
+            } else {
+                instr
+            };
+            sections.push(format!("Instructions:\n{instructions_body}"));
         } else {
-            instr
-        };
-        sections.push(format!("Instructions:\n{instructions_body}"));
+            let instr = req.prompt.trim();
+            let instructions_body = if instr.is_empty() {
+                default_instruction
+            } else {
+                instr
+            };
+            sections.push(format!("Instructions:\n{instructions_body}"));
+        }
 
         let user_prompt = sections.join("\n\n");
 
@@ -395,33 +518,35 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
     }
 
     async fn draft(&self, req: DraftRequest) -> Result<DraftResponse> {
+        let effective_kind = Self::effective_suggestion_kind(&req);
         let has_prompt = !req.prompt.trim().is_empty();
         let has_ctx = req
             .thread_context
             .as_deref()
             .is_some_and(|c| !c.trim().is_empty());
-        if !has_prompt && !has_ctx {
+        let has_typed = req
+            .typed_prefix
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_subject = req
+            .subject
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_prompt
+            && !has_ctx
+            && !has_typed
+            && !(effective_kind == DraftSuggestionKind::ContinuationGhost && has_subject)
+        {
             return Err(HearthError::Provider {
                 provider: self.provider_id.clone(),
-                message: "draft prompt and thread_context cannot both be empty".to_string(),
+                message: "draft request requires prompt, thread_context, typed_prefix, or subject for continuation".to_string(),
             });
         }
 
         let token = self.resolve_bearer_token()?;
         let (url, path) = self.endpoint_url_and_path("chat/completions")?;
 
-        let max_tokens = if has_prompt {
-            PROMPTED_DRAFT_MAX_TOKENS
-        } else {
-            AUTO_GHOST_MAX_TOKENS
-        };
-        let payload = ChatCompletionsRequest {
-            model: &self.model,
-            messages: Self::build_chat_messages(&req),
-            temperature: self.temperature,
-            max_tokens,
-            stream: false,
-        };
+        let payload = self.build_chat_completions_request(&req);
         let body_bytes = serde_json::to_vec(&payload)
             .map_err(|e| HearthError::Serialization(format!("failed to serialize draft request: {e}")))?;
         let bytes_sent = body_bytes.len() as u64;
@@ -549,7 +674,11 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
             }
         };
 
-        let draft_text = extract_draft_text(&parsed);
+        let draft_text = extract_draft_text(
+            &parsed,
+            effective_kind,
+            req.typed_prefix.as_deref().unwrap_or(""),
+        );
         let Some(body_text) = draft_text else {
             let err_msg = "OpenAI response contained no draft choices".to_string();
             self.network_log.record(build_draft_network_log_entry(
@@ -795,6 +924,181 @@ fn normalize_base_url(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Returns the last `max_chars` Unicode scalar values of `raw`, preserving trailing whitespace verbatim.
+pub fn truncate_typed_prefix_tail(raw: &str, max_chars: usize) -> &str {
+    if max_chars == 0 {
+        return "";
+    }
+    let total_chars = raw.chars().count();
+    if total_chars <= max_chars {
+        return raw;
+    }
+    let skip = total_chars - max_chars;
+    match raw.char_indices().nth(skip) {
+        Some((byte_idx, _)) => &raw[byte_idx..],
+        None => "",
+    }
+}
+
+fn strip_wrapping_code_fence_preserving_leading_space(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix("```") {
+        if let Some(first_nl) = after_open.find('\n') {
+            let inner = &after_open[first_nl + 1..];
+            if let Some(without_close) = inner.trim_end().strip_suffix("```") {
+                let without_nl = without_close.strip_suffix('\n').unwrap_or(without_close);
+                let without_cr = without_nl.strip_suffix('\r').unwrap_or(without_nl);
+                return without_cr.to_string();
+            }
+        }
+    }
+    raw.to_string()
+}
+
+fn strip_sentinel_markers(raw: &str) -> String {
+    if let (Some(start_pos), Some(cursor_pos)) =
+        (raw.find(DRAFT_START_MARKER), raw.rfind(CURSOR_MARKER))
+    {
+        if start_pos < cursor_pos {
+            let after_cursor = &raw[cursor_pos + CURSOR_MARKER.len()..];
+            if after_cursor.trim().is_empty() {
+                return String::new();
+            }
+            return after_cursor
+                .replace(DRAFT_START_MARKER, "")
+                .replace(CURSOR_MARKER, "");
+        }
+    }
+
+    let mut text = raw.to_string();
+    let trimmed_start = text.trim_start();
+    if let Some(after_start) = trimmed_start.strip_prefix(DRAFT_START_MARKER) {
+        let after_nl = after_start
+            .strip_prefix("\r\n")
+            .or_else(|| after_start.strip_prefix('\n'))
+            .unwrap_or(after_start);
+        text = after_nl.to_string();
+    } else if let Some(after_cursor) = trimmed_start.strip_prefix(CURSOR_MARKER) {
+        // Anchored continuation output (e.g. "<<<CURSOR>>> for me."): drop stray leading
+        // whitespace before the anchor while preserving exact spacing after it.
+        text = after_cursor.to_string();
+    }
+    text.replace(DRAFT_START_MARKER, "")
+        .replace(CURSOR_MARKER, "")
+}
+
+fn strip_longest_suffix_prefix_overlap<'a>(text: &'a str, prefix: &str, min_chars: usize) -> Option<&'a str> {
+    let total_chars = prefix.chars().count();
+    if total_chars < min_chars {
+        return None;
+    }
+    for (idx, (byte_idx, _)) in prefix.char_indices().enumerate() {
+        let remaining_chars = total_chars - idx;
+        if remaining_chars < min_chars {
+            break;
+        }
+        let suffix = &prefix[byte_idx..];
+        if let Some(rest) = text.strip_prefix(suffix) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+fn strip_echoed_prefix<'a>(text: &'a str, typed_prefix: &str) -> &'a str {
+    if typed_prefix.is_empty() || text.is_empty() {
+        return text;
+    }
+
+    if let Some(rest) = text.strip_prefix(typed_prefix) {
+        return rest;
+    }
+
+    let tail = truncate_typed_prefix_tail(typed_prefix, MAX_TYPED_PREFIX_CHARS);
+    if let Some(rest) = text.strip_prefix(tail) {
+        return rest;
+    }
+
+    let last_line = typed_prefix.rsplit('\n').next().unwrap_or("");
+    if !last_line.is_empty() {
+        if let Some(rest) = text.strip_prefix(last_line) {
+            return rest;
+        }
+    }
+
+    if let Some(rest) = strip_longest_suffix_prefix_overlap(text, tail, 4) {
+        return rest;
+    }
+
+    // Handle cases where the model emitted leading newlines/spaces before echoing the prefix or last line.
+    let trimmed = text.trim_start();
+    if trimmed.len() < text.len() {
+        if let Some(rest) = trimmed.strip_prefix(typed_prefix) {
+            return rest;
+        }
+        if let Some(rest) = trimmed.strip_prefix(tail) {
+            return rest;
+        }
+        if !last_line.is_empty()
+            && (last_line.chars().count() >= 4 || text.starts_with('\n') || text.starts_with('\r'))
+        {
+            if let Some(rest) = trimmed.strip_prefix(last_line) {
+                return rest;
+            }
+        }
+    }
+
+    text
+}
+
+/// Cleans inline continuation output while preserving necessary leading space,
+/// collapsing duplicate whitespace at the cursor boundary, and stripping code fences,
+/// sentinel markers, and echoed prefixes or suffix-prefix overlaps.
+pub fn clean_continuation_output(raw: &str, typed_prefix: &str) -> String {
+    let unfenced = strip_wrapping_code_fence_preserving_leading_space(raw);
+    let no_markers = strip_sentinel_markers(&unfenced);
+    let mut rest = strip_echoed_prefix(&no_markers, typed_prefix);
+
+    if typed_prefix.is_empty() {
+        let mut trimmed = rest.trim();
+        if let Some(first_nl) = trimmed.find('\n') {
+            let first_line = trimmed[..first_nl].trim();
+            if first_line
+                .get(.."subject:".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("subject:"))
+            {
+                trimmed = trimmed[first_nl + 1..].trim_start();
+            }
+        }
+        return trimmed.trim_end().to_string();
+    }
+
+    // If the prefix already ends with whitespace, drop duplicate leading horizontal whitespace
+    // (and duplicate leading newlines when already at a paragraph break).
+    if typed_prefix.ends_with([' ', '\t']) {
+        rest = rest.trim_start_matches([' ', '\t']);
+        return rest.trim_end().to_string();
+    }
+    if typed_prefix.ends_with(['\n', '\r']) {
+        if typed_prefix.ends_with("\n\n") || typed_prefix.ends_with("\r\n\r\n") {
+            return rest.trim().to_string();
+        }
+        return rest.trim_start_matches([' ', '\t']).trim_end().to_string();
+    }
+
+    // Prefix ends with non-whitespace: preserve at most one leading space if model emitted one.
+    if rest.starts_with([' ', '\t']) {
+        let after_spaces = rest.trim_start_matches([' ', '\t']).trim_end();
+        if after_spaces.is_empty() {
+            String::new()
+        } else {
+            format!(" {after_spaces}")
+        }
+    } else {
+        rest.trim_end().to_string()
+    }
+}
+
 fn clean_draft_output(raw: &str) -> String {
     let mut text = raw.trim();
 
@@ -811,8 +1115,9 @@ fn clean_draft_output(raw: &str) -> String {
     // Strip a leading `Subject: ...` header line if the model slipped one in.
     if let Some(first_nl) = text.find('\n') {
         let first_line = text[..first_nl].trim();
-        if first_line.len() >= "subject:".len()
-            && first_line[.."subject:".len()].eq_ignore_ascii_case("subject:")
+        if first_line
+            .get(.."subject:".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("subject:"))
         {
             text = text[first_nl + 1..].trim_start();
         }
@@ -821,14 +1126,21 @@ fn clean_draft_output(raw: &str) -> String {
     text.trim().to_string()
 }
 
-fn extract_draft_text(parsed: &ChatCompletionsResponse) -> Option<String> {
+fn extract_draft_text(
+    parsed: &ChatCompletionsResponse,
+    kind: DraftSuggestionKind,
+    typed_prefix: &str,
+) -> Option<String> {
     let choice = parsed.choices.first()?;
     let raw = choice
         .message
         .as_ref()
         .and_then(|m| m.content.as_deref())
         .or(choice.text.as_deref())?;
-    let cleaned = clean_draft_output(raw);
+    let cleaned = match kind {
+        DraftSuggestionKind::ContinuationGhost => clean_continuation_output(raw, typed_prefix),
+        DraftSuggestionKind::InitialGhost | DraftSuggestionKind::Manual => clean_draft_output(raw),
+    };
     if cleaned.is_empty() {
         None
     } else {
@@ -843,5 +1155,264 @@ fn summarize_reqwest_error(err: &reqwest::Error) -> String {
         "connection failed".to_string()
     } else {
         "HTTP transport error".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network_log::InMemoryNetworkLogSink;
+    use hearth_core::InMemorySecretStore;
+
+    fn test_provider(base_url: &str) -> OpenAiCompatibleDraftProvider {
+        OpenAiCompatibleDraftProvider::new(
+            "test",
+            base_url,
+            "qwen4-35b-q4",
+            None,
+            Duration::from_secs(5),
+            Arc::new(InMemorySecretStore::new()),
+            Arc::new(InMemoryNetworkLogSink::default()),
+        )
+        .expect("build test provider")
+    }
+
+    #[test]
+    fn effective_kind_and_token_caps_resolve_correctly() {
+        let manual_explicit = DraftRequest {
+            prompt: String::new(),
+            suggestion_kind: Some(DraftSuggestionKind::Manual),
+            ..DraftRequest::default()
+        };
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::effective_suggestion_kind(&manual_explicit),
+            DraftSuggestionKind::Manual
+        );
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::max_tokens_for_request(&manual_explicit),
+            512
+        );
+
+        let initial_inferred = DraftRequest {
+            prompt: String::new(),
+            thread_context: Some("Hello".to_string()),
+            ..DraftRequest::default()
+        };
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::effective_suggestion_kind(&initial_inferred),
+            DraftSuggestionKind::InitialGhost
+        );
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::max_tokens_for_request(&initial_inferred),
+            240
+        );
+
+        let cont_inferred = DraftRequest {
+            typed_prefix: Some("Thanks ".to_string()),
+            ..DraftRequest::default()
+        };
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::effective_suggestion_kind(&cont_inferred),
+            DraftSuggestionKind::ContinuationGhost
+        );
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::max_tokens_for_request(&cont_inferred),
+            60
+        );
+
+        let manual_inferred = DraftRequest {
+            prompt: "Write a detailed follow-up".to_string(),
+            ..DraftRequest::default()
+        };
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::effective_suggestion_kind(&manual_inferred),
+            DraftSuggestionKind::Manual
+        );
+        assert_eq!(
+            OpenAiCompatibleDraftProvider::max_tokens_for_request(&manual_inferred),
+            512
+        );
+    }
+
+    #[test]
+    fn truncate_typed_prefix_tail_is_utf8_safe_and_preserves_trailing_whitespace() {
+        let prefix = format!("{}héllo 🌍   ", "a".repeat(1_005));
+        let tail = truncate_typed_prefix_tail(&prefix, MAX_TYPED_PREFIX_CHARS);
+        assert_eq!(tail.chars().count(), 1_000);
+        assert!(tail.ends_with("héllo 🌍   "));
+
+        let short = "Thanks for sending ";
+        assert_eq!(truncate_typed_prefix_tail(short, 1_000), short);
+    }
+
+    #[test]
+    fn clean_continuation_output_handles_spacing_echoes_and_markers() {
+        // Preserves single leading space when prefix does not end with whitespace.
+        assert_eq!(
+            clean_continuation_output(" for sending the deck.", "Thanks"),
+            " for sending the deck."
+        );
+        assert_eq!(
+            clean_continuation_output("   for sending the deck.  ", "Thanks"),
+            " for sending the deck."
+        );
+
+        // Collapses duplicate leading space when prefix already ends with whitespace.
+        assert_eq!(
+            clean_continuation_output("  for sending the deck. ", "Thanks "),
+            "for sending the deck."
+        );
+
+        // Completes mid-word without inserting space.
+        assert_eq!(
+            clean_continuation_output("ks for sending.", "Than"),
+            "ks for sending."
+        );
+
+        // Strips echoed full prefix and last-line match.
+        assert_eq!(
+            clean_continuation_output("Thanks for sending the Q3 deck.", "Thanks"),
+            " for sending the Q3 deck."
+        );
+        assert_eq!(
+            clean_continuation_output("Ok, sounds good.", "Hi Alice,\n\nOk"),
+            ", sounds good."
+        );
+
+        // Strips trailing suffix-prefix overlap (>= 4 chars).
+        assert_eq!(
+            clean_continuation_output("sending the report.", "Thanks for send"),
+            "ing the report."
+        );
+        assert_eq!(
+            clean_continuation_output("me a copy tomorrow.", "Hi,\nSend me a"),
+            " copy tomorrow."
+        );
+
+        // Strips wrapping code fences and sentinel markers while keeping leading space.
+        assert_eq!(
+            clean_continuation_output(
+                "```text\n<<<DRAFT_START>>>\nHi Alice, thanks<<<CURSOR>>> for the update.\n```",
+                "Hi Alice, thanks"
+            ),
+            " for the update."
+        );
+        assert_eq!(
+            clean_continuation_output("<<<CURSOR>>> for the update.<<<CURSOR>>>", "Thanks"),
+            " for the update."
+        );
+        // Anchored continuation outputs (including stray leading newline before <<<CURSOR>>>).
+        assert_eq!(
+            clean_continuation_output("\n<<<CURSOR>>> for me.", "Tuesday works"),
+            " for me."
+        );
+        assert_eq!(
+            clean_continuation_output("<<<CURSOR>>>tial delivery.", "Log the par"),
+            "tial delivery."
+        );
+        assert_eq!(
+            clean_continuation_output("<<<CURSOR>>>after 8 PM.", "Let's deploy tonight "),
+            "after 8 PM."
+        );
+
+        // Empty prefix (ComposeModal with subject only) trims leading whitespace and Subject header.
+        assert_eq!(
+            clean_continuation_output("  Subject: Q3 Sync\n\nHi team, let's meet tomorrow.  ", ""),
+            "Hi team, let's meet tomorrow."
+        );
+
+        // Prompt echo with <<<DRAFT_START>>>...<<<CURSOR>>> and nothing after cursor returns empty.
+        assert_eq!(
+            clean_continuation_output("<<<DRAFT_START>>>\nHi Alice, thanks<<<CURSOR>>>   ", "Hi Alice, thanks"),
+            ""
+        );
+    }
+
+    #[test]
+    fn cleaning_is_utf8_safe_across_byte_8_and_multibyte_overlaps() {
+        // Multi-byte UTF-8 chars crossing byte offset 8 ("subject:".len()) must never panic.
+        for sample in [
+            "Hi 🎉🎉\nSounds good!",
+            "Thanks—\nLet's proceed tomorrow.",
+            "你好世界\n明天见。",
+            "Hi, “a”\nWorks for me.",
+        ] {
+            assert_eq!(clean_draft_output(sample), sample);
+            assert_eq!(clean_continuation_output(sample, ""), sample);
+        }
+
+        // Multi-byte UTF-8 suffix-prefix overlap (>= 4 Unicode chars).
+        assert_eq!(
+            clean_continuation_output("café ☕ works great.", "Thanks, café ☕"),
+            " works great."
+        );
+        assert_eq!(
+            clean_continuation_output("明天见，祝好！", "好的，明天见，"),
+            "祝好！"
+        );
+    }
+
+    #[test]
+    fn reasoning_effort_and_stop_sequences_gate_by_locality_and_kind() {
+        let local = test_provider("http://127.0.0.1:11434/v1");
+        let lan = test_provider("http://192.168.1.50:8080/v1");
+        let cloud = test_provider("https://api.openai.com/v1");
+
+        let initial_req = DraftRequest {
+            request_id: "r-init".to_string(),
+            account_id: "a1".to_string(),
+            thread_context: Some("Can we meet Tuesday?".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::InitialGhost),
+            ..DraftRequest::default()
+        };
+        let cont_req = DraftRequest {
+            request_id: "r-cont".to_string(),
+            account_id: "a1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            subject: Some("Project update".to_string()),
+            typed_prefix: Some("Thanks ".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        };
+        let manual_req = DraftRequest {
+            request_id: "r-manual".to_string(),
+            account_id: "a1".to_string(),
+            prompt: "Write a detailed response".to_string(),
+            suggestion_kind: Some(DraftSuggestionKind::Manual),
+            ..DraftRequest::default()
+        };
+
+        // Local & LAN ghost requests get reasoning_effort: "none".
+        for provider in [&local, &lan] {
+            let init_json = serde_json::to_value(provider.build_chat_completions_request(&initial_req)).unwrap();
+            assert_eq!(init_json["max_tokens"], 240);
+            assert_eq!(init_json["reasoning_effort"], "none");
+            assert!(init_json.get("stop").is_none());
+
+            let cont_json = serde_json::to_value(provider.build_chat_completions_request(&cont_req)).unwrap();
+            assert_eq!(cont_json["max_tokens"], 60);
+            assert_eq!(cont_json["reasoning_effort"], "none");
+            assert_eq!(cont_json["stop"], serde_json::json!(["\n\n"]));
+
+            let manual_json = serde_json::to_value(provider.build_chat_completions_request(&manual_req)).unwrap();
+            assert_eq!(manual_json["max_tokens"], 512);
+            assert!(manual_json.get("reasoning_effort").is_none());
+            assert!(manual_json.get("stop").is_none());
+        }
+
+        // Cloud requests NEVER send reasoning_effort, while ContinuationGhost still sends stop: ["\n\n"].
+        let cloud_init = serde_json::to_value(cloud.build_chat_completions_request(&initial_req)).unwrap();
+        assert_eq!(cloud_init["max_tokens"], 240);
+        assert!(cloud_init.get("reasoning_effort").is_none());
+        assert!(cloud_init.get("stop").is_none());
+
+        let cloud_cont = serde_json::to_value(cloud.build_chat_completions_request(&cont_req)).unwrap();
+        assert_eq!(cloud_cont["max_tokens"], 60);
+        assert!(cloud_cont.get("reasoning_effort").is_none());
+        assert_eq!(cloud_cont["stop"], serde_json::json!(["\n\n"]));
+
+        let cloud_manual = serde_json::to_value(cloud.build_chat_completions_request(&manual_req)).unwrap();
+        assert_eq!(cloud_manual["max_tokens"], 512);
+        assert!(cloud_manual.get("reasoning_effort").is_none());
     }
 }

@@ -323,10 +323,10 @@ export function AiDraftingSettings({
               Auto-suggest ghost replies
             </div>
             <div className="hearth-toggle-desc">
-              Automatically run the AI drafting model when opening Reply, Reply
-              All, or Forward to preview a context-aware ghost completion (press
-              Tab or click to apply). Prompt-intensive; turn off to draft on
-              demand.
+              Automatically suggest context-aware ghost replies when opening
+              Reply, Reply All, or Forward, plus inline continuations as you
+              pause while typing (press Tab to accept, Esc to dismiss).
+              Prompt-intensive; turn off to draft on demand.
             </div>
           </div>
           <button

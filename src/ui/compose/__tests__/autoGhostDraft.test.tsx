@@ -371,7 +371,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!.value).toBe("");
   });
 
-  it("applies ghost text by clicking the grayed-out preview, clicking the pill, or pressing Tab (including prepending before Forward quote)", async () => {
+  it("renders non-hijacking mirror ghost overlay and accepts via pill button or Tab (including prepending before Forward quote)", async () => {
     const generate = vi.fn(async (req: DraftRequest) =>
       makeResponse(
         req.reply_mode === "forward"
@@ -380,7 +380,7 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
       ),
     );
 
-    // 1. Click grayed-out ghost text directly in Reply mode
+    // 1. Mirror overlay renders without click-hijacking role="button", and pill button accepts
     await act(async () =>
       root.render(
         <ReplyDraftCard
@@ -402,8 +402,12 @@ describe("Auto-ghost context-aware AI autocomplete (HEA-62)", () => {
     expect(ghostOverlay.textContent).toBe(
       "Sounds great, let's meet tomorrow morning.",
     );
+    expect(ghostOverlay.getAttribute("role")).toBeNull();
+    expect(container.querySelector(".ghost-editor-mirror")).not.toBeNull();
+
+    const acceptBtn = container.querySelector<HTMLButtonElement>(".ghost-accept-btn")!;
     await act(async () => {
-      ghostOverlay.click();
+      acceptBtn.click();
     });
 
     const editor = container.querySelector<HTMLTextAreaElement>(".ai-draft-editor")!;

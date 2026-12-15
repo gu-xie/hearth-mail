@@ -29,6 +29,7 @@ import {
   BROWSER_DEMO_FETCHED,
   BROWSER_DEMO_NETWORK_LOG,
   BROWSER_DEMO_THREADS,
+  browserFallbackCancelDraftRequest,
   browserFallbackGenerateDraft,
   browserFallbackPreflightApi,
   browserFallbackSendMessage,
@@ -622,12 +623,13 @@ function MainApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [tauri, handleSyncNow]);
 
+  const activeDraftProfile = config.drafting.profiles[config.drafting.active];
   const draftPrivacyBadge = useMemo(() => {
-    const activeProfile = config.drafting.profiles[config.drafting.active];
-    return activeProfile
-      ? getDraftProfilePrivacyBadge(activeProfile)
+    return activeDraftProfile
+      ? getDraftProfilePrivacyBadge(activeDraftProfile)
       : null;
-  }, [config]);
+  }, [activeDraftProfile]);
+  const draftingEnabled = showDemoData || activeDraftProfile?.kind !== "off";
 
   const resolveAiPrivacyBadge = useCallback(
     (thread: Thread): PrivacyBadge | null => {
@@ -701,6 +703,16 @@ function MainApp() {
         return hearthApi.generateDraft(req);
       }
       return browserFallbackGenerateDraft(req);
+    },
+    [showDemoData],
+  );
+
+  const handleCancelDraftRequest = useCallback(
+    (requestId: string): Promise<void> => {
+      if (!showDemoData) {
+        return hearthApi.cancelDraftRequest(requestId);
+      }
+      return browserFallbackCancelDraftRequest(requestId);
     },
     [showDemoData],
   );
@@ -1092,7 +1104,9 @@ function MainApp() {
               privacyBadge={draftPrivacyBadge}
               autoDraftOnOpen={showDemoData || configReady}
               autoDraftOnReply={config.drafting.auto_draft_on_reply}
+              draftingEnabled={draftingEnabled}
               onGenerateDraft={handleGenerateDraft}
+              onCancelDraftRequest={handleCancelDraftRequest}
               onSend={handleSendMessage}
               onStorageError={() => setSentNotice((previous) => ({ message: `${previous ? `${previous.message} · ` : ""}Could not remove the local draft. It may reappear later.` }))}
               onDiscard={() => {
@@ -1123,7 +1137,11 @@ function MainApp() {
         accounts={shownAccounts}
         initialAccountId={composeAccountId ?? shownAccounts[0]?.id ?? null}
         privacyBadge={draftPrivacyBadge}
+        autoDraftOnOpen={showDemoData || configReady}
+        autoDraftOnReply={config.drafting.auto_draft_on_reply}
+        draftingEnabled={draftingEnabled}
         onGenerateDraft={handleGenerateDraft}
+        onCancelDraftRequest={handleCancelDraftRequest}
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
         onCheckSent={showDemoData ? undefined : hearthApi.checkSendIntent}

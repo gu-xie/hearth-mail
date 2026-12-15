@@ -327,6 +327,16 @@ pub enum DraftReplyMode {
     #[serde(alias = "replyAll")]
     ReplyAll,
     Forward,
+    Compose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftSuggestionKind {
+    #[default]
+    Manual,
+    InitialGhost,
+    ContinuationGhost,
 }
 
 fn deserialize_reply_mode_default<'de, D>(
@@ -371,6 +381,10 @@ pub struct DraftRequest {
     pub self_address: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
+    #[serde(default)]
+    pub suggestion_kind: Option<DraftSuggestionKind>,
+    #[serde(default)]
+    pub typed_prefix: Option<String>,
 }
 
 /// Draft suggestion returned by a `DraftProvider`.

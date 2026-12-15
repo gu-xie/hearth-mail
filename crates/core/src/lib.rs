@@ -29,10 +29,10 @@ pub use secrets::{InMemorySecretStore, KeychainSecretStore};
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
 pub use types::{
     Account, Category, DecisionRequest, DecisionResponse, DecisionTaskKind, DraftReplyMode,
-    DraftRequest, DraftResponse, DraftTone, EmailAddress, FetchedThread, HealthStatus, Label,
-    LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind,
-    OpStatus, Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SyncResult,
-    Thread, UserInitiatedSend,
+    DraftRequest, DraftResponse, DraftSuggestionKind, DraftTone, EmailAddress, FetchedThread,
+    HealthStatus, Label, LabelKind, LabelScore, MailProviderKind, Message, NetworkLogEntry,
+    NetworkLogPurpose, OpKind, OpStatus, Operation, PrivacyBadge, PrivacyScope, ProviderHealth,
+    SendResult, SyncResult, Thread, UserInitiatedSend,
 };
 
 #[cfg(test)]
@@ -198,5 +198,56 @@ mod tests {
         )
         .expect("forward must deserialize");
         assert_eq!(forward.reply_mode, DraftReplyMode::Forward);
+        assert_eq!(forward.suggestion_kind, None);
+        assert_eq!(forward.typed_prefix, None);
+    }
+
+    #[test]
+    fn draft_suggestion_kind_and_compose_mode_roundtrip_and_backward_compat() {
+        // Legacy payload omitting suggestion_kind and typed_prefix defaults both to None.
+        let omitted: DraftRequest = serde_json::from_str(
+            r#"{"request_id":"r-old","account_id":"a1","prompt":"Hi"}"#,
+        )
+        .expect("omitted fields must deserialize");
+        assert_eq!(omitted.reply_mode, DraftReplyMode::Reply);
+        assert_eq!(omitted.suggestion_kind, None);
+        assert_eq!(omitted.typed_prefix, None);
+
+        // Explicit nulls also deserialize to None.
+        let nulls: DraftRequest = serde_json::from_str(
+            r#"{
+                "request_id": "r-null",
+                "account_id": "a1",
+                "suggestion_kind": null,
+                "typed_prefix": null
+            }"#,
+        )
+        .expect("null fields must deserialize");
+        assert_eq!(nulls.suggestion_kind, None);
+        assert_eq!(nulls.typed_prefix, None);
+
+        // Compose mode + each DraftSuggestionKind serde round-trip.
+        for (kind, wire) in [
+            (DraftSuggestionKind::Manual, "manual"),
+            (DraftSuggestionKind::InitialGhost, "initial_ghost"),
+            (DraftSuggestionKind::ContinuationGhost, "continuation_ghost"),
+        ] {
+            let req = DraftRequest {
+                request_id: format!("r-{wire}"),
+                account_id: "a1".to_string(),
+                reply_mode: DraftReplyMode::Compose,
+                suggestion_kind: Some(kind),
+                typed_prefix: Some("Thanks for sending ".to_string()),
+                ..DraftRequest::default()
+            };
+            let val = serde_json::to_value(&req).expect("serialize DraftRequest");
+            assert_eq!(val["reply_mode"], "compose");
+            assert_eq!(val["suggestion_kind"], wire);
+            assert_eq!(val["typed_prefix"], "Thanks for sending ");
+
+            let decoded: DraftRequest =
+                serde_json::from_value(val).expect("deserialize DraftRequest");
+            assert_eq!(decoded, req);
+        }
     }
 }

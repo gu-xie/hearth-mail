@@ -1,6 +1,14 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { hearthApi } from "../../contracts/commands";
 import type {
   Account,
@@ -23,6 +31,7 @@ import {
 import { DraftRequestPreview, DraftSuggestion } from "./DraftReview";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { draftIdForAccount, useLocalDraft, useDraftClose, type DraftCloseRef } from "./localDraftStore";
+import { useGhostAutocomplete } from "./useGhostAutocomplete";
 import {
   checkSendIntent,
   classifySendError,
@@ -50,7 +59,11 @@ export interface ComposeModalProps {
   initialBody?: string;
   initialTone?: DraftTone;
   privacyBadge?: PrivacyBadge | null;
+  autoDraftOnOpen?: boolean;
+  autoDraftOnReply?: boolean;
+  draftingEnabled?: boolean;
   onGenerateDraft?: (req: DraftRequest) => Promise<DraftResponse>;
+  onCancelDraftRequest?: (requestId: string) => Promise<void>;
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
   onSendWithIdempotency?: (
     req: SendMessageRequest,
@@ -75,7 +88,11 @@ export function ComposeModal({
   initialBody = "",
   initialTone = DEFAULT_DRAFT_TONE,
   privacyBadge = null,
+  autoDraftOnOpen = true,
+  autoDraftOnReply = true,
+  draftingEnabled = true,
   onGenerateDraft = hearthApi.generateDraft,
+  onCancelDraftRequest,
   onSend,
   onSendWithIdempotency,
   onCheckSent = checkSendIntent,
@@ -123,6 +140,8 @@ export function ComposeModal({
   idempotencyKeyRef.current = idempotencyKey;
   const toRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const mirrorRef = useRef<HTMLDivElement>(null);
+  const pendingCaretPosRef = useRef<number | null>(null);
   const savedDraft = useMemo(() => ({ accountId, toRaw, ccRaw, bccRaw, subject, bodyText, tone, instruction }), [accountId, toRaw, ccRaw, bccRaw, subject, bodyText, tone, instruction]);
   const localDraft = useLocalDraft(draftId, savedDraft, (draft) => {
     setAccountId(draft.accountId); setToRaw(draft.toRaw); setCcRaw(draft.ccRaw); setBccRaw(draft.bccRaw);
@@ -225,6 +244,90 @@ export function ComposeModal({
     return () => { requestVersion.current++; };
   }, [isOpen, present, localDraft.ready]);
 
+  const selectedAccount = accounts.find((a) => a.id === accountId);
+  const selfAddress = selectedAccount
+    ? selectedAccount.display_name
+      ? `${selectedAccount.display_name} <${selectedAccount.email}>`
+      : selectedAccount.email
+    : null;
+  const formattedTo = useMemo(() => formatRecipientStrings(toRaw), [toRaw]);
+  const formattedCc = useMemo(() => formatRecipientStrings(ccRaw), [ccRaw]);
+  const recipientsSig = `${formattedTo.join(";")}||${formattedCc.join(";")}`;
+  const sendBlockedBySafety =
+    (localDraft.pendingSend && !editingWhileUnknown) || sendOutcome === "unknown";
+  const effectiveCancelDraftRequest =
+    onCancelDraftRequest ??
+    (onGenerateDraft === hearthApi.generateDraft
+      ? hearthApi.cancelDraftRequest
+      : undefined);
+
+  const handleAcceptGhost = useCallback((nextFullBody: string, nextCaretPos: number) => {
+    pendingCaretPosRef.current = nextCaretPos;
+    setBodyText(nextFullBody);
+    setAwaitingConfirm(false);
+  }, []);
+
+  const ghost = useGhostAutocomplete({
+    enableInitialGhost: false,
+    enabled: autoDraftOnOpen && autoDraftOnReply && draftingEnabled,
+    privacyBadgeReady: privacyBadge !== null,
+    leaseOwned: localDraft.ready && localDraft.owned && !localDraft.pendingSend,
+    suspended:
+      !isOpen ||
+      sent ||
+      isDiscarding ||
+      showPreview ||
+      isGenerating ||
+      draftResponse !== null ||
+      sendBlockedBySafety,
+    skippedByContext: false,
+    hasInvalidRecipients: false,
+    recipientsEdited: false,
+    note: bodyText,
+    tail: "",
+    replyMode: "compose",
+    threadId: null,
+    messageId: null,
+    accountId,
+    subject,
+    recipientsSig,
+    to: formattedTo,
+    cc: formattedCc,
+    tone,
+    threadContext: null,
+    selfAddress,
+    category: null,
+    allowContinuationOnEmptyNoteWithSubject: true,
+    textareaRef: bodyRef,
+    onGenerateDraft,
+    onCancelDraftRequest: effectiveCancelDraftRequest,
+    onAcceptGhost: handleAcceptGhost,
+  });
+
+  const syncMirrorScroll = useCallback(() => {
+    const editor = bodyRef.current;
+    const mirror = mirrorRef.current;
+    if (editor && mirror) {
+      mirror.scrollTop = editor.scrollTop;
+      mirror.scrollLeft = editor.scrollLeft;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    syncMirrorScroll();
+  }, [ghost.ghostText, bodyText, syncMirrorScroll]);
+
+  useEffect(() => {
+    if (pendingCaretPosRef.current === null) return;
+    const pos = pendingCaretPosRef.current;
+    pendingCaretPosRef.current = null;
+    const editor = bodyRef.current;
+    if (editor) {
+      editor.focus();
+      editor.setSelectionRange(pos, pos);
+    }
+  }, [bodyText]);
+
   if (!isOpen && !present) {
     return null;
   }
@@ -238,12 +341,6 @@ export function ComposeModal({
     bodyText,
   });
 
-  const selectedAccount = accounts.find((a) => a.id === accountId);
-  const selfAddress = selectedAccount
-    ? selectedAccount.display_name
-      ? `${selectedAccount.display_name} <${selectedAccount.email}>`
-      : selectedAccount.email
-    : null;
   const promptParts = [instruction.trim(), subject.trim() ? `Subject: ${subject.trim()}` : "", toRaw.trim() ? `Recipients: ${toRaw.trim()}` : ""].filter(Boolean);
   const draftRequest = buildDraftRequest({
     accountId,
@@ -251,13 +348,15 @@ export function ComposeModal({
     prompt: promptParts.join("\n") || `Draft a ${tone} new email message.`,
     threadContext: bodyText.trim() || null,
     tone,
-    to: formatRecipientStrings(toRaw),
-    cc: formatRecipientStrings(ccRaw),
+    to: formattedTo,
+    cc: formattedCc,
     subject: subject.trim() || null,
     selfAddress,
+    suggestionKind: "manual",
   });
 
   async function handleGenerateAiDraft() {
+    ghost.cancelGhost();
     const version = ++requestVersion.current;
     setShowPreview(false);
     setErrorMsg(null);
@@ -272,9 +371,6 @@ export function ComposeModal({
       if (requestVersion.current === version) setIsGenerating(false);
     }
   }
-
-  const sendBlockedBySafety =
-    (localDraft.pendingSend && !editingWhileUnknown) || sendOutcome === "unknown";
 
   async function dispatchSend(req: SendMessageRequest, key: string): Promise<SendResult | void> {
     if (onSendWithIdempotency) {
@@ -336,6 +432,7 @@ export function ComposeModal({
     setCheckSentNotice(null);
     setAwaitingConfirm(false);
     setEditingWhileUnknown(false);
+    ghost.cancelGhost();
     sendLock.current = true;
     setIsSending(true);
     setSendOutcome("sending");
@@ -423,6 +520,7 @@ export function ComposeModal({
   function handleClose() {
     if (sendLock.current) return;
     requestVersion.current++;
+    ghost.cancelGhost();
     setIsGenerating(false);
     setShowPreview(false);
     if (onPopout && draftId && localDraft.owned && !sent) {
@@ -448,6 +546,7 @@ export function ComposeModal({
     idempotencyKeyRef.current = nextKey;
     setIdempotencyKey(nextKey);
     requestVersion.current++;
+    ghost.cancelGhost();
     setIsGenerating(false);
     setShowPreview(false);
     setSent(false);
@@ -473,12 +572,14 @@ export function ComposeModal({
   function handleEditorKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!isOpen) return;
     if (event.key === "Escape") {
+      if (event.nativeEvent.isComposing || ghost.isComposing()) return;
       if (event.target instanceof HTMLSelectElement) return;
       event.preventDefault();
       event.stopPropagation();
       if (awaitingConfirm) setAwaitingConfirm(false);
       else if (showPreview) setShowPreview(false);
       else if (draftResponse) setDraftResponse(null);
+      else if (ghost.isActive) ghost.dismissGhost();
       else if (!isSending) handleClose();
       return;
     }
@@ -547,7 +648,10 @@ export function ComposeModal({
                 title="Open in New Window"
                 aria-label="Pop out message into new window"
                 disabled={!localDraft.ready || !localDraft.owned || isSending || isGenerating}
-                onClick={() => void localDraft.handoff((key) => onPopout(key, accountId))}
+                onClick={() => {
+                  ghost.cancelGhost();
+                  void localDraft.handoff((key) => onPopout(key, accountId));
+                }}
               >
                 <Icon name="popout" size={14} />
                 <span>Pop out</span>
@@ -774,7 +878,11 @@ export function ComposeModal({
             className="form-input form-input-subject"
             placeholder="Subject line..."
             value={subject}
-            onChange={(e) => { setSubject(e.target.value); setAwaitingConfirm(false); }}
+            onChange={(e) => {
+              setSubject(e.target.value);
+              setAwaitingConfirm(false);
+              ghost.notifySubjectEdited();
+            }}
           />
         </div>
 
@@ -810,7 +918,10 @@ export function ComposeModal({
             type="button"
             className="btn-triage primary"
             disabled={isGenerating || isSending}
-            onClick={() => setShowPreview(true)}
+            onClick={() => {
+              ghost.cancelGhost();
+              setShowPreview(true);
+            }}
           >
             {!isGenerating && <Icon name="sparkle" />}
             {isGenerating ? "Generating..." : "Draft with AI (Review Only)"}
@@ -835,22 +946,94 @@ export function ComposeModal({
             <span>Generating draft…</span>
           </div>
         )}
-        <div className="compose-editor-wrap">
+        <div
+          className={`compose-editor-wrap ghost-editor-wrap ${
+            ghost.ghostText ? "has-ghost" : ""
+          }`}
+        >
+          {ghost.ghostText && (
+            <div
+              ref={mirrorRef}
+              aria-hidden="true"
+              className="ghost-editor-overlay ghost-editor-mirror"
+            >
+              {bodyText.length > 0 && (
+                <span className="ghost-mirror-prefix">{bodyText}</span>
+              )}
+              <span className="ghost-editor-text">{ghost.ghostText}</span>
+            </div>
+          )}
           <textarea
             ref={bodyRef}
             disabled={isSending}
             id="compose-body"
             className="ai-draft-editor compose-body-editor"
             aria-label="Message body"
-            placeholder="Write your message, or generate a review-only AI draft..."
+            placeholder={
+              ghost.ghostText
+                ? ""
+                : "Write your message, or generate a review-only AI draft..."
+            }
             value={bodyText}
+            onKeyDown={ghost.handleTextareaKeyDown}
+            onSelect={ghost.handleSelectionChange}
+            onKeyUp={ghost.handleSelectionChange}
+            onMouseUp={ghost.handleSelectionChange}
+            onFocus={ghost.handleFocus}
+            onBlur={ghost.handleBlur}
+            onCompositionStart={ghost.handleCompositionStart}
+            onCompositionEnd={(e) => {
+              ghost.handleCompositionEnd(
+                e.currentTarget.value,
+                e.currentTarget.selectionStart,
+                e.currentTarget.selectionEnd,
+              );
+            }}
+            onScroll={syncMirrorScroll}
             onChange={(e) => {
-              setBodyText(e.target.value);
+              const next = e.target.value;
+              setBodyText(next);
+              ghost.handleBodyChange(
+                next,
+                e.target.selectionStart,
+                e.target.selectionEnd,
+              );
               if (awaitingConfirm) {
                 setAwaitingConfirm(false);
               }
             }}
           />
+          {ghost.ghostText && (
+            <div className="ghost-hint-pill">
+              <button
+                type="button"
+                className="btn-triage ghost-accept-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  ghost.acceptGhost();
+                  bodyRef.current?.focus();
+                }}
+              >
+                <KeyboardHint>Tab</KeyboardHint>
+                <span>accept</span>
+              </button>
+              <span className="ghost-hint-sep" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                className="ghost-dismiss-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  ghost.dismissGhost();
+                  bodyRef.current?.focus();
+                }}
+              >
+                <KeyboardHint>Esc</KeyboardHint>
+                <span>dismiss</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {draftResponse && !isSending && <DraftSuggestion response={draftResponse}

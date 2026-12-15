@@ -347,10 +347,22 @@ export async function browserFallbackGenerateDraft(
   req: DraftRequest,
 ): Promise<DraftResponse> {
   const topic = (req.prompt.trim() || req.subject?.trim() || "your note").slice(0, 48);
-  const body =
-    req.reply_mode === "forward"
-      ? `Sharing "${topic}" below for visibility — let me know what you think.`
-      : `Thanks for the note regarding "${topic}". Happy to confirm the details on our side — let me know if anything else is needed.`;
+  const typedPrefix = req.typed_prefix ?? "";
+  let body: string;
+  if (req.suggestion_kind === "continuation_ghost" || typedPrefix.length > 0) {
+    if (typedPrefix.length === 0) {
+      body = `Hi there, following up on "${topic}" — let me know when you have a moment to connect.`;
+    } else if (/\s$/.test(typedPrefix)) {
+      body = "let me know if that timing works on your end.";
+    } else {
+      body = " — let me know if that timing works on your end.";
+    }
+  } else {
+    body =
+      req.reply_mode === "forward"
+        ? `Sharing "${topic}" below for visibility — let me know what you think.`
+        : `Thanks for the note regarding "${topic}". Happy to confirm the details on our side — let me know if anything else is needed.`;
+  }
   return {
     request_id: req.request_id,
     provider_id: "browser-demo",
@@ -360,6 +372,12 @@ export async function browserFallbackGenerateDraft(
     latency_ms: 12,
     leaves_device: false,
   };
+}
+
+export async function browserFallbackCancelDraftRequest(
+  _requestId: string,
+): Promise<void> {
+  return;
 }
 
 export async function browserFallbackSendMessage(
