@@ -46,6 +46,7 @@ import type {
   QuitWithQueuedChoice,
   ReconnectImapAccountRequest,
   ReconnectImapAccountResult,
+  ReleaseNotesResult,
   SendAllQueuedResult,
   SenderBundlePref,
   SenderRule,
@@ -62,10 +63,12 @@ import type {
   UndoQueuedSendResult,
   UpdateCheckResult,
   UpsertSenderRuleRequest,
+  WhatsNewState,
 } from "./types";
 
 export const HEARTH_COMMANDS = {
   OPEN_POPOUT: "open_popout",
+  OPEN_MAIN_SETTINGS: "open_main_settings",
   LIST_ACCOUNTS: "list_accounts",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
@@ -110,6 +113,9 @@ export const HEARTH_COMMANDS = {
   SET_ZOOM: "set_zoom",
   CHECK_FOR_UPDATE: "check_for_update",
   GET_UPDATE_STATUS: "get_update_status",
+  GET_RELEASE_NOTES: "get_release_notes",
+  GET_WHATS_NEW_STATE: "get_whats_new_state",
+  SET_WHATS_NEW_LAST_SEEN_VERSION: "set_whats_new_last_seen_version",
   INSTALL_UPDATE: "install_update",
   GET_INSTALL_LOCATION_STATUS: "get_install_location_status",
   MOVE_TO_APPLICATIONS: "move_to_applications",
@@ -152,6 +158,9 @@ export const HEARTH_COMMANDS = {
 } as const;
 
 export const hearthApi = {
+  openMainSettings: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_MAIN_SETTINGS),
+
   listAccounts: (): Promise<Account[]> =>
     invoke(HEARTH_COMMANDS.LIST_ACCOUNTS),
 
@@ -363,6 +372,28 @@ export const hearthApi = {
 
   getUpdateStatus: (): Promise<UpdateCheckResult> =>
     invoke(HEARTH_COMMANDS.GET_UPDATE_STATUS),
+
+  /**
+   * Fetches release notes for `fromVersion < v <= toVersion` (or `v == toVersion` when
+   * `fromVersion` is omitted) via the Rust updater (cached per session, logged in `network_log`,
+   * gated by `privacy.local_only_mode`). Never blocks or affects installing updates.
+   */
+  getReleaseNotes: (
+    fromVersion: string | null | undefined,
+    toVersion: string,
+  ): Promise<ReleaseNotesResult> =>
+    invoke(HEARTH_COMMANDS.GET_RELEASE_NOTES, {
+      fromVersion: fromVersion ?? null,
+      toVersion,
+    }),
+
+  /** Reads the running app version and last-seen "What's new" version from SQLite `app_metadata`. */
+  getWhatsNewState: (): Promise<WhatsNewState> =>
+    invoke(HEARTH_COMMANDS.GET_WHATS_NEW_STATE),
+
+  /** Persists the last-seen "What's new" version in SQLite `app_metadata`. */
+  setWhatsNewLastSeenVersion: (version: string): Promise<string> =>
+    invoke(HEARTH_COMMANDS.SET_WHATS_NEW_LAST_SEEN_VERSION, { version }),
 
   /**
    * Downloads, verifies and installs the update found by the last check. Only call from an

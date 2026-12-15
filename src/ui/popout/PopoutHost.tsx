@@ -168,6 +168,25 @@ export function PopoutHost({
     void hearthApi.setZoom(zoom).catch(() => {});
   }, [browserDemo, zoom]);
   useEffect(() => {
+    if (browserDemo || typeof window === "undefined") return;
+    const onSettingsShortcut = (event: KeyboardEvent) => {
+      if (
+        !event.isComposing &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        event.key === ","
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        void hearthApi.openMainSettings().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onSettingsShortcut, true);
+    return () => {
+      window.removeEventListener("keydown", onSettingsShortcut, true);
+    };
+  }, [browserDemo]);
+  useEffect(() => {
     if (browserDemo) return;
     let active = true; let dispose: (() => void) | undefined;
     void getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => setZoom((previous) => {

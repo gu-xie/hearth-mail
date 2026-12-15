@@ -174,6 +174,7 @@ export interface SettingsPanelProps {
   updateInstallError?: string | null;
   onCheckForUpdates?: () => void;
   onInstallUpdate?: () => void;
+  onOpenReleaseNotes?: () => void;
   isClassifying?: boolean;
   lastClassifyResult?: ClassifyBacklogResult | null;
   classifyNotice?: string | null;
@@ -211,6 +212,7 @@ export function SettingsPanel({
   updateInstallError = null,
   onCheckForUpdates,
   onInstallUpdate,
+  onOpenReleaseNotes,
   isClassifying,
   lastClassifyResult,
   classifyNotice,
@@ -783,6 +785,7 @@ export function SettingsPanel({
                 installError={updateInstallError}
                 onCheckNow={onCheckForUpdates}
                 onInstall={onInstallUpdate}
+                onOpenReleaseNotes={onOpenReleaseNotes}
               />
             )}
 

@@ -27,6 +27,7 @@ vi.mock("../../../contracts", async (importOriginal) => {
       listCategories: vi.fn().mockResolvedValue([]),
       getConfig: vi.fn().mockRejectedValue(null),
       setZoom: vi.fn().mockResolvedValue(undefined),
+      openMainSettings: vi.fn().mockResolvedValue(undefined),
     },
     listenHearthEvent: vi.fn().mockResolvedValue(() => {}),
   };
@@ -338,6 +339,88 @@ it("handles Delete, Backspace, D, and # to trash with undo toast in a popped-out
       });
       expect(element.querySelector(".popout-undo-toast")).toBeNull();
     }
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
+it("invokes openMainSettings on Cmd+, and Ctrl+, in compose and thread pop-outs (#151)", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.mocked(hearthApi.listAccounts).mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+  vi.mocked(hearthApi.getThread).mockResolvedValue({
+    thread: BROWSER_DEMO_THREADS[0],
+    labels: [],
+    messages: [],
+  } as never);
+
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  try {
+    await act(async () => {
+      root.render(
+        <PopoutHost
+          route={{ kind: "compose", id: "draft-151", accountId: BROWSER_DEMO_ACCOUNTS[0].id }}
+        />,
+      );
+    });
+
+    const input = document.createElement("input");
+    element.appendChild(input);
+    input.focus();
+
+    const cmdEvent = new KeyboardEvent("keydown", {
+      key: ",",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(cmdEvent);
+    });
+    expect(cmdEvent.defaultPrevented).toBe(true);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(1);
+
+    const ctrlEvent = new KeyboardEvent("keydown", {
+      key: ",",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(ctrlEvent);
+    });
+    expect(ctrlEvent.defaultPrevented).toBe(true);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(2);
+
+    const altEvent = new KeyboardEvent("keydown", {
+      key: ",",
+      metaKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(altEvent);
+    });
+    expect(altEvent.defaultPrevented).toBe(false);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(2);
+
+    // Also verify thread pop-out invokes openMainSettings
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "thread", id: BROWSER_DEMO_THREADS[0].id }} />);
+    });
+    const threadEvent = new KeyboardEvent("keydown", {
+      key: ",",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      document.body.dispatchEvent(threadEvent);
+    });
+    expect(threadEvent.defaultPrevented).toBe(true);
+    expect(hearthApi.openMainSettings).toHaveBeenCalledTimes(3);
   } finally {
     await act(async () => root.unmount());
     element.remove();

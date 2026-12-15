@@ -69,6 +69,7 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(commandValues).toContain("check_send_intent");
     expect(commandValues).toContain("list_pending_send_intents");
     expect(commandValues).toContain("open_popout");
+    expect(commandValues).toContain("open_main_settings");
 
     const eventValues = Object.values(HEARTH_EVENTS);
     expect(new Set(eventValues).size).toBe(eventValues.length);
@@ -127,11 +128,19 @@ describe("Hearth Mail Phase 0 contracts", () => {
   it("exposes the built-in updater commands and update-status event", () => {
     expect(HEARTH_COMMANDS.CHECK_FOR_UPDATE).toBe("check_for_update");
     expect(HEARTH_COMMANDS.GET_UPDATE_STATUS).toBe("get_update_status");
+    expect(HEARTH_COMMANDS.GET_RELEASE_NOTES).toBe("get_release_notes");
+    expect(HEARTH_COMMANDS.GET_WHATS_NEW_STATE).toBe("get_whats_new_state");
+    expect(HEARTH_COMMANDS.SET_WHATS_NEW_LAST_SEEN_VERSION).toBe(
+      "set_whats_new_last_seen_version",
+    );
     expect(HEARTH_COMMANDS.INSTALL_UPDATE).toBe("install_update");
     expect(HEARTH_COMMANDS.GET_INSTALL_LOCATION_STATUS).toBe("get_install_location_status");
     expect(HEARTH_COMMANDS.MOVE_TO_APPLICATIONS).toBe("move_to_applications");
     expect(HEARTH_COMMANDS.DISMISS_MOVE_TO_APPLICATIONS).toBe("dismiss_move_to_applications");
     expect(HEARTH_COMMANDS.RELAUNCH_APP).toBe("relaunch_app");
+    expect(typeof hearthApi.getReleaseNotes).toBe("function");
+    expect(typeof hearthApi.getWhatsNewState).toBe("function");
+    expect(typeof hearthApi.setWhatsNewLastSeenVersion).toBe("function");
     expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
     expect(HEARTH_EVENTS.MENU).toBe("hearth://menu");
     const menuActions: MenuAction[] = ["settings", "check_updates"];

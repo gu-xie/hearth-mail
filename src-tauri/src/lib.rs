@@ -27,6 +27,7 @@ use tauri::{Emitter, Manager, WindowEvent};
 
 pub const ALL_COMMAND_NAMES: &[&str] = &[
     "open_popout",
+    "open_main_settings",
     "list_accounts",
     "list_account_tab_sources",
     "start_oauth_login",
@@ -83,6 +84,9 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_zoom",
     "check_for_update",
     "get_update_status",
+    "get_release_notes",
+    "get_whats_new_state",
+    "set_whats_new_last_seen_version",
     "install_update",
     "get_install_location_status",
     "move_to_applications",
@@ -126,6 +130,67 @@ const MENU_LABEL_CHECK_UPDATES: &str = "Check for Updates\u{2026}";
 const EVENT_MENU: &str = "hearth://menu";
 const MENU_ACTION_SETTINGS: &str = "settings";
 const MENU_ACTION_CHECK_UPDATES: &str = "check_updates";
+const SETTINGS_SHORTCUT_DEDUPE_WINDOW: std::time::Duration =
+    std::time::Duration::from_millis(500);
+
+#[derive(Default)]
+pub struct SettingsMenuDedupe {
+    inner: std::sync::Mutex<SettingsMenuDedupeTimes>,
+}
+
+#[derive(Default)]
+struct SettingsMenuDedupeTimes {
+    last_menu_at: Option<std::time::Instant>,
+    last_popout_at: Option<std::time::Instant>,
+}
+
+impl SettingsMenuDedupe {
+    fn should_emit_from_menu(&self, now: std::time::Instant) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return true;
+        };
+        if let Some(last_popout) = guard.last_popout_at {
+            if now.saturating_duration_since(last_popout) < SETTINGS_SHORTCUT_DEDUPE_WINDOW {
+                guard.last_popout_at = None;
+                return false;
+            }
+        }
+        guard.last_menu_at = Some(now);
+        true
+    }
+
+    fn should_emit_from_popout(&self, now: std::time::Instant) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return true;
+        };
+        if let Some(last_menu) = guard.last_menu_at {
+            if now.saturating_duration_since(last_menu) < SETTINGS_SHORTCUT_DEDUPE_WINDOW {
+                guard.last_menu_at = None;
+                return false;
+            }
+        }
+        guard.last_popout_at = Some(now);
+        true
+    }
+}
+
+fn focus_main_and_emit(app: &tauri::AppHandle, event_name: &str, action: &str) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+        let _ = app.emit_to(main.label(), event_name, action);
+    }
+}
+
+pub(crate) fn focus_main_and_open_settings_from_popout(
+    app: &tauri::AppHandle,
+    dedupe: &SettingsMenuDedupe,
+) {
+    if dedupe.should_emit_from_popout(std::time::Instant::now()) {
+        focus_main_and_emit(app, EVENT_MENU, MENU_ACTION_SETTINGS);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuEventDispatch {
@@ -306,6 +371,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(app_state)
         .manage(updater::UpdaterState::default())
+        .manage(SettingsMenuDedupe::default())
         .setup(move |app| {
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
@@ -405,12 +471,16 @@ pub fn run() {
                     event: name,
                     action,
                 } => {
-                    if let Some(main) = app.get_webview_window("main") {
-                        let _ = main.unminimize();
-                        let _ = main.show();
-                        let _ = main.set_focus();
-                        let _ = app.emit_to(main.label(), name, action);
+                    if action == MENU_ACTION_SETTINGS
+                        && app
+                            .try_state::<SettingsMenuDedupe>()
+                            .is_some_and(|dedupe| {
+                                !dedupe.should_emit_from_menu(std::time::Instant::now())
+                            })
+                    {
+                        return;
                     }
+                    focus_main_and_emit(app, name, action);
                 }
                 MenuEventDispatch::FocusedWindow {
                     event: name,
@@ -446,6 +516,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             popout::open_popout,
+            popout::open_main_settings,
             commands::list_accounts,
             commands::list_account_tab_sources,
             commands::start_oauth_login,
@@ -502,6 +573,9 @@ pub fn run() {
             commands::set_zoom,
             updater::check_for_update,
             updater::get_update_status,
+            updater::get_release_notes,
+            updater::get_whats_new_state,
+            updater::set_whats_new_last_seen_version,
             updater::install_update,
             updater::get_install_location_status,
             updater::move_to_applications,
@@ -757,6 +831,29 @@ mod tests {
             })
         );
         assert_eq!(resolve_menu_event("unknown_item"), None);
+    }
+
+    #[test]
+    fn settings_menu_dedupe_suppresses_paired_popout_and_menu_within_window() {
+        let dedupe = SettingsMenuDedupe::default();
+        let t0 = std::time::Instant::now();
+
+        // Repeated menu clicks with no popout command always emit.
+        assert!(dedupe.should_emit_from_menu(t0));
+        assert!(dedupe.should_emit_from_menu(t0 + std::time::Duration::from_millis(20)));
+
+        // Menu first, then popout within 500ms: popout is skipped and consumes the pair.
+        assert!(!dedupe.should_emit_from_popout(t0 + std::time::Duration::from_millis(40)));
+        // A later popout shortcut without a companion menu event emits normally.
+        let t1 = t0 + std::time::Duration::from_millis(60);
+        assert!(dedupe.should_emit_from_popout(t1));
+        // Companion menu event within 500ms of that popout shortcut is skipped.
+        assert!(!dedupe.should_emit_from_menu(t1 + std::time::Duration::from_millis(10)));
+
+        // After the 500ms window expires, both sources emit independently again.
+        let t2 = t1 + std::time::Duration::from_millis(600);
+        assert!(dedupe.should_emit_from_popout(t2));
+        assert!(dedupe.should_emit_from_menu(t2 + std::time::Duration::from_millis(500)));
     }
 
     #[tokio::test]

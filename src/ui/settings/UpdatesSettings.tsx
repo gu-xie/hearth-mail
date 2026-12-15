@@ -1,10 +1,17 @@
 import type { AppConfig, UpdateCheckResult } from "../../contracts";
 import {
+  ReleaseNotes,
+  useReleaseNotes,
+  type ReleaseNotesFetcher,
+} from "../updates/ReleaseNotes";
+import {
+  RELEASES_API_ENDPOINT,
   UPDATE_ENDPOINT,
   describeUpdateStatus,
   formatVersion,
   shouldShowUpdatePill,
   updateChecksAllowed,
+  type ReleaseNotesLinkHandlers,
 } from "../updates/updateUtils";
 
 export interface UpdatesSettingsProps {
@@ -17,6 +24,10 @@ export interface UpdatesSettingsProps {
   onCheckNow?: () => void;
   /** Only invoked from the user's explicit "Download & Restart" click. */
   onInstall?: () => void;
+  /** Reopens the "What's new" sheet for the currently installed version. */
+  onOpenReleaseNotes?: () => void;
+  fetchReleaseNotes?: ReleaseNotesFetcher;
+  linkHandlers?: ReleaseNotesLinkHandlers;
 }
 
 export function UpdatesSettings({
@@ -28,10 +39,24 @@ export function UpdatesSettings({
   installError = null,
   onCheckNow,
   onInstall,
+  onOpenReleaseNotes,
+  fetchReleaseNotes,
+  linkHandlers,
 }: UpdatesSettingsProps) {
   const allowed = updateChecksAllowed(config);
   const autoCheck = config.updates?.auto_check ?? true;
   const showInstall = shouldShowUpdatePill(status, config);
+  const availableVersion = status?.available_version ?? "";
+
+  const { loading: notesLoading, result: notesResult } = useReleaseNotes({
+    enabled: showInstall && Boolean(availableVersion),
+    fromVersion: status?.current_version ?? null,
+    toVersion: availableVersion || null,
+    fallbackNotes: status?.notes ?? null,
+    fallbackPubDate: status?.pub_date ?? null,
+    localOnly: !allowed,
+    fetchReleaseNotes,
+  });
 
   return (
     <div>
@@ -95,6 +120,17 @@ export function UpdatesSettings({
             : describeUpdateStatus(status, config, { checking, installing })}
         </div>
 
+        {showInstall && availableVersion && (
+          <div className="hearth-settings-release-notes">
+            <ReleaseNotes
+              toVersion={availableVersion}
+              loading={notesLoading}
+              result={notesResult}
+              linkHandlers={linkHandlers}
+            />
+          </div>
+        )}
+
         <div className="hearth-btn-row">
           <button
             type="button"
@@ -116,6 +152,14 @@ export function UpdatesSettings({
                 : `Download & Restart (${formatVersion(status.available_version ?? "")})`}
             </button>
           )}
+          <button
+            type="button"
+            className="hearth-btn"
+            disabled={!onOpenReleaseNotes}
+            onClick={() => onOpenReleaseNotes?.()}
+          >
+            Release notes
+          </button>
         </div>
       </div>
 
@@ -124,11 +168,14 @@ export function UpdatesSettings({
           <span className="hearth-section-title">What an update check sends</span>
         </div>
         <p className="hearth-section-copy-tight">
-          One request to{" "}
-          <code className="hearth-mono">{UPDATE_ENDPOINT}</code> with no
-          account, device or usage identifiers. Every check and download is
-          listed in What Left My Mac. Downloads are verified against the
-          Hearth Mail signing key before they are installed.
+          Update checks make one request to{" "}
+          <code className="hearth-mono">{UPDATE_ENDPOINT}</code>, and viewing
+          release notes fetches{" "}
+          <code className="hearth-mono">{RELEASES_API_ENDPOINT}</code> (at most
+          once per version per session) with no account, device or usage
+          identifiers. Every check, release-notes request and download is listed
+          in What Left My Mac. Downloads are verified against the Hearth Mail
+          signing key before they are installed.
           {!allowed && " Checks are off while local-only mode is on."}
         </p>
       </div>
