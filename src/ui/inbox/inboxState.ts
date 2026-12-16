@@ -1657,6 +1657,11 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const target = state.threads.find((t) => t.id === action.threadId) ?? action.thread;
       if (!target) return state;
 
+      // Guard against duplicate/stale rapid inputs targeting an already-transitioned thread.
+      if (action.kind === "archive" && target.is_archived) return state;
+      if (action.kind === "unarchive" && !target.is_archived) return state;
+      if (action.kind === "trash" && target.is_trashed) return state;
+
       const rawCats = action.categories ?? [];
       const cats = resolveCategories(rawCats);
       const subCats = resolveUpdatesSubCategories(rawCats);
@@ -2012,18 +2017,49 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
 
       let nextThreads = restoreThread(state.threads, entry.previousThread, entry.kind);
       nextThreads = restoreSiblings(nextThreads, entry.siblingRestores);
+      const nextUndoStack = state.undoStack.filter((u) => u.localId !== entry.localId);
+
+      let nextToast: UndoToastState = {
+        localId: `undone-${entry.localId}`,
+        message: `Undid: ${entry.label}`,
+        canUndo: false,
+      };
+
+      const currentArchiveCount = state.toast?.archiveCount ?? 0;
+      if (
+        entry.kind === "archive" &&
+        state.toast?.localId === entry.localId &&
+        currentArchiveCount > 1
+      ) {
+        const remainingTop = nextUndoStack[0];
+        if (
+          remainingTop &&
+          remainingTop.kind === "archive" &&
+          remainingTop.accountId === entry.accountId
+        ) {
+          const nextCount = currentArchiveCount - 1;
+          nextToast = {
+            localId: remainingTop.localId,
+            archiveCount: nextCount,
+            message:
+              nextCount > 1
+                ? `Archived ${nextCount} conversations`
+                : remainingTop.label,
+            canUndo: true,
+          };
+        }
+      }
 
       return {
         ...state,
         threads: nextThreads,
         selectedThreadId: entry.threadId,
-        undoStack: state.undoStack.filter((u) => u.localId !== entry.localId),
-        pendingTriage: [...state.pendingTriage.filter((p) => p.entry.localId !== entry.localId), { entry, phase: "undo" }],
-        toast: {
-          localId: `undone-${entry.localId}`,
-          message: `Undid: ${entry.label}`,
-          canUndo: false,
-        },
+        undoStack: nextUndoStack,
+        pendingTriage: [
+          ...state.pendingTriage.filter((p) => p.entry.localId !== entry.localId),
+          { entry, phase: "undo" },
+        ],
+        toast: nextToast,
       };
     }
 

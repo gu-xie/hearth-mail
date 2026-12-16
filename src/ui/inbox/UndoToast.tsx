@@ -28,12 +28,31 @@ export function UndoToast({
 
   const [renderedToast, setRenderedToast] = useState<UndoToastState | null>(toast);
   const [paused, setPaused] = useState(false);
+  const [countTrack, setCountTrack] = useState<{
+    count: number;
+    direction: "increment" | "decrement" | null;
+  }>(() => ({
+    count: toast?.archiveCount ?? 0,
+    direction: null,
+  }));
   const remainingRef = useRef<number>(autoHideMs);
   const startedAtRef = useRef<number>(0);
 
   if (toast && toast !== renderedToast) {
     setRenderedToast(toast);
   }
+
+  const nextArchiveCount = toast?.archiveCount ?? 0;
+  if (nextArchiveCount !== countTrack.count) {
+    const nextDirection: "increment" | "decrement" | null =
+      nextArchiveCount > 1 && countTrack.count > 0
+        ? nextArchiveCount > countTrack.count
+          ? "increment"
+          : "decrement"
+        : null;
+    setCountTrack({ count: nextArchiveCount, direction: nextDirection });
+  }
+  const countDirection = countTrack.direction;
 
   const persistent = Boolean(toast && toast.message === "Undo failed. Try again.");
   const toastKey = toast ? `${toast.localId}:${toast.message}:${toast.archiveCount ?? 0}` : null;
@@ -69,6 +88,13 @@ export function UndoToast({
   const activeToast = toast ?? renderedToast;
   const moveRule = activeToast?.moveRule ?? null;
   const showCountdown = Boolean(toast && autoHideMs > 0 && !persistent);
+  const batchArchiveCount =
+    activeToast &&
+    typeof activeToast.archiveCount === "number" &&
+    activeToast.archiveCount > 1 &&
+    activeToast.message === `Archived ${activeToast.archiveCount} conversations`
+      ? activeToast.archiveCount
+      : null;
 
   return (
     <div
@@ -91,7 +117,23 @@ export function UndoToast({
         }
       }}
     >
-      <span className="toast-message">{activeToast?.message ?? ""}</span>
+      <span className="toast-message">
+        {batchArchiveCount !== null ? (
+          <>
+            Archived{" "}
+            <span
+              key={batchArchiveCount}
+              className={`toast-count-num tabular${countDirection ? ` is-${countDirection}` : ""}`}
+              data-testid="toast-archive-count"
+            >
+              {batchArchiveCount}
+            </span>{" "}
+            conversations
+          </>
+        ) : (
+          activeToast?.message ?? ""
+        )}
+      </span>
       {moveRule && onToggleAlwaysForSender && (
         <button
           type="button"

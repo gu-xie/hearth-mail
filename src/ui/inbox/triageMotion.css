@@ -1,13 +1,152 @@
-.triage-ghost-clip { position: fixed; overflow: hidden; pointer-events: none; z-index: 20; }
-.triage-ghost { pointer-events: none; will-change: transform, opacity; animation: triage-exit var(--dur-travel, 140ms) var(--ease-in, ease-in) both; }
-.triage-shift { will-change: transform; animation: triage-shift var(--dur-enter, 180ms) var(--ease-out, ease-out) both; }
-.triage-return { box-shadow: inset 3px 0 var(--accent-soft); will-change: transform, opacity; animation: triage-return var(--dur-context, 200ms) var(--ease-spring, ease-out) both; }
-@keyframes triage-shift { from { transform: translateY(var(--triage-offset)); } to { transform: translateY(0); } }
-@keyframes triage-exit { to { transform: translateX(-20px) scale(0.99); opacity: 0; } }
-@keyframes triage-return { from { transform: var(--return-transform, translateX(-20px)); opacity: var(--return-opacity, 0); } to { transform: translateX(0); opacity: 1; } }
-@keyframes toast-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.triage-ghost-clip {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.triage-ghost {
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: triage-exit var(--triage-exit-duration, 120ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.triage-ghost-reduced {
+  pointer-events: none;
+  will-change: opacity;
+  animation: triage-exit-reduced var(--triage-exit-duration, 90ms) ease-out both;
+}
+
+.triage-ghost .row-actions-hover,
+.triage-ghost-reduced .row-actions-hover {
+  display: none !important;
+}
+
+.triage-shift {
+  will-change: transform;
+}
+
+.triage-return {
+  box-shadow: inset 3px 0 var(--accent-soft);
+  will-change: transform, opacity;
+  animation: triage-return 165ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.triage-return-reduced {
+  box-shadow: inset 3px 0 var(--accent-soft);
+  will-change: opacity;
+  animation: triage-return-reduced 100ms ease-out both;
+}
+
+@keyframes triage-exit {
+  from {
+    transform: translateX(0) scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(-14px) scale(0.985);
+    opacity: 0;
+  }
+}
+
+@keyframes triage-exit-reduced {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes triage-return {
+  from {
+    transform: var(--return-transform, translateX(-14px) scale(0.985));
+    opacity: var(--return-opacity, 0);
+  }
+  to {
+    transform: translateX(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes triage-return-reduced {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes toast-count-up {
+  from {
+    opacity: 0.35;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toast-count-down {
+  from {
+    opacity: 0.35;
+    transform: translateY(-5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-count-num {
+  display: inline-block;
+  font-weight: 600;
+}
+
+.toast-count-num.is-increment {
+  animation: toast-count-up 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.toast-count-num.is-decrement {
+  animation: toast-count-down 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .triage-ghost, .triage-shift, .triage-return, .toast-countdown {
+  .triage-ghost {
+    animation: triage-exit-reduced 90ms ease-out both;
+  }
+
+  .triage-return {
+    animation: triage-return-reduced 100ms ease-out both;
+  }
+
+  .triage-shift {
+    transform: none !important;
+  }
+
+  .toast-countdown {
     animation: none;
+  }
+
+  .toast-count-num.is-increment,
+  .toast-count-num.is-decrement {
+    animation: none;
+  }
+
+  .toast.triage-toast,
+  .toast.triage-toast.visible {
+    transform: translateX(-50%);
+    transition: opacity 100ms ease-out;
   }
 }

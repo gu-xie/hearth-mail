@@ -81,6 +81,7 @@ import type {
   TestClassifySampleRequest,
   TestClassifySampleResult,
   Thread,
+  ThreadSummaryResponse,
   UndoQueuedSendResult,
   UpdateCheckResult,
   UpdateDraftAttachmentRequest,
@@ -135,6 +136,7 @@ export const HEARTH_COMMANDS = {
   TEST_CLASSIFY_SAMPLE: "test_classify_sample",
   GENERATE_DRAFT: "generate_draft",
   CANCEL_DRAFT_REQUEST: "cancel_draft_request",
+  SUMMARIZE_THREAD: "summarize_thread",
   GET_CONFIG: "get_config",
   SAVE_CONFIG: "save_config",
   EXPORT_SETTINGS_PROFILE: "export_settings_profile",
@@ -440,6 +442,13 @@ export const hearthApi = {
 
   cancelDraftRequest: (requestId: string): Promise<void> =>
     invoke(HEARTH_COMMANDS.CANCEL_DRAFT_REQUEST, { requestId }),
+
+  /** Generates a local-first TL;DR, key points, action items, and review-only quick replies for a thread. */
+  summarizeThread: (
+    threadId: string,
+    forceRefresh = false,
+  ): Promise<ThreadSummaryResponse> =>
+    invoke(HEARTH_COMMANDS.SUMMARIZE_THREAD, { threadId, forceRefresh }),
 
   getConfig: (): Promise<AppConfig> => invoke(HEARTH_COMMANDS.GET_CONFIG),
 

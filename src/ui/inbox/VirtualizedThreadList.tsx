@@ -10,7 +10,7 @@ import {
   type SelectionBarController,
 } from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
-import { clearTriageMotion } from "./triageMotion";
+import { clearTriageMotion, noteThreadListPointerPosition } from "./triageMotion";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
 import "./navigationMotion.css";
 import "./mailArrivals.css";
@@ -478,6 +478,10 @@ export function VirtualizedThreadList({
       }
     };
     const onListPointerMove = (event: Event) => {
+      const pe = event as PointerEvent;
+      if (typeof pe.clientX === "number" && typeof pe.clientY === "number") {
+        noteThreadListPointerPosition(pe.clientX, pe.clientY);
+      }
       const overRow = isInsideRow(event.target);
       if (pointerHover.current !== overRow) {
         pointerHover.current = overRow;
@@ -799,7 +803,8 @@ export function VirtualizedThreadList({
 
   useLayoutEffect(() => {
     const list = containerRef.current;
-    const max = Math.max(0, listItems.length * rowHeight - (list?.clientHeight || viewportHeight));
+    const contentHeight = Math.max(listItems.length * rowHeight, list?.scrollHeight ?? 0);
+    const max = Math.max(0, contentHeight - (list?.clientHeight || viewportHeight));
     if (list && list.scrollTop > max) {
       list.scrollTop = max;
     }
@@ -859,6 +864,7 @@ export function VirtualizedThreadList({
       selectionBarRef.current?.destroy();
       selectionBarRef.current = null;
       previousSelection.current = null;
+      clearTriageMotion(containerRef.current);
     },
     [],
   );

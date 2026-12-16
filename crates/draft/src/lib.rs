@@ -7,6 +7,7 @@
 pub mod network_log;
 pub mod provider;
 pub mod router;
+pub mod summarize;
 
 pub use network_log::{
     sqlite_network_log_sink, InMemoryNetworkLogSink, NetworkLogSink, SqliteNetworkLogSink,
@@ -16,4 +17,9 @@ pub use provider::{
 };
 pub use router::{
     AllowCloudFallbackApprover, CloudFallbackApprover, DenyCloudFallbackApprover, DraftRouter,
+};
+pub use summarize::{
+    build_demo_summary, build_summary_user_prompt, parse_summary_output, ParsedSummaryContent,
+    QuickReplySuggestion, SummaryMessageInput, ThreadSummaryRequest, ThreadSummaryResponse,
+    SUMMARY_SYSTEM_PROMPT,
 };
