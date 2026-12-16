@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, FetchedThread, ListThreadsRequest, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { isWindows } from "../shared/platform";
 import { formatTimestamp } from "../thread/sanitize";
 import { decodeHtmlEntities } from "./VirtualizedThreadList";
 import "./mailSearch.css";
@@ -360,6 +361,20 @@ export function MailSearch({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!open) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (
+      isWindows() &&
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "f"
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      input.current?.focus();
+      input.current?.select();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

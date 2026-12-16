@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { hearthApi, type WhatsNewState } from "../../contracts";
 import { compareSemver, normalizeVersion, parseSemver } from "./updateUtils";
 
@@ -116,13 +116,13 @@ export function useWhatsNew({
     };
   }, [enabled, ready, isOnboarding, storage]);
 
-  const openForVersion = (version: string) => {
+  const openForVersion = useCallback((version: string) => {
     const clean = normalizeVersion(version);
     if (!clean) return;
     setSheet({ fromVersion: null, toVersion: clean });
-  };
+  }, []);
 
-  const close = () => setSheet(null);
+  const close = useCallback(() => setSheet(null), []);
 
   return {
     sheet: isOnboarding ? null : sheet,

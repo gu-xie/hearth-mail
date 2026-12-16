@@ -178,9 +178,55 @@ export function PopoutHost({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (isWindows() && event.ctrlKey && !event.metaKey && !event.altKey && event.key === "0") {
-        event.preventDefault();
-        return;
+      if (isWindows() && event.ctrlKey && !event.metaKey && !event.altKey) {
+        const isZoomReset =
+          event.code === "Numpad0" ||
+          (event.shiftKey &&
+            (event.code === "Digit0" || event.key === ")" || event.key === "0"));
+        if (isZoomReset) {
+          event.preventDefault();
+          setZoom(1);
+          try {
+            localStorage.setItem("hearth.zoomFactor", "1");
+          } catch {
+            /* unavailable */
+          }
+          return;
+        }
+        const isZoomInExtra =
+          event.code === "NumpadAdd" ||
+          event.key === "+" ||
+          (event.shiftKey && event.code === "Equal");
+        if (isZoomInExtra) {
+          event.preventDefault();
+          setZoom((previous) => {
+            const next = Math.round(Math.max(0.75, Math.min(1.5, previous + 0.1)) * 100) / 100;
+            try {
+              localStorage.setItem("hearth.zoomFactor", String(next));
+            } catch {
+              /* unavailable */
+            }
+            return next;
+          });
+          return;
+        }
+        if (event.code === "NumpadSubtract") {
+          event.preventDefault();
+          setZoom((previous) => {
+            const next = Math.round(Math.max(0.75, Math.min(1.5, previous - 0.1)) * 100) / 100;
+            try {
+              localStorage.setItem("hearth.zoomFactor", String(next));
+            } catch {
+              /* unavailable */
+            }
+            return next;
+          });
+          return;
+        }
+        if (!event.shiftKey && event.key === "0") {
+          event.preventDefault();
+          return;
+        }
       }
       if (
         !browserDemo &&
