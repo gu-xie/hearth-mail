@@ -1344,3 +1344,11 @@ th {
 @media (max-width: 540px) {
   .whats-new-grid { grid-template-columns: 1fr; }
 }
+
+.gmail-disclosure-section {
+  padding: 0 0 var(--space-16);
+}
+.gmail-disclosure-card strong {
+  color: var(--text-primary);
+  font-weight: 620;
+}
