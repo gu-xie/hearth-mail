@@ -85,6 +85,7 @@ export {
   normalizeProfileId,
   removeFallbackItem,
   reorderFallbackList,
+  resolveKeepRunningInTray,
   resolveSendingDelaySeconds,
   sanitizeClassifierProfile,
   sanitizeDraftProfile,

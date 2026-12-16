@@ -26,6 +26,8 @@ pub const EVENT_CONTACT_SOURCES_UPDATED: &str = "hearth://contact-sources-update
 pub const EVENT_SEND_QUEUE_CHANGED: &str = "hearth://send-queue-changed";
 /// Payload: [`QuitRequestedWithQueuedEvent`], emitted when the user requests Quit while delayed sends are queued.
 pub const EVENT_QUIT_REQUESTED_WITH_QUEUED: &str = "hearth://quit-requested-with-queued";
+/// Payload: [`QuitRequestedWithInFlightEvent`], emitted when the user requests Quit while sends are actively in flight.
+pub const EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT: &str = "hearth://quit-requested-with-in-flight";
 /// Payload: [`crate::mailto::MailtoPayload`], emitted when a `mailto:` deep link arrives after the main webview is ready.
 pub const EVENT_MAILTO_OPEN: &str = "hearth://mailto-open";
 
@@ -143,4 +145,11 @@ pub struct SendQueueChangedEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuitRequestedWithQueuedEvent {
     pub queued_count: usize,
+}
+
+/// Emitted when the user requests Quit while one or more sends are actively in flight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuitRequestedWithInFlightEvent {
+    pub in_flight_count: usize,
+    pub message: String,
 }
