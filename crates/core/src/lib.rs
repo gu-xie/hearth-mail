@@ -18,8 +18,9 @@ pub use config::{
     validate_config, AppConfig, ClassifierCompareConfig, ClassifierConfig, ClassifierProfile,
     ClassifierProfileKind, ColorPalette, DraftProfile, DraftProfileKind, DraftingConfig,
     LayoutConfig, LayoutDensity, NotificationsConfig, OnboardingConfig, PrivacyConfig,
-    QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig, ALLOWED_SEND_DELAY_SECONDS,
-    APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS, MAX_SEND_DELAY_SECONDS,
+    QuietHoursConfig, SendingConfig, ThemeMode, UpdatesConfig, WindowConfig,
+    ALLOWED_SEND_DELAY_SECONDS, APP_SUPPORT_DIR_NAME, DEFAULT_SEND_DELAY_SECONDS,
+    MAX_SEND_DELAY_SECONDS,
 };
 pub use contact_index::{
     decayed_score_at, event_score_weight_ref, extract_name_tokens, has_bulk_headers,

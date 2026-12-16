@@ -1,9 +1,9 @@
-//! Local macOS Notification Center alerts (HEA-4 / GitHub #32).
+//! Local desktop notifications for macOS (`UNUserNotificationCenter`) and Windows (WinRT toast).
 //!
-//! 100% local delivery via macOS `UNUserNotificationCenter` (zero cloud push relays,
-//! zero external hosts). All selection, deduplication, Needs Reply ranking, burst
-//! coalescing, quiet hours gating, and permission-prompt decisions live in pure,
-//! unit-tested functions.
+//! 100% local delivery (zero cloud push relays, zero external hosts). All selection,
+//! deduplication, Needs Reply ranking, burst coalescing, quiet hours gating, permission-prompt
+//! decisions, and Windows toast activation payload encoding/parsing live in pure, unit-tested
+//! functions.
 //!
 //! Privacy invariant: never log email subjects, senders, snippets, or addresses.
 
@@ -15,11 +15,8 @@ use hearth_core::{
     is_spam_category_ref, Database, NotificationsConfig, NEEDS_REPLY_CATEGORY_ID,
     NEEDS_REPLY_CATEGORY_SLUG,
 };
-use tauri::AppHandle;
-#[cfg(target_os = "macos")]
-use tauri::{Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
-#[cfg(target_os = "macos")]
 use crate::events::{NotificationOpenThreadEvent, EVENT_NOTIFICATION_OPEN_THREAD};
 use crate::sync_scheduler::should_notify_for_thread;
 
@@ -517,8 +514,9 @@ pub fn is_bundled_app() -> bool {
     }
 }
 
-/// Installs the macOS `UNUserNotificationCenterDelegate` so clicking a notification
-/// brings Hearth Mail to the front and opens that thread. Safe no-op outside `.app` bundles.
+/// Installs the macOS `UNUserNotificationCenterDelegate` (or arms Windows toast click
+/// activation via the stored `AppHandle`) so clicking a notification brings Hearth Mail to
+/// the front and opens that thread. Safe no-op outside `.app` bundles on macOS.
 pub fn install_notification_delegate(app: AppHandle) -> bool {
     let _ = APP_HANDLE.set(app);
     #[cfg(target_os = "macos")]
@@ -527,7 +525,11 @@ pub fn install_notification_delegate(app: AppHandle) -> bool {
             macos_ffi::hearth_macos_notifications_install_delegate(on_macos_notification_clicked)
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         false
     }
@@ -575,8 +577,252 @@ fn to_c_string_sanitized(value: &str) -> std::ffi::CString {
     std::ffi::CString::new(cleaned).unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
 }
 
+// ---------------------------------------------------------------------------
+// Windows toast activation & cross-platform open-thread dispatch helpers
+// ---------------------------------------------------------------------------
+
+/// URI prefix used for single-instance Windows notification open-thread activation arguments.
+pub const NOTIFICATION_OPEN_THREAD_ARG_PREFIX: &str = "hearth-notification://open-thread?";
+/// Maximum accepted byte length of a single notification activation argument (2 KiB).
+pub const MAX_NOTIFICATION_ARG_BYTES: usize = 2048;
+/// Maximum accepted character length for a single `thread_id` or `account_id` in activation payloads.
+pub const MAX_NOTIFICATION_ID_CHARS: usize = 512;
+/// PowerShell AppUserModelID fallback used only for unbundled Cargo dev/test runs on Windows
+/// (matches `tauri_winrt_notification::Toast::POWERSHELL_APP_ID`).
+pub const WINDOWS_FALLBACK_POWERSHELL_APP_ID: &str =
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+fn strip_control_chars_and_trim(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn sanitize_notification_id(raw: &str) -> Option<String> {
+    let cleaned = strip_control_chars_and_trim(raw);
+    if cleaned.is_empty() || cleaned.chars().count() > MAX_NOTIFICATION_ID_CHARS {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn percent_encode_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_nibble(bytes[i + 1])?;
+            let lo = hex_nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Builds a sanitized [`NotificationOpenThreadEvent`] payload when `thread_id` is valid.
+///
+/// Strips control characters and trims whitespace. Rejects empty or oversized IDs.
+pub fn build_open_thread_event(
+    thread_id: &str,
+    account_id: Option<String>,
+) -> Option<NotificationOpenThreadEvent> {
+    let clean_thread_id = sanitize_notification_id(thread_id)?;
+    let clean_account_id = match account_id {
+        Some(raw) => {
+            let cleaned = strip_control_chars_and_trim(&raw);
+            if cleaned.is_empty() {
+                None
+            } else if cleaned.chars().count() > MAX_NOTIFICATION_ID_CHARS {
+                return None;
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
+    Some(NotificationOpenThreadEvent {
+        thread_id: clean_thread_id,
+        account_id: clean_account_id,
+    })
+}
+
+/// Encodes a sanitized single-instance notification activation argument for opening a thread.
+///
+/// Returns `None` if `thread_id` is empty/oversized, `account_id` is oversized, or the encoded
+/// argument exceeds [`MAX_NOTIFICATION_ARG_BYTES`].
+pub fn encode_notification_open_thread_arg(
+    thread_id: &str,
+    account_id: Option<&str>,
+) -> Option<String> {
+    let payload = build_open_thread_event(thread_id, account_id.map(ToString::to_string))?;
+    let mut encoded = format!(
+        "{NOTIFICATION_OPEN_THREAD_ARG_PREFIX}thread_id={}",
+        percent_encode_component(&payload.thread_id)
+    );
+    if let Some(ref acc) = payload.account_id {
+        encoded.push_str("&account_id=");
+        encoded.push_str(&percent_encode_component(acc));
+    }
+    if encoded.len() > MAX_NOTIFICATION_ARG_BYTES {
+        return None;
+    }
+    Some(encoded)
+}
+
+/// Parses and sanitizes a single-instance notification activation argument
+/// (`hearth-notification://open-thread?thread_id=...[&account_id=...]`).
+///
+/// Rejects unknown schemes/prefixes, oversized arguments, malformed percent-escapes,
+/// invalid UTF-8, and missing/oversized `thread_id` values.
+pub fn parse_notification_open_thread_arg(raw: &str) -> Option<NotificationOpenThreadEvent> {
+    if raw.len() > MAX_NOTIFICATION_ARG_BYTES {
+        return None;
+    }
+    let prefix_len = NOTIFICATION_OPEN_THREAD_ARG_PREFIX.len();
+    let prefix = raw.as_bytes().get(..prefix_len)?;
+    if !prefix.eq_ignore_ascii_case(NOTIFICATION_OPEN_THREAD_ARG_PREFIX.as_bytes()) {
+        return None;
+    }
+
+    let query = &raw[prefix_len..];
+    let mut thread_id: Option<String> = None;
+    let mut account_id: Option<String> = None;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_val) = pair.split_once('=')?;
+        let key = percent_decode_utf8(raw_key)?.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "thread_id" => {
+                thread_id = Some(percent_decode_utf8(raw_val)?);
+            }
+            "account_id" => {
+                account_id = Some(percent_decode_utf8(raw_val)?);
+            }
+            _ => {}
+        }
+    }
+
+    let thread_id = thread_id?;
+    build_open_thread_event(&thread_id, account_id)
+}
+
+/// Extracts the first valid notification open-thread activation event from process CLI arguments
+/// (`args[1..]`), always skipping `args[0]` (the executable path).
+pub fn extract_single_instance_notification_event(
+    args: &[String],
+) -> Option<NotificationOpenThreadEvent> {
+    args.iter()
+        .skip(1)
+        .find_map(|arg| parse_notification_open_thread_arg(arg))
+}
+
+fn focus_main_window(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+}
+
+/// Restores/unminimizes/shows/focuses the `"main"` window (even when hidden in the Windows tray)
+/// and emits `EVENT_NOTIFICATION_OPEN_THREAD` to `"main"` with the sanitized payload.
+pub fn dispatch_open_thread(
+    app: &AppHandle,
+    thread_id: &str,
+    account_id: Option<String>,
+) -> bool {
+    focus_main_window(app);
+    let Some(payload) = build_open_thread_event(thread_id, account_id) else {
+        return false;
+    };
+    app.emit_to("main", EVENT_NOTIFICATION_OPEN_THREAD, payload)
+        .is_ok()
+}
+
+/// Handles single-instance CLI arguments forwarded on Windows when a notification activation
+/// launches a second instance with a `hearth-notification://open-thread?...` argument.
+///
+/// Returns `true` when a valid notification open-thread argument was found and dispatched
+/// (restoring/focusing `"main"` and emitting `EVENT_NOTIFICATION_OPEN_THREAD`), or `false`
+/// when no valid notification argument was present so fallback handlers (e.g. `mailto:`) can run.
+pub fn handle_single_instance_notification_args(app: &AppHandle, args: &[String]) -> bool {
+    let Some(event) = extract_single_instance_notification_event(args) else {
+        return false;
+    };
+    let _ = dispatch_open_thread(app, &event.thread_id, event.account_id);
+    true
+}
+
+/// Resolves the Windows AppUserModelID (`app_id`) for WinRT toast delivery.
+///
+/// Installed NSIS builds use the app's stable Tauri bundle identifier (`com.hearthmail.app`,
+/// which NSIS writes to the Start Menu shortcut's `System.AppUserModel.ID`). Unbundled Cargo
+/// `target/debug` or `target/release` dev/test runs fall back to PowerShell's registered AUMID,
+/// matching `tauri-plugin-notification`.
+pub fn resolve_windows_toast_app_id(exe_dir: Option<&str>, bundle_identifier: &str) -> String {
+    let is_cargo_target_dir = exe_dir.is_some_and(|dir| {
+        let normalized = dir
+            .trim()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        normalized.ends_with("/target/debug")
+            || normalized.ends_with("/target/release")
+            || normalized.ends_with("/target/debug/deps")
+            || normalized.ends_with("/target/release/deps")
+            || matches!(
+                normalized.as_str(),
+                "target/debug" | "target/release" | "target/debug/deps" | "target/release/deps"
+            )
+    });
+    let trimmed_id = bundle_identifier.trim();
+    if !is_cargo_target_dir && !trimmed_id.is_empty() {
+        trimmed_id.to_string()
+    } else {
+        WINDOWS_FALLBACK_POWERSHELL_APP_ID.to_string()
+    }
+}
+
 /// Formats a `LocalNotification`'s body text for platforms without a separate subtitle field
-/// (such as Windows toast notifications), combining subtitle and body cleanly.
+/// (such as single-body toast renderers), combining subtitle and body cleanly.
 pub fn format_windows_toast_body(notification: &LocalNotification) -> String {
     match notification
         .subtitle
@@ -596,8 +842,30 @@ pub fn format_windows_toast_body(notification: &LocalNotification) -> String {
     }
 }
 
-/// Delivers one local alert via macOS `UNUserNotificationCenter` or Windows toast notifications
-/// (`tauri-plugin-notification`). Safe no-op in unbundled test processes.
+/// Splits a `LocalNotification`'s subtitle and body into the secondary text lines (`text1`,
+/// optional `text2`) rendered beneath `title` in a Windows WinRT toast.
+pub fn windows_toast_text_lines(notification: &LocalNotification) -> (String, Option<String>) {
+    match notification
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(subtitle) => {
+            let body = notification.body.trim();
+            if body.is_empty() || body == subtitle {
+                (subtitle.to_string(), None)
+            } else {
+                (subtitle.to_string(), Some(body.to_string()))
+            }
+        }
+        None => (notification.body.trim().to_string(), None),
+    }
+}
+
+/// Delivers one local alert via macOS `UNUserNotificationCenter` or Windows WinRT toast
+/// notifications (`tauri-winrt-notification`) with click-to-open-thread activation.
+/// Safe no-op in unbundled test processes.
 /// Never logs subjects, senders, snippets, or addresses.
 pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
     #[cfg(target_os = "macos")]
@@ -624,18 +892,38 @@ pub fn deliver_local_notification(notification: &LocalNotification) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        use tauri_plugin_notification::NotificationExt;
+        use tauri_winrt_notification::Toast;
 
         let Some(app) = APP_HANDLE.get() else {
             return false;
         };
-        let body = format_windows_toast_body(notification);
-        app.notification()
-            .builder()
-            .title(notification.title.as_str())
-            .body(body)
-            .show()
-            .is_ok()
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.display().to_string()));
+        let app_id =
+            resolve_windows_toast_app_id(exe_dir.as_deref(), app.config().identifier.as_str());
+        let (line1, line2) = windows_toast_text_lines(notification);
+        let mut toast = Toast::new(&app_id).title(notification.title.as_str());
+        if !line1.is_empty() {
+            toast = toast.text1(line1.as_str());
+        }
+        if let Some(ref second_line) = line2 {
+            toast = toast.text2(second_line.as_str());
+        }
+
+        let app_handle = app.clone();
+        let thread_id = notification.thread_id.clone();
+        let account_id = notification.account_id.clone();
+        toast = toast.on_activated(move |_action| {
+            if let Some(ref tid) = thread_id {
+                let _ = dispatch_open_thread(&app_handle, tid, account_id.clone());
+            } else {
+                focus_main_window(&app_handle);
+            }
+            Ok(())
+        });
+
+        toast.show().is_ok()
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -1111,6 +1399,268 @@ mod tests {
         alert.subtitle = None;
         alert.body = "Plain snippet".to_string();
         assert_eq!(format_windows_toast_body(&alert), "Plain snippet");
+    }
+
+    #[test]
+    fn windows_toast_text_lines_splits_subtitle_and_body_cleanly() {
+        let mut alert = LocalNotification {
+            identifier: "hearth-msg-1".to_string(),
+            title: "Alex Rivera".to_string(),
+            subtitle: Some("Needs Reply · Schedule".to_string()),
+            body: "Checking in on the schedule".to_string(),
+            thread_id: Some("t-1".to_string()),
+            account_id: Some("acc-work".to_string()),
+            is_needs_reply: true,
+            is_summary: false,
+            message_ids: vec!["m-1".to_string()],
+        };
+        assert_eq!(
+            windows_toast_text_lines(&alert),
+            (
+                "Needs Reply · Schedule".to_string(),
+                Some("Checking in on the schedule".to_string())
+            )
+        );
+
+        // Deduplicates when body matches subtitle.
+        alert.body = "Needs Reply · Schedule".to_string();
+        assert_eq!(
+            windows_toast_text_lines(&alert),
+            ("Needs Reply · Schedule".to_string(), None)
+        );
+
+        // Empty body with subtitle renders only subtitle.
+        alert.body = "   ".to_string();
+        assert_eq!(
+            windows_toast_text_lines(&alert),
+            ("Needs Reply · Schedule".to_string(), None)
+        );
+
+        // Missing subtitle falls back to trimmed body on line 1.
+        alert.subtitle = None;
+        alert.body = "  Plain snippet  ".to_string();
+        assert_eq!(
+            windows_toast_text_lines(&alert),
+            ("Plain snippet".to_string(), None)
+        );
+
+        // Burst summary preserves multi-line body on line 2.
+        alert.subtitle = Some("Needs Reply: Sam Patel — Lunch tomorrow?".to_string());
+        alert.body = "Needs Reply: Jordan Lee — Draft\n+2 more".to_string();
+        alert.is_summary = true;
+        assert_eq!(
+            windows_toast_text_lines(&alert),
+            (
+                "Needs Reply: Sam Patel — Lunch tomorrow?".to_string(),
+                Some("Needs Reply: Jordan Lee — Draft\n+2 more".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn windows_toast_app_id_uses_bundle_id_when_installed_and_powershell_in_cargo_target() {
+        assert_eq!(
+            resolve_windows_toast_app_id(
+                Some(r"C:\Users\alex\AppData\Local\Hearth Mail"),
+                "com.hearthmail.app"
+            ),
+            "com.hearthmail.app"
+        );
+        assert_eq!(
+            resolve_windows_toast_app_id(None, "com.hearthmail.app"),
+            "com.hearthmail.app"
+        );
+
+        for dev_dir in [
+            r"C:\src\hearth-mail\target\debug",
+            r"C:\src\hearth-mail\target\release",
+            r"C:\src\hearth-mail\target\debug\deps",
+            r"C:\src\hearth-mail\target\release\deps",
+            r"C:\SRC\HEARTH-MAIL\TARGET\DEBUG\",
+            "/Users/alex/src/hearth-mail/target/debug",
+            "target/release",
+        ] {
+            assert_eq!(
+                resolve_windows_toast_app_id(Some(dev_dir), "com.hearthmail.app"),
+                WINDOWS_FALLBACK_POWERSHELL_APP_ID,
+                "expected PowerShell fallback for Cargo target dir `{dev_dir}`"
+            );
+        }
+
+        // Empty bundle identifier falls back safely.
+        assert_eq!(
+            resolve_windows_toast_app_id(Some(r"C:\Program Files\Hearth Mail"), "   "),
+            WINDOWS_FALLBACK_POWERSHELL_APP_ID
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_powershell_app_id_matches_winrt_crate_constant() {
+        assert_eq!(
+            WINDOWS_FALLBACK_POWERSHELL_APP_ID,
+            tauri_winrt_notification::Toast::POWERSHELL_APP_ID
+        );
+    }
+
+    #[test]
+    fn notification_activation_arg_round_trips_thread_and_account_ids() {
+        let encoded = encode_notification_open_thread_arg("thr/123+abc=42", Some("acc work:1"))
+            .expect("valid encoded arg");
+        assert!(encoded.starts_with(NOTIFICATION_OPEN_THREAD_ARG_PREFIX));
+
+        let parsed = parse_notification_open_thread_arg(&encoded).expect("valid parsed event");
+        assert_eq!(
+            parsed,
+            NotificationOpenThreadEvent {
+                thread_id: "thr/123+abc=42".to_string(),
+                account_id: Some("acc work:1".to_string()),
+            }
+        );
+
+        // Thread ID only (account_id omitted or whitespace-only).
+        let encoded_no_acc =
+            encode_notification_open_thread_arg("thr-only", None).expect("valid encoded arg");
+        assert!(!encoded_no_acc.contains("account_id"));
+        assert_eq!(
+            parse_notification_open_thread_arg(&encoded_no_acc),
+            Some(NotificationOpenThreadEvent {
+                thread_id: "thr-only".to_string(),
+                account_id: None,
+            })
+        );
+
+        let encoded_blank_acc =
+            encode_notification_open_thread_arg("thr-only", Some("   \t\n  "))
+                .expect("blank account_id omitted cleanly");
+        assert_eq!(encoded_blank_acc, encoded_no_acc);
+
+        // Case-insensitive scheme/prefix and parameter names, ignoring unknown extra params.
+        let parsed_ci = parse_notification_open_thread_arg(
+            "HEARTH-NOTIFICATION://OPEN-THREAD?THREAD_ID=thr-9&extra=ignored&ACCOUNT_ID=acc-2",
+        )
+        .expect("case-insensitive parse");
+        assert_eq!(
+            parsed_ci,
+            NotificationOpenThreadEvent {
+                thread_id: "thr-9".to_string(),
+                account_id: Some("acc-2".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn notification_activation_arg_strips_control_chars_and_rejects_malformed_or_oversized() {
+        // Control chars stripped cleanly during both encoding and parsing.
+        let built = build_open_thread_event(
+            "  thr-\0\r\n\t123\x1b\x7f  ",
+            Some("  acc-\r\nwork\0  ".to_string()),
+        )
+        .expect("sanitized payload");
+        assert_eq!(
+            built,
+            NotificationOpenThreadEvent {
+                thread_id: "thr-123".to_string(),
+                account_id: Some("acc-work".to_string()),
+            }
+        );
+
+        let parsed_ctrl = parse_notification_open_thread_arg(
+            "hearth-notification://open-thread?thread_id=thr%00%0D%0A-7%1B&account_id=acc%0A-1%7F",
+        )
+        .expect("control chars stripped on parse");
+        assert_eq!(
+            parsed_ctrl,
+            NotificationOpenThreadEvent {
+                thread_id: "thr-7".to_string(),
+                account_id: Some("acc-1".to_string()),
+            }
+        );
+
+        // Malformed, unknown, missing-id, and oversized args are rejected.
+        let oversized_arg = format!(
+            "{NOTIFICATION_OPEN_THREAD_ARG_PREFIX}thread_id={}",
+            "a".repeat(MAX_NOTIFICATION_ARG_BYTES)
+        );
+        let oversized_thread = format!(
+            "{NOTIFICATION_OPEN_THREAD_ARG_PREFIX}thread_id={}",
+            "t".repeat(MAX_NOTIFICATION_ID_CHARS + 1)
+        );
+        let oversized_account = format!(
+            "{NOTIFICATION_OPEN_THREAD_ARG_PREFIX}thread_id=t-1&account_id={}",
+            "a".repeat(MAX_NOTIFICATION_ID_CHARS + 1)
+        );
+
+        for bad in [
+            "",
+            "--open-thread=t-1",
+            "mailto:alex@example.com",
+            "https://example.com/?thread_id=t-1",
+            "hearth-notification://open-thread",
+            "hearth-notification://other?thread_id=t-1",
+            "hearth-notification://open-thread?",
+            "hearth-notification://open-thread?account_id=acc-1",
+            "hearth-notification://open-thread?thread_id=",
+            "hearth-notification://open-thread?thread_id=%00%0D%0A%20",
+            "hearth-notification://open-thread?thread_id=bad%ZZ",
+            "hearth-notification://open-thread?thread_id=bad%2",
+            "hearth-notification://open-thread?thread_id=%FF",
+            "hearth-notification://open-thread?thread_id=t-1&account_id=bad%ZZ",
+            "hearth-notification://open-thread?thread_id=t-1&dangling_key_without_equals",
+            oversized_arg.as_str(),
+            oversized_thread.as_str(),
+            oversized_account.as_str(),
+        ] {
+            assert!(
+                parse_notification_open_thread_arg(bad).is_none(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+
+        // Oversized or empty inputs to encoder also return None.
+        assert!(encode_notification_open_thread_arg("", None).is_none());
+        assert!(encode_notification_open_thread_arg("\r\n\t", Some("acc-1")).is_none());
+        assert!(
+            encode_notification_open_thread_arg(&"t".repeat(MAX_NOTIFICATION_ID_CHARS + 1), None)
+                .is_none()
+        );
+        assert!(encode_notification_open_thread_arg(
+            "t-1",
+            Some(&"a".repeat(MAX_NOTIFICATION_ID_CHARS + 1))
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn single_instance_notification_extraction_skips_argv0_and_ignores_unrelated_args() {
+        let valid_arg =
+            encode_notification_open_thread_arg("thr-42", Some("acc-work")).expect("valid arg");
+
+        // argv[0] MUST always be skipped even if crafted to look like a notification arg.
+        let only_argv0 = vec![valid_arg.clone()];
+        assert!(extract_single_instance_notification_event(&only_argv0).is_none());
+
+        // Plain launch or mailto launch returns None so mailto fallback runs.
+        let mailto_launch = vec![
+            r"C:\Users\alex\AppData\Local\Hearth Mail\hearth-mail.exe".to_string(),
+            "mailto:alex@example.com?subject=Hi".to_string(),
+        ];
+        assert!(extract_single_instance_notification_event(&mailto_launch).is_none());
+
+        // Valid arg after argv[0] and unrelated flags is extracted cleanly.
+        let mixed = vec![
+            "hearth-notification://open-thread?thread_id=ignored-argv0".to_string(),
+            "--minimized".to_string(),
+            "https://example.com".to_string(),
+            valid_arg,
+        ];
+        assert_eq!(
+            extract_single_instance_notification_event(&mixed),
+            Some(NotificationOpenThreadEvent {
+                thread_id: "thr-42".to_string(),
+                account_id: Some("acc-work".to_string()),
+            })
+        );
     }
 
     #[test]
