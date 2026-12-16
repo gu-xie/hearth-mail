@@ -286,12 +286,72 @@ describe("Windows platform support", () => {
     };
     const darkTokens = {
       ...extractDecls(':root,\n[data-theme="dark"]'),
-      ...extractDecls(':root[data-platform="windows"],\n:root[data-platform="windows"][data-theme="dark"]'),
+      ...extractDecls(
+        ':root[data-platform="windows"],\n:root[data-platform="windows"][data-theme="dark"],\n[data-platform="windows"] [data-theme="dark"]',
+      ),
     };
     const lightTokens = {
       ...extractDecls('[data-theme="light"]'),
-      ...extractDecls(':root[data-platform="windows"][data-theme="light"]'),
+      ...extractDecls(
+        ':root[data-platform="windows"][data-theme="light"],\n[data-platform="windows"] [data-theme="light"]',
+      ),
     };
+
+    // Nested [data-theme] containers (e.g. .hearth-settings-root) must inherit Windows calibration
+    // rather than reverting to macOS faint-text tokens, while macOS tokens remain unchanged.
+    const macDarkTokens = extractDecls(':root,\n[data-theme="dark"]');
+    const macLightTokens = extractDecls('[data-theme="light"]');
+    expect(macDarkTokens["--text-faint"]).toBe("#6e7684");
+    expect(macLightTokens["--text-faint"]).toBe("#7e8694");
+    expect(darkTokens["--text-faint"]).toBe("#8a93a2");
+    expect(lightTokens["--text-faint"]).toBe("#59616e");
+    expect(tokensCss.indexOf('[data-platform="windows"] [data-theme="dark"]')).toBeGreaterThan(
+      tokensCss.indexOf(':root,\n[data-theme="dark"]'),
+    );
+    expect(tokensCss.indexOf('[data-platform="windows"] [data-theme="light"]')).toBeGreaterThan(
+      tokensCss.indexOf('[data-theme="light"]'),
+    );
+
+    // Verify nested SettingsPanel [data-theme] elements match the scoped Windows selectors on
+    // Windows and do not match on macOS.
+    setPlatformOverrideForTest("windows");
+    applyPlatformAttribute();
+    await act(async () =>
+      root!.render(
+        <SettingsPanel
+          config={{
+            ...BROWSER_DEMO_CONFIG,
+            layout: { ...BROWSER_DEMO_CONFIG.layout, theme: "light" },
+          }}
+          onSave={async (c) => c}
+        />,
+      ),
+    );
+    const lightSettingsRoot = document.querySelector<HTMLElement>(".hearth-settings-root")!;
+    expect(lightSettingsRoot.getAttribute("data-theme")).toBe("light");
+    expect(lightSettingsRoot.matches('[data-platform="windows"] [data-theme="light"]')).toBe(true);
+    expect(lightSettingsRoot.matches('[data-platform="windows"] [data-theme="dark"]')).toBe(false);
+
+    await act(async () =>
+      root!.render(
+        <SettingsPanel
+          config={{
+            ...BROWSER_DEMO_CONFIG,
+            layout: { ...BROWSER_DEMO_CONFIG.layout, theme: "dark" },
+          }}
+          onSave={async (c) => c}
+        />,
+      ),
+    );
+    const darkSettingsRoot = document.querySelector<HTMLElement>(".hearth-settings-root")!;
+    expect(darkSettingsRoot.getAttribute("data-theme")).toBe("dark");
+    expect(darkSettingsRoot.matches('[data-platform="windows"] [data-theme="dark"]')).toBe(true);
+    expect(darkSettingsRoot.matches('[data-platform="windows"] [data-theme="light"]')).toBe(false);
+
+    setPlatformOverrideForTest("macos");
+    applyPlatformAttribute();
+    expect(darkSettingsRoot.matches('[data-platform="windows"] [data-theme="dark"]')).toBe(false);
+    expect(darkSettingsRoot.matches('[data-platform="windows"] [data-theme="light"]')).toBe(false);
 
     type Rgb = [number, number, number];
     const parseColor = (val: string, backdrop?: Rgb): Rgb => {
@@ -328,7 +388,15 @@ describe("Windows platform support", () => {
       return (hi + 0.05) / (lo + 0.05);
     };
 
-    const surfaceKeys = ["--bg-sidebar", "--bg-list", "--bg-reader", "--bg-surface"] as const;
+    const surfaceKeys = [
+      "--bg-sidebar",
+      "--bg-list",
+      "--bg-reader",
+      "--bg-surface",
+      "--bg-elevated",
+      "--bg-input",
+      "--bg-canvas",
+    ] as const;
     const textKeys = ["--text-primary", "--text-secondary", "--text-muted", "--text-faint"] as const;
 
     const darkBackdrops: Rgb[] = [parseColor(darkTokens["--bg-canvas"]), [32, 32, 32], [48, 50, 56]];

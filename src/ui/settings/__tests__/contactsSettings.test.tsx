@@ -19,6 +19,7 @@ import {
   type ContactsSettingsApi,
 } from "../index";
 import { SelfAliasesSettings } from "../SelfAliasesSettings";
+import { setPlatformOverrideForTest } from "../../shared/platform";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
@@ -158,6 +159,7 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
       root.unmount();
     });
     container.remove();
+    setPlatformOverrideForTest(null);
     delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
       .__TAURI_INTERNALS__;
     vi.restoreAllMocks();
@@ -202,6 +204,56 @@ describe("Settings → Contacts & Self-Alias Sync (#102)", () => {
     );
     expect(activeTab?.textContent).toContain("Contacts");
     expect(container.querySelector("h1")?.textContent).toBe("Contacts");
+  });
+
+  it("hides the macOS Contacts block on Windows while keeping Local Mail Index, Google contacts, and macOS unchanged", async () => {
+    const windowsStatus: ContactSourcesStatus = {
+      ...makeSourcesStatus(),
+      macos_contacts: {
+        supported: false,
+        enabled: false,
+        permission: "unsupported",
+        synced_count: 0,
+        last_synced_at: null,
+        last_error: null,
+      },
+    };
+
+    setPlatformOverrideForTest("windows");
+    const winHtml = renderToStaticMarkup(
+      <ContactsSettings initialSourcesStatus={windowsStatus} />,
+    );
+    expect(winHtml).toContain("Local Mail Index");
+    expect(winHtml).toContain("Stays on this PC");
+    expect(winHtml).toContain("Google contacts");
+    expect(winHtml).toContain("Forgotten Addresses");
+    expect(winHtml).not.toContain('data-contact-source="macos_contacts"');
+    expect(winHtml).not.toContain("macOS Contacts");
+    expect(winHtml).not.toContain("macOS only");
+    expect(winHtml).not.toMatch(/\bmacOS\b|\bMac\b/);
+
+    const api = createMockContactsApi({
+      getContactSourcesStatus: vi.fn(async () => windowsStatus),
+    });
+    await act(async () => {
+      root.render(<ContactsSettings contactsApi={api} />);
+    });
+    expect(
+      container.querySelector('[data-contact-source="macos_contacts"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-contact-source="google_people"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toMatch(/\bmacOS\b|\bMac\b/);
+
+    // Verify macOS still renders the macOS Contacts block unchanged.
+    setPlatformOverrideForTest("macos");
+    const macHtml = renderToStaticMarkup(
+      <ContactsSettings initialSourcesStatus={makeSourcesStatus()} />,
+    );
+    expect(macHtml).toContain('data-contact-source="macos_contacts"');
+    expect(macHtml).toContain("macOS Contacts");
+    expect(macHtml).toContain("Stays on this Mac");
   });
 
   it("lists forgotten addresses and restores them with confirmation feedback (AC 9)", async () => {

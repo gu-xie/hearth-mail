@@ -87,6 +87,7 @@ describe("DefaultMailAppRow", () => {
     );
     expect(button).not.toBeNull();
     expect(button?.textContent).toBe("Make Hearth my default mail app");
+    expect(button?.classList.contains("hearth-default-mail-btn")).toBe(false);
 
     await act(async () => {
       button!.click();
@@ -245,7 +246,7 @@ describe("DefaultMailAppRow", () => {
         current_handler_id: "AppXmailto",
       }),
     ).toBe(
-      "Hearth is not your default mail app. Outlook is. Choose Hearth Mail for MAILTO in Windows Settings.",
+      "Outlook is your default mail app. Choose Hearth Mail for MAILTO in Default apps.",
     );
 
     expect(
@@ -255,10 +256,10 @@ describe("DefaultMailAppRow", () => {
         current_handler_name: null,
         current_handler_id: null,
       }),
-    ).toBe("Choose Hearth Mail for MAILTO in Windows Settings");
+    ).toBe("Choose Hearth Mail for MAILTO in Default apps.");
   });
 
-  it("opens Windows Settings via setDefault on Windows and updates when focus returns", async () => {
+  it("opens Windows Default apps via setDefault with a single-line button on Windows and updates when focus returns", async () => {
     setPlatformOverrideForTest("windows");
 
     const getStatus = vi
@@ -275,12 +276,13 @@ describe("DefaultMailAppRow", () => {
         current_handler_name: "Hearth Mail",
         current_handler_id: "HearthMail.mailto",
       });
-    const setDefault = vi.fn<() => Promise<DefaultMailAppStatus>>().mockResolvedValue({
-      supported: true,
-      is_default: false,
-      current_handler_name: null,
-      current_handler_id: null,
-    });
+    let resolveSetDefault!: (value: DefaultMailAppStatus) => void;
+    const setDefault = vi.fn<() => Promise<DefaultMailAppStatus>>(
+      () =>
+        new Promise<DefaultMailAppStatus>((resolve) => {
+          resolveSetDefault = resolve;
+        }),
+    );
 
     const api: DefaultMailAppApi = { getStatus, setDefault };
 
@@ -293,18 +295,41 @@ describe("DefaultMailAppRow", () => {
     expect(row.textContent).not.toContain("Safari");
     expect(
       document.querySelector('[data-testid="default-mail-app-status"]')?.textContent,
-    ).toBe("Choose Hearth Mail for MAILTO in Windows Settings");
+    ).toBe("Choose Hearth Mail for MAILTO in Default apps.");
 
     const button = document.querySelector<HTMLButtonElement>(
       '[data-testid="make-default-mail-app-btn"]',
     );
     expect(button).not.toBeNull();
-    expect(button?.textContent).toBe("Open Windows Settings");
+    expect(button?.textContent).toBe("Open Default apps");
+    expect(button?.classList.contains("hearth-default-mail-btn")).toBe(true);
+
+    // Ensure CSS enforces single-line non-shrinking layout so the button never wraps or clips at 960px.
+    const fsMod = "node:fs";
+    const pathMod = "node:path";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsMod)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const { resolve } = (await import(/* @vite-ignore */ pathMod)) as {
+      resolve: (...parts: string[]) => string;
+    };
+    const settingsCss = readFileSync(resolve("src/ui/settings/settings.css"), "utf8");
+    expect(settingsCss).toMatch(/\.hearth-default-mail-btn\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
 
     await act(async () => {
       button!.click();
     });
     expect(setDefault).toHaveBeenCalledTimes(1);
+    expect(button?.textContent).toBe("Opening…");
+
+    await act(async () => {
+      resolveSetDefault({
+        supported: true,
+        is_default: false,
+        current_handler_name: null,
+        current_handler_id: null,
+      });
+    });
 
     // User switches MAILTO to Hearth Mail in Windows Settings and returns to Hearth
     await act(async () => {
