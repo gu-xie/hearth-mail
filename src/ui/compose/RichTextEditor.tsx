@@ -134,6 +134,8 @@ export interface RichTextEditorProps {
   onCompositionStart?: () => void;
   onCompositionEnd?: (change: RichTextEditorChange) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  /** Fired whenever the underlying TipTap editor instance is ready and editable (including after StrictMode remounts). */
+  onEditorReady?: () => void;
 }
 
 function getDefaultPlaceholder(): string {
@@ -284,6 +286,7 @@ function focusEditorSync(
   caretPos?: number | "start" | "end",
   maxDocPos?: number,
 ): void {
+  if (ed.isDestroyed) return;
   if (caretPos !== undefined) {
     const doc = ed.state.doc;
     let docPos: number;
@@ -704,6 +707,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       onCompositionStart,
       onCompositionEnd,
       onKeyDown,
+      onEditorReady,
     },
     ref,
   ) {
@@ -771,6 +775,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     onAiEditAcceptedRef.current = onAiEditAccepted;
     const onActiveDiffChangeRef = useRef(onActiveDiffChange);
     onActiveDiffChangeRef.current = onActiveDiffChange;
+    const onEditorReadyRef = useRef(onEditorReady);
+    onEditorReadyRef.current = onEditorReady;
+    const pendingFocusRef = useRef<{ caretPos?: number | "start" | "end" } | null>(null);
 
     const effectiveGhostTextRef = useRef<string | null>(effectiveGhostText);
     effectiveGhostTextRef.current = effectiveGhostText;
@@ -2155,6 +2162,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         const end = docPosToPlainTextOffset(doc, ed.state.selection.to);
         onSelectionChangeRef.current?.({ start, end });
       },
+      onCreate({ editor: ed }) {
+        editorRefInternal.current = ed;
+        if (disabledRef.current || ed.isDestroyed) return;
+        if (pendingFocusRef.current && ed.view.dom.isConnected) {
+          const { caretPos } = pendingFocusRef.current;
+          pendingFocusRef.current = null;
+          const plainRange =
+            !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+              ? findPlainTextForwardRange(ed.state.doc)
+              : null;
+          focusEditorSync(ed, caretPos, plainRange?.noteEndDocPos);
+        }
+      },
       onFocus() {
         onFocusRef.current?.();
       },
@@ -2175,6 +2195,24 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       } else {
         dom.removeAttribute("aria-disabled");
       }
+    }, [editor, disabled]);
+
+    // Re-apply pending focus or notify parent when the editor instance mounts/remounts
+    // (including React StrictMode double-mounts in dev) or becomes editable.
+    useEffect(() => {
+      if (!editor || editor.isDestroyed || disabled) return;
+      if (!editor.view.dom.isConnected) return;
+      if (pendingFocusRef.current) {
+        const { caretPos } = pendingFocusRef.current;
+        pendingFocusRef.current = null;
+        const plainRange =
+          !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+            ? findPlainTextForwardRange(editor.state.doc)
+            : null;
+        focusEditorSync(editor, caretPos, plainRange?.noteEndDocPos);
+        return;
+      }
+      onEditorReadyRef.current?.();
     }, [editor, disabled]);
 
     // Keep dynamic DOM attributes (id, className, ariaLabel) synced.
@@ -2399,7 +2437,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       (): RichTextEditorHandle => ({
         focus(caretPos) {
           const ed = editorRefInternal.current;
-          if (!ed) return;
+          if (!ed || ed.isDestroyed || disabledRef.current || !ed.view.dom.isConnected) {
+            pendingFocusRef.current = { caretPos };
+            return;
+          }
+          pendingFocusRef.current = null;
           const plainRange =
             !quotedForwardRef.current && forwardOriginalCollapsedRef.current
               ? findPlainTextForwardRange(ed.state.doc)

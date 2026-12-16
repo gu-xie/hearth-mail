@@ -1304,3 +1304,158 @@ async fn cloud_draft_without_api_key_makes_zero_http_requests_and_zero_network_l
         Some("Bearer user-own-draft-key")
     );
 }
+
+#[tokio::test]
+async fn ac24_no_external_cloud_without_opt_in_when_local_ai_offline() {
+    // Bind and immediately drop a loopback listener so the local AI port is guaranteed offline (connection refused).
+    let closed_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let offline_local_addr = closed_listener.local_addr().expect("offline local addr");
+    drop(closed_listener);
+    let offline_local_url = format!("http://127.0.0.1:{}/v1", offline_local_addr.port());
+
+    // Bind a mock External Cloud transport reachable via reqwest DNS override.
+    let cloud_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock cloud listener");
+    let cloud_addr = cloud_listener.local_addr().expect("cloud addr");
+    let cloud_captured = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cloud_captured_task = Arc::clone(&cloud_captured);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = cloud_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            cloud_captured_task
+                .lock()
+                .expect("cloud capture lock")
+                .push(String::from_utf8_lossy(&buf[..n]).to_string());
+            let body = r#"{"choices":[{"message":{"content":"Cloud reply"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    let cloud_host = "api.external-cloud.example";
+    let cloud_url = format!("http://{cloud_host}:{}/v1", cloud_addr.port());
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let mem_secrets = Arc::new(InMemorySecretStore::new());
+    // Even if a cloud API key exists in the keychain, external cloud must NOT be called without opt-in.
+    mem_secrets
+        .set_secret("hearth.cloud.ac24", "synthetic-ac24-key")
+        .expect("store synthetic cloud key");
+    let secrets: Arc<dyn SecretStore> = mem_secrets;
+    let sink = sqlite_network_log_sink(db.clone());
+
+    let build_cfg = |local_only_mode: bool, ask_before_cloud_fallback: bool| AppConfig {
+        privacy: PrivacyConfig {
+            local_only_mode,
+            ask_before_cloud_fallback,
+            ..PrivacyConfig::default()
+        },
+        drafting: DraftingConfig {
+            active: "local".to_string(),
+            fallback: vec!["cloud".to_string()],
+            timeout_ms: 1_500,
+            ask_before_cloud_fallback,
+            auto_draft_on_reply: true,
+            profiles: BTreeMap::from([
+                (
+                    "local".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(offline_local_url.clone()),
+                        model: Some("qwen2.5:7b".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+                (
+                    "cloud".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(cloud_url.clone()),
+                        model: Some("gpt-4o-mini".to_string()),
+                        keychain_item: Some("hearth.cloud.ac24".to_string()),
+                    },
+                ),
+            ]),
+        },
+        ..AppConfig::default()
+    };
+
+    let ghost_req = DraftRequest {
+        suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+        typed_prefix: Some("Thanks for the update, ".to_string()),
+        ..sample_draft_request(None)
+    };
+    let rewrite_req = DraftRequest {
+        prompt: "Shorten this paragraph".to_string(),
+        ..sample_draft_request(Some(DraftTone::Concise))
+    };
+
+    // Case 1: local_only_mode = true (default privacy posture) with offline local AI.
+    // Even with AllowCloudFallbackApprover, local_only_mode blocks External Cloud completely.
+    let local_only_cfg = build_cfg(true, true);
+    let local_only_router = DraftRouter::from_config_with_builder(
+        &local_only_cfg,
+        Arc::clone(&secrets),
+        Arc::clone(&sink),
+        Arc::new(AllowCloudFallbackApprover),
+        || reqwest::Client::builder().resolve(cloud_host, cloud_addr),
+    )
+    .expect("build local-only router");
+
+    for req in [sample_draft_request(None), ghost_req.clone(), rewrite_req.clone()] {
+        let err = local_only_router
+            .draft(req)
+            .await
+            .expect_err("offline local AI in local-only mode must fail without calling External Cloud");
+        assert!(matches!(err, HearthError::ApprovalRequired(_)));
+    }
+
+    // Case 2: local_only_mode = false, ask_before_cloud_fallback = true, default DenyCloudFallbackApprover (no opt-in).
+    let no_opt_in_cfg = build_cfg(false, true);
+    let no_opt_in_router = DraftRouter::from_config_with_builder(
+        &no_opt_in_cfg,
+        Arc::clone(&secrets),
+        Arc::clone(&sink),
+        Arc::new(DenyCloudFallbackApprover),
+        || reqwest::Client::builder().resolve(cloud_host, cloud_addr),
+    )
+    .expect("build no-opt-in router");
+
+    for req in [sample_draft_request(None), ghost_req, rewrite_req] {
+        let err = no_opt_in_router
+            .draft(req)
+            .await
+            .expect_err("offline local AI without cloud opt-in must fail without calling External Cloud");
+        assert!(matches!(err, HearthError::ApprovalRequired(_)));
+    }
+
+    // Assert at BOTH transport and SQLite network_log levels:
+    // ZERO requests reached the External Cloud transport, and ZERO log rows target External Cloud.
+    assert!(
+        cloud_captured.lock().expect("cloud capture lock").is_empty(),
+        "ZERO HTTP requests may reach External Cloud without explicit opt-in when local AI is offline"
+    );
+
+    let entries = db.list_network_log(50).expect("list network_log");
+    assert!(
+        !entries.is_empty(),
+        "local AI attempts should be recorded in network_log"
+    );
+    assert!(
+        entries.iter().all(|entry| {
+            entry.provider_id == "local"
+                && entry.host == "127.0.0.1"
+                && entry.host != cloud_host
+                && entry.purpose == NetworkLogPurpose::Draft
+        }),
+        "only local loopback draft attempts may appear in network_log: {entries:?}"
+    );
+}

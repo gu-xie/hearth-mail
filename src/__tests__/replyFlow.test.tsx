@@ -152,9 +152,9 @@ it("resumes a collapsed reply via R and announces a simulated send after closing
     await settleUntil(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")));
     expect(getEditorText(host.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("Keep me");
     await act(async () => { host.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click(); });
-    await settleUntil(() => !!host.querySelector(".sent-notice"));
+    await settleUntil(() => !!host.querySelector('[data-testid="send-delay-toast"]'));
     expect(host.querySelector(".ai-draft-editor")).toBeNull();
-    expect(host.querySelector(".sent-notice")?.textContent).toContain("No email sent");
+    expect(host.querySelector('[data-testid="send-delay-toast"]')?.textContent).toContain("Sending in");
     await press("r");
     await settleUntil(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")));
     expect(getEditorText(host.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe("");

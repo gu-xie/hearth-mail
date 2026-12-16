@@ -1311,4 +1311,114 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn ac20_undo_and_resend_plus_delay_expiry_sends_exactly_once() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+
+        let now = Utc::now();
+        let send_at_first = now + Duration::seconds(10);
+        let original_html = "<p>Use <code>cargo test</code> before merge:</p><pre><code>fn main() {}</code></pre>";
+        let first_payload = QueuedSendPayload {
+            account_id: "acc-1".to_string(),
+            to: vec![EmailAddress {
+                name: Some("Maya Lin".to_string()),
+                email: "maya@example.com".to_string(),
+            }],
+            cc: vec![EmailAddress {
+                name: Some("Sam".to_string()),
+                email: "sam@example.com".to_string(),
+            }],
+            bcc: vec![EmailAddress {
+                name: None,
+                email: "audit@example.com".to_string(),
+            }],
+            subject: "AC 20 & AC 7 payload".to_string(),
+            body_text: "Use cargo test before merge:\nfn main() {}".to_string(),
+            body_html: Some(original_html.to_string()),
+            in_reply_to_message_id: None,
+            thread_id: None,
+            user_confirmed_send: true,
+        };
+
+        // 1. Queue send with 10s delay.
+        enqueue_send(
+            &db,
+            NewQueuedSend {
+                id: Some("q-ac20-1".to_string()),
+                idempotency_key: "idem-ac20-1".to_string(),
+                account_id: "acc-1".to_string(),
+                draft_id: Some("draft-ac20".to_string()),
+                kind: SendQueueKind::New,
+                payload: first_payload.clone(),
+                send_at: send_at_first,
+            },
+        )
+        .unwrap();
+
+        // 2. Undo within delay -> full payload (recipients, subject, body_text, body_html incl. code) is restored.
+        let undone_row = match undo_queued_send(&db, "q-ac20-1").unwrap() {
+            UndoQueuedSendOutcome::Undone(row) => row,
+            other => panic!("expected Undone, got {other:?}"),
+        };
+        let restored = undone_row.parse_payload().unwrap();
+        assert_eq!(restored.to, first_payload.to);
+        assert_eq!(restored.cc, first_payload.cc);
+        assert_eq!(restored.bcc, first_payload.bcc);
+        assert_eq!(restored.subject, first_payload.subject);
+        assert_eq!(restored.body_text, first_payload.body_text);
+        assert_eq!(restored.body_html.as_deref(), Some(original_html));
+
+        // Even after the first send_at expires, the undone row is NEVER due or claimable (0 sends).
+        let after_first_expiry = send_at_first + Duration::seconds(5);
+        assert!(list_due_queued(&db, after_first_expiry).unwrap().is_empty());
+        assert!(claim_due_send(&db, "q-ac20-1", after_first_expiry)
+            .unwrap()
+            .is_none());
+
+        // 3. Re-send with a fresh idempotency_key -> after delay expires, claimable and sent EXACTLY ONCE.
+        let send_at_second = after_first_expiry + Duration::seconds(10);
+        enqueue_send(
+            &db,
+            NewQueuedSend {
+                id: Some("q-ac20-2".to_string()),
+                idempotency_key: "idem-ac20-2".to_string(),
+                account_id: "acc-1".to_string(),
+                draft_id: Some("draft-ac20".to_string()),
+                kind: SendQueueKind::New,
+                payload: restored,
+                send_at: send_at_second,
+            },
+        )
+        .unwrap();
+
+        // Before delay expires: not due yet.
+        assert!(list_due_queued(&db, send_at_second - Duration::seconds(1))
+            .unwrap()
+            .is_empty());
+
+        // After delay expires: claimed exactly once, marked sent, and cannot be claimed again.
+        let after_second_expiry = send_at_second + Duration::seconds(1);
+        let due = list_due_queued(&db, after_second_expiry).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "q-ac20-2");
+
+        let claimed = claim_due_send(&db, "q-ac20-2", after_second_expiry)
+            .unwrap()
+            .expect("second queued send must be claimable once");
+        assert_eq!(
+            claimed.parse_payload().unwrap().body_html.as_deref(),
+            Some(original_html)
+        );
+        // Second concurrent claim fails -> at most once.
+        assert!(claim_due_send(&db, "q-ac20-2", after_second_expiry)
+            .unwrap()
+            .is_none());
+        mark_sent(&db, "q-ac20-2").unwrap();
+        assert!(list_due_queued(&db, after_second_expiry + Duration::seconds(60))
+            .unwrap()
+            .is_empty());
+        assert!(claim_send_by_id(&db, "q-ac20-2").unwrap().is_none());
+    }
 }

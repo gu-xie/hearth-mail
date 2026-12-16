@@ -4,9 +4,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useWindowMetrics } from "./windowMetrics";
 import {
   applyPlatformAttribute,
+  formatShortcut,
   isPlatformModOnly,
   isWindows,
 } from "./ui/shared/platform";
+import { KeyboardHint } from "./ui/shared/KeyboardHint";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   HEARTH_EVENTS,
@@ -27,6 +29,7 @@ import {
   type OutboxItem,
   type PrivacyBadge,
   type QueueSendResult,
+  type QueuedSendRequest,
   type QuitWithQueuedChoice,
   type SenderBundlePref,
   type SenderRule,
@@ -34,6 +37,7 @@ import {
   type SendResult,
   type Thread,
   type ListThreadsRequest,
+  type UndoQueuedSendResult,
   type UpdateCheckResult,
   type UpsertSenderRuleRequest,
 } from "./contracts";
@@ -117,7 +121,6 @@ import {
 import {
   DEFAULT_APP_CONFIG,
   SettingsPanel,
-  formatSendDelayLabel,
   resolveSendingDelaySeconds,
   type ClassifierConnectionTestResult,
   type SettingsTabId,
@@ -201,6 +204,7 @@ type SendDelayToastState = {
   queueId: string;
   delaySeconds: number;
   sendAtMs: number;
+  startedAtMs: number;
   undoing?: boolean;
 };
 
@@ -330,7 +334,14 @@ function MainApp() {
     notice?: string;
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
+  const [renderedSendDelayToast, setRenderedSendDelayToast] =
+    useState<SendDelayToastState | null>(null);
+  const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
+  const demoQueuedSendsRef = useRef(
+    new Map<string, { req: QueuedSendRequest; timer: number }>(),
+  );
+  const demoQueueSeqRef = useRef(0);
   const [localDrafts, setLocalDrafts] = useState<LocalDraftListEntry[]>([]);
   const [pendingAiReplyDraft, setPendingAiReplyDraft] =
     useState<PendingAiReplyDraftState | null>(null);
@@ -496,6 +507,7 @@ function MainApp() {
     readStoredZoomFactor(),
   );
   const [composeDraftId, setComposeDraftId] = useState("");
+  const [composeMountSeq, setComposeMountSeq] = useState(0);
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeAccountId, setComposeAccountId] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
@@ -517,26 +529,51 @@ function MainApp() {
   const showSendDelayToast = useCallback(
     (queueId: string | null | undefined, delaySeconds: number, sendAt?: string | null) => {
       if (!queueId || delaySeconds <= 0) return;
+      const now = Date.now();
       const parsedSendAt = sendAt ? Date.parse(sendAt) : Number.NaN;
       const fallbackMs = Math.max(1000, delaySeconds * 1000);
       const sendAtMs = Number.isFinite(parsedSendAt)
         ? parsedSendAt
-        : Date.now() + fallbackMs;
+        : now + fallbackMs;
       setSentNotice(null);
-      setSendDelayToast({ queueId, delaySeconds, sendAtMs });
+      setSendDelayNowMs(now);
+      setSendDelayToast({ queueId, delaySeconds, sendAtMs, startedAtMs: now });
     },
     [],
   );
+  if (sendDelayToast && sendDelayToast !== renderedSendDelayToast) {
+    setRenderedSendDelayToast(sendDelayToast);
+  }
   useEffect(() => {
     if (!sendDelayToast) return;
+    setSendDelayNowMs(Date.now());
+    const tick = window.setInterval(() => {
+      setSendDelayNowMs(Date.now());
+    }, 250);
     const remainingMs = Math.max(0, sendDelayToast.sendAtMs - Date.now());
     const timer = window.setTimeout(() => {
       setSendDelayToast((curr) =>
         curr?.queueId === sendDelayToast.queueId ? null : curr,
       );
     }, remainingMs);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearInterval(tick);
+      window.clearTimeout(timer);
+    };
   }, [sendDelayToast]);
+  useEffect(() => {
+    if (sendDelayToast || !renderedSendDelayToast) return;
+    const timer = window.setTimeout(() => setRenderedSendDelayToast(null), 130);
+    return () => window.clearTimeout(timer);
+  }, [sendDelayToast, renderedSendDelayToast]);
+  useEffect(() => {
+    return () => {
+      for (const entry of demoQueuedSendsRef.current.values()) {
+        window.clearTimeout(entry.timer);
+      }
+      demoQueuedSendsRef.current.clear();
+    };
+  }, []);
   useEffect(() => {
     if (!draftUndoToast) return;
     const timer = window.setTimeout(() => {
@@ -1819,6 +1856,7 @@ function MainApp() {
               : null,
         });
         setComposeDraftId(restored.draftId);
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(undone.account_id);
         setComposeOpen(true);
       }
@@ -1835,6 +1873,95 @@ function MainApp() {
     });
   }, []);
 
+  const handleDemoQueueSend = useCallback(
+    async (req: QueuedSendRequest): Promise<QueueSendResult> => {
+      const delaySeconds = resolveSendingDelaySeconds(configRef.current);
+      const idempotencyKey =
+        req.idempotency_key?.trim() ||
+        `demo-idem-${Date.now()}-${++demoQueueSeqRef.current}`;
+      if (delaySeconds <= 0) {
+        const sendResult = await browserFallbackSendMessage({
+          account_id: req.account_id,
+          to: req.to,
+          cc: req.cc,
+          bcc: req.bcc,
+          subject: req.subject,
+          body_text: req.body_text,
+          body_html: req.body_html ?? null,
+          in_reply_to_message_id: req.in_reply_to_message_id ?? null,
+          thread_id: req.thread_id ?? null,
+          user_confirmed_send: true,
+        });
+        return {
+          id: null,
+          idempotency_key: idempotencyKey,
+          status: "sent",
+          delay_seconds: 0,
+          send_at: null,
+          send_result: sendResult,
+        };
+      }
+      const queueId = `demo-queue-${Date.now()}-${++demoQueueSeqRef.current}`;
+      const nowIso = new Date().toISOString();
+      const sendAtIso = new Date(Date.now() + delaySeconds * 1000).toISOString();
+      const storedReq: QueuedSendRequest = {
+        ...req,
+        idempotency_key: idempotencyKey,
+      };
+      const resolvedKind = storedReq.kind ?? (storedReq.thread_id ? "reply" : "new");
+      const outboxRow: OutboxItem = {
+        id: queueId,
+        idempotency_key: idempotencyKey,
+        account_id: storedReq.account_id,
+        draft_id: storedReq.draft_id ?? null,
+        kind: resolvedKind,
+        to: storedReq.to,
+        cc: storedReq.cc,
+        bcc: storedReq.bcc,
+        subject: storedReq.subject,
+        thread_id: storedReq.thread_id ?? null,
+        status: "queued",
+        status_detail: null,
+        send_at: sendAtIso,
+        attempts: 0,
+        last_error: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      const timer = window.setTimeout(() => {
+        const entry = demoQueuedSendsRef.current.get(queueId);
+        if (!entry) return;
+        demoQueuedSendsRef.current.delete(queueId);
+        setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
+        setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
+        void browserFallbackSendMessage({
+          account_id: entry.req.account_id,
+          to: entry.req.to,
+          cc: entry.req.cc,
+          bcc: entry.req.bcc,
+          subject: entry.req.subject,
+          body_text: entry.req.body_text,
+          body_html: entry.req.body_html ?? null,
+          in_reply_to_message_id: entry.req.in_reply_to_message_id ?? null,
+          thread_id: entry.req.thread_id ?? null,
+          user_confirmed_send: true,
+        });
+        setSentNotice({ message: "Demo only · No email sent" });
+      }, delaySeconds * 1000);
+      demoQueuedSendsRef.current.set(queueId, { req: storedReq, timer });
+      setOutboxItems((prev) => [...prev.filter((row) => row.id !== queueId), outboxRow]);
+      return {
+        id: queueId,
+        idempotency_key: idempotencyKey,
+        status: "queued",
+        delay_seconds: delaySeconds,
+        send_at: sendAtIso,
+        send_result: null,
+      };
+    },
+    [],
+  );
+
   const handleUndoQueuedById = useCallback(
     async (
       queueId: string,
@@ -1842,8 +1969,44 @@ function MainApp() {
       options?: { reopenComposer?: boolean },
     ) => {
       if (showDemoData) {
+        const stored = demoQueuedSendsRef.current.get(queueId);
+        if (stored) {
+          window.clearTimeout(stored.timer);
+          demoQueuedSendsRef.current.delete(queueId);
+        }
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
+        if (stored) {
+          const undone: UndoQueuedSendResult = {
+            id: queueId,
+            account_id: stored.req.account_id,
+            draft_id: stored.req.draft_id ?? null,
+            kind: stored.req.kind ?? (stored.req.thread_id ? "reply" : "new"),
+            request: {
+              account_id: stored.req.account_id,
+              to: stored.req.to,
+              cc: stored.req.cc,
+              bcc: stored.req.bcc,
+              subject: stored.req.subject,
+              body_text: stored.req.body_text,
+              body_html: stored.req.body_html ?? null,
+              in_reply_to_message_id: stored.req.in_reply_to_message_id ?? null,
+              thread_id: stored.req.thread_id ?? null,
+              user_confirmed_send: true,
+            },
+          };
+          const restored = await restoreQueuedSendToLocalDraft(undone, {
+            demo: true,
+            previousIdempotencyKey: previousIdempotencyKey ?? stored.req.idempotency_key,
+          });
+          setDraftStoreRevision((rev) => rev + 1);
+          void refreshLocalDrafts();
+          setSentNotice({ message: "Moved back to drafts" });
+          if (options?.reopenComposer) {
+            reopenRestoredQueuedDraft(undone, restored);
+          }
+          return;
+        }
         setSentNotice({ message: "Moved back to drafts" });
         return;
       }
@@ -1878,7 +2041,7 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox, reopenRestoredQueuedDraft],
+    [showDemoData, setOutboxItemBusy, refreshOutbox, refreshLocalDrafts, reopenRestoredQueuedDraft],
   );
 
   useEffect(() => {
@@ -1886,8 +2049,11 @@ function MainApp() {
     if (!sendDelayToast && !draftUndoToast) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== "z") return;
+      const isPlainZ = !event.metaKey && !event.ctrlKey;
+      const isModZ = (event.metaKey || event.ctrlKey) && !(event.metaKey && event.ctrlKey);
+      if (!isPlainZ && !isModZ) return;
       if (
         isEditableEventTarget(event.target) ||
         isEditableEventTarget(document.activeElement) ||
@@ -1904,7 +2070,7 @@ function MainApp() {
         });
         return;
       }
-      if (draftUndoToast) {
+      if (draftUndoToast && isPlainZ) {
         event.preventDefault();
         event.stopPropagation();
         void handleUndoDraftToast();
@@ -1924,8 +2090,41 @@ function MainApp() {
   const handleEditOutboxItem = useCallback(
     async (item: OutboxItem) => {
       if (showDemoData) {
+        const stored = demoQueuedSendsRef.current.get(item.id);
+        if (stored) {
+          window.clearTimeout(stored.timer);
+          demoQueuedSendsRef.current.delete(item.id);
+        }
         setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
         setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
+        if (stored) {
+          const undone: UndoQueuedSendResult = {
+            id: item.id,
+            account_id: stored.req.account_id,
+            draft_id: stored.req.draft_id ?? null,
+            kind: stored.req.kind ?? (stored.req.thread_id ? "reply" : "new"),
+            request: {
+              account_id: stored.req.account_id,
+              to: stored.req.to,
+              cc: stored.req.cc,
+              bcc: stored.req.bcc,
+              subject: stored.req.subject,
+              body_text: stored.req.body_text,
+              body_html: stored.req.body_html ?? null,
+              in_reply_to_message_id: stored.req.in_reply_to_message_id ?? null,
+              thread_id: stored.req.thread_id ?? null,
+              user_confirmed_send: true,
+            },
+          };
+          const restored = await restoreQueuedSendToLocalDraft(undone, {
+            demo: true,
+            previousIdempotencyKey: item.idempotency_key,
+          });
+          setDraftStoreRevision((rev) => rev + 1);
+          void refreshLocalDrafts();
+          reopenRestoredQueuedDraft(undone, restored);
+          return;
+        }
         setComposePrefill({
           to: formatEmailAddressList(item.to),
           cc: formatEmailAddressList(item.cc),
@@ -1962,7 +2161,7 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox, reopenRestoredQueuedDraft],
+    [showDemoData, setOutboxItemBusy, refreshOutbox, refreshLocalDrafts, reopenRestoredQueuedDraft],
   );
 
   const handleQueuedSendComplete = useCallback(
@@ -1984,7 +2183,25 @@ function MainApp() {
   const handleSendOutboxItemNow = useCallback(
     async (item: OutboxItem) => {
       if (showDemoData) {
+        const stored = demoQueuedSendsRef.current.get(item.id);
+        if (stored) {
+          window.clearTimeout(stored.timer);
+          demoQueuedSendsRef.current.delete(item.id);
+          await browserFallbackSendMessage({
+            account_id: stored.req.account_id,
+            to: stored.req.to,
+            cc: stored.req.cc,
+            bcc: stored.req.bcc,
+            subject: stored.req.subject,
+            body_text: stored.req.body_text,
+            body_html: stored.req.body_html ?? null,
+            in_reply_to_message_id: stored.req.in_reply_to_message_id ?? null,
+            thread_id: stored.req.thread_id ?? null,
+            user_confirmed_send: true,
+          });
+        }
         setOutboxItems((prev) => prev.filter((row) => row.id !== item.id));
+        setSendDelayToast((curr) => (curr?.queueId === item.id ? null : curr));
         setSentNotice({ message: "Demo only · No email sent" });
         return;
       }
@@ -2567,8 +2784,8 @@ function MainApp() {
               onGenerateDraft={handleGenerateDraft}
               onCancelDraftRequest={handleCancelDraftRequest}
               onSend={handleSendMessage}
-              sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
-              onQueueSend={showDemoData ? undefined : hearthApi.queueSend}
+              sendDelaySeconds={resolveSendingDelaySeconds(config)}
+              onQueueSend={showDemoData ? handleDemoQueueSend : hearthApi.queueSend}
               onQueued={(result) => {
                 collapsedReplies.current.delete(draftKey);
                 setReplyTarget(null);
@@ -2604,7 +2821,7 @@ function MainApp() {
       </div>
 
       {composeDraftId && <ComposeModal
-        key={composeDraftId}
+        key={`${composeDraftId}:${composeMountSeq}`}
         draftId={composeDraftId}
         onPopout={!tauri ? undefined : async (id, accountId) => {
           await openPopout({ kind: "compose", id, accountId });
@@ -2636,11 +2853,12 @@ function MainApp() {
         }}
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
-        sendDelaySeconds={showDemoData ? 0 : resolveSendingDelaySeconds(config)}
-        onQueueSend={showDemoData ? undefined : hearthApi.queueSend}
+        sendDelaySeconds={resolveSendingDelaySeconds(config)}
+        onQueueSend={showDemoData ? handleDemoQueueSend : hearthApi.queueSend}
         onQueued={(result) => {
           setComposeOpen(false);
           setComposePrefill(null);
+          setComposeDraftId("");
           handleQueuedSendComplete(result);
         }}
         onCheckSent={showDemoData ? undefined : hearthApi.checkSendIntent}
@@ -2656,39 +2874,61 @@ function MainApp() {
         }}
       />}
 
-      {sendDelayToast && (
-        <div
-          className="toast triage-toast sent-notice send-delay-toast visible"
-          role="status"
-          aria-live="polite"
-          data-testid="send-delay-toast"
-        >
-          <span className="toast-message">
-            {`Sending in ${formatSendDelayLabel(sendDelayToast.delaySeconds)}`}
-          </span>
-          <span className="send-delay-toast-sep" aria-hidden="true">
-            {" · "}
-          </span>
-          <button
-            type="button"
-            className="btn-undo"
-            data-testid="send-delay-toast-undo"
-            title="Undo send (Z)"
-            disabled={Boolean(sendDelayToast.undoing)}
-            onClick={() =>
-              void handleUndoQueuedById(sendDelayToast.queueId, undefined, {
-                reopenComposer: true,
-              })
-            }
+      {(sendDelayToast || renderedSendDelayToast) && (() => {
+        const toastData = sendDelayToast ?? renderedSendDelayToast!;
+        const isVisible = Boolean(sendDelayToast);
+        const undoShortcut = formatShortcut({ mod: true, key: "Z" });
+        const refNow = Math.max(sendDelayNowMs, toastData.startedAtMs);
+        const remaining = Math.max(
+          1,
+          Math.min(
+            toastData.delaySeconds,
+            Math.ceil(Math.max(0, toastData.sendAtMs - refNow) / 1000),
+          ),
+        );
+        return (
+          <div
+            className={`toast triage-toast send-delay-toast${isVisible ? " visible" : " is-exiting"}`}
+            role="status"
+            aria-live="polite"
+            aria-hidden={!isVisible}
+            data-testid={isVisible ? "send-delay-toast" : undefined}
+            onTransitionEnd={(e) => {
+              if (e.target === e.currentTarget && !sendDelayToast) {
+                setRenderedSendDelayToast(null);
+              }
+            }}
           >
-            Undo
-          </button>
-        </div>
-      )}
+            <span className="toast-message">
+              {"Sending in "}
+              <span className="send-delay-toast-countdown">{`${remaining}s`}</span>
+            </span>
+            <span className="send-delay-toast-sep" aria-hidden="true">
+              {" · "}
+            </span>
+            <button
+              type="button"
+              className="btn-undo"
+              data-testid={isVisible ? "send-delay-toast-undo" : undefined}
+              title={`Undo send (${undoShortcut})`}
+              tabIndex={isVisible ? 0 : -1}
+              disabled={!isVisible || Boolean(toastData.undoing)}
+              onClick={() =>
+                void handleUndoQueuedById(toastData.queueId, undefined, {
+                  reopenComposer: true,
+                })
+              }
+            >
+              <span>Undo</span>{" "}
+              <KeyboardHint>{undoShortcut}</KeyboardHint>
+            </button>
+          </div>
+        );
+      })()}
 
       {!sendDelayToast && draftUndoToast && (
         <div
-          className="toast triage-toast sent-notice send-delay-toast draft-undo-toast visible"
+          className="toast triage-toast sent-notice draft-undo-toast visible"
           role="status"
           aria-live="polite"
           data-testid="draft-undo-toast"

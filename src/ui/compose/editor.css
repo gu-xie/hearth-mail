@@ -686,6 +686,7 @@ del.diff-del {
 /* ---------- Reduced motion (AC 35) ---------- */
 @media (prefers-reduced-motion: reduce) {
   .ghost-editor-text,
+  .ghost-editor-loading,
   .selection-toolbar,
   .slash-menu,
   .ask-ai-bar,
@@ -702,5 +703,11 @@ del.diff-del {
   .quoted-reply-toggle {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+  .diff-bar-spark.is-streaming {
+    opacity: 0.8;
+  }
+  .diff-streaming-caret {
+    opacity: 1;
   }
 }
