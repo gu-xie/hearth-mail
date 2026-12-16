@@ -37,7 +37,10 @@ import {
   ClassifierBackfillContext,
   type ClassifierConnectionTestResult,
 } from "./AiClassifierSettings";
-import { type DraftConnectionTestResult } from "./AiDraftingSettings";
+import {
+  type DraftConnectionTestResult,
+  type GhostTextTestResult,
+} from "./AiDraftingSettings";
 import { AiSettings, type AiSubtabId } from "./AiSettings";
 import { ContactsSettings, type ContactsSettingsApi } from "./ContactsSettings";
 import { LayoutSettings } from "./LayoutSettings";
@@ -142,6 +145,9 @@ export interface SettingsPanelProps {
   onTestDraftingConnection?: (
     profileId: string,
   ) => Promise<DraftConnectionTestResult>;
+  onTestDraftingGhostText?: (
+    profileId: string,
+  ) => Promise<GhostTextTestResult>;
   onExportData?: (payload: {
     exportedAt: string;
     config: AppConfig;
@@ -184,6 +190,7 @@ export function SettingsPanel({
   onRerunSetup,
   onTestClassifierConnection,
   onTestDraftingConnection,
+  onTestDraftingGhostText,
   onExportData,
   autoSave = true,
   updateStatus = null,
@@ -737,6 +744,7 @@ export function SettingsPanel({
                   onSubtabChange={setAiSubtab}
                   onTestClassifierConnection={onTestClassifierConnection}
                   onTestDraftingConnection={onTestDraftingConnection}
+                  onTestDraftingGhostText={onTestDraftingGhostText}
                 />
               </ClassifierBackfillContext.Provider>
             )}

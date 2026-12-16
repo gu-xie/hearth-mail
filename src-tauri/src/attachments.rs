@@ -193,7 +193,7 @@ fn write_memory_preview_cache(key: String, item: CachedPreview) {
 const BASE64_STANDARD_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64_encode_standard(input: &[u8]) -> String {
+pub(crate) fn base64_encode_standard(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -234,7 +234,7 @@ fn filename_extension_lower(filename: &str) -> Option<String> {
         .filter(|ext| !ext.is_empty())
 }
 
-fn resolve_preview_mime(raw_mime: Option<&str>, filename: &str) -> String {
+pub(crate) fn resolve_preview_mime(raw_mime: Option<&str>, filename: &str) -> String {
     let normalized = normalize_mime_type(raw_mime);
     let ext = filename_extension_lower(filename);
     if !normalized.is_empty() && normalized != "application/octet-stream" {
@@ -416,7 +416,7 @@ fn write_ephemeral_native_preview_at(
     Ok(payload_path)
 }
 
-fn open_native_quick_look(path: &Path) -> Result<(), String> {
+pub(crate) fn open_native_quick_look(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("qlmanage");
@@ -448,7 +448,7 @@ fn open_native_quick_look(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn build_preview_result<F>(
+pub(crate) fn build_preview_result<F>(
     cache_root: &Path,
     cache_key: &str,
     filename: String,
@@ -510,7 +510,7 @@ fn downloads() -> &'static Mutex<HashMap<String, oneshot::Sender<()>>> {
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn sniff_safe_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_safe_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -526,7 +526,7 @@ fn sniff_safe_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn resolve_inline_cid_image_mime(
+pub(crate) fn resolve_inline_cid_image_mime(
     raw_mime: Option<&str>,
     filename: Option<&str>,
     bytes: &[u8],
@@ -563,7 +563,7 @@ fn resolve_inline_cid_image_mime(
     }
 }
 
-fn normalize_requested_cid(raw: &str) -> Option<String> {
+pub(crate) fn normalize_requested_cid(raw: &str) -> Option<String> {
     let mut trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("cid:").or_else(|| trimmed.strip_prefix("CID:")) {
         trimmed = rest.trim();
@@ -580,11 +580,11 @@ fn normalize_requested_cid(raw: &str) -> Option<String> {
     }
 }
 
-struct RawInlineCidPart {
-    content_id: String,
-    mime_type: Option<String>,
-    filename: Option<String>,
-    bytes: Vec<u8>,
+pub(crate) struct RawInlineCidPart {
+    pub(crate) content_id: String,
+    pub(crate) mime_type: Option<String>,
+    pub(crate) filename: Option<String>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 fn build_inline_cid_data_urls<I>(parts: I) -> HashMap<String, String>
@@ -625,7 +625,7 @@ where
     out
 }
 
-fn inline_image_context(
+pub(crate) fn inline_image_context(
     state: &AppState,
     thread_id: &str,
     message_id: &str,
@@ -646,7 +646,7 @@ fn inline_image_context(
     Ok(Some((account, message.provider_message_id.clone())))
 }
 
-fn attachment_context(state: &AppState, thread_id: &str, message_id: &str) -> Result<(hearth_core::Account, String), String> {
+pub(crate) fn attachment_context(state: &AppState, thread_id: &str, message_id: &str) -> Result<(hearth_core::Account, String), String> {
     if state.demo_mode { return Err("Attachments are unavailable in demo mode.".into()); }
     let thread = storage::get_fetched_thread(&state.db, thread_id).map_err(|e| e.to_string())?;
     let message = thread.messages.iter().find(|m| m.id == message_id && m.has_attachments)
@@ -660,7 +660,7 @@ fn attachment_context(state: &AppState, thread_id: &str, message_id: &str) -> Re
     Ok((account, message.provider_message_id.clone()))
 }
 
-async fn list_provider_attachments(
+pub(crate) async fn list_provider_attachments(
     state: &AppState,
     account: &hearth_core::Account,
     provider_id: &str,
@@ -692,7 +692,7 @@ async fn list_provider_attachments(
     }
 }
 
-async fn download_provider_attachment(
+pub(crate) async fn download_provider_attachment(
     state: &AppState,
     account: &hearth_core::Account,
     provider_id: &str,
@@ -718,6 +718,62 @@ pub async fn list_message_attachments(state: State<'_, AppState>, thread_id: Str
     state.ensure_storage_ready()?;
     let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
     list_provider_attachments(&state, &account, &provider_id).await
+}
+
+pub(crate) async fn fetch_provider_inline_cid_parts(
+    state: &AppState,
+    account: &hearth_core::Account,
+    provider_id: &str,
+    normalized_cids: &[String],
+    max_part_bytes: usize,
+    max_total_bytes: usize,
+) -> Result<Vec<RawInlineCidPart>, String> {
+    let raw_parts: Vec<RawInlineCidPart> = match account.provider {
+        MailProviderKind::Gmail => state
+            .gmail_provider
+            .fetch_inline_cid_parts(
+                account,
+                provider_id,
+                normalized_cids,
+                max_part_bytes,
+                max_total_bytes,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|p| RawInlineCidPart {
+                content_id: p.content_id,
+                mime_type: p.mime_type,
+                filename: p.filename,
+                bytes: p.bytes,
+            })
+            .collect(),
+        MailProviderKind::Imap => state
+            .imap_provider
+            .fetch_inline_cid_parts(
+                account,
+                provider_id,
+                normalized_cids,
+                max_part_bytes,
+                max_total_bytes,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter_map(|p| {
+                let cid = p.info.content_id?;
+                let filename = (!p.info.filename.is_empty()).then_some(p.info.filename);
+                Some(RawInlineCidPart {
+                    content_id: cid,
+                    mime_type: p.info.mime_type,
+                    filename,
+                    bytes: p.bytes,
+                })
+            })
+            .collect(),
+        MailProviderKind::Outlook => Vec::new(),
+    };
+    Ok(raw_parts)
 }
 
 /// Resolves `cid:` inline image parts strictly from this message's own MIME parts into
@@ -750,56 +806,20 @@ pub async fn resolve_message_inline_images(
         return Ok(HashMap::new());
     };
 
-    let raw_parts: Vec<RawInlineCidPart> = match account.provider {
-        MailProviderKind::Gmail => state
-            .gmail_provider
-            .fetch_inline_cid_parts(
-                &account,
-                &provider_id,
-                &normalized,
-                MAX_INLINE_CID_IMAGE_BYTES,
-                MAX_TOTAL_INLINE_CID_BYTES,
-            )
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|p| RawInlineCidPart {
-                content_id: p.content_id,
-                mime_type: p.mime_type,
-                filename: p.filename,
-                bytes: p.bytes,
-            })
-            .collect(),
-        MailProviderKind::Imap => state
-            .imap_provider
-            .fetch_inline_cid_parts(
-                &account,
-                &provider_id,
-                &normalized,
-                MAX_INLINE_CID_IMAGE_BYTES,
-                MAX_TOTAL_INLINE_CID_BYTES,
-            )
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .filter_map(|p| {
-                let cid = p.info.content_id?;
-                let filename = (!p.info.filename.is_empty()).then_some(p.info.filename);
-                Some(RawInlineCidPart {
-                    content_id: cid,
-                    mime_type: p.info.mime_type,
-                    filename,
-                    bytes: p.bytes,
-                })
-            })
-            .collect(),
-        MailProviderKind::Outlook => Vec::new(),
-    };
+    let raw_parts = fetch_provider_inline_cid_parts(
+        &state,
+        &account,
+        &provider_id,
+        &normalized,
+        MAX_INLINE_CID_IMAGE_BYTES,
+        MAX_TOTAL_INLINE_CID_BYTES,
+    )
+    .await?;
 
     Ok(build_inline_cid_data_urls(raw_parts))
 }
 
-fn safe_filename(name: &str) -> String {
+pub(crate) fn safe_filename(name: &str) -> String {
     let basename = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = basename.chars().filter(|c| !c.is_control() && *c != ':').take(200).collect();
     if cleaned.trim().is_empty() || cleaned == "." || cleaned == ".." { "attachment".into() } else { cleaned }

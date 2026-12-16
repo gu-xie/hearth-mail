@@ -35,6 +35,7 @@
     --bg-elevated: Canvas;
     --bg-input: Field;
     --bg-glass: Canvas;
+    --surface-overlay: Canvas;
     --bg-disabled: Canvas;
     --email-canvas: Canvas;
     --email-skeleton-base: Canvas;
@@ -80,6 +81,8 @@
 
     /* Remove blur, shadows, specular highlights, and translucent scrims */
     --glass-backdrop: none;
+    --surface-overlay-blur: 0px;
+    --surface-overlay-backdrop: none;
     --specular-top: none;
     --shadow-window: none;
     --shadow-popover: none;
@@ -963,6 +966,10 @@
     border: 1px solid CanvasText;
   }
 
+  :root .hearth-dist-seg.other {
+    background-color: GrayText;
+  }
+
   :root .hearth-dist-seg.empty {
     background-color: Canvas;
     border: 0;
@@ -1246,6 +1253,10 @@
     .hearth-btn.primary,
     .btn-triage.primary,
     .toolbar-btn.primary,
+    .draft-btn-primary,
+    .outbox-btn-primary,
+    .quit-queued-btn-primary,
+    .diff-bar-btn.is-primary,
     .popout-undo-btn,
     .btn-undo
   ):not(:disabled) .kbd {
@@ -1261,6 +1272,10 @@
     .hearth-btn.primary,
     .btn-triage.primary,
     .toolbar-btn.primary,
+    .draft-btn-primary,
+    .outbox-btn-primary,
+    .quit-queued-btn-primary,
+    .diff-bar-btn.is-primary,
     .popout-undo-btn,
     .btn-undo
   ):hover:not(:disabled) .kbd {

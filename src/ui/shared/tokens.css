@@ -61,6 +61,9 @@
   --glass-blur: 28px;
   --glass-saturate: 140%;
   --glass-backdrop: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  --surface-overlay-blur: 28px;
+  --surface-overlay-saturate: 140%;
+  --surface-overlay-backdrop: blur(var(--surface-overlay-blur)) saturate(var(--surface-overlay-saturate));
 
   /* Radii */
   --radius-xs: 4px;
@@ -118,6 +121,7 @@
   --bg-elevated: #1f2228;
   --bg-input: rgba(13, 15, 18, 0.86);
   --bg-glass: rgba(22, 24, 29, 0.70);
+  --surface-overlay: rgba(22, 24, 29, 0.70);
 
   /* Frosted specular highlights & neutral glass hairlines */
   --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.085);
@@ -172,6 +176,17 @@
   --scrollbar-thumb-hover: rgba(235, 240, 248, 0.26);
   --skeleton-base: rgba(235, 240, 248, 0.06);
   --skeleton-sheen: linear-gradient(90deg, transparent, rgba(235, 240, 248, 0.08), transparent);
+
+  /* Darkened HTML email tokens (solid surfaces, identical on macOS & Windows) */
+  --email-dark-canvas: #17191d;
+  --email-dark-surface: #1f2228;
+  --email-dark-raised: #282c34;
+  --email-dark-text: #e6e9ee;
+  --email-dark-text-muted: #aeb6c2;
+  --email-dark-border: #343941;
+  --email-dark-link: #8ab4ff;
+  --email-logo-chip: #eceef1;
+  --email-image-dim: 0.92;
 }
 
 /* Light Theme: Frosted Glass & Mist Grey */
@@ -193,6 +208,7 @@
   --bg-elevated: #ffffff;
   --bg-input: rgba(255, 255, 255, 0.94);
   --bg-glass: rgba(248, 249, 251, 0.74);
+  --surface-overlay: rgba(248, 249, 251, 0.74);
 
   /* Frosted specular highlights & crisp neutral hairlines */
   --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
@@ -267,6 +283,9 @@
   --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --titlebar-inset: 0px;
+  --surface-overlay-blur: 14px;
+  --surface-overlay-saturate: 120%;
+  --surface-overlay-backdrop: blur(var(--surface-overlay-blur)) saturate(var(--surface-overlay-saturate));
 }
 
 :root[data-platform="windows"],
@@ -276,6 +295,8 @@
   --bg-list: rgba(15, 17, 20, 0.86);
   --bg-reader: rgba(19, 21, 25, 0.90);
   --bg-surface: rgba(31, 34, 40, 0.84);
+  --surface-overlay: rgba(22, 24, 29, 0.94);
+  --overlay-scrim: rgba(8, 10, 13, 0.52);
   --text-faint: #8a93a2;
 }
 
@@ -285,6 +306,8 @@
   --bg-list: rgba(250, 251, 252, 0.88);
   --bg-reader: rgba(255, 255, 255, 0.92);
   --bg-surface: rgba(242, 244, 247, 0.90);
+  --surface-overlay: rgba(252, 253, 255, 0.94);
+  --overlay-scrim: rgba(18, 22, 30, 0.28);
   --text-faint: #59616e;
 }
 

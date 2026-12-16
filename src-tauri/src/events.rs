@@ -32,6 +32,8 @@ pub const EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT: &str = "hearth://quit-requested-w
 pub const EVENT_MAILTO_OPEN: &str = "hearth://mailto-open";
 /// Payload: [`StorageStatus`], emitted when encrypted storage migration or unlock status changes.
 pub const EVENT_STORAGE_STATUS: &str = "hearth://storage-status";
+/// Payload: [`DraftAttachmentProgressEvent`], emitted while copying/processing/downloading a draft attachment or inline image.
+pub const EVENT_DRAFT_ATTACHMENT_PROGRESS: &str = "hearth://draft-attachment-progress";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -141,6 +143,24 @@ pub struct SendQueueChangedEvent {
     pub delay_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+/// Progress update for a draft attachment or inline image copy/process/download operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftAttachmentProgressEvent {
+    pub request_id: String,
+    pub draft_id: String,
+    pub file_name: String,
+    pub is_inline: bool,
+    pub phase: String,
+    pub percent: u8,
+    pub bytes_processed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
 }
 
 /// Emitted when the user requests Quit while delayed sends remain `queued` (and none are actively in flight).

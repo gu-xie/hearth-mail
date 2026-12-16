@@ -16,8 +16,8 @@ use hearth_core::{
 use tokio::sync::Notify;
 
 use crate::commands::{
-    check_send_intent_with_state, send_message_with_sink_detailed, HearthEventSink,
-    SendExecutionOutcome, SendMessageRequest, SendQueuedNowResult,
+    check_send_intent_with_state, classify_send_failure_code, send_message_with_sink_detailed,
+    HearthEventSink, SendExecutionOutcome, SendMessageRequest, SendQueuedNowResult,
 };
 use crate::events::SendQueueChangedEvent;
 use crate::state::AppState;
@@ -106,6 +106,32 @@ pub fn emit_send_queue_changed_with_schedule(
         active_count,
         delay_seconds,
         send_at,
+        error: None,
+        error_code: None,
+    });
+}
+
+/// Emits a `hearth://send-queue-changed` event with failure details (`error`, `error_code`)
+/// so the frontend can return rejected sends back to Drafts (AC 54).
+pub fn emit_send_queue_changed_with_error(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: Option<&str>,
+    queue_id: Option<&str>,
+    reason: &str,
+    error: Option<String>,
+    error_code: Option<String>,
+) {
+    let active_count = count_active_outbox(&state.db, None).unwrap_or(0);
+    sink.emit_send_queue_changed(SendQueueChangedEvent {
+        account_id: account_id.map(ToString::to_string),
+        queue_id: queue_id.map(ToString::to_string),
+        reason: reason.to_string(),
+        active_count,
+        delay_seconds: None,
+        send_at: None,
+        error,
+        error_code,
     });
 }
 
@@ -221,8 +247,17 @@ pub async fn resolve_unknown_send_row(
                     .error_message
                     .as_deref()
                     .unwrap_or("Not found in Sent when checked; ready to retry.");
+                let code = classify_send_failure_code(None, err_msg).to_string();
                 let _ = mark_failed(&state.db, &row.id, err_msg);
-                emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "failed");
+                emit_send_queue_changed_with_error(
+                    state,
+                    sink,
+                    Some(&row.account_id),
+                    Some(&row.id),
+                    "failed",
+                    Some(err_msg.to_string()),
+                    Some(code),
+                );
                 SendQueueStatus::Failed
             }
             SendIntentStatus::Pending | SendIntentStatus::Unknown => SendQueueStatus::Unknown,
@@ -359,6 +394,7 @@ pub async fn dispatch_claimed_row(
         in_reply_to_message_id: payload.in_reply_to_message_id,
         thread_id: payload.thread_id,
         user_confirmed_send: payload.user_confirmed_send,
+        attachment_ids: payload.attachment_ids,
     };
 
     match send_message_with_sink_detailed(state, sink, req, Some(row.idempotency_key.clone())).await
@@ -439,9 +475,20 @@ pub async fn dispatch_claimed_row(
                 error,
             }
         }
-        SendExecutionOutcome::Failed { message } => {
+        SendExecutionOutcome::Failed {
+            message,
+            error_code,
+        } => {
             let _ = mark_failed(&state.db, &row.id, &message);
-            emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "failed");
+            emit_send_queue_changed_with_error(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "failed",
+                Some(message.clone()),
+                error_code,
+            );
             SendQueuedNowResult {
                 id: row.id,
                 idempotency_key: row.idempotency_key,
@@ -571,6 +618,7 @@ mod tests {
                 in_reply_to_message_id: None,
                 thread_id: None,
                 user_confirmed_send: confirmed,
+                attachment_ids: vec![],
             },
             idempotency_key: None,
             draft_id: Some("draft-test-1".to_string()),
@@ -1000,6 +1048,7 @@ mod tests {
                             thread_id: None,
                             in_reply_to_message_id: None,
                             user_confirmed_send: true,
+                            attachment_ids: vec![],
                         },
                         send_at: now - ChronoDuration::seconds(5),
                     },
@@ -1627,6 +1676,168 @@ mod tests {
         assert_eq!(delivered_after.len(), 2);
         assert_eq!(delivered_after[1].body_text, plain_text);
         assert_eq!(delivered_after[1].body_html.as_deref(), Some(rich_html));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn queued_send_with_attachments_supports_undo_delivery_cleanup_and_failed_reclaim() {
+        let dir = temp_dir("hearth-send-att-e2e");
+        let state = AppState::in_memory_demo_for_test(dir.join("config.toml"));
+        let sink = TestSink::default();
+
+        // Store one regular PDF attachment and one inline PNG image in encrypted SQLite.
+        let pdf_rec = hearth_core::insert_draft_attachment(
+            &state.db,
+            hearth_core::DraftAttachmentInsert {
+                id: None,
+                draft_id: "draft-att-e2e".to_string(),
+                account_id: DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                file_name: "proposal.pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                bytes: b"%PDF-1.7-SYNTHETIC".to_vec(),
+                is_inline: false,
+                content_id: None,
+                display_width: None,
+                alt_text: None,
+                width: None,
+                height: None,
+                original_bytes: None,
+                original_width: None,
+                original_height: None,
+                use_original_size: false,
+            },
+        )
+        .unwrap();
+        let img_rec = hearth_core::insert_draft_attachment(
+            &state.db,
+            hearth_core::DraftAttachmentInsert {
+                id: None,
+                draft_id: "draft-att-e2e".to_string(),
+                account_id: DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                file_name: "chart.png".to_string(),
+                mime_type: "image/png".to_string(),
+                bytes: b"\x89PNG\r\n\x1a\nFAKEPNG".to_vec(),
+                is_inline: true,
+                content_id: Some("img-chart@hearth.local".to_string()),
+                display_width: Some(400),
+                alt_text: Some("chart".to_string()),
+                width: Some(800),
+                height: Some(600),
+                original_bytes: None,
+                original_width: None,
+                original_height: None,
+                use_original_size: false,
+            },
+        )
+        .unwrap();
+        let att_ids = vec![pdf_rec.id.clone(), img_rec.id.clone()];
+
+        // 1. Queue send -> outbox reflects attachment_count=1 & inline_image_count=1.
+        let mut req1 = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "With attachments", true);
+        req1.draft_id = Some("draft-att-e2e".to_string());
+        req1.message.attachment_ids = att_ids.clone();
+        let q1 = queue_send_with_sink(&state, &sink, req1).await.unwrap();
+        let q1_id = q1.id.clone().unwrap();
+
+        let outbox = list_outbox_with_state(&state, Some(DEMO_PERSONAL_ACCOUNT_ID.to_string())).unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].attachment_count, 1);
+        assert_eq!(outbox[0].inline_image_count, 1);
+
+        // 2. Undo restores both attachment IDs and metadata intact (AC 48).
+        let undone = undo_queued_send_with_sink(&state, &sink, q1_id).unwrap();
+        assert_eq!(undone.request.attachment_ids, att_ids);
+        assert_eq!(undone.attachments.len(), 2);
+        assert!(undone.last_error.is_none());
+
+        // 3. Re-queue and inject provider size rejection -> emits error_code="size_limit" and
+        //    edit_queued_send reclaims the FAILED row back to Drafts with attachments & last_error (AC 54)!
+        state.fake_provider.set_next_send_error(Some(
+            hearth_core::HearthError::Provider {
+                provider: "gmail".to_string(),
+                message: "Gmail messages.send HTTP 413: Message size exceeded".to_string(),
+            },
+        ));
+        let q2 = queue_send_with_sink(
+            &state,
+            &sink,
+            QueueSendRequest {
+                message: undone.request,
+                idempotency_key: Some("idem-fail-size-1".to_string()),
+                draft_id: undone.draft_id,
+                kind: Some(undone.kind),
+            },
+        )
+        .await
+        .unwrap();
+        let q2_id = q2.id.clone().unwrap();
+        assert_eq!(
+            dispatch_due_sends(&state, &sink, q2.send_at.unwrap() + ChronoDuration::seconds(1)).await,
+            1
+        );
+
+        let failed_event = sink
+            .queue_events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.queue_id.as_deref() == Some(&q2_id) && e.reason == "failed")
+            .cloned()
+            .expect("failed event emitted");
+        assert_eq!(failed_event.error_code.as_deref(), Some("size_limit"));
+        assert!(failed_event
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Message size exceeded"));
+
+        let reclaimed = edit_queued_send_with_sink(&state, &sink, q2_id).unwrap();
+        assert_eq!(reclaimed.request.attachment_ids, att_ids);
+        assert_eq!(reclaimed.attachments.len(), 2);
+        assert!(reclaimed
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Message size exceeded"));
+
+        // 4. Re-queue without error -> dispatches attachments to provider & prunes DB blobs on mark_sent (AC 49)!
+        let q3 = queue_send_with_sink(
+            &state,
+            &sink,
+            QueueSendRequest {
+                message: reclaimed.request,
+                idempotency_key: Some("idem-deliver-att-1".to_string()),
+                draft_id: reclaimed.draft_id,
+                kind: Some(reclaimed.kind),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dispatch_due_sends(&state, &sink, q3.send_at.unwrap() + ChronoDuration::seconds(1)).await,
+            1
+        );
+
+        let delivered = state.fake_provider.sent_requests();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].attachments.len(), 2);
+        assert_eq!(delivered[0].attachments[0].filename, "proposal.pdf");
+        assert!(!delivered[0].attachments[0].is_inline);
+        assert_eq!(delivered[0].attachments[1].filename, "chart.png");
+        assert!(delivered[0].attachments[1].is_inline);
+        assert_eq!(
+            delivered[0].attachments[1].content_id.as_deref(),
+            Some("img-chart@hearth.local")
+        );
+
+        // Released & unpinned rows/blobs are pruned immediately on mark_sent!
+        assert!(
+            hearth_core::list_draft_attachments(&state.db, DEMO_PERSONAL_ACCOUNT_ID, "draft-att-e2e")
+                .unwrap()
+                .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

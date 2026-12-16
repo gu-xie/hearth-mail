@@ -126,8 +126,9 @@
   gap: var(--space-2);
   min-width: 0;
 }
-.btn-compose:hover {
+.btn-compose:hover:not(:disabled) {
   background: var(--accent-hover);
+  color: var(--text-on-accent);
 }
 
 .btn-icon {
@@ -832,7 +833,9 @@
 }
 
 .thread-list-loading-more,
-.thread-list-load-error {
+.thread-list-load-error,
+.thread-list-load-more,
+.thread-list-end {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -840,6 +843,11 @@
   padding: var(--space-3);
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.thread-list-end {
+  font-size: var(--text-xs);
+  opacity: 0.75;
 }
 
 .thread-list-spinner {
@@ -1022,9 +1030,9 @@
   max-width: calc(100vw - var(--space-8));
   overflow: hidden;
   transform: translateX(-50%) translateY(10px) scale(0.975);
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
+  background: var(--surface-overlay);
+  backdrop-filter: var(--surface-overlay-backdrop);
+  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--specular-top), var(--shadow-popover);
   padding: var(--space-2) var(--space-3);
@@ -1557,8 +1565,12 @@
 }
 
 .outbox-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
+  opacity: 1;
+  background: var(--bg-disabled);
+  border-color: var(--border-strong);
+  color: var(--fg-disabled);
+  box-shadow: none;
+  cursor: not-allowed;
 }
 
 .outbox-btn-primary {
@@ -1569,6 +1581,7 @@
 
 .outbox-btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  color: var(--text-on-accent);
 }
 
 /* Quit With Queued Mail Modal Dialog */
@@ -1578,8 +1591,8 @@
   padding: var(--space-4);
   z-index: 1200;
   background: var(--overlay-scrim);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--surface-overlay-blur));
+  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
 }
 
 .quit-queued-dialog {
@@ -1666,8 +1679,12 @@
 }
 
 .quit-queued-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
+  opacity: 1;
+  background: var(--bg-disabled);
+  border-color: var(--border-strong);
+  color: var(--fg-disabled);
+  box-shadow: none;
+  cursor: not-allowed;
 }
 
 .quit-queued-btn-primary {
@@ -1678,4 +1695,5 @@
 
 .quit-queued-btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  color: var(--text-on-accent);
 }

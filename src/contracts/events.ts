@@ -30,6 +30,7 @@ export const HEARTH_EVENTS = {
   NOTIFICATION_OPEN_THREAD: "hearth://notification-open-thread",
   CONTACT_SOURCES_UPDATED: "hearth://contact-sources-updated",
   ATTACHMENT_PROGRESS: "attachment-progress",
+  DRAFT_ATTACHMENT_PROGRESS: "hearth://draft-attachment-progress",
   SEND_QUEUE_CHANGED: "hearth://send-queue-changed",
   QUIT_REQUESTED_WITH_QUEUED: "hearth://quit-requested-with-queued",
   QUIT_REQUESTED_WITH_IN_FLIGHT: "hearth://quit-requested-with-in-flight",
@@ -108,6 +109,17 @@ export interface AttachmentProgressEvent {
   phase: AttachmentDownloadPhase;
 }
 
+export interface DraftAttachmentProgressEvent {
+  request_id: string;
+  draft_id: string;
+  file_name: string;
+  is_inline: boolean;
+  phase: string;
+  percent?: number | null;
+  bytes_processed: number;
+  total_bytes?: number | null;
+}
+
 export interface SendQueueChangedEvent {
   account_id?: string | null;
   queue_id?: string | null;
@@ -115,6 +127,8 @@ export interface SendQueueChangedEvent {
   active_count: number;
   delay_seconds?: number | null;
   send_at?: string | null;
+  error?: string | null;
+  error_code?: string | null;
 }
 
 export interface QuitRequestedWithQueuedEvent {
@@ -145,6 +159,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD]: NotificationOpenThreadEvent;
   [HEARTH_EVENTS.CONTACT_SOURCES_UPDATED]: ContactSourcesStatus;
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
+  [HEARTH_EVENTS.DRAFT_ATTACHMENT_PROGRESS]: DraftAttachmentProgressEvent;
   [HEARTH_EVENTS.SEND_QUEUE_CHANGED]: SendQueueChangedEvent;
   [HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED]: QuitRequestedWithQueuedEvent;
   [HEARTH_EVENTS.QUIT_REQUESTED_WITH_IN_FLIGHT]: QuitRequestedWithInFlightEvent;

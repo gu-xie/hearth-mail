@@ -6,9 +6,18 @@ import { useWindowsMenuBar } from "./ui/shared/useWindowsMenuBar";
 import {
   applyPlatformAttribute,
   formatShortcut,
-  isPlatformModOnly,
   isWindows,
 } from "./ui/shared/platform";
+import {
+  createZoomActionDeduper,
+  isWindowsTopRowAccountDigit,
+  readStoredZoomFactor,
+  resolveZoomShortcut,
+  stepZoomFactor,
+  writeStoredZoomFactor,
+  type ZoomAction,
+  type ZoomEventSource,
+} from "./ui/shared/zoom";
 import { KeyboardHint } from "./ui/shared/KeyboardHint";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -20,6 +29,7 @@ import {
   type AppConfig,
   type Category,
   type ClassifyBacklogResult,
+  type DarkEmailSenderPref,
   type DraftRequest,
   type DraftResponse,
   type EmailAddress,
@@ -55,6 +65,7 @@ import {
   BROWSER_DEMO_STORAGE_STATUS,
   BROWSER_DEMO_THREADS,
   browserFallbackCancelDraftRequest,
+  browserFallbackDraftAttachmentApi,
   browserFallbackGenerateDraft,
   browserFallbackPreflightApi,
   browserFallbackSendMessage,
@@ -62,14 +73,17 @@ import {
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
+import type { DraftAttachmentMeta } from "./ui/compose/attachmentTypes";
 import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
 import { buildQuotedReplyPayload, mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
 import {
+  listAllLiveDraftIds,
   listAllLocalDrafts,
   localDraftId,
   newComposeId,
   readLocalDraft,
+  remapClonedDraftAttachments,
   resolveDraftConflict,
   restoreDeletedLocalDraft,
   restoreQueuedSendToLocalDraft,
@@ -116,6 +130,7 @@ import {
   isEditableEventTarget,
   isModalOrPopoverTarget,
 } from "./ui/inbox/useInboxShortcuts";
+import { mergeThreadPages } from "./ui/inbox/virtualization";
 import {
   StorageMigrationOverlay,
   StorageRecoveryScreen,
@@ -131,6 +146,12 @@ import {
   type ClassifierConnectionTestResult,
   type SettingsTabId,
 } from "./ui/settings";
+import {
+  resolveDarkEmailDimImages,
+  resolveDarkEmailMode,
+  resolveDarkEmailSenderPrefs,
+  setDarkEmailSenderPref,
+} from "./ui/settings/configUtils";
 import {
   AboutDialog,
   MoveToApplicationsPill,
@@ -175,29 +196,7 @@ function watchAppearance(update: () => void) {
   return () => systemLight?.removeEventListener("change", update);
 }
 
-const ZOOM_STORAGE_KEY = "hearth.zoomFactor";
-const ZOOM_MIN = 0.75;
-const ZOOM_MAX = 1.5;
-const ZOOM_STEP = 0.1;
 const SETTINGS_SHORTCUT_DEDUPE_MS = 500;
-
-function clampZoomFactor(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
-  return Math.round(clamped * 100) / 100;
-}
-
-function readStoredZoomFactor(): number {
-  if (typeof window === "undefined") return 1;
-  try {
-    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
-    if (!raw) return 1;
-    const parsed = Number.parseFloat(raw);
-    return clampZoomFactor(parsed);
-  } catch {
-    return 1;
-  }
-}
 
 type ReplyTarget = {
   thread: Thread;
@@ -224,7 +223,22 @@ type DraftUndoToastState = {
   id: string;
   message: string;
   snapshot: DeletedDraftSnapshot;
+  pendingRelease?: { accountId: string; draftId: string } | null;
 };
+
+function extractDraftAccountId(snapshot: DeletedDraftSnapshot): string {
+  const fromValue = snapshot.value.accountId?.trim();
+  if (fromValue) return fromValue;
+  try {
+    const parsed: unknown = JSON.parse(snapshot.id);
+    if (Array.isArray(parsed) && parsed.length === 4 && typeof parsed[1] === "string") {
+      return parsed[1];
+    }
+  } catch {
+    // Ignore malformed draft IDs.
+  }
+  return "";
+}
 
 type PendingAiReplyDraftState = {
   threadId: string;
@@ -353,6 +367,7 @@ function MainApp() {
     bodyHtml?: string;
     quotedForward?: QuotedForwardPayload | null;
     notice?: string;
+    attachments?: DraftAttachmentMeta[];
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [renderedSendDelayToast, setRenderedSendDelayToast] =
@@ -363,6 +378,11 @@ function MainApp() {
   const sendUndoneSeqRef = useRef(0);
   const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
+  const pendingDraftReleaseRef = useRef<{ accountId: string; draftId: string } | null>(
+    null,
+  );
+  const orphanSweepRanRef = useRef(false);
+  const handledProviderRejectIdsRef = useRef(new Set<string>());
   const demoQueuedSendsRef = useRef(
     new Map<string, { req: QueuedSendRequest; timer: number }>(),
   );
@@ -387,6 +407,9 @@ function MainApp() {
   const [hasOlderThreads, setHasOlderThreads] = useState(false);
   const [loadingOlderThreads, setLoadingOlderThreads] = useState(false);
   const [olderThreadsError, setOlderThreadsError] = useState(false);
+  const threadsRef = useRef<Thread[]>(threads);
+  threadsRef.current = threads;
+  const loadingOlderRef = useRef(false);
   const loadedThreadCount = useRef(100);
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
@@ -442,36 +465,51 @@ function MainApp() {
   }, []);
   const loadInboxPages = useCallback(async () => {
     const generation = ++loadGeneration.current;
-    const rows: Thread[] = [];
+    let rows: Thread[] = [];
     let page: Thread[] = [];
+    let addedCount = 0;
     do {
       const last = rows[rows.length - 1];
       page = await hearthApi.listThreads({ limit: 100, before: last ? [last.last_message_at, last.id] : null });
-      rows.push(...page);
-    } while (page.length === 100 && rows.length < loadedThreadCount.current);
+      const merged = mergeThreadPages(rows, page);
+      rows = merged.threads;
+      addedCount = merged.addedCount;
+    } while (page.length === 100 && addedCount > 0 && rows.length < loadedThreadCount.current);
     if (generation === loadGeneration.current) {
       loadedThreadCount.current = Math.max(100, rows.length);
-      setHasOlderThreads(page.length === 100);
+      setHasOlderThreads(page.length === 100 && addedCount > 0);
       setThreads(rows);
     }
     return rows;
   }, []);
   const loadOlderThreads = useCallback(async () => {
-    if (loadingOlderThreads) return;
+    if (loadingOlderRef.current) return;
+    const currentThreads = threadsRef.current;
+    const last = currentThreads[currentThreads.length - 1];
+    if (!last) {
+      setHasOlderThreads(false);
+      return;
+    }
     const generation = loadGeneration.current;
+    loadingOlderRef.current = true;
     setLoadingOlderThreads(true);
     setOlderThreadsError(false);
     try {
-      const last = threads[threads.length - 1];
-      if (!last) return;
       const page = await hearthApi.listThreads({ limit: 100, before: [last.last_message_at, last.id] });
       if (generation !== loadGeneration.current) return;
-      loadedThreadCount.current += page.length;
-      setHasOlderThreads(page.length === 100);
-      setThreads((previous) => [...previous, ...page.filter((thread) => !previous.some((item) => item.id === thread.id))]);
+      const preview = mergeThreadPages(threadsRef.current, page);
+      loadedThreadCount.current += preview.addedCount;
+      setHasOlderThreads(page.length === 100 && preview.addedCount > 0);
+      setThreads((previous) => {
+        const merged = mergeThreadPages(previous, page);
+        return merged.addedCount > 0 ? merged.threads : previous;
+      });
     } catch { setOlderThreadsError(true); }
-    finally { setLoadingOlderThreads(false); }
-  }, [loadingOlderThreads, threads]);
+    finally {
+      loadingOlderRef.current = false;
+      setLoadingOlderThreads(false);
+    }
+  }, []);
   const searchLocalThreads = useCallback((query: ListThreadsRequest) => hearthApi.listThreads(query), []);
   const [configReady, setConfigReady] = useState(!tauri);
   const [startupOnboardingChecked, setStartupOnboardingChecked] = useState(!tauri);
@@ -531,6 +569,11 @@ function MainApp() {
   const [zoomFactor, setZoomFactor] = useState<number>(() =>
     readStoredZoomFactor(),
   );
+  const zoomDeduperRef = useRef(createZoomActionDeduper());
+  const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
+    if (!zoomDeduperRef.current.shouldApply(source, action)) return;
+    setZoomFactor((prev) => stepZoomFactor(prev, action));
+  }, []);
   const [composeDraftId, setComposeDraftId] = useState("");
   const [composeMountSeq, setComposeMountSeq] = useState(0);
   const [composeOpen, setComposeOpen] = useState(false);
@@ -636,17 +679,47 @@ function MainApp() {
     const timer = window.setTimeout(() => setRenderedSendUndoneToast(null), 130);
     return () => window.clearTimeout(timer);
   }, [sendUndoneToast, renderedSendUndoneToast]);
+  const releaseDraftAttachmentsSafe = useCallback(
+    (accountId: string, draftId: string) => {
+      if (!accountId || !draftId) return;
+      if (tauri && typeof hearthApi.releaseDraftAttachments === "function") {
+        void hearthApi.releaseDraftAttachments(accountId, draftId).catch(() => {});
+      } else {
+        void browserFallbackDraftAttachmentApi
+          .releaseDraftAttachments(accountId, draftId)
+          .catch(() => {});
+      }
+    },
+    [tauri],
+  );
+  const releaseDraftAttachmentsSafeRef = useRef(releaseDraftAttachmentsSafe);
+  releaseDraftAttachmentsSafeRef.current = releaseDraftAttachmentsSafe;
+
   useEffect(() => {
     return () => {
       for (const entry of demoQueuedSendsRef.current.values()) {
         window.clearTimeout(entry.timer);
       }
       demoQueuedSendsRef.current.clear();
+      const pending = pendingDraftReleaseRef.current;
+      if (pending) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafeRef.current(pending.accountId, pending.draftId);
+      }
     };
   }, []);
   useEffect(() => {
     if (!draftUndoToast) return;
     const timer = window.setTimeout(() => {
+      const pending = draftUndoToast.pendingRelease;
+      if (
+        pending &&
+        pendingDraftReleaseRef.current?.draftId === pending.draftId &&
+        pendingDraftReleaseRef.current?.accountId === pending.accountId
+      ) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafeRef.current(pending.accountId, pending.draftId);
+      }
       setDraftUndoToast((curr) => (curr?.id === draftUndoToast.id ? null : curr));
     }, 8000);
     return () => window.clearTimeout(timer);
@@ -1419,6 +1492,40 @@ function MainApp() {
           );
         }
         if (
+          payload.reason === "failed" &&
+          payload.queue_id &&
+          (payload.error_code === "size_limit" ||
+            payload.error_code === "blocked_type") &&
+          !handledProviderRejectIdsRef.current.has(payload.queue_id)
+        ) {
+          // AC 54: Provider rejected for size/type — return message to Drafts with attachments & reason.
+          handledProviderRejectIdsRef.current.add(payload.queue_id);
+          const qid = payload.queue_id;
+          const providerReason =
+            payload.error?.trim() ||
+            (payload.error_code === "size_limit"
+              ? "The mail provider rejected this message because it exceeded the size limit."
+              : "The mail provider rejected an attachment due to its file type.");
+          void hearthApi
+            .editQueuedSend(qid)
+            .then(async (undone) => {
+              const reason = undone.last_error?.trim() || providerReason;
+              await restoreQueuedSendToLocalDraft(undone, {
+                demo: false,
+                sendFailureNotice: reason,
+              });
+              if (!active) return;
+              setDraftStoreRevision((rev) => rev + 1);
+              void refreshOutbox();
+              setSentNotice({
+                message: `Message returned to Drafts: ${reason}`,
+              });
+            })
+            .catch(() => {
+              handledProviderRejectIdsRef.current.delete(qid);
+            });
+        }
+        if (
           payload.reason === "sent" ||
           payload.reason === "send_succeeded" ||
           activeFolderRef.current.folder === "sent"
@@ -1509,12 +1616,9 @@ function MainApp() {
     );
 
     register(
-      getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
+      getCurrentWindow().listen<ZoomAction>(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
         if (!active) return;
-        setZoomFactor((prev) => {
-          if (action === "reset") return 1;
-          return clampZoomFactor(prev + (action === "in" ? ZOOM_STEP : -ZOOM_STEP));
-        });
+        applyZoomAction(action, "menu");
       }),
     );
 
@@ -1524,7 +1628,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast]);
+  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast, applyZoomAction]);
 
   const checkForUpdatesNow = updater.checkNow;
   const openWhatsNewForVersion = whatsNew.openForVersion;
@@ -1611,11 +1715,7 @@ function MainApp() {
   // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
   useEffect(() => {
     if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(ZOOM_STORAGE_KEY, String(zoomFactor));
-    } catch {
-      // Ignore storage quota / privacy mode errors
-    }
+    writeStoredZoomFactor(zoomFactor);
     if (tauri) {
       void hearthApi.setZoom(zoomFactor).catch(() => {});
     } else if (typeof document !== "undefined") {
@@ -1676,15 +1776,16 @@ function MainApp() {
     [showDemoData, accounts, refreshInboxData],
   );
 
-  // Global Cmd+, opens Settings and Cmd+R triggers sync. Inside Tauri, the native menu still
-  // advertises CmdOrCtrl+, (emitting hearth://menu), and the capture-phase listener below acts as
-  // a fallback when the keydown lands in the webview instead of activating the native menu item.
-  // Both paths dedupe against each other within SETTINGS_SHORTCUT_DEDUPE_MS so one keypress mounts
-  // Settings once, while keeping preventDefault() in capture phase so useInboxShortcuts cannot
-  // open a second time. Zoom shortcuts remain native-menu-owned in Tauri. Ctrl+0 stays All Accounts.
+  // Global Cmd+, opens Settings, Cmd+R triggers sync, and zoom chords step zoom.
+  // Inside Tauri, the native menu still advertises CmdOrCtrl+, (emitting hearth://menu), and on
+  // macOS advertises CmdOrCtrl+= / - / 0 (emitting hearth://zoom). Capture-phase keydown listeners
+  // handle zoom chords directly in the webview (required on Windows where WebView2 owns focus and
+  // Win32 menu accelerators are not bound for zoom) and dedupe bidirectionally against native menu
+  // events so one keypress acts once. Top-row Ctrl+0..9 stay bound to account switching.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const handleTauriSettingsShortcut = (e: KeyboardEvent) => {
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
         if (e.repeat) return;
@@ -1696,44 +1797,22 @@ function MainApp() {
         }
         lastSettingsFallbackAtRef.current = now;
         openSettings("accounts");
+        return;
+      }
+      const zoomAction = resolveZoomShortcut(e);
+      if (zoomAction) {
+        e.preventDefault();
+        applyZoomAction(zoomAction, "keydown");
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const win = isWindows();
-      if (win && e.ctrlKey && !e.metaKey && !e.altKey) {
-        // Windows Actual Size zoom reset: Ctrl+Numpad0 and Ctrl+Shift+0 work in both Tauri and
-        // browser builds while keeping top-row Ctrl+0..9 bound to account switching.
-        const isWinZoomReset =
-          e.code === "Numpad0" ||
-          (e.shiftKey && (e.code === "Digit0" || e.key === ")" || e.key === "0"));
-        if (isWinZoomReset) {
-          e.preventDefault();
-          setZoomFactor(1);
-          return;
-        }
-        // Windows Zoom In via Ctrl++ (Ctrl+Shift+=) and Ctrl+NumpadAdd (not matched by native Ctrl+=).
-        const isWinZoomInExtra =
-          e.code === "NumpadAdd" ||
-          e.key === "+" ||
-          (e.shiftKey && e.code === "Equal");
-        if (isWinZoomInExtra) {
-          e.preventDefault();
-          setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
-          return;
-        }
-        // Windows Zoom Out via Ctrl+NumpadSubtract (not matched by native Ctrl+-).
-        if (e.code === "NumpadSubtract") {
-          e.preventDefault();
-          setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
-          return;
-        }
-        // On Windows, top-row Ctrl+0..9 are reserved for account switching and must never trigger
-        // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
-        if (!e.shiftKey && /^[0-9]$/.test(e.key)) {
-          e.preventDefault();
-          return;
-        }
+      // On Windows, top-row Ctrl+0..9 are reserved for account switching and must never trigger
+      // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
+      if (isWindowsTopRowAccountDigit(e)) {
+        e.preventDefault();
+        return;
       }
       if (!tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
@@ -1745,28 +1824,15 @@ function MainApp() {
       } else if (win && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "F5") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
-      } else if (!tauri && isPlatformModOnly(e) && !e.altKey && (e.key === "=" || e.key === "+")) {
-        e.preventDefault();
-        setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
-      } else if (!tauri && isPlatformModOnly(e) && !e.altKey && e.key === "-") {
-        e.preventDefault();
-        setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
-      } else if (!tauri && !win && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
-        e.preventDefault();
-        setZoomFactor(1);
       }
     };
-    if (tauri) {
-      window.addEventListener("keydown", handleTauriSettingsShortcut, true);
-    }
+    window.addEventListener("keydown", onCaptureKeyDown, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      if (tauri) {
-        window.removeEventListener("keydown", handleTauriSettingsShortcut, true);
-      }
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [tauri, handleSyncNow, openSettings]);
+  }, [tauri, handleSyncNow, openSettings, applyZoomAction]);
 
   const activeDraftProfile = config.drafting.profiles[config.drafting.active];
   const draftPrivacyBadge = useMemo(() => {
@@ -1805,6 +1871,24 @@ function MainApp() {
       return next;
     },
     [tauri],
+  );
+
+  const darkEmailMode = resolveDarkEmailMode(config);
+  const darkEmailDimImages = resolveDarkEmailDimImages(config);
+  const darkEmailSenderPrefs = useMemo(
+    () => resolveDarkEmailSenderPrefs(config),
+    [config.layout.dark_email_sender_prefs],
+  );
+
+  const handleSetDarkEmailSenderPref = useCallback(
+    (senderEmail: string, pref: DarkEmailSenderPref | null) => {
+      const current = configRef.current;
+      const next = setDarkEmailSenderPref(current, senderEmail, pref);
+      if (next === current) return;
+      setConfig(next);
+      void handleSaveConfig(next).catch(() => setConfig(current));
+    },
+    [handleSaveConfig],
   );
 
   const handleRerunSetup = useCallback(async (): Promise<"opened" | "accounts"> => {
@@ -1914,6 +1998,18 @@ function MainApp() {
     });
   }, [refreshLocalDrafts, draftStoreRevision]);
 
+  // AC 49: Run launch orphan sweep on SQLite draft_attachments once IndexedDB drafts are known.
+  useEffect(() => {
+    if (!tauri || showDemoData || orphanSweepRanRef.current) return;
+    if (typeof hearthApi.sweepOrphanDraftAttachments !== "function") return;
+    orphanSweepRanRef.current = true;
+    void listAllLiveDraftIds()
+      .then((liveDraftIds) =>
+        hearthApi.sweepOrphanDraftAttachments(liveDraftIds, 60),
+      )
+      .catch(() => {});
+  }, [tauri, showDemoData]);
+
   const composeOpenRef = useRef(false);
   composeOpenRef.current = composeOpen;
   const { pendingMailtoCount } = useMailtoHandler({
@@ -2015,6 +2111,8 @@ function MainApp() {
                   bodyHtml: stored.quotedForwardHtml,
                 }
               : null,
+          notice: stored?.mailtoNotice ?? stored?.sendFailureNotice ?? entry.sendFailureNotice,
+          attachments: stored?.attachments ?? entry.attachments,
         });
         setComposeDraftId(entry.id);
         setComposeMountSeq((seq) => seq + 1);
@@ -2066,6 +2164,8 @@ function MainApp() {
             mode,
             accountId: entry.accountId,
             messageId: stored?.messageId,
+            attachments: stored?.attachments ?? entry.attachments,
+            sendFailureNotice: stored?.sendFailureNotice ?? entry.sendFailureNotice,
           },
         });
         return;
@@ -2090,37 +2190,63 @@ function MainApp() {
     [combinedShownThreads, showDemoData],
   );
 
+  const flushPreviousPendingRelease = useCallback(
+    (nextDraftId: string) => {
+      const prev = pendingDraftReleaseRef.current;
+      if (prev && prev.draftId !== nextDraftId) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafe(prev.accountId, prev.draftId);
+      }
+    },
+    [releaseDraftAttachmentsSafe],
+  );
+
   const handleDeleteLocalDraft = useCallback(
     async (entry: LocalDraftListEntry) => {
       const snapshot = await softDeleteLocalDraft(entry.id);
       if (!snapshot) return;
+      flushPreviousPendingRelease(entry.id);
+      const pendingRelease = entry.accountId
+        ? { accountId: entry.accountId, draftId: entry.id }
+        : null;
+      pendingDraftReleaseRef.current = pendingRelease;
       setDraftStoreRevision((rev) => rev + 1);
       void refreshLocalDrafts();
       setDraftUndoToast({
         id: `${entry.id}:${Date.now()}`,
         message: "Draft deleted",
         snapshot,
+        pendingRelease,
       });
     },
-    [refreshLocalDrafts],
+    [refreshLocalDrafts, flushPreviousPendingRelease],
   );
 
   const handleDraftDiscarded = useCallback(
     (snapshot: DeletedDraftSnapshot) => {
+      flushPreviousPendingRelease(snapshot.id);
+      const acctId = extractDraftAccountId(snapshot);
+      const pendingRelease = acctId
+        ? { accountId: acctId, draftId: snapshot.id }
+        : null;
+      pendingDraftReleaseRef.current = pendingRelease;
       setDraftStoreRevision((rev) => rev + 1);
       void refreshLocalDrafts();
       setDraftUndoToast({
         id: `${snapshot.id}:${Date.now()}`,
         message: "Draft discarded",
         snapshot,
+        pendingRelease,
       });
     },
-    [refreshLocalDrafts],
+    [refreshLocalDrafts, flushPreviousPendingRelease],
   );
 
   const handleUndoDraftToast = useCallback(async () => {
     const current = draftUndoToast;
     if (!current) return;
+    // Cancel pending SQLite attachment cleanup so restored draft retains all bytes (AC 48).
+    pendingDraftReleaseRef.current = null;
     setDraftUndoToast(null);
     await restoreDeletedLocalDraft(current.snapshot);
     setDraftStoreRevision((rev) => rev + 1);
@@ -2129,7 +2255,24 @@ function MainApp() {
 
   const handleResolveDraftConflict = useCallback(
     async (entry: LocalDraftListEntry, choice: DraftConflictChoice) => {
-      await resolveDraftConflict(entry.id, choice);
+      const resolved = await resolveDraftConflict(entry.id, choice);
+      if (choice === "keep_both" && resolved.copyId && entry.hasAttachments) {
+        const cloned =
+          tauri && typeof hearthApi.cloneDraftAttachments === "function"
+            ? await hearthApi
+                .cloneDraftAttachments(entry.accountId, entry.id, resolved.copyId)
+                .catch(() => [])
+            : await browserFallbackDraftAttachmentApi
+                .cloneDraftAttachments(entry.accountId, entry.id, resolved.copyId)
+                .catch(() => []);
+        if (cloned.length > 0) {
+          await remapClonedDraftAttachments(
+            resolved.copyId,
+            entry.attachments ?? [],
+            cloned,
+          ).catch(() => {});
+        }
+      }
       setDraftStoreRevision((rev) => rev + 1);
       await refreshLocalDrafts();
       setSentNotice({
@@ -2139,7 +2282,7 @@ function MainApp() {
             : "Draft conflict resolved",
       });
     },
-    [refreshLocalDrafts],
+    [refreshLocalDrafts, tauri],
   );
 
   const reopenRestoredQueuedDraft = useCallback(
@@ -2184,6 +2327,8 @@ function MainApp() {
                   bodyHtml: restored.composeDraft.quotedForwardHtml,
                 }
               : null,
+          notice: restored.composeDraft.sendFailureNotice,
+          attachments: restored.composeDraft.attachments,
         });
         setComposeDraftId(restored.draftId);
         setComposeMountSeq((seq) => seq + 1);
@@ -2307,6 +2452,11 @@ function MainApp() {
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         if (stored) {
+          const demoAttachments = stored.req.draft_id
+            ? await browserFallbackDraftAttachmentApi
+                .listDraftAttachments(stored.req.account_id, stored.req.draft_id)
+                .catch(() => [])
+            : [];
           const undone: UndoQueuedSendResult = {
             id: queueId,
             account_id: stored.req.account_id,
@@ -2322,8 +2472,10 @@ function MainApp() {
               body_html: stored.req.body_html ?? null,
               in_reply_to_message_id: stored.req.in_reply_to_message_id ?? null,
               thread_id: stored.req.thread_id ?? null,
+              attachment_ids: stored.req.attachment_ids,
               user_confirmed_send: true,
             },
+            attachments: demoAttachments,
           };
           const restored = await restoreQueuedSendToLocalDraft(undone, {
             demo: true,
@@ -2955,6 +3107,10 @@ function MainApp() {
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
         dense={config.layout.density === "compact"}
+        darkEmailMode={darkEmailMode}
+        darkEmailDimImages={darkEmailDimImages}
+        darkEmailSenderPrefs={darkEmailSenderPrefs}
+        onSetDarkEmailSenderPref={handleSetDarkEmailSenderPref}
         resolveAiPrivacyBadge={resolveAiPrivacyBadge}
         loadRemoteImagesByDefault={config.privacy.load_remote_images_by_default}
         onFolderChange={handleFolderChange}
@@ -3107,6 +3263,7 @@ function MainApp() {
             <ReplyDraftCard
               key={draftKey}
               draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)}
+              demoMode={showDemoData}
               onPopout={!tauri ? undefined : async (_, accountId) => {
                 await openPopout({ kind: "reply", id: ctx.thread.id, accountId });
                 collapsedReplies.current.delete(draftKey);
@@ -3182,6 +3339,7 @@ function MainApp() {
       {composeDraftId && <ComposeModal
         key={`${composeDraftId}:${composeMountSeq}`}
         draftId={composeDraftId}
+        demoMode={showDemoData}
         onPopout={!tauri ? undefined : async (id, accountId) => {
           await openPopout({ kind: "compose", id, accountId });
           setComposeOpen(false);
@@ -3197,6 +3355,7 @@ function MainApp() {
         initialBodyHtml={composePrefill?.bodyHtml}
         initialQuotedForward={composePrefill?.quotedForward}
         initialNotice={composePrefill?.notice}
+        initialAttachments={composePrefill?.attachments}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}

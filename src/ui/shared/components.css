@@ -73,9 +73,9 @@
 }
 
 .surface-glass {
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
+  background: var(--surface-overlay);
+  backdrop-filter: var(--surface-overlay-backdrop);
+  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--specular-top), var(--shadow-popover);
 }
@@ -118,13 +118,43 @@
   min-width: var(--space-3);
 }
 
-.btn-compose .kbd,
-.btn-send-explicit .kbd,
-.hearth-btn-primary .kbd {
+:is(
+  .btn-compose,
+  .hearth-btn-primary,
+  .hearth-btn.primary,
+  .draft-btn-primary,
+  .diff-bar-btn.is-primary,
+  .outbox-btn-primary,
+  .quit-queued-btn-primary
+):not(:disabled) .kbd {
   background: var(--kbd-raised-bg);
   border-color: var(--kbd-raised-border);
   box-shadow: none;
   color: var(--text-on-accent);
+}
+
+.btn-send-explicit:not(:disabled) .kbd {
+  background: var(--kbd-raised-bg);
+  border-color: var(--kbd-raised-border);
+  box-shadow: none;
+  color: var(--send-fg);
+}
+
+:is(
+  .btn-compose,
+  .btn-send-explicit,
+  .btn-triage.primary,
+  .hearth-btn-primary,
+  .hearth-btn.primary,
+  .draft-btn-primary,
+  .diff-bar-btn.is-primary,
+  .outbox-btn-primary,
+  .quit-queued-btn-primary
+):disabled .kbd {
+  background: var(--kbd-bg);
+  border-color: var(--kbd-border);
+  box-shadow: none;
+  color: var(--fg-disabled);
 }
 
 /* Shared button, input & chip primitives for overlays and controls */

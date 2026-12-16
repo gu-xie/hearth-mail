@@ -5,6 +5,7 @@ import {
   matchesPlatformModAltKey,
 } from "../shared/platform";
 import {
+  createElement,
   forwardRef,
   useCallback,
   useEffect,
@@ -13,7 +14,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from "react";
 import {
   EditorContent,
@@ -30,7 +33,13 @@ import {
   Slice,
   type Node as PMNode,
 } from "@tiptap/pm/model";
-import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
+import {
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import type { PrivacyBadge } from "../../contracts/types";
@@ -39,11 +48,21 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import type { AiPromptScope, AiRewriteAction } from "./aiStatus";
 import { AskAiBar } from "./AskAiBar";
 import {
+  extractPastedHtmlImages,
   isSafeLinkUrl,
+  sanitizeContentId,
   sanitizeForwardHtml,
   sanitizePastedHtml,
   type QuotedForwardPayload,
 } from "./composeHtml";
+import {
+  HearthInlineImage,
+  INLINE_IMAGE_NODE_NAME,
+  defaultAltTextFromFilename,
+  type InlineImageNodeAttrs,
+  type InlineImageSizePreset,
+  type InlineImageStatus,
+} from "./inlineImageExtension";
 import { LinkPopover } from "./FormatToolbar";
 import { InlineDiffBar } from "./InlineDiffBar";
 import {
@@ -68,6 +87,18 @@ import {
 import type { ComposeBodyAdapter, ComposeBodySelection } from "./useGhostAutocomplete";
 import "./editor.css";
 
+export type {
+  InlineImageNodeAttrs,
+  InlineImageSizePreset,
+  InlineImageStatus,
+};
+
+export interface ForwardInlineImageState {
+  status: "loading" | "ready" | "error";
+  attachmentId?: string;
+  url?: string;
+}
+
 export interface RichTextEditorHandle extends ComposeBodyAdapter {
   openAskAi: () => void;
   isDiffActive: () => boolean;
@@ -76,6 +107,13 @@ export interface RichTextEditorHandle extends ComposeBodyAdapter {
   getCleanHtml: () => string;
   getCleanPlainText: () => string;
   insertSignature: (html: string, plainText: string) => boolean;
+  insertInlineImage: (attrs: InlineImageNodeAttrs, pos?: number | null) => void;
+  updateInlineImage: (
+    attachmentId: string,
+    patch: Partial<InlineImageNodeAttrs>,
+  ) => void;
+  removeInlineImage: (attachmentId: string) => void;
+  getInlineImageIds: () => string[];
 }
 
 export interface RichTextEditorChange {
@@ -141,6 +179,31 @@ export interface RichTextEditorProps {
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   /** Fired whenever the underlying TipTap editor instance is ready and editable (including after StrictMode remounts). */
   onEditorReady?: () => void;
+  /** Phase 2 attachment & inline image bridge */
+  onAttachFile?: () => void;
+  onInsertImage?: () => void;
+  onPasteFiles?: (files: File[], source: "paste" | "html-paste") => void;
+  onPasteRemoteImageBlocked?: () => void;
+  onDropFilesOnBody?: (
+    files: File[],
+    hadFolder: boolean,
+    insertPos: number | null,
+  ) => void;
+  resolveInlineImageUrl?: (attachmentId: string) => Promise<string | null>;
+  onInlineImageToAttachment?: (attachmentId: string) => void;
+  onInlineImageRemoved?: (attachmentId: string) => void;
+  onInlineImageRetry?: (attachmentId: string) => void;
+  onInlineImageRequestOriginal?: (
+    attachmentId: string,
+  ) => Promise<{
+    naturalWidth: number;
+    naturalHeight: number;
+    sizeBytes: number;
+    encodedSizeBytes: number;
+  } | null>;
+  forwardInlineImageStates?: Record<string, ForwardInlineImageState>;
+  onRetryForwardInlineImage?: (originalCid: string) => void;
+  onRemoveForwardInlineImage?: (originalCid: string) => void;
 }
 
 function getDefaultPlaceholder(): string {
@@ -417,6 +480,11 @@ function plainTextOffsetToDocPos(doc: PMNode, targetOffset: number): number {
             if (clampedTarget >= brEndOff) {
               cursor = childStart + child.nodeSize;
             }
+          } else if (child.isAtom && !child.isText) {
+            const atomOff = docPosToPlainTextOffset(doc, childStart);
+            if (clampedTarget >= atomOff) {
+              cursor = childStart + child.nodeSize;
+            }
           }
         });
         matchedPos = cursor;
@@ -657,6 +725,377 @@ function isFormattingStep(tr: Transaction): boolean {
   return false;
 }
 
+function docHasInlineImage(doc: PMNode): boolean {
+  let found = false;
+  doc.descendants((node) => {
+    if (node.type.name === INLINE_IMAGE_NODE_NAME) {
+      found = true;
+      return false;
+    }
+    return !found;
+  });
+  return found;
+}
+
+function collectClipboardFiles(clipboard: DataTransfer): File[] {
+  const files: File[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (f: File | null | undefined) => {
+    if (!f) return;
+    const key = `${f.name}\0${f.size}\0${f.type}\0${f.lastModified}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push(f);
+  };
+  if (clipboard.items && clipboard.items.length > 0) {
+    for (const item of Array.from(clipboard.items)) {
+      if (item.kind === "file") {
+        pushUnique(item.getAsFile());
+      }
+    }
+  }
+  if (clipboard.files && clipboard.files.length > 0) {
+    for (const file of Array.from(clipboard.files)) {
+      pushUnique(file);
+    }
+  }
+  return files;
+}
+
+function extractDroppedFilesAndFolders(dataTransfer: DataTransfer): {
+  files: File[];
+  hadFolder: boolean;
+} {
+  const files: File[] = [];
+  let hadFolder = false;
+
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind !== "file") continue;
+      const entry = (
+        item as DataTransferItem & {
+          webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
+        }
+      ).webkitGetAsEntry?.();
+      if (entry?.isDirectory) {
+        hadFolder = true;
+        continue;
+      }
+      const file = item.getAsFile();
+      if (file) {
+        files.push(file);
+      }
+    }
+    return { files, hadFolder };
+  }
+
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    for (const file of Array.from(dataTransfer.files)) {
+      files.push(file);
+    }
+  }
+  return { files, hadFolder };
+}
+
+function dataTransferHasFiles(dataTransfer: DataTransfer | null | undefined): boolean {
+  if (!dataTransfer) return false;
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true;
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind === "file") return true;
+    }
+  }
+  if (dataTransfer.types && Array.from(dataTransfer.types).includes("Files")) {
+    return true;
+  }
+  return false;
+}
+
+function htmlHasMeaningfulNonImageText(rawHtml: string): boolean {
+  if (!rawHtml || !rawHtml.trim()) return false;
+  const parsed = new DOMParser().parseFromString(rawHtml, "text/html");
+  const text = (parsed.body?.textContent ?? "").replace(/\u00a0/g, " ").trim();
+  return text.length > 0;
+}
+
+function mimeToPasteFilename(mimeType: string, alt: string, index: number): string {
+  const ext =
+    mimeType === "image/jpeg"
+      ? "jpg"
+      : mimeType === "image/png"
+        ? "png"
+        : mimeType === "image/gif"
+          ? "gif"
+          : mimeType === "image/webp"
+            ? "webp"
+            : "png";
+  const safeStem = alt
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const stem = safeStem || `pasted-image-${index + 1}`;
+  return stem.toLowerCase().endsWith(`.${ext}`) ? stem : `${stem}.${ext}`;
+}
+
+const FORWARD_SAFE_TAGS = new Set([
+  "p",
+  "br",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "code",
+  "pre",
+  "a",
+  "ul",
+  "ol",
+  "li",
+  "blockquote",
+  "div",
+]);
+
+function ForwardInlineImageFallback({
+  attachmentId,
+  alt,
+  width,
+  height,
+  resolveUrl,
+}: {
+  attachmentId: string;
+  alt: string;
+  width?: number;
+  height?: number;
+  resolveUrl?: (attachmentId: string) => Promise<string | null>;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (!attachmentId || !resolveUrl) return;
+    void Promise.resolve(resolveUrl(attachmentId))
+      .then((res) => {
+        if (!cancelled) setUrl(res ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attachmentId, resolveUrl]);
+
+  if (!url) {
+    return (
+      <span
+        className="inl-img-fwd-loading"
+        role="status"
+        data-testid="forward-inline-image-loading"
+      >
+        Loading image…
+      </span>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt={alt}
+      width={width}
+      height={height}
+      className="quoted-forward-inline-img"
+    />
+  );
+}
+
+function QuotedForwardBody({
+  sanitizedDraftHtml,
+  forwardInlineImageStates,
+  resolveInlineImageUrl,
+  disabled,
+  onRetryForwardInlineImage,
+  onRemoveForwardInlineImage,
+}: {
+  sanitizedDraftHtml: string;
+  forwardInlineImageStates?: Record<string, ForwardInlineImageState>;
+  resolveInlineImageUrl?: (attachmentId: string) => Promise<string | null>;
+  disabled?: boolean;
+  onRetryForwardInlineImage?: (originalCid: string) => void;
+  onRemoveForwardInlineImage?: (originalCid: string) => void;
+}) {
+  const renderedNodes = useMemo(() => {
+    if (!sanitizedDraftHtml) return null;
+    const doc = new DOMParser().parseFromString(sanitizedDraftHtml, "text/html");
+    let keyCounter = 0;
+
+    const lookupState = (cid: string): ForwardInlineImageState | undefined => {
+      if (!forwardInlineImageStates || !cid) return undefined;
+      if (forwardInlineImageStates[cid]) return forwardInlineImageStates[cid];
+      const lower = cid.toLowerCase();
+      for (const [k, v] of Object.entries(forwardInlineImageStates)) {
+        const norm = sanitizeContentId(k)?.toLowerCase() ?? k.toLowerCase();
+        if (norm === lower) return v;
+      }
+      return undefined;
+    };
+
+    const renderNode = (domNode: globalThis.Node): ReactNode => {
+      if (domNode.nodeType === globalThis.Node.TEXT_NODE) {
+        return domNode.textContent;
+      }
+      if (domNode.nodeType !== globalThis.Node.ELEMENT_NODE) {
+        return null;
+      }
+      const el = domNode as Element;
+      const tag = el.tagName.toLowerCase();
+      const key = `fwd-${keyCounter++}`;
+
+      if (tag === "img") {
+        const origCid =
+          el.getAttribute("data-hearth-orig-cid") ||
+          el.getAttribute("data-hearth-cid") ||
+          "";
+        const attId = el.getAttribute("data-hearth-attachment-id") || "";
+        const alt = el.getAttribute("alt") ?? "";
+        const wRaw = el.getAttribute("width");
+        const hRaw = el.getAttribute("height");
+        const width = wRaw ? Number.parseInt(wRaw, 10) : undefined;
+        const height = hRaw ? Number.parseInt(hRaw, 10) : undefined;
+
+        const imgState = lookupState(origCid);
+        if (imgState?.status === "error") {
+          return (
+            <span
+              key={key}
+              className="inl-img-frame is-error is-forward"
+              role="alert"
+              data-testid="forward-inline-image-error"
+              data-forward-cid={origCid}
+            >
+              <span className="inl-img-error-icon" aria-hidden="true">
+                <Icon name="warning" size={14} />
+              </span>
+              <span className="inl-img-error-text">Couldn't load image</span>
+              <span className="inl-img-error-actions">
+                {onRetryForwardInlineImage && origCid && (
+                  <button
+                    type="button"
+                    className="inl-img-error-retry"
+                    data-testid="forward-inline-image-retry-btn"
+                    disabled={disabled}
+                    onClick={() => onRetryForwardInlineImage(origCid)}
+                  >
+                    Retry
+                  </button>
+                )}
+                {onRemoveForwardInlineImage && origCid && (
+                  <button
+                    type="button"
+                    className="inl-img-error-remove"
+                    data-testid="forward-inline-image-remove-btn"
+                    aria-label="Remove image"
+                    title="Remove image"
+                    disabled={disabled}
+                    onClick={() => onRemoveForwardInlineImage(origCid)}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </span>
+            </span>
+          );
+        }
+
+        if (imgState?.status === "ready" && imgState.url) {
+          return (
+            <img
+              key={key}
+              src={imgState.url}
+              alt={alt}
+              width={Number.isFinite(width) ? width : undefined}
+              height={Number.isFinite(height) ? height : undefined}
+              className="quoted-forward-inline-img"
+              data-forward-cid={origCid || undefined}
+            />
+          );
+        }
+
+        if (imgState?.status === "loading") {
+          return (
+            <span
+              key={key}
+              className="inl-img-fwd-loading"
+              role="status"
+              data-testid="forward-inline-image-loading"
+              data-forward-cid={origCid}
+            >
+              Loading image…
+            </span>
+          );
+        }
+
+        const resolvedAttId = imgState?.attachmentId || attId;
+        if (resolvedAttId && resolveInlineImageUrl) {
+          return (
+            <ForwardInlineImageFallback
+              key={key}
+              attachmentId={resolvedAttId}
+              alt={alt}
+              width={Number.isFinite(width) ? width : undefined}
+              height={Number.isFinite(height) ? height : undefined}
+              resolveUrl={resolveInlineImageUrl}
+            />
+          );
+        }
+
+        if (forwardInlineImageStates && origCid) {
+          return (
+            <span
+              key={key}
+              className="inl-img-fwd-loading"
+              role="status"
+              data-testid="forward-inline-image-loading"
+              data-forward-cid={origCid}
+            >
+              Loading image…
+            </span>
+          );
+        }
+
+        return null;
+      }
+
+      if (!FORWARD_SAFE_TAGS.has(tag)) {
+        return Array.from(el.childNodes).map(renderNode);
+      }
+
+      if (tag === "br") {
+        return createElement("br", { key });
+      }
+
+      const props: Record<string, unknown> = { key };
+      if (tag === "a") {
+        const href = el.getAttribute("href");
+        if (href && isSafeLinkUrl(href)) {
+          props.href = href;
+          props.rel = "noopener noreferrer";
+        }
+      }
+      const children = Array.from(el.childNodes).map(renderNode);
+      return createElement(tag, props, ...children);
+    };
+
+    return Array.from(doc.body.childNodes).map(renderNode);
+  }, [
+    disabled,
+    forwardInlineImageStates,
+    onRemoveForwardInlineImage,
+    onRetryForwardInlineImage,
+    resolveInlineImageUrl,
+    sanitizedDraftHtml,
+  ]);
+
+  return <div className="quoted-forward-body">{renderedNodes}</div>;
+}
+
 function buildGhostHintElement(): HTMLSpanElement {
   const hint = document.createElement("span");
   hint.className = "ghost-hint-inline";
@@ -723,6 +1162,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       onCompositionEnd,
       onKeyDown,
       onEditorReady,
+      onAttachFile,
+      onInsertImage,
+      onPasteFiles,
+      onPasteRemoteImageBlocked,
+      onDropFilesOnBody,
+      resolveInlineImageUrl,
+      onInlineImageToAttachment,
+      onInlineImageRemoved,
+      onInlineImageRetry,
+      onInlineImageRequestOriginal,
+      forwardInlineImageStates,
+      onRetryForwardInlineImage,
+      onRemoveForwardInlineImage,
     },
     ref,
   ) {
@@ -736,6 +1188,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       useState(false);
     const [, setPlainForwardRevision] = useState(0);
     const [hasNonEmptySelection, setHasNonEmptySelection] = useState(false);
+    const [isNodeSelection, setIsNodeSelection] = useState(false);
     const [askAiOpen, setAskAiOpen] = useState(false);
     const [askAiScope, setAskAiScope] = useState<"selection" | "whole" | "empty">(
       "empty",
@@ -759,7 +1212,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       !aiOffline &&
       !askAiOpen &&
       !diffSession &&
-      !hasNonEmptySelection
+      !hasNonEmptySelection &&
+      !isNodeSelection
         ? ghostText
         : null;
 
@@ -792,6 +1246,26 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     onActiveDiffChangeRef.current = onActiveDiffChange;
     const onEditorReadyRef = useRef(onEditorReady);
     onEditorReadyRef.current = onEditorReady;
+    const onAttachFileRef = useRef(onAttachFile);
+    onAttachFileRef.current = onAttachFile;
+    const onInsertImageRef = useRef(onInsertImage);
+    onInsertImageRef.current = onInsertImage;
+    const onPasteFilesRef = useRef(onPasteFiles);
+    onPasteFilesRef.current = onPasteFiles;
+    const onPasteRemoteImageBlockedRef = useRef(onPasteRemoteImageBlocked);
+    onPasteRemoteImageBlockedRef.current = onPasteRemoteImageBlocked;
+    const onDropFilesOnBodyRef = useRef(onDropFilesOnBody);
+    onDropFilesOnBodyRef.current = onDropFilesOnBody;
+    const resolveInlineImageUrlRef = useRef(resolveInlineImageUrl);
+    resolveInlineImageUrlRef.current = resolveInlineImageUrl;
+    const onInlineImageToAttachmentRef = useRef(onInlineImageToAttachment);
+    onInlineImageToAttachmentRef.current = onInlineImageToAttachment;
+    const onInlineImageRemovedRef = useRef(onInlineImageRemoved);
+    onInlineImageRemovedRef.current = onInlineImageRemoved;
+    const onInlineImageRetryRef = useRef(onInlineImageRetry);
+    onInlineImageRetryRef.current = onInlineImageRetry;
+    const onInlineImageRequestOriginalRef = useRef(onInlineImageRequestOriginal);
+    onInlineImageRequestOriginalRef.current = onInlineImageRequestOriginal;
     const pendingFocusRef = useRef<{ caretPos?: number | "start" | "end" } | null>(null);
 
     const effectiveGhostTextRef = useRef<string | null>(effectiveGhostText);
@@ -882,7 +1356,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       onDismissGhostRef.current?.();
 
       const sel = ed.state.selection;
-      const hasSel = !sel.empty;
+      const hasSel = !sel.empty && !(sel instanceof NodeSelection);
       if (hasSel) {
         savedSelectionRef.current = { from: sel.from, to: sel.to };
       } else if (!forceSelection) {
@@ -932,7 +1406,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       }
 
       updateDiffSession(null);
-      setHasNonEmptySelection(!ed.state.selection.empty);
+      const nextNodeSel = ed.state.selection instanceof NodeSelection;
+      setIsNodeSelection(nextNodeSel);
+      setHasNonEmptySelection(!ed.state.selection.empty && !nextNodeSel);
       ed.view.dom.focus({ preventScroll: true });
 
       const doc = ed.state.doc;
@@ -966,7 +1442,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       }
 
       updateDiffSession(null);
-      setHasNonEmptySelection(!ed.state.selection.empty);
+      const nextNodeSel = ed.state.selection instanceof NodeSelection;
+      setIsNodeSelection(nextNodeSel);
+      setHasNonEmptySelection(!ed.state.selection.empty && !nextNodeSel);
       ed.view.dom.focus({ preventScroll: true });
     }, [updateDiffSession]);
 
@@ -1102,13 +1580,20 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           kind = "draft";
         } else if (effectiveScope === "selection") {
           const sel = ed.state.selection;
-          const range = !sel.empty
-            ? { from: sel.from, to: sel.to }
-            : savedSelectionRef.current;
+          const isImgNodeSel = sel instanceof NodeSelection;
+          const range =
+            !sel.empty && !isImgNodeSel
+              ? { from: sel.from, to: sel.to }
+              : savedSelectionRef.current;
           if (range && range.to > range.from) {
+            const sliceText = ed.state.doc.textBetween(range.from, range.to, "\n");
+            // AC 95: if selection contains only inline images (no non-whitespace text), no-op.
+            if (sliceText.trim().length === 0) {
+              return;
+            }
             fromPos = range.from;
             toPos = range.to;
-            originalSliceText = ed.state.doc.textBetween(fromPos, toPos, "\n");
+            originalSliceText = sliceText;
             kind = "selection";
           } else {
             effectiveScope =
@@ -1122,6 +1607,26 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             toPos = paraRange.toPos;
             originalSliceText = paraRange.text;
             kind = "paragraph";
+          } else if (paraRange && paraRange.text.trim().length === 0) {
+            // If current paragraph has only inline images, no-op (AC 95).
+            let paraHasImage = false;
+            ed.state.doc.nodesBetween(paraRange.fromPos, paraRange.toPos, (n) => {
+              if (n.type.name === INLINE_IMAGE_NODE_NAME) {
+                paraHasImage = true;
+                return false;
+              }
+              return true;
+            });
+            if (paraHasImage) {
+              return;
+            }
+            if (originalPlainText.trim().length > 0) {
+              effectiveScope = "whole";
+              kind = "whole";
+            } else {
+              effectiveScope = "empty";
+              kind = "draft";
+            }
           } else if (originalPlainText.trim().length > 0) {
             effectiveScope = "whole";
             kind = "whole";
@@ -1303,6 +1808,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             focusEditorSync(ed);
             return;
           case "attach":
+            onAttachFileRef.current?.();
+            return;
+          case "insertImage":
+            onInsertImageRef.current?.();
             return;
         }
       },
@@ -1376,7 +1885,6 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           query,
           aiDisabled: effectiveAiDisabledRef.current,
           showSummarize: showSummarizeRef.current,
-          attachmentsDisabled: true,
         });
         const firstIdx = findFirstEnabledSlashIndex(items);
         slashActiveIndexRef.current = firstIdx;
@@ -1482,6 +1990,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                     !text ||
                     isForwardInlineGhostRef.current ||
                     !state.selection.empty ||
+                    state.selection instanceof NodeSelection ||
                     diffSessionRef.current !== null ||
                     askAiOpenRef.current
                   ) {
@@ -1541,7 +2050,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                   const visibleNoteLength = plainRange
                     ? plainRange.notePlainLength
                     : extractEditablePlainText(state.doc).length;
-                  if (visibleNoteLength > 0) {
+                  if (visibleNoteLength > 0 || docHasInlineImage(state.doc)) {
                     return DecorationSet.empty;
                   }
                   const firstChild = state.doc.firstChild;
@@ -1702,6 +2211,21 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           underline: {},
         }),
         HearthHardBreak,
+        HearthInlineImage.configure({
+          resolveUrl: (attId) =>
+            resolveInlineImageUrlRef.current
+              ? resolveInlineImageUrlRef.current(attId)
+              : Promise.resolve(null),
+          onToAttachment: (attId) =>
+            onInlineImageToAttachmentRef.current?.(attId),
+          onRemoved: (attId) => onInlineImageRemovedRef.current?.(attId),
+          onRetry: (attId) => onInlineImageRetryRef.current?.(attId),
+          onRequestOriginal: (attId) =>
+            onInlineImageRequestOriginalRef.current
+              ? onInlineImageRequestOriginalRef.current(attId)
+              : Promise.resolve(null),
+          isDisabled: () => disabledRef.current,
+        }),
         DiffInsMark,
         InlineDiffExtension,
         hearthBehaviorExtension,
@@ -1748,6 +2272,30 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             // preventDefault(), so AltGr characters (e.g. Polish ś, ć) type normally.
             return isWindows() && isAltGraph(event);
           },
+          drop(view, event) {
+            if (disabledRef.current) return false;
+            const dt = event.dataTransfer;
+            if (!dataTransferHasFiles(dt)) return false;
+            if (!onDropFilesOnBodyRef.current) return false;
+            const { files, hadFolder } = extractDroppedFilesAndFolders(dt!);
+            if (files.length === 0 && !hadFolder) return false;
+            event.preventDefault();
+            event.stopPropagation();
+            let insertPos: number | null = null;
+            try {
+              const coords = view.posAtCoords({
+                left: event.clientX,
+                top: event.clientY,
+              });
+              if (coords && typeof coords.pos === "number") {
+                insertPos = coords.pos;
+              }
+            } catch {
+              insertPos = null;
+            }
+            onDropFilesOnBodyRef.current(files, hadFolder, insertPos);
+            return true;
+          },
         },
         handleKeyDown(_view, event) {
           const ed = editorRefInternal.current;
@@ -1764,7 +2312,6 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               query: activeSlash.query,
               aiDisabled: effectiveAiDisabledRef.current,
               showSummarize: showSummarizeRef.current,
-              attachmentsDisabled: true,
             });
             if (event.key === "ArrowDown" && !hasMod && !event.altKey) {
               event.preventDefault();
@@ -2133,22 +2680,71 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             plainPasteSeqRef.current += 1;
           }
 
+          const clipboardFiles = forcePlain ? [] : collectClipboardFiles(clipboard);
           const rawHtml = forcePlain ? "" : clipboard.getData("text/html");
           const rawText = clipboard.getData("text/plain");
 
+          // 1. Clipboard files (screenshot, copied image, copied file).
+          // When copying an image in browsers/macOS, clipboard often includes both an image file
+          // and `<img src="https://...">` HTML with no text: prefer the local clipboard file (AC 40, 87).
+          if (
+            clipboardFiles.length > 0 &&
+            (!rawHtml || !htmlHasMeaningfulNonImageText(rawHtml))
+          ) {
+            event.preventDefault();
+            onPasteFilesRef.current?.(clipboardFiles, "paste");
+            return true;
+          }
+
+          // 2. Rich HTML paste (detached DOMParser -> zero network requests, AC 87–89).
           if (rawHtml && rawHtml.trim().length > 0) {
             event.preventDefault();
-            const sanitized = sanitizePastedHtml(rawHtml);
-            if (sanitized.trim().length > 0) {
-              const slice = parseHtmlToSlice(ed, sanitized);
+            const extracted = extractPastedHtmlImages(rawHtml);
+            const sanitizedTextHtml = sanitizePastedHtml(rawHtml);
+
+            if (sanitizedTextHtml.trim().length > 0) {
+              const slice = parseHtmlToSlice(ed, sanitizedTextHtml);
               const tr = closeHistory(ed.state.tr)
                 .replaceSelection(slice)
                 .setMeta("paste", true);
               ed.view.dispatch(tr);
               ed.view.dispatch(closeHistory(ed.state.tr));
-            } else if (rawText) {
+            } else if (
+              rawText &&
+              extracted.embeddedImages.length === 0 &&
+              extracted.unsupportedImages.length === 0 &&
+              !extracted.hadRemoteImages &&
+              clipboardFiles.length === 0
+            ) {
               insertPlainTextRef.current(ed, rawText);
             }
+
+            if (clipboardFiles.length > 0) {
+              onPasteFilesRef.current?.(clipboardFiles, "paste");
+            }
+
+            const htmlExtractedFiles: File[] = [];
+            extracted.embeddedImages.forEach((img, idx) => {
+              const name = mimeToPasteFilename(img.mimeType, img.alt, idx);
+              htmlExtractedFiles.push(
+                new File([new Uint8Array(img.bytes)], name, { type: img.mimeType }),
+              );
+            });
+            extracted.unsupportedImages.forEach((img) => {
+              htmlExtractedFiles.push(
+                new File([new Uint8Array(img.bytes)], img.filename, {
+                  type: img.mimeType,
+                }),
+              );
+            });
+            if (htmlExtractedFiles.length > 0) {
+              onPasteFilesRef.current?.(htmlExtractedFiles, "html-paste");
+            }
+
+            if (extracted.hadRemoteImages && clipboardFiles.length === 0) {
+              onPasteRemoteImageBlockedRef.current?.();
+            }
+
             return true;
           }
 
@@ -2165,7 +2761,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         if (editorRefInternal.current !== ed) return;
         const doc = ed.state.doc;
         syncPlainForwardStateRef.current(doc, false);
-        setHasNonEmptySelection(!ed.state.selection.empty);
+        const nodeSel = ed.state.selection instanceof NodeSelection;
+        setIsNodeSelection(nodeSel);
+        setHasNonEmptySelection(!ed.state.selection.empty && !nodeSel);
         syncSlashMenuRef.current(ed);
         if (suppressChangeRef.current || diffSessionRef.current !== null) return;
         const plainText = extractEditablePlainText(doc);
@@ -2181,7 +2779,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       },
       onSelectionUpdate({ editor: ed, transaction }) {
         if (editorRefInternal.current !== ed) return;
-        const nonEmpty = !ed.state.selection.empty;
+        const nodeSel = ed.state.selection instanceof NodeSelection;
+        const nonEmpty = !ed.state.selection.empty && !nodeSel;
+        setIsNodeSelection(nodeSel);
         setHasNonEmptySelection(nonEmpty);
         syncSlashMenuRef.current(ed);
         if (suppressChangeRef.current || transaction.docChanged) return;
@@ -2265,14 +2865,38 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       dom.className = `ProseMirror ${editorClasses}`;
     }, [editor, id, ariaLabel, editorClasses]);
 
-    // Sync macOS WKWebView native Edit > Undo / Redo (`beforeinput` historyUndo / historyRedo).
+    // Sync native Edit > Undo / Redo (`beforeinput`) and resilient IME composition listeners.
     useEffect(() => {
       if (!hasLiveEditorView(editor)) return;
       const dom = editor.view.dom;
+      let domComposing = false;
+      const emitCompositionEnd = () => {
+        domComposing = false;
+        if (!hasLiveEditorView(editor)) return;
+        const doc = editor.state.doc;
+        onCompositionEndRef.current?.({
+          html: serializeEditableHtml(editor),
+          plainText: extractEditablePlainText(doc),
+          selectionStart: docPosToPlainTextOffset(doc, editor.state.selection.from),
+          selectionEnd: docPosToPlainTextOffset(doc, editor.state.selection.to),
+        });
+      };
       const handleBeforeInput = (event: Event) => {
         if (!hasLiveEditorView(editor)) return;
         const inputEvent = event as InputEvent;
         if (inputEvent.defaultPrevented) return;
+        // Self-heal stuck composition state (e.g. Windows WebView2 TSF missing compositionend)
+        // when an explicitly non-composing text edit arrives.
+        const inputType = String(inputEvent.inputType ?? "");
+        if (
+          domComposing &&
+          inputEvent.isComposing === false &&
+          (inputType === "insertText" ||
+            inputType === "deleteContentBackward" ||
+            inputType === "deleteContentForward")
+        ) {
+          emitCompositionEnd();
+        }
         if (
           !quotedForwardRef.current &&
           forwardOriginalCollapsedRef.current &&
@@ -2300,25 +2924,21 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         }
       };
       const handleCompositionStartDom = () => {
+        domComposing = true;
         onCompositionStartRef.current?.();
       };
       const handleCompositionEndDom = () => {
-        if (!hasLiveEditorView(editor)) return;
-        const doc = editor.state.doc;
-        onCompositionEndRef.current?.({
-          html: serializeEditableHtml(editor),
-          plainText: extractEditablePlainText(doc),
-          selectionStart: docPosToPlainTextOffset(doc, editor.state.selection.from),
-          selectionEnd: docPosToPlainTextOffset(doc, editor.state.selection.to),
-        });
+        emitCompositionEnd();
       };
       dom.addEventListener("beforeinput", handleBeforeInput);
       dom.addEventListener("compositionstart", handleCompositionStartDom);
       dom.addEventListener("compositionend", handleCompositionEndDom);
+      dom.addEventListener("compositioncancel", handleCompositionEndDom);
       return () => {
         dom.removeEventListener("beforeinput", handleBeforeInput);
         dom.removeEventListener("compositionstart", handleCompositionStartDom);
         dom.removeEventListener("compositionend", handleCompositionEndDom);
+        dom.removeEventListener("compositioncancel", handleCompositionEndDom);
       };
     }, [editor]);
 
@@ -2660,6 +3280,143 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         insertSignature(html, plainText) {
           return insertSignature(html, plainText);
         },
+        insertInlineImage(attrs, pos) {
+          const ed = editorRefInternal.current;
+          if (!hasLiveEditorView(ed)) return;
+          const imgType = ed.state.schema.nodes[INLINE_IMAGE_NODE_NAME];
+          if (!imgType) return;
+
+          const normalizedAttrs: InlineImageNodeAttrs = {
+            ...attrs,
+            alt:
+              attrs.alt !== undefined && attrs.alt !== null
+                ? attrs.alt
+                : defaultAltTextFromFilename(attrs.filename),
+            sizePreset: attrs.sizePreset ?? "large",
+            status: attrs.status ?? "ready",
+          };
+          const node = imgType.create(normalizedAttrs);
+
+          let tr = closeHistory(ed.state.tr);
+          const doc = ed.state.doc;
+          const plainRange =
+            !quotedForwardRef.current && forwardOriginalCollapsedRef.current
+              ? findPlainTextForwardRange(doc)
+              : null;
+          const maxEnd = plainRange ? plainRange.noteEndDocPos : doc.content.size;
+
+          let insertAt: number;
+          if (typeof pos === "number" && Number.isFinite(pos)) {
+            const clamped = Math.max(0, Math.min(pos, maxEnd));
+            const nearSel = TextSelection.near(doc.resolve(clamped));
+            insertAt = Math.min(nearSel.from, maxEnd);
+            tr = tr.insert(insertAt, node);
+            const afterPos = Math.min(insertAt + node.nodeSize, tr.doc.content.size);
+            tr = tr.setSelection(TextSelection.near(tr.doc.resolve(afterPos), 1));
+          } else {
+            const sel = ed.state.selection;
+            if (sel instanceof NodeSelection) {
+              // Insert right after a selected inline image so multiple inserts stay in order.
+              insertAt = Math.min(sel.to, maxEnd);
+              tr = tr.insert(insertAt, node);
+              const afterPos = Math.min(insertAt + node.nodeSize, tr.doc.content.size);
+              tr = tr.setSelection(TextSelection.near(tr.doc.resolve(afterPos), 1));
+            } else {
+              const from = Math.min(sel.from, maxEnd);
+              const to = Math.min(sel.to, maxEnd);
+              if (from !== sel.from || to !== sel.to) {
+                tr = tr.setSelection(TextSelection.create(doc, from, to));
+              }
+              tr = tr.replaceSelectionWith(node, false);
+              const afterPos = Math.min(from + node.nodeSize, tr.doc.content.size);
+              tr = tr.setSelection(TextSelection.near(tr.doc.resolve(afterPos), 1));
+            }
+          }
+
+          ed.view.dispatch(tr);
+          ed.view.dispatch(closeHistory(ed.state.tr));
+        },
+        updateInlineImage(attachmentId, patch) {
+          const ed = editorRefInternal.current;
+          if (!hasLiveEditorView(ed) || !attachmentId) return;
+          const targets: Array<{ pos: number; node: PMNode }> = [];
+          ed.state.doc.descendants((node, pos) => {
+            if (
+              node.type.name === INLINE_IMAGE_NODE_NAME &&
+              (node.attrs as InlineImageNodeAttrs).attachmentId === attachmentId
+            ) {
+              targets.push({ pos, node });
+            }
+            return true;
+          });
+          if (targets.length === 0) return;
+
+          const patchKeys = Object.keys(patch);
+          const isTransientOrHydration =
+            patchKeys.every(
+              (k) =>
+                k === "status" ||
+                k === "progress" ||
+                k === "errorMessage" ||
+                k === "attachmentId" ||
+                k === "contentId" ||
+                k === "filename" ||
+                k === "naturalWidth" ||
+                k === "naturalHeight" ||
+                k === "width" ||
+                k === "height" ||
+                k === "wasDownscaled" ||
+                k === "alt" ||
+                k === "sizePreset",
+            ) &&
+            ("status" in patch || "progress" in patch || "errorMessage" in patch);
+
+          let tr = ed.state.tr;
+          if (isTransientOrHydration) {
+            tr = tr.setMeta("addToHistory", false);
+          }
+          for (const { pos, node } of targets) {
+            tr = tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              ...patch,
+            });
+          }
+          ed.view.dispatch(tr);
+        },
+        removeInlineImage(attachmentId) {
+          const ed = editorRefInternal.current;
+          if (!hasLiveEditorView(ed) || !attachmentId) return;
+          const ranges: Array<{ from: number; to: number }> = [];
+          ed.state.doc.descendants((node, pos) => {
+            if (
+              node.type.name === INLINE_IMAGE_NODE_NAME &&
+              (node.attrs as InlineImageNodeAttrs).attachmentId === attachmentId
+            ) {
+              ranges.push({ from: pos, to: pos + node.nodeSize });
+            }
+            return true;
+          });
+          if (ranges.length === 0) return;
+          let tr = closeHistory(ed.state.tr);
+          for (let i = ranges.length - 1; i >= 0; i--) {
+            tr = tr.delete(ranges[i].from, ranges[i].to);
+          }
+          ed.view.dispatch(tr);
+          ed.view.dispatch(closeHistory(ed.state.tr));
+        },
+        getInlineImageIds() {
+          const ed = editorRefInternal.current;
+          if (!ed || ed.isDestroyed) return [];
+          const ids: string[] = [];
+          ed.state.doc.descendants((node) => {
+            if (node.type.name === INLINE_IMAGE_NODE_NAME) {
+              const attId = (node.attrs as InlineImageNodeAttrs).attachmentId;
+              if (attId) ids.push(attId);
+            }
+            return true;
+          });
+          return ids;
+        },
       }),
       [
         insertPlainTextInternal,
@@ -2673,7 +3430,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     );
 
     const sanitizedQuotedForwardHtml = useMemo(
-      () => (quotedForward ? sanitizeForwardHtml(quotedForward.bodyHtml) : ""),
+      () =>
+        quotedForward
+          ? sanitizeForwardHtml(quotedForward.bodyHtml, { mode: "draft" })
+          : "",
       [quotedForward],
     );
     const quotedForwardSummary = useMemo(
@@ -2742,6 +3502,35 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       [onKeyDown, pulseDiffBar],
     );
 
+    const handleEditorWrapDrop = useCallback(
+      (event: ReactDragEvent<HTMLDivElement>) => {
+        if (event.defaultPrevented || disabledRef.current) return;
+        const dt = event.dataTransfer;
+        if (!dataTransferHasFiles(dt) || !onDropFilesOnBodyRef.current) return;
+        const { files, hadFolder } = extractDroppedFilesAndFolders(dt);
+        if (files.length === 0 && !hadFolder) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const ed = editorRefInternal.current;
+        let insertPos: number | null = null;
+        if (hasLiveEditorView(ed)) {
+          try {
+            const coords = ed.view.posAtCoords({
+              left: event.clientX,
+              top: event.clientY,
+            });
+            if (coords && typeof coords.pos === "number") {
+              insertPos = coords.pos;
+            }
+          } catch {
+            insertPos = null;
+          }
+        }
+        onDropFilesOnBodyRef.current(files, hadFolder, insertPos);
+      },
+      [],
+    );
+
     return (
       <div
         className={`rich-text-editor-root${
@@ -2753,6 +3542,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           className={`compose-editor-wrap ghost-editor-wrap ${
             showGhostText ? "has-ghost" : ""
           } ${isForwardInlineGhost && showGhostText ? "is-forward-ghost" : ""}`}
+          onDrop={handleEditorWrapDrop}
         >
           {showGhostLoading && (
             <div
@@ -2804,7 +3594,6 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           anchorRect={slashState?.anchorRect ?? null}
           aiDisabled={effectiveAiDisabled}
           showSummarize={showSummarizeCommand}
-          attachmentsDisabled
           activeIndex={slashActiveIndex}
           onActiveIndexChange={(idx) => {
             slashActiveIndexRef.current = idx;
@@ -2961,10 +3750,13 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
               <div className="quoted-forward-header">
                 {quotedForward.headerText.trim()}
               </div>
-              <div
-                className="quoted-forward-body"
-                // eslint-disable-next-line react/no-danger -- sanitized via sanitizeForwardHtml (DOMPurify)
-                dangerouslySetInnerHTML={{ __html: sanitizedQuotedForwardHtml }}
+              <QuotedForwardBody
+                sanitizedDraftHtml={sanitizedQuotedForwardHtml}
+                forwardInlineImageStates={forwardInlineImageStates}
+                resolveInlineImageUrl={resolveInlineImageUrl}
+                disabled={disabled}
+                onRetryForwardInlineImage={onRetryForwardInlineImage}
+                onRemoveForwardInlineImage={onRemoveForwardInlineImage}
               />
             </div>
           </div>

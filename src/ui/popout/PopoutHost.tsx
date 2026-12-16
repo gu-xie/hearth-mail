@@ -7,6 +7,7 @@ import {
   type Account,
   type AppConfig,
   type Category,
+  type DarkEmailSenderPref,
   type FetchedThread,
   type OpKind,
   type PrivacyBadge,
@@ -43,13 +44,29 @@ import {
   getDraftProfilePrivacyBadge,
   offlinePrivacyBadge,
 } from "../privacy";
-import { resolveSendingDelaySeconds } from "../settings/configUtils";
+import {
+  resolveDarkEmailDimImages,
+  resolveDarkEmailMode,
+  resolveDarkEmailSenderPrefs,
+  resolveSendingDelaySeconds,
+  setDarkEmailSenderPref,
+} from "../settings/configUtils";
 import { Icon } from "../shared/Icon";
 import {
   applyPlatformAttribute,
   isWindows,
   staysOnDeviceLabel,
 } from "../shared/platform";
+import {
+  createZoomActionDeduper,
+  isWindowsTopRowAccountDigit,
+  readStoredZoomFactor,
+  resolveZoomShortcut,
+  stepZoomFactor,
+  writeStoredZoomFactor,
+  type ZoomAction,
+  type ZoomEventSource,
+} from "../shared/zoom";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useWindowMetrics } from "../../windowMetrics";
 import { useWindowsMenuBar } from "../shared/useWindowsMenuBar";
@@ -116,9 +133,12 @@ export function PopoutHost({
     return profile ? getDraftProfilePrivacyBadge(profile) : null;
   });
   const [configLoaded, setConfigLoaded] = useState(browserDemo);
-  const [zoom, setZoom] = useState(() => {
-    try { const n = Number(localStorage.getItem("hearth.zoomFactor") ?? 1); return Number.isFinite(n) ? Math.max(0.75, Math.min(1.5, n)) : 1; } catch { return 1; }
-  });
+  const [zoom, setZoom] = useState(() => readStoredZoomFactor());
+  const zoomDeduperRef = useRef(createZoomActionDeduper());
+  const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
+    if (!zoomDeduperRef.current.shouldApply(source, action)) return;
+    setZoom((previous) => stepZoomFactor(previous, action));
+  }, []);
   const [accounts, setAccounts] = useState<Account[]>(() =>
     browserDemo ? BROWSER_DEMO_ACCOUNTS : [],
   );
@@ -172,61 +192,30 @@ export function PopoutHost({
   useWindowMetrics(!browserDemo, zoom);
   useWindowsMenuBar(!browserDemo);
   useEffect(() => {
-    if (browserDemo) return;
-    void hearthApi.setZoom(zoom).catch(() => {});
+    if (typeof window === "undefined") return;
+    writeStoredZoomFactor(zoom);
+    if (!browserDemo) {
+      void hearthApi.setZoom(zoom).catch(() => {});
+    } else if (typeof document !== "undefined") {
+      const style = document.documentElement.style as CSSStyleDeclaration & {
+        zoom?: string;
+      };
+      style.zoom = zoom === 1 ? "" : String(zoom);
+    }
   }, [browserDemo, zoom]);
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (isWindows() && event.ctrlKey && !event.metaKey && !event.altKey) {
-        const isZoomReset =
-          event.code === "Numpad0" ||
-          (event.shiftKey &&
-            (event.code === "Digit0" || event.key === ")" || event.key === "0"));
-        if (isZoomReset) {
-          event.preventDefault();
-          setZoom(1);
-          try {
-            localStorage.setItem("hearth.zoomFactor", "1");
-          } catch {
-            /* unavailable */
-          }
-          return;
-        }
-        const isZoomInExtra =
-          event.code === "NumpadAdd" ||
-          event.key === "+" ||
-          (event.shiftKey && event.code === "Equal");
-        if (isZoomInExtra) {
-          event.preventDefault();
-          setZoom((previous) => {
-            const next = Math.round(Math.max(0.75, Math.min(1.5, previous + 0.1)) * 100) / 100;
-            try {
-              localStorage.setItem("hearth.zoomFactor", String(next));
-            } catch {
-              /* unavailable */
-            }
-            return next;
-          });
-          return;
-        }
-        if (event.code === "NumpadSubtract") {
-          event.preventDefault();
-          setZoom((previous) => {
-            const next = Math.round(Math.max(0.75, Math.min(1.5, previous - 0.1)) * 100) / 100;
-            try {
-              localStorage.setItem("hearth.zoomFactor", String(next));
-            } catch {
-              /* unavailable */
-            }
-            return next;
-          });
-          return;
-        }
-        if (!event.shiftKey && event.key === "0") {
-          event.preventDefault();
-          return;
-        }
+      if (event.defaultPrevented) return;
+      const zoomAction = resolveZoomShortcut(event);
+      if (zoomAction) {
+        event.preventDefault();
+        applyZoomAction(zoomAction, "keydown");
+        return;
+      }
+      if (isWindowsTopRowAccountDigit(event) && event.key === "0") {
+        event.preventDefault();
+        return;
       }
       if (
         !browserDemo &&
@@ -244,17 +233,16 @@ export function PopoutHost({
     return () => {
       window.removeEventListener("keydown", onGlobalKeyDown, true);
     };
-  }, [browserDemo]);
+  }, [browserDemo, applyZoomAction]);
   useEffect(() => {
     if (browserDemo) return;
     let active = true; let dispose: (() => void) | undefined;
-    void getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => setZoom((previous) => {
-      const next = action === "reset" ? 1 : Math.round(Math.max(0.75, Math.min(1.5, previous + (action === "in" ? 0.1 : -0.1))) * 100) / 100;
-      try { localStorage.setItem("hearth.zoomFactor", String(next)); } catch { /* unavailable */ }
-      return next;
-    })).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
+    void getCurrentWindow().listen<ZoomAction>(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
+      if (!active) return;
+      applyZoomAction(action, "menu");
+    }).then((fn) => { if (active) dispose = fn; else fn(); }).catch(() => {});
     return () => { active = false; dispose?.(); };
-  }, [browserDemo]);
+  }, [browserDemo, applyZoomAction]);
   const refreshCategories = useCallback(() => {
     if (browserDemo || typeof hearthApi.listCategories !== "function") return;
     const generation = ++categoryRefreshGen.current;
@@ -606,6 +594,12 @@ export function PopoutHost({
     ? (privacyBadge ?? demoPrivacyBadge)
     : (configLoaded ? privacyBadge : null);
   const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
+  const darkEmailMode = resolveDarkEmailMode(effectiveConfig);
+  const darkEmailDimImages = resolveDarkEmailDimImages(effectiveConfig);
+  const darkEmailSenderPrefs = useMemo(
+    () => resolveDarkEmailSenderPrefs(effectiveConfig),
+    [effectiveConfig?.layout.dark_email_sender_prefs],
+  );
   const effectiveSendDelaySeconds = isDemoFallback
     ? 0
     : resolveSendingDelaySeconds(effectiveConfig);
@@ -638,12 +632,33 @@ export function PopoutHost({
     void hearthApi.openMainSettings().catch(() => {});
   }, [browserDemo]);
 
+  const handleSetDarkEmailSenderPref = useCallback(
+    (senderEmail: string, pref: DarkEmailSenderPref | null) => {
+      setConfig((prev) => {
+        const base = prev ?? (isDemoFallbackRef.current ? BROWSER_DEMO_CONFIG : null);
+        if (!base) return prev;
+        const next = setDarkEmailSenderPref(base, senderEmail, pref);
+        if (next === base) return prev;
+        if (!browserDemo && !isDemoFallbackRef.current) {
+          void hearthApi
+            .saveConfig(next)
+            .then((saved) => setConfig(saved))
+            .catch(() => setConfig(prev));
+        }
+        return next;
+      });
+    },
+    [browserDemo],
+  );
+
   if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
     <div className="popout-body">
       {errorBanner}
       <ComposeModal
         closeRef={closeRef}
+        demoMode={isDemoFallback}
+        releaseAttachmentsOnDiscard
         onDiscard={() => { sent.current = true; }}
         privacyBadge={effectivePrivacyBadge}
         autoDraftOnOpen={autoDraftOnOpen}
@@ -699,6 +714,8 @@ export function PopoutHost({
         thread && account ? (
           <ReplyDraftCard
             closeRef={closeRef}
+            demoMode={isDemoFallback}
+            releaseAttachmentsOnDiscard
             privacyBadge={effectivePrivacyBadge}
             autoDraftOnOpen={autoDraftOnOpen}
             autoDraftOnReply={autoDraftOnReply}
@@ -785,6 +802,11 @@ export function PopoutHost({
           aiPrivacyBadge={threadAiPrivacyBadge}
           isSpam={threadIsSpam}
           loadRemoteImagesByDefault={loadRemoteImagesByDefault}
+          theme={resolvedTheme}
+          darkEmailMode={darkEmailMode}
+          darkEmailDimImages={darkEmailDimImages}
+          darkEmailSenderPrefs={darkEmailSenderPrefs}
+          onSetDarkEmailSenderPref={handleSetDarkEmailSenderPref}
           onArchive={() => void triage("archive")}
           onTrash={() => void triage("trash")}
           onMarkSpam={() => void triage("mark_spam")}

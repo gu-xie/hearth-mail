@@ -367,12 +367,21 @@
   background: var(--bg-surface-hover);
 }
 
-.msg-head {
+.msg-head-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   width: 100%;
+}
+
+.msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
@@ -388,7 +397,7 @@
   box-shadow: var(--focus-ring);
 }
 
-.message-card:not(.collapsed) .msg-head {
+.message-card:not(.collapsed) .msg-head-row {
   margin-bottom: var(--space-2-5);
 }
 
@@ -454,6 +463,100 @@
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.de-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 24px;
+  padding: 0 var(--space-2) 0 var(--space-1-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--leading-none);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.de-toggle:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.de-toggle:focus-visible {
+  outline: 1px solid transparent;
+  box-shadow: var(--focus-ring);
+}
+
+.de-toggle[aria-pressed="true"] {
+  background: var(--bg-surface-active);
+  color: var(--text-primary);
+  border-color: var(--border-hairline);
+}
+
+.de-toggle svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.de-state {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.de-state:empty {
+  display: none;
+}
+
+.de-remember {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: calc(-1 * var(--space-0-5)) 0 var(--space-2-5);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-muted);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.de-remember button {
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.de-remember button:hover {
+  color: var(--text-primary);
+}
+
+.de-remember button:focus-visible {
+  outline: 1px solid transparent;
+  box-shadow: var(--focus-ring);
 }
 
 .msg-attachment-chip {
@@ -486,7 +589,9 @@
 }
 
 .msg-head:hover .msg-chevron,
-.msg-head:focus-visible .msg-chevron {
+.msg-head:focus-visible .msg-chevron,
+.msg-head-row:hover .msg-chevron,
+.msg-head:focus-visible ~ .msg-head-trailing .msg-chevron {
   color: var(--text-secondary);
 }
 
@@ -592,6 +697,25 @@
   border-radius: var(--radius-md);
   padding: var(--space-3) var(--space-4);
   overflow: hidden;
+  transition: background var(--dur-mid) var(--ease-out);
+}
+
+.msg-html-canvas[data-canvas="dark"] {
+  background: var(--email-dark-canvas);
+}
+
+.msg-html-canvas[data-canvas="dark"] .msg-html-frame {
+  background: var(--email-dark-canvas);
+  color-scheme: dark;
+}
+
+.msg-html-canvas[data-canvas="sender-dark"] {
+  background: var(--bg-canvas);
+}
+
+.msg-html-canvas[data-canvas="sender-dark"] .msg-html-frame {
+  background: var(--bg-canvas);
+  color-scheme: dark;
 }
 
 .msg-html-canvas.is-loading {
@@ -604,14 +728,17 @@
 }
 
 .msg-html-skeleton {
-  --skeleton-base: var(--email-skeleton-base);
-  --skeleton-sheen: var(--email-skeleton-sheen);
   position: absolute;
   inset: var(--space-3) var(--space-4);
   display: flex;
   flex-direction: column;
   gap: var(--space-2-5);
   pointer-events: none;
+}
+
+.msg-html-canvas:not([data-canvas]) .msg-html-skeleton {
+  --skeleton-base: var(--email-skeleton-base);
+  --skeleton-sheen: var(--email-skeleton-sheen);
 }
 
 [data-theme="light"] .msg-html-skeleton {
@@ -666,9 +793,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .btn-triage,
+  .de-toggle,
   .message-card,
   .msg-chevron,
   .msg-content,
+  .msg-html-canvas,
   .msg-html-frame,
   .reader-empty {
     animation: none;

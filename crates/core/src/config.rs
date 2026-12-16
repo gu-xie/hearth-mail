@@ -212,6 +212,57 @@ pub enum ColorPalette {
     Pine,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DarkEmailMode {
+    Always,
+    #[default]
+    Needed,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DarkEmailSenderPref {
+    Original,
+    Dark,
+}
+
+fn deserialize_dark_email_mode_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<DarkEmailMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<DarkEmailMode>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_bool_false_compat<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
+}
+
+fn deserialize_dark_email_sender_prefs_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, DarkEmailSenderPref>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<BTreeMap<String, DarkEmailSenderPref>>::deserialize(deserializer)?;
+    let mut normalized = BTreeMap::new();
+    if let Some(map) = raw {
+        for (sender, pref) in map {
+            let key = sender.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                normalized.insert(key, pref);
+            }
+        }
+    }
+    Ok(normalized)
+}
+
 /// Backward-compatible deserializer for the legacy `[layout].palette` field.
 ///
 /// Accepts existing `config.toml` values (`indigo`, `hearth`, `pine`), omitted
@@ -243,6 +294,12 @@ pub struct LayoutConfig {
     pub theme: ThemeMode,
     #[serde(default, deserialize_with = "deserialize_palette_compat")]
     pub palette: ColorPalette,
+    #[serde(default, deserialize_with = "deserialize_dark_email_mode_compat")]
+    pub dark_email_mode: DarkEmailMode,
+    #[serde(default, deserialize_with = "deserialize_bool_false_compat")]
+    pub dark_email_dim_images: bool,
+    #[serde(default, deserialize_with = "deserialize_dark_email_sender_prefs_compat")]
+    pub dark_email_sender_prefs: BTreeMap<String, DarkEmailSenderPref>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,6 +523,9 @@ impl Default for LayoutConfig {
             density: default_density(),
             theme: default_theme(),
             palette: ColorPalette::default(),
+            dark_email_mode: DarkEmailMode::default(),
+            dark_email_dim_images: false,
+            dark_email_sender_prefs: BTreeMap::new(),
         }
     }
 }
@@ -818,6 +878,101 @@ mod tests {
         assert!(err.to_string().contains("failed to parse config.toml"));
     }
 
+    #[test]
+    fn dark_email_layout_settings_default_parse_normalize_and_round_trip() {
+        assert_eq!(DarkEmailMode::default(), DarkEmailMode::Needed);
+        let default_layout = LayoutConfig::default();
+        assert_eq!(default_layout.dark_email_mode, DarkEmailMode::Needed);
+        assert!(!default_layout.dark_email_dim_images);
+        assert!(default_layout.dark_email_sender_prefs.is_empty());
+
+        // Empty TOML and legacy SPEC_TOML without dark-email fields default cleanly.
+        for toml_src in ["", SPEC_TOML, "[layout]\ntheme = \"dark\"\n"] {
+            let parsed = parse_config(toml_src).expect("legacy config parses");
+            assert_eq!(parsed.layout.dark_email_mode, DarkEmailMode::Needed);
+            assert!(!parsed.layout.dark_email_dim_images);
+            assert!(parsed.layout.dark_email_sender_prefs.is_empty());
+        }
+
+        // Legacy JSON IPC payloads omitting dark-email fields or sending nulls parse cleanly.
+        let omitted_json: LayoutConfig = serde_json::from_str(
+            r#"{"split_inbox":true,"shortcut_map":"hearth","density":"comfortable","theme":"dark"}"#,
+        )
+        .expect("layout JSON without dark-email fields parses");
+        assert_eq!(omitted_json.dark_email_mode, DarkEmailMode::Needed);
+        assert!(!omitted_json.dark_email_dim_images);
+        assert!(omitted_json.dark_email_sender_prefs.is_empty());
+
+        let null_json: LayoutConfig = serde_json::from_str(
+            r#"{"split_inbox":true,"shortcut_map":"hearth","density":"comfortable","theme":"dark","dark_email_mode":null,"dark_email_dim_images":null,"dark_email_sender_prefs":null}"#,
+        )
+        .expect("layout JSON with null dark-email fields parses");
+        assert_eq!(null_json.dark_email_mode, DarkEmailMode::Needed);
+        assert!(!null_json.dark_email_dim_images);
+        assert!(null_json.dark_email_sender_prefs.is_empty());
+
+        // All three modes parse and round-trip via TOML and JSON.
+        for (raw, expected) in [
+            ("always", DarkEmailMode::Always),
+            ("needed", DarkEmailMode::Needed),
+            ("off", DarkEmailMode::Off),
+        ] {
+            let parsed = parse_config(&format!(
+                "[layout]\ndark_email_mode = \"{raw}\"\ndark_email_dim_images = true\n\n[layout.dark_email_sender_prefs]\n\"Newsletter@Example.COM\" = \"original\"\n\"  Alerts@Example.com  \" = \"dark\"\n"
+            ))
+            .expect("explicit dark-email TOML parses");
+            assert_eq!(parsed.layout.dark_email_mode, expected);
+            assert!(parsed.layout.dark_email_dim_images);
+            assert_eq!(
+                parsed.layout.dark_email_sender_prefs.get("newsletter@example.com"),
+                Some(&DarkEmailSenderPref::Original)
+            );
+            assert_eq!(
+                parsed.layout.dark_email_sender_prefs.get("alerts@example.com"),
+                Some(&DarkEmailSenderPref::Dark)
+            );
+            assert_eq!(parsed.layout.dark_email_sender_prefs.len(), 2);
+
+            let serialized_toml = serialize_config(&parsed).expect("serialize dark-email TOML");
+            let reparsed_toml =
+                parse_config(&serialized_toml).expect("reparse serialized dark-email TOML");
+            assert_eq!(reparsed_toml.layout, parsed.layout);
+
+            let json_str = serde_json::to_string(&parsed).expect("serialize dark-email JSON");
+            let reparsed_json: AppConfig =
+                serde_json::from_str(&json_str).expect("reparse serialized dark-email JSON");
+            assert_eq!(reparsed_json.layout, parsed.layout);
+        }
+
+        // Disk save/load round-trip with non-empty sender prefs.
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-dark-email-cfg-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = dir.join("config.toml");
+        let mut cfg = AppConfig::default();
+        cfg.layout.dark_email_mode = DarkEmailMode::Always;
+        cfg.layout.dark_email_dim_images = true;
+        cfg.layout
+            .dark_email_sender_prefs
+            .insert("billing@example.com".to_string(), DarkEmailSenderPref::Original);
+        save_config(&path, &cfg).expect("save dark-email config");
+        let loaded = load_config(&path).expect("load dark-email config");
+        assert_eq!(loaded.layout, cfg.layout);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Invalid dark_email_mode or sender pref values are rejected.
+        let bad_mode = parse_config("[layout]\ndark_email_mode = \"invert\"\n")
+            .expect_err("invalid dark_email_mode must be rejected");
+        assert!(bad_mode.to_string().contains("failed to parse config.toml"));
+
+        let bad_pref = parse_config(
+            "[layout.dark_email_sender_prefs]\n\"sender@example.com\" = \"invert\"\n",
+        )
+        .expect_err("invalid sender pref must be rejected");
+        assert!(bad_pref.to_string().contains("failed to parse config.toml"));
+    }
+
     const SPEC_TOML: &str = r#"
 [classifier]
 active = "strix"
@@ -902,7 +1057,7 @@ ask_before_cloud_fallback = true
         assert_eq!(jev.keychain_item.as_deref(), Some("hearth.jev"));
         let jev_badge = classifier_profile_privacy_badge(jev).unwrap();
         assert_eq!(jev_badge.scope, PrivacyScope::ExternalHost);
-        assert_eq!(jev_badge.label, "Sends email text to api.typesafe.ai");
+        assert_eq!(jev_badge.label, "Sends email text");
 
         // Legacy placeholder `https://api.jev.ai` upgrades cleanly to `https://api.typesafe.ai`.
         let legacy_jev = ClassifierProfile {
@@ -928,7 +1083,7 @@ ask_before_cloud_fallback = true
         );
         assert_eq!(
             classifier_profile_privacy_badge(&legacy_jev).unwrap().label,
-            "Sends email text to api.typesafe.ai"
+            "Sends email text"
         );
     }
 

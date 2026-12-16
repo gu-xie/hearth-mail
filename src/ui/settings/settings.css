@@ -966,6 +966,132 @@
   line-height: var(--leading-tight);
 }
 
+/* Darken Email Backgrounds controls */
+
+.hearth-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: var(--hairline) solid var(--border-hairline);
+}
+
+.hearth-segmented.is-disabled {
+  opacity: 0.62;
+}
+
+.hearth-segmented-btn {
+  height: 26px;
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-md);
+  font-weight: 500;
+  letter-spacing: var(--tracking-ui);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-segmented-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.hearth-segmented-btn[aria-checked="true"] {
+  background: var(--bg-surface-active);
+  border-color: var(--accent-outline);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--specular-top);
+}
+
+.hearth-segmented-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.hearth-segmented-btn:disabled {
+  color: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+.hearth-dark-email-hint {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-dark-email-help {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: var(--leading-normal);
+}
+
+.hearth-dark-email-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  font-size: var(--text-md);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.hearth-dark-email-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.hearth-dark-email-check.is-disabled {
+  color: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+.hearth-dark-email-senders {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.hearth-dark-email-clear {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-dark-email-clear:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.hearth-dark-email-clear:focus-visible {
+  outline: none;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--focus-ring);
+}
+
+.hearth-dark-email-clear:disabled {
+  color: var(--fg-disabled);
+  text-decoration: none;
+  cursor: not-allowed;
+}
+
 /* Grouped Keyboard Shortcuts Reference */
 
 .hearth-shortcut-groups {
@@ -1677,6 +1803,8 @@ details[open] > .hearth-disclosure-body {
   .hearth-settings-tab,
   .hearth-settings-tab .hearth-icon,
   .hearth-theme-choice,
+  .hearth-segmented-btn,
+  .hearth-dark-email-clear,
   .hearth-checkbox-item,
   .hearth-switch,
   .hearth-switch::after,

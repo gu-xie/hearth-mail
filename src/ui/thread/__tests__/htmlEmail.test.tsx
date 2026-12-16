@@ -131,9 +131,10 @@ describe("prepareEmailHtml", () => {
       { allowRemoteImages: false },
     );
     expect(blocked.document).toContain('<html data-hearth-frame="1">');
+    expect(blocked.document).toContain('<style data-hearth-base="1">');
     expect(blocked.document).toContain("height: auto !important;");
     expect(blocked.document).toContain("overflow-y: hidden !important;");
-    expect(blocked.document.match(/<style>/g)?.length).toBe(2);
+    expect(blocked.document.match(/<style\b[^>]*>/g)?.length).toBe(2);
     expect(blocked.document.match(/<\/style>/g)?.length).toBe(2);
 
     const blockedParsed = new DOMParser().parseFromString(blocked.document, "text/html");
@@ -149,7 +150,8 @@ describe("prepareEmailHtml", () => {
       '<img id="remote" src="https://cdn.example.com/a.png"><img id="inline" src="data:image/png;base64,iVBORw0KGgo=">',
       { allowRemoteImages: true },
     );
-    expect(allowed.document.match(/<style>/g)?.length).toBe(1);
+    expect(allowed.document).toContain('<style data-hearth-base="1">');
+    expect(allowed.document.match(/<style\b[^>]*>/g)?.length).toBe(1);
     expect(allowed.document.match(/<\/style>/g)?.length).toBe(1);
     const allowedParsed = new DOMParser().parseFromString(allowed.document, "text/html");
     expect(allowedParsed.getElementById("remote")?.getAttribute("decoding")).toBe("async");
@@ -257,10 +259,10 @@ describe("prepareEmailHtml", () => {
     expect(svgCheck.unresolvedCids).toEqual(["svg-attempt@example.com"]);
   });
 
-  it("keeps app CSP tight (only img-src adds http:) and uses narrow macOS ATS exception", () => {
+  it("keeps app CSP tight (only img-src adds blob: and http:) and uses narrow macOS ATS exception", () => {
     const tauriConf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
     expect(tauriConf.app.security.csp).toBe(
-      "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'",
+      "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'",
     );
     expect(tauriConf.app.security.csp).not.toContain("cid:");
 

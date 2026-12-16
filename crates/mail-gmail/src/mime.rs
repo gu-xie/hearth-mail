@@ -4,12 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeZone, Utc};
 use hearth_core::{
-    Account, EmailAddress, FetchedThread, HearthError, Label, LabelKind, Message, Result, Thread,
-    UserInitiatedSend,
+    build_rfc822_message, Account, EmailAddress, FetchedThread, Label, LabelKind, Message,
+    OutboundMimeOptions, Result, Thread, UserInitiatedSend,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use uuid::Uuid;
 
 use crate::crypto::{base64_decode_lenient, base64url_encode_no_pad};
 
@@ -458,151 +457,42 @@ fn parse_message_timestamp(
     None
 }
 
+/// Builds a CRLF-normalized RFC 2822 message (with optional deterministic `Message-ID` &
+/// `X-Hearth-Idempotency-Key`), using the shared Hearth MIME builder for all 4 Phase 2 MIME shapes.
+pub(crate) fn build_raw_send_rfc822(
+    account: &Account,
+    req: &UserInitiatedSend,
+    idempotency_key: Option<&str>,
+) -> Result<Vec<u8>> {
+    let clean_key = idempotency_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|k| k.replace(['\r', '\n'], " ").trim().to_string());
+    let message_id = clean_key
+        .as_deref()
+        .map(|key| crate::deterministic_message_id(&account.email, key));
+
+    build_rfc822_message(
+        account,
+        req,
+        OutboundMimeOptions {
+            include_bcc_header: true,
+            sent_at: Utc::now(),
+            message_id: message_id.as_deref(),
+            idempotency_key: clean_key.as_deref(),
+            enforce_size_limit: true,
+        },
+    )
+}
+
 /// Builds a CRLF-normalized RFC 2822 message and returns it base64url-encoded for Gmail `messages/send`.
+#[allow(dead_code)]
 pub(crate) fn build_raw_send_payload(
     account: &Account,
     req: &UserInitiatedSend,
 ) -> Result<String> {
-    if req.to.is_empty() && req.cc.is_empty() && req.bcc.is_empty() {
-        return Err(HearthError::Config(
-            "cannot send email without at least one recipient".to_string(),
-        ));
-    }
-
-    let mut msg = String::new();
-
-    let from_addr = EmailAddress {
-        name: account.display_name.clone(),
-        email: account.email.clone(),
-    };
-    push_header(&mut msg, "From", &format_address(&from_addr));
-
-    if !req.to.is_empty() {
-        push_header(&mut msg, "To", &format_address_list(&req.to));
-    }
-    if !req.cc.is_empty() {
-        push_header(&mut msg, "Cc", &format_address_list(&req.cc));
-    }
-    if !req.bcc.is_empty() {
-        push_header(&mut msg, "Bcc", &format_address_list(&req.bcc));
-    }
-
-    push_header(&mut msg, "Subject", &req.subject);
-    push_header(&mut msg, "Date", &Utc::now().to_rfc2822());
-    push_header(&mut msg, "MIME-Version", "1.0");
-
-    if let Some(reply_id) = req
-        .in_reply_to_message_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let sanitized = sanitize_header_value(reply_id);
-        let bracketed = if sanitized.starts_with('<') && sanitized.ends_with('>') {
-            sanitized
-        } else {
-            format!("<{sanitized}>")
-        };
-        push_header(&mut msg, "In-Reply-To", &bracketed);
-        push_header(&mut msg, "References", &bracketed);
-    }
-
-    let plain_body = normalize_crlf(&req.body_text);
-    if let Some(html) = req.body_html.as_deref().filter(|s| !s.trim().is_empty()) {
-        let boundary = format!("hearth-boundary-{}", Uuid::new_v4().simple());
-        push_header(
-            &mut msg,
-            "Content-Type",
-            &format!("multipart/alternative; boundary=\"{boundary}\""),
-        );
-        msg.push_str("\r\n");
-
-        msg.push_str(&format!("--{boundary}\r\n"));
-        msg.push_str("Content-Type: text/plain; charset=\"UTF-8\"\r\n");
-        msg.push_str("Content-Transfer-Encoding: 8bit\r\n\r\n");
-        msg.push_str(&plain_body);
-        if !plain_body.ends_with("\r\n") {
-            msg.push_str("\r\n");
-        }
-
-        let html_body = normalize_crlf(html);
-        msg.push_str(&format!("--{boundary}\r\n"));
-        msg.push_str("Content-Type: text/html; charset=\"UTF-8\"\r\n");
-        msg.push_str("Content-Transfer-Encoding: 8bit\r\n\r\n");
-        msg.push_str(&html_body);
-        if !html_body.ends_with("\r\n") {
-            msg.push_str("\r\n");
-        }
-
-        msg.push_str(&format!("--{boundary}--\r\n"));
-    } else {
-        push_header(&mut msg, "Content-Type", "text/plain; charset=\"UTF-8\"");
-        push_header(&mut msg, "Content-Transfer-Encoding", "8bit");
-        msg.push_str("\r\n");
-        msg.push_str(&plain_body);
-        if !plain_body.ends_with("\r\n") {
-            msg.push_str("\r\n");
-        }
-    }
-
-    Ok(base64url_encode_no_pad(msg.as_bytes()))
-}
-
-fn push_header(buf: &mut String, name: &str, value: &str) {
-    buf.push_str(name);
-    buf.push_str(": ");
-    buf.push_str(&sanitize_header_value(value));
-    buf.push_str("\r\n");
-}
-
-fn sanitize_header_value(value: &str) -> String {
-    value.replace(['\r', '\n'], " ").trim().to_string()
-}
-
-fn format_address_list(addrs: &[EmailAddress]) -> String {
-    addrs
-        .iter()
-        .map(format_address)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn format_address(addr: &EmailAddress) -> String {
-    let email = sanitize_header_value(&addr.email);
-    match addr
-        .name
-        .as_deref()
-        .map(sanitize_header_value)
-        .filter(|n| !n.is_empty())
-    {
-        Some(name) => {
-            if name.contains([',', '"', '<', '>']) {
-                let escaped = name.replace('"', "\\\"");
-                format!("\"{escaped}\" <{email}>")
-            } else {
-                format!("{name} <{email}>")
-            }
-        }
-        None => email,
-    }
-}
-
-fn normalize_crlf(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push_str("\r\n");
-        } else if ch == '\n' {
-            out.push_str("\r\n");
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+    let raw = build_raw_send_rfc822(account, req, None)?;
+    Ok(base64url_encode_no_pad(&raw))
 }
 
 #[cfg(test)]
@@ -1152,5 +1042,83 @@ mod tests {
         let fetched = gmail_thread_to_fetched(&test_gmail_account(), raw).unwrap();
         assert_eq!(fetched.thread.snippet, "Order shipped Track");
         assert_eq!(fetched.messages[0].snippet, "Order shipped Track");
+    }
+
+    #[test]
+    fn gmail_outgoing_mime_builds_all_four_attachment_and_inline_shapes() {
+        use hearth_core::OutgoingAttachment;
+
+        let account = test_account();
+        let make_req = |attachments: Vec<OutgoingAttachment>| {
+            UserInitiatedSend::from_explicit_user_action(
+                account.id.clone(),
+                vec![EmailAddress {
+                    name: Some("Sam".to_string()),
+                    email: "sam@example.com".to_string(),
+                }],
+                vec![],
+                vec![],
+                "Phase 2 MIME".to_string(),
+                "Hello [image: chart]".to_string(),
+                Some("<p>Hello <img src=\"cid:img-1@hearth.local\"></p>".to_string()),
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+            .with_attachments(attachments)
+        };
+
+        let inline_att = OutgoingAttachment {
+            id: "in-1".to_string(),
+            filename: "chart.png".to_string(),
+            mime_type: "image/png".to_string(),
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+            is_inline: true,
+            content_id: Some("img-1@hearth.local".to_string()),
+        };
+        let file_att = OutgoingAttachment {
+            id: "f-1".to_string(),
+            filename: "café.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            bytes: b"%PDF-1.4\n".to_vec(),
+            is_inline: false,
+            content_id: None,
+        };
+
+        // 1. Neither
+        let m1 = String::from_utf8(build_raw_send_rfc822(&account, &make_req(vec![]), None).unwrap()).unwrap();
+        assert!(m1.contains("Content-Type: multipart/alternative;"));
+        assert!(!m1.contains("multipart/mixed"));
+        assert!(!m1.contains("multipart/related"));
+
+        // 2. Inline only
+        let m2 = String::from_utf8(
+            build_raw_send_rfc822(&account, &make_req(vec![inline_att.clone()]), None).unwrap(),
+        )
+        .unwrap();
+        assert!(m2.contains("Content-Type: multipart/related; type=\"multipart/alternative\";"));
+        assert!(m2.contains("Content-ID: <img-1@hearth.local>"));
+        assert!(m2.contains("Content-Disposition: inline; filename=\"chart.png\""));
+        assert!(!m2.contains("multipart/mixed"));
+
+        // 3. Attachments only
+        let m3 = String::from_utf8(
+            build_raw_send_rfc822(&account, &make_req(vec![file_att.clone()]), None).unwrap(),
+        )
+        .unwrap();
+        assert!(m3.contains("Content-Type: multipart/mixed;"));
+        assert!(!m3.contains("multipart/related"));
+        assert!(m3.contains("Content-Disposition: attachment; filename=\"caf_.pdf\"; filename*=UTF-8''caf%C3%A9.pdf"));
+
+        // 4. Both
+        let m4 = String::from_utf8(
+            build_raw_send_rfc822(&account, &make_req(vec![inline_att, file_att]), None).unwrap(),
+        )
+        .unwrap();
+        assert!(m4.contains("Content-Type: multipart/mixed;"));
+        assert!(m4.contains("Content-Type: multipart/related; type=\"multipart/alternative\";"));
+        assert!(m4.contains("Content-ID: <img-1@hearth.local>"));
+        assert!(m4.contains("Content-Disposition: attachment; filename=\"caf_.pdf\""));
     }
 }

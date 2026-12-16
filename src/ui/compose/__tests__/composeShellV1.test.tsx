@@ -298,10 +298,12 @@ describe("Compose v1 Phase 1 Shell (AC 14, 16–27, 30 & Pending AI Review)", ()
       );
     });
 
-    // AC 22 / QA Deltas 2 & 4: Send later chevron and Attach paperclip are hidden in Phase 1
+    // AC 22: Send later chevron remains deferred until Phase 3; AC 38: Attach paperclip is enabled in Phase 2
     expect(container.querySelector('[data-testid="send-later-btn"]')).toBeNull();
     expect(container.querySelector(".btn-send-more")).toBeNull();
-    expect(container.querySelector('[data-testid="composer-attach-btn"]')).toBeNull();
+    const attachBtn = container.querySelector<HTMLButtonElement>('[data-testid="composer-attach-btn"]');
+    expect(attachBtn).not.toBeNull();
+    expect(attachBtn?.disabled).toBe(false);
 
     // Start an inline diff via Ask AI
     await act(async () => {

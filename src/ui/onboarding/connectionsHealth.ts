@@ -15,7 +15,7 @@ import {
   getDraftProfilePrivacyBadge,
 } from "../privacy/privacyBadge";
 import { EMPTY_GMAIL_CLIENT_STATUS, isTauriRuntime } from "./gmailSetup";
-import { secretStoreShortName } from "../shared/platform";
+import { secretStoreShortName, staysOnDeviceLabel } from "../shared/platform";
 
 export type HealthTone = "ok" | "warn" | "error" | "neutral";
 
@@ -92,7 +92,10 @@ function endpointChip(
       tone: "error",
     };
   }
-  const where = ep.badge?.label ?? "invalid URL";
+  const where =
+    ep.badge?.scope === "on_this_mac" && ep.badge.label === "Stays on this Mac"
+      ? staysOnDeviceLabel()
+      : (ep.badge?.label ?? "invalid URL");
   return {
     id,
     label,

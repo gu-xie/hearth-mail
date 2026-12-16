@@ -133,8 +133,9 @@
           <code>config.toml</code>.
         </li>
         <li>
-          <strong>Local configuration file:</strong> Non-secret preferences (layout, privacy
-          toggles, AI profile URLs and credential store item references) are stored in
+          <strong>Local configuration file:</strong> Non-secret preferences (layout, dark-mode email
+          settings and per-sender display choices, privacy toggles, AI profile URLs and credential
+          store item references) are stored in
           <code>~/Library/Application Support/Hearth Mail/config.toml</code> on macOS, or
           <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows (small settings stay in
           Roaming AppData).
@@ -244,7 +245,10 @@
         <li>
           <strong>Non-editable privacy badges:</strong> Every AI profile displays a badge computed
           strictly from its destination URL (<em>Stays on this Mac</em> / <em>Stays on this
-          PC</em>, <em>Stays on your network</em>, or naming the exact external host).
+          PC</em>, <em>Stays on your network</em>, or <em>Sends email text</em> for external cloud
+          hosts). In <strong>What Left My Mac</strong> (<strong>What Left My PC</strong> on
+          Windows), those badges appear only on AI requests and any unidentified external host, not
+          on Gmail, OAuth, or app update checks.
         </li>
         <li>
           <strong>Local-only mode:</strong> Turning on <strong>Local-only mode</strong> in
@@ -308,7 +312,9 @@
         <li>
           <strong>Remote images in HTML emails:</strong> You can disable automatic loading of
           remote images in <strong>Settings &rarr; Privacy</strong> so remote images load only when
-          you explicitly click <strong>Load images</strong> on a message.
+          you explicitly click <strong>Load images</strong> on a message. Dark-mode adaptation for
+          HTML email bodies runs strictly locally inside the app with zero network requests, never
+          fetches or samples remote images, and leaves your stored email HTML unchanged.
         </li>
       </ul>
 

@@ -1,4 +1,5 @@
 pub mod ai_discovery;
+pub mod attachment_validation;
 pub mod attachments;
 pub mod commands;
 pub mod connections_health;
@@ -6,8 +7,10 @@ pub mod contact_sources;
 #[cfg(any(target_os = "windows", test))]
 pub mod data_migration;
 pub mod default_mail;
+pub mod draft_attachments;
 pub mod events;
 pub mod fake_provider;
+pub mod image_processing;
 pub mod lifecycle;
 pub mod macos_install;
 pub mod mailto;
@@ -54,6 +57,23 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "save_message_attachment",
     "preview_message_attachment",
     "cancel_attachment_download",
+    "pick_draft_attachments",
+    "add_draft_attachment_from_path",
+    "add_draft_attachment_from_bytes",
+    "cancel_draft_attachment",
+    "import_message_attachment_to_draft",
+    "import_message_inline_image_to_draft",
+    "list_draft_attachments",
+    "get_draft_attachment_data_url",
+    "get_draft_attachment_data_urls_batch",
+    "preview_draft_attachment",
+    "update_draft_attachment",
+    "remove_draft_attachment",
+    "release_draft_attachments",
+    "reconcile_draft_attachments",
+    "sweep_orphan_draft_attachments",
+    "clone_draft_attachments",
+    "migrate_draft_attachments_account",
     "enqueue_op",
     "undo_op",
     "list_unresolved_ops",
@@ -199,6 +219,56 @@ impl SettingsMenuDedupe {
     }
 }
 
+#[derive(Default)]
+struct LastFocusedWindow {
+    label: std::sync::Mutex<Option<String>>,
+}
+
+impl LastFocusedWindow {
+    fn set(&self, label: &str) {
+        if let Ok(mut guard) = self.label.lock() {
+            *guard = Some(label.to_string());
+        }
+    }
+
+    fn clear_if(&self, label: &str) {
+        if let Ok(mut guard) = self.label.lock() {
+            if guard.as_deref() == Some(label) {
+                *guard = None;
+            }
+        }
+    }
+
+    fn get(&self) -> Option<String> {
+        self.label.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
+/// Picks the target window label for a `MenuEventDispatch::FocusedWindow` menu action.
+///
+/// Prefers any window currently reporting `is_focused() == true`. On Windows, WebView2 child
+/// HWND focus or native Win32 menu dismissal can leave every top-level window reporting
+/// `is_focused() == false`, so fall back to the most recently focused open window and finally
+/// `"main"` so View menu clicks (Zoom In/Out/Actual Size, Toggle Sidebar/List) never drop.
+fn select_focused_menu_target<'a>(
+    focused_label: Option<&'a str>,
+    last_focused: Option<&'a str>,
+    open_labels: &[&'a str],
+) -> Option<&'a str> {
+    if let Some(label) = focused_label {
+        return Some(label);
+    }
+    if let Some(last) = last_focused {
+        if open_labels.contains(&last) {
+            return Some(last);
+        }
+    }
+    if open_labels.contains(&"main") {
+        return Some("main");
+    }
+    open_labels.first().copied()
+}
+
 fn focus_main_and_emit(app: &tauri::AppHandle, event_name: &str, action: &str) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
@@ -298,17 +368,52 @@ fn windows_help_menu_item_ids() -> &'static [&'static str] {
     &[MENU_ID_RELEASE_NOTES, MENU_ID_CHECK_UPDATES, MENU_ID_ABOUT]
 }
 
-/// Returns the menu accelerator for `View -> Actual Size` on the given platform.
+/// Returns the label and native menu accelerator for `View -> Zoom In` on the given platform.
 ///
-/// - macOS: `CmdOrCtrl+0` (`⌘0`).
-/// - Windows: `Ctrl+Numpad0` (`VK_NUMPAD0`) so `Actual Size` has a native keyboard reset
-///   without intercepting top-row `Ctrl+0` (`VK_0`), which stays bound to All Accounts.
-fn zoom_reset_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
+/// - macOS: `"Zoom In"` with native `CmdOrCtrl+=` (`⌘=`).
+/// - Windows: display-only `"Zoom In\tCtrl++"` with no Win32 `HACCEL` entry. Tauri's Windows
+///   `msg_hook` runs `TranslateAcceleratorW((*msg).hwnd, haccel, msg)` against the focused
+///   WebView2 child HWND (not the subclassed top-level window), which can swallow matched keys
+///   before WebView2 receives them without invoking `on_menu_event`. Zoom shortcuts are handled
+///   directly in the webview keydown listener (main window and pop-outs), while clicking the
+///   View menu item still emits `hearth://zoom`.
+fn zoom_in_menu_spec_for_platform(is_macos: bool) -> (&'static str, Option<&'static str>) {
     if is_macos {
-        Some("CmdOrCtrl+0")
+        ("Zoom In", Some("CmdOrCtrl+="))
     } else {
-        Some("Ctrl+Numpad0")
+        ("Zoom In\tCtrl++", None)
     }
+}
+
+/// Returns the label and native menu accelerator for `View -> Zoom Out` on the given platform.
+///
+/// - macOS: `"Zoom Out"` with native `CmdOrCtrl+-` (`⌘-`).
+/// - Windows: display-only `"Zoom Out\tCtrl+-"` with no Win32 `HACCEL` entry (handled in webview).
+fn zoom_out_menu_spec_for_platform(is_macos: bool) -> (&'static str, Option<&'static str>) {
+    if is_macos {
+        ("Zoom Out", Some("CmdOrCtrl+-"))
+    } else {
+        ("Zoom Out\tCtrl+-", None)
+    }
+}
+
+/// Returns the label and native menu accelerator for `View -> Actual Size` on the given platform.
+///
+/// - macOS: `"Actual Size"` with native `CmdOrCtrl+0` (`⌘0`).
+/// - Windows: display-only `"Actual Size\tCtrl+Numpad0"` with no Win32 `HACCEL` entry (handled
+///   in webview alongside `Ctrl+Shift+0`, while top-row `Ctrl+0..9` stay bound to accounts).
+fn zoom_reset_menu_spec_for_platform(is_macos: bool) -> (&'static str, Option<&'static str>) {
+    if is_macos {
+        ("Actual Size", Some("CmdOrCtrl+0"))
+    } else {
+        ("Actual Size\tCtrl+Numpad0", None)
+    }
+}
+
+/// Returns the menu accelerator for `View -> Actual Size` on the given platform.
+#[cfg_attr(not(test), allow(dead_code))]
+fn zoom_reset_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
+    zoom_reset_menu_spec_for_platform(is_macos).1
 }
 
 /// Returns the menu accelerator for `View -> Toggle Sidebar` on the given platform.
@@ -378,14 +483,25 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::select_all(app, None)?)
         .build()?;
 
-    let zoom_in = MenuItemBuilder::with_id("view_zoom_in", "Zoom In")
-        .accelerator("CmdOrCtrl+=")
-        .build(app)?;
-    let zoom_out = MenuItemBuilder::with_id("view_zoom_out", "Zoom Out")
-        .accelerator("CmdOrCtrl+-")
-        .build(app)?;
-    let mut zoom_reset_builder = MenuItemBuilder::with_id("view_zoom_reset", "Actual Size");
-    if let Some(accel) = zoom_reset_accelerator_for_platform(cfg!(target_os = "macos")) {
+    let (zoom_in_label, zoom_in_accel) = zoom_in_menu_spec_for_platform(cfg!(target_os = "macos"));
+    let mut zoom_in_builder = MenuItemBuilder::with_id("view_zoom_in", zoom_in_label);
+    if let Some(accel) = zoom_in_accel {
+        zoom_in_builder = zoom_in_builder.accelerator(accel);
+    }
+    let zoom_in = zoom_in_builder.build(app)?;
+
+    let (zoom_out_label, zoom_out_accel) =
+        zoom_out_menu_spec_for_platform(cfg!(target_os = "macos"));
+    let mut zoom_out_builder = MenuItemBuilder::with_id("view_zoom_out", zoom_out_label);
+    if let Some(accel) = zoom_out_accel {
+        zoom_out_builder = zoom_out_builder.accelerator(accel);
+    }
+    let zoom_out = zoom_out_builder.build(app)?;
+
+    let (zoom_reset_label, zoom_reset_accel) =
+        zoom_reset_menu_spec_for_platform(cfg!(target_os = "macos"));
+    let mut zoom_reset_builder = MenuItemBuilder::with_id("view_zoom_reset", zoom_reset_label);
+    if let Some(accel) = zoom_reset_accel {
         zoom_reset_builder = zoom_reset_builder.accelerator(accel);
     }
     let zoom_reset = zoom_reset_builder.build(app)?;
@@ -493,6 +609,8 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     // #121: any queued mutation left in `in_flight` after a prior crash or force-quit
     // must return to `pending` so the scheduler drains it on startup.
     let _ = hearth_ops::OpEngine::new(state.db.clone()).recover_in_flight_ops();
+    // Phase 2 (AC 49): prune stale send_queue_attachments pins, released unpinned rows, and 0-ref blobs.
+    let _ = hearth_core::sweep_startup_orphans(&state.db);
     state.sync_account_recovery_manifest();
 
     let sink: Arc<dyn commands::HearthEventSink> =
@@ -654,6 +772,7 @@ pub fn run() {
         .manage(app_state)
         .manage(updater::UpdaterState::default())
         .manage(SettingsMenuDedupe::default())
+        .manage(LastFocusedWindow::default())
         .manage(window_menu::WindowMenuState::default())
         .manage(mailto::MailtoQueueState::default())
         .setup(move |app| {
@@ -733,12 +852,21 @@ pub fn run() {
                     event: name,
                     action,
                 } => {
-                    if let Some(window) = app
-                        .webview_windows()
-                        .into_values()
-                        .find(|window| window.is_focused().unwrap_or(false))
-                    {
-                        let _ = app.emit_to(window.label(), name, action);
+                    let windows = app.webview_windows();
+                    let focused_label = windows
+                        .iter()
+                        .find(|(_, window)| window.is_focused().unwrap_or(false))
+                        .map(|(label, _)| label.as_str());
+                    let last_focused = app
+                        .try_state::<LastFocusedWindow>()
+                        .and_then(|state| state.get());
+                    let open_labels: Vec<&str> = windows.keys().map(String::as_str).collect();
+                    if let Some(target_label) = select_focused_menu_target(
+                        focused_label,
+                        last_focused.as_deref(),
+                        &open_labels,
+                    ) {
+                        let _ = app.emit_to(target_label, name, action);
                     }
                 }
                 MenuEventDispatch::ExitApp => {
@@ -811,12 +939,20 @@ pub fn run() {
                 }
             }
             if let WindowEvent::Focused(focused) = event {
+                if *focused {
+                    if let Some(last_focused) = window.try_state::<LastFocusedWindow>() {
+                        last_focused.set(window.label());
+                    }
+                }
                 window_menu::handle_window_focus_change(window, *focused);
                 if let Some(scheduler) = window.try_state::<sync_scheduler::SyncScheduler>() {
                     scheduler.try_send(sync_scheduler::SyncTrigger::WindowFocused(*focused));
                 }
             }
             if matches!(event, WindowEvent::Destroyed) {
+                if let Some(last_focused) = window.try_state::<LastFocusedWindow>() {
+                    last_focused.clear_if(window.label());
+                }
                 window_menu::handle_window_destroyed(window);
             }
         })
@@ -843,6 +979,23 @@ pub fn run() {
             attachments::save_message_attachment,
             attachments::preview_message_attachment,
             attachments::cancel_attachment_download,
+            draft_attachments::pick_draft_attachments,
+            draft_attachments::add_draft_attachment_from_path,
+            draft_attachments::add_draft_attachment_from_bytes,
+            draft_attachments::cancel_draft_attachment,
+            draft_attachments::import_message_attachment_to_draft,
+            draft_attachments::import_message_inline_image_to_draft,
+            draft_attachments::list_draft_attachments,
+            draft_attachments::get_draft_attachment_data_url,
+            draft_attachments::get_draft_attachment_data_urls_batch,
+            draft_attachments::preview_draft_attachment,
+            draft_attachments::update_draft_attachment,
+            draft_attachments::remove_draft_attachment,
+            draft_attachments::release_draft_attachments,
+            draft_attachments::reconcile_draft_attachments,
+            draft_attachments::sweep_orphan_draft_attachments,
+            draft_attachments::clone_draft_attachments,
+            draft_attachments::migrate_draft_attachments_account,
             commands::enqueue_op,
             commands::undo_op,
             commands::list_unresolved_ops,
@@ -1000,6 +1153,7 @@ mod tests {
             in_reply_to_message_id: None,
             thread_id: None,
             user_confirmed_send: false,
+            attachment_ids: vec![],
         };
         assert!(matches!(
             validate_send_request(req),
@@ -1072,6 +1226,7 @@ mod tests {
             events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
             events::EVENT_MAILTO_OPEN,
             events::EVENT_STORAGE_STATUS,
+            events::EVENT_DRAFT_ATTACHMENT_PROGRESS,
             EVENT_MENU,
         ];
         for e in events {
@@ -1170,6 +1325,18 @@ mod tests {
             top_level_menu_titles_for_platform(true),
             &["Hearth Mail", "Edit", "View", "Window"]
         );
+        assert_eq!(
+            zoom_in_menu_spec_for_platform(true),
+            ("Zoom In", Some("CmdOrCtrl+="))
+        );
+        assert_eq!(
+            zoom_out_menu_spec_for_platform(true),
+            ("Zoom Out", Some("CmdOrCtrl+-"))
+        );
+        assert_eq!(
+            zoom_reset_menu_spec_for_platform(true),
+            ("Actual Size", Some("CmdOrCtrl+0"))
+        );
         assert_eq!(zoom_reset_accelerator_for_platform(true), Some("CmdOrCtrl+0"));
         assert_eq!(
             sidebar_accelerator_for_platform(true),
@@ -1192,13 +1359,48 @@ mod tests {
         assert_eq!(MENU_LABEL_EXIT, "Exit");
         assert_eq!(MENU_LABEL_ABOUT, "About Hearth Mail");
         assert_eq!(MENU_LABEL_RELEASE_NOTES, "Release Notes");
-        // Windows Actual Size binds Ctrl+Numpad0 (avoiding top-row Ctrl+0 account switch collision)
+        // Windows zoom items show shortcut hints via `\t` without Win32 HACCEL bindings so
+        // TranslateAcceleratorW never swallows keys before WebView2 receives them.
         assert_eq!(
-            zoom_reset_accelerator_for_platform(false),
-            Some("Ctrl+Numpad0")
+            zoom_in_menu_spec_for_platform(false),
+            ("Zoom In\tCtrl++", None)
         );
+        assert_eq!(
+            zoom_out_menu_spec_for_platform(false),
+            ("Zoom Out\tCtrl+-", None)
+        );
+        assert_eq!(
+            zoom_reset_menu_spec_for_platform(false),
+            ("Actual Size\tCtrl+Numpad0", None)
+        );
+        assert_eq!(zoom_reset_accelerator_for_platform(false), None);
         // AltGr guard on Toggle Sidebar stays intact
         assert_eq!(sidebar_accelerator_for_platform(false), None);
+    }
+
+    #[test]
+    fn focused_menu_target_falls_back_to_last_focused_and_main_window() {
+        let open = ["main", "thread-1"];
+        assert_eq!(
+            select_focused_menu_target(Some("thread-1"), Some("main"), &open),
+            Some("thread-1")
+        );
+        // When WebView2 child focus leaves is_focused() false, prefer the last focused window.
+        assert_eq!(
+            select_focused_menu_target(None, Some("thread-1"), &open),
+            Some("thread-1")
+        );
+        // Closed pop-out falls back to main.
+        assert_eq!(
+            select_focused_menu_target(None, Some("thread-closed"), &open),
+            Some("main")
+        );
+        assert_eq!(select_focused_menu_target(None, None, &open), Some("main"));
+        assert_eq!(
+            select_focused_menu_target(None, None, &["compose-1"]),
+            Some("compose-1")
+        );
+        assert_eq!(select_focused_menu_target(None, None, &[]), None);
     }
 
     #[test]

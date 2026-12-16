@@ -6,16 +6,17 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use hearth_core::{
-    begin_send_intent, compute_body_hash, enqueue_send, imap_password_secret_key, inspect_db_file,
-    needs_encryption_migration, open_or_migrate_encrypted_db,
-    open_or_migrate_encrypted_db_with_fault_hook, open_or_migrate_encrypted_db_with_secrets,
-    reset_encrypted_database, reset_encrypted_database_with_secrets, sqlcipher_version,
-    staging_path, Database, DbFileState, DbKey, DbKeyStore, DbOpenStatus, DbUnlockError,
-    EmailAddress, ImapAccountConfig, ImapPreset, ImapTlsMode, InMemoryDbKeyStore,
-    InMemorySecretStore, KeyLookup, MigrationFaultPoint, MigrationPhase, MigrationProgress,
-    NetworkLogEntry, NetworkLogPurpose, NewQueuedSend, NewSendIntent, QueuedSendPayload,
-    SecretStore, SecretStoreDbKeyStore, SendQueueKind, SenderRuleSource, UpsertSenderRule,
-    DB_ENCRYPTION_KEY_SECRET_KEY, PRIMARY_CATEGORY_ID, SQLITE_PLAINTEXT_HEADER,
+    begin_send_intent, compute_body_hash, enqueue_send, imap_password_secret_key,
+    insert_draft_attachment, inspect_db_file, needs_encryption_migration,
+    open_or_migrate_encrypted_db, open_or_migrate_encrypted_db_with_fault_hook,
+    open_or_migrate_encrypted_db_with_secrets, reset_encrypted_database,
+    reset_encrypted_database_with_secrets, sqlcipher_version, staging_path, Database, DbFileState,
+    DbKey, DbKeyStore, DbOpenStatus, DbUnlockError, DraftAttachmentInsert, EmailAddress,
+    ImapAccountConfig, ImapPreset, ImapTlsMode, InMemoryDbKeyStore, InMemorySecretStore, KeyLookup,
+    MigrationFaultPoint, MigrationPhase, MigrationProgress, NetworkLogEntry, NetworkLogPurpose,
+    NewQueuedSend, NewSendIntent, QueuedSendPayload, SecretStore, SecretStoreDbKeyStore,
+    SendQueueKind, SenderRuleSource, UpsertSenderRule, DB_ENCRYPTION_KEY_SECRET_KEY,
+    PRIMARY_CATEGORY_ID, SQLITE_PLAINTEXT_HEADER,
 };
 use rusqlite::{params, Connection, OpenFlags};
 
@@ -268,7 +269,30 @@ fn seed_full_representative_db(db: &Database) {
     )
     .expect("begin send intent");
 
-    // 8. send_queue
+    // 8. draft_attachment_blobs + draft_attachments + send_queue + send_queue_attachments
+    let seeded_att = insert_draft_attachment(
+        db,
+        DraftAttachmentInsert {
+            id: Some("draft-att-1".to_string()),
+            draft_id: "draft-local-1".to_string(),
+            account_id: "acc-gmail-1".to_string(),
+            file_name: "confidential-attachment.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            bytes: b"Confidential attachment bytes AttachmentBlobNeedle-6677".to_vec(),
+            is_inline: false,
+            content_id: None,
+            display_width: None,
+            alt_text: None,
+            width: None,
+            height: None,
+            original_bytes: None,
+            original_width: None,
+            original_height: None,
+            use_original_size: false,
+        },
+    )
+    .expect("seed draft attachment");
+
     enqueue_send(
         db,
         NewQueuedSend {
@@ -290,6 +314,7 @@ fn seed_full_representative_db(db: &Database) {
                 body_html: None,
                 thread_id: Some("thr-1".to_string()),
                 in_reply_to_message_id: Some("msg-1".to_string()),
+                attachment_ids: vec![seeded_att.id],
                 user_confirmed_send: true,
             },
             send_at: now,
@@ -409,6 +434,7 @@ fn grep_test_zero_plaintext_bytes_across_all_data_dir_files() {
         b"Plain text secret message body Needle-9933",
         b"HTML secret message body Needle-4455",
         b"LocalDraftNeedle-5566",
+        b"AttachmentBlobNeedle-6677",
         b"pat@example.com",
         b"alex@example.com",
         b"sam@example.com",
@@ -465,6 +491,9 @@ fn full_table_plaintext_upgrade_preserves_every_row_user_version_and_credentials
             "network_log",
             "send_intents",
             "send_queue",
+            "send_queue_attachments",
+            "draft_attachment_blobs",
+            "draft_attachments",
             "sender_rules",
             "sender_bundle_prefs",
             "app_metadata",
@@ -582,6 +611,7 @@ fn full_table_plaintext_upgrade_preserves_every_row_user_version_and_credentials
         b"Confidential Q4 Plan Needle-7711",
         b"Plain text secret message body Needle-9933",
         b"LocalDraftNeedle-5566",
+        b"AttachmentBlobNeedle-6677",
     ];
     let hits = scan_dir_for_needles(&dir, needles);
     assert!(hits.is_empty(), "plaintext leaked after upgrade: {hits:?}");

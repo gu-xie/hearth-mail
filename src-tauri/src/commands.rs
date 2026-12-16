@@ -12,21 +12,25 @@ use hearth_classify::{
 };
 use hearth_core::{
     begin_send_intent, claim_send_by_id, classify_endpoint_privacy, compute_body_hash,
-    count_in_flight_send_intents, count_sending_sends, enqueue_send, get_send_intent,
-    imap_password_secret_key, imap_preset_defaults, list_active_outbox, list_queued_sends,
-    list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
-    mark_send_intent_unknown, normalize_app_password, redact_secret, retry_failed,
-    undo_queued_send as core_undo_queued_send, Account, AccountTabSource, AppConfig,
-    BeginSendIntentOutcome, Category, ClassifierProfileKind, ContactIndexState,
-    ContactSearchRequest, ContactSuggestion, DecisionResponse, DraftProvider, DraftRequest,
-    DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus, HearthError,
-    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode,
-    MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent, OpKind,
-    Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload, SendIntent,
-    SendIntentStatus, SendQueueKind, SendQueueRow, SendQueueStatus, SendResult, SenderBundlePref,
-    SenderRule, SenderRuleSource, SyncResult, Thread, ThreadClassificationUpdate,
-    UndoQueuedSendOutcome, UpsertSenderRule, UserInitiatedSend,
-    DEFAULT_CONTACT_BACKFILL_BATCH_SIZE,
+    count_in_flight_send_intents, count_sending_sends, edit_queued_send as core_edit_queued_send,
+    enqueue_send, estimate_encoded_message_size, get_send_intent,
+    get_send_queue_attachment_counts, get_send_queue_attachment_counts_batch,
+    imap_password_secret_key, imap_preset_defaults, list_active_outbox,
+    list_draft_attachments_by_ids, list_queued_sends, list_unresolved_send_intents,
+    mark_send_intent_failed, mark_send_intent_sent, mark_send_intent_unknown,
+    normalize_app_password, redact_secret, release_draft_attachments as core_release_draft_attachments,
+    resolve_outgoing_attachments_by_ids, retry_failed, undo_queued_send as core_undo_queued_send,
+    Account, AccountTabSource, AppConfig, BeginSendIntentOutcome, Category, ClassifierProfileKind,
+    ContactIndexState, ContactSearchRequest, ContactSuggestion, DecisionResponse, DraftProvider,
+    DraftRequest, DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus,
+    HearthError, ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset,
+    ImapTlsMode, MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent,
+    OpKind, Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload,
+    SendIntent, SendIntentStatus, SendQueueAttachmentCounts, SendQueueKind, SendQueueRow,
+    SendQueueStatus, SendResult, SenderBundlePref, SenderRule, SenderRuleSource, SyncResult,
+    Thread, ThreadClassificationUpdate, UndoQueuedSendOutcome, UpsertSenderRule,
+    UserInitiatedSend, DEFAULT_CONTACT_BACKFILL_BATCH_SIZE, MAX_ATTACHMENT_COUNT,
+    MAX_ENCODED_MESSAGE_BYTES,
 };
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailProvider};
 use hearth_mail_imap::ImapProvider;
@@ -36,6 +40,7 @@ use hearth_ops::{
     OpStatusEvent as OpsStatusEvent, ThreadUpdatedEvent as OpsThreadUpdatedEvent,
 };
 
+use crate::draft_attachments::DraftAttachmentItem;
 use crate::events::{
     AccountAuthChangedEvent, ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent,
     OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent,
@@ -102,6 +107,8 @@ pub struct SendMessageRequest {
     pub thread_id: Option<String>,
     /// HARD RULE #1: Must be `true` from an explicit UI Send button action.
     pub user_confirmed_send: bool,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +152,10 @@ pub struct OutboxItem {
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub attachment_count: usize,
+    #[serde(default)]
+    pub inline_image_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +165,10 @@ pub struct UndoQueuedSendResult {
     pub draft_id: Option<String>,
     pub kind: String,
     pub request: SendMessageRequest,
+    #[serde(default)]
+    pub attachments: Vec<DraftAttachmentItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +215,7 @@ pub enum SendExecutionOutcome {
     },
     Failed {
         message: String,
+        error_code: Option<String>,
     },
 }
 
@@ -1218,6 +1234,72 @@ pub fn revert_move_category_sender_rule_with_sink(
         .collect())
 }
 
+fn is_smtp_permanent_5xx(message: &str) -> bool {
+    if !message.contains("SMTP") {
+        return false;
+    }
+    let bytes = message.as_bytes();
+    for i in 0..bytes.len().saturating_sub(5) {
+        if bytes[i] == b'('
+            && bytes[i + 1] == b'5'
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3].is_ascii_digit()
+            && bytes[i + 4] == b')'
+            && bytes[i + 5] == b':'
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Classifies a definitive send failure into `"size_limit"`, `"blocked_type"`, `"auth"`, or `"other"`.
+pub fn classify_send_failure_code(err: Option<&HearthError>, message: &str) -> &'static str {
+    if matches!(
+        err,
+        Some(HearthError::AuthRequired { .. } | HearthError::AuthDeadToken { .. })
+    ) {
+        return "auth";
+    }
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("illegal attachment")
+        || lower.contains("blocked for security")
+        || lower.contains("blocked file type")
+        || lower.contains("prohibited attachment")
+        || lower.contains("unacceptable content")
+        || lower.contains("attachment rejected")
+        || (lower.contains("attachment") && lower.contains("blocked"))
+        || (lower.contains("5.7.0") && lower.contains("security"))
+        || (lower.contains("5.7.1") && lower.contains("attachment"))
+    {
+        return "blocked_type";
+    }
+    if lower.contains("http 413")
+        || lower.contains("payload too large")
+        || lower.contains("request entity too large")
+        || lower.contains("message size exceeded")
+        || lower.contains("exceeds maximum size")
+        || lower.contains("exceeds fixed maximum")
+        || lower.contains("message too large")
+        || lower.contains("size limit")
+        || lower.contains("over the 25 mb limit")
+        || lower.contains("exceeds the 25 mb")
+        || lower.contains("5.3.4")
+        || lower.contains("(552):")
+    {
+        return "size_limit";
+    }
+    if lower.contains("oauth")
+        || lower.contains("invalid_grant")
+        || lower.contains("authentication failed")
+        || lower.contains("sign in again")
+        || lower.contains("reconnect")
+    {
+        return "auth";
+    }
+    "other"
+}
+
 pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
     match err {
         HearthError::ExplicitSendConfirmationRequired
@@ -1240,6 +1322,9 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
                 return false;
             }
             if message.contains("HTTP 4") {
+                return true;
+            }
+            if is_smtp_permanent_5xx(message) {
                 return true;
             }
             message.contains("OAuth")
@@ -1280,14 +1365,63 @@ pub async fn send_message_with_sink_detailed(
     req: SendMessageRequest,
     idempotency_key: Option<String>,
 ) -> SendExecutionOutcome {
-    let confirmed = match validate_send_request(req) {
+    let attachment_ids = req.attachment_ids.clone();
+    let mut confirmed = match validate_send_request(req) {
         Ok(c) => c,
         Err(err) => {
+            let msg = err.to_string();
+            let code = classify_send_failure_code(Some(&err), &msg).to_string();
             return SendExecutionOutcome::Failed {
-                message: err.to_string(),
+                message: msg,
+                error_code: Some(code),
             };
         }
     };
+    if !attachment_ids.is_empty() {
+        if attachment_ids.len() > MAX_ATTACHMENT_COUNT {
+            return SendExecutionOutcome::Failed {
+                message: "You can attach up to 50 files and images.".to_string(),
+                error_code: Some("other".to_string()),
+            };
+        }
+        let outgoing = match resolve_outgoing_attachments_by_ids(
+            &state.db,
+            &confirmed.account_id,
+            &attachment_ids,
+        ) {
+            Ok(items) => items,
+            Err(err) => {
+                return SendExecutionOutcome::Failed {
+                    message: format!("An attachment is missing: {err}"),
+                    error_code: Some("other".to_string()),
+                };
+            }
+        };
+        let part_sizes: Vec<usize> = outgoing.iter().map(|a| a.bytes.len()).collect();
+        let encoded_total = estimate_encoded_message_size(
+            confirmed.body_text.len(),
+            confirmed.body_html.as_deref().map_or(0, str::len),
+            &part_sizes,
+        );
+        if encoded_total > MAX_ENCODED_MESSAGE_BYTES {
+            let mb = encoded_total as f64 / (1024.0 * 1024.0);
+            let has_inline = outgoing.iter().any(|a| a.is_inline);
+            let msg = if has_inline {
+                format!(
+                    "Attachments and images are over the 25 MB limit (encoded size {mb:.1} MB). Remove something or make an image smaller to send."
+                )
+            } else {
+                format!(
+                    "Attachments are over the 25 MB limit (encoded size {mb:.1} MB). Remove or replace a file to send."
+                )
+            };
+            return SendExecutionOutcome::Failed {
+                message: msg,
+                error_code: Some("size_limit".to_string()),
+            };
+        }
+        confirmed = confirmed.with_attachments(outgoing);
+    }
     let key = idempotency_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
@@ -1297,6 +1431,7 @@ pub async fn send_message_with_sink_detailed(
         Err(err) => {
             return SendExecutionOutcome::Failed {
                 message: err.to_string(),
+                error_code: Some("other".to_string()),
             };
         }
     };
@@ -1342,6 +1477,7 @@ pub async fn send_message_with_sink_detailed(
         Err(err) => {
             return SendExecutionOutcome::Failed {
                 message: err.to_string(),
+                error_code: Some("other".to_string()),
             };
         }
     }
@@ -1355,7 +1491,10 @@ pub async fn send_message_with_sink_detailed(
     } else if !state.demo_mode && account.provider == MailProviderKind::Imap {
         if let Err(msg) = ensure_imap_auth_allowed(state, sink, &account.id) {
             let _ = mark_send_intent_failed(&state.db, &key, &msg);
-            return SendExecutionOutcome::Failed { message: msg };
+            return SendExecutionOutcome::Failed {
+                message: msg,
+                error_code: Some("auth".to_string()),
+            };
         }
         state
             .imap_provider
@@ -1372,6 +1511,7 @@ pub async fn send_message_with_sink_detailed(
             if let Err(err) = mark_send_intent_sent(&state.db, &key, &result.provider_message_id) {
                 return SendExecutionOutcome::Failed {
                     message: err.to_string(),
+                    error_code: Some("other".to_string()),
                 };
             }
             let _ = state.db.index_sent_message_contacts(
@@ -1420,7 +1560,11 @@ pub async fn send_message_with_sink_detailed(
             }
             if is_definitive_pre_accept_send_error(&err) {
                 let _ = mark_send_intent_failed(&state.db, &key, &msg);
-                SendExecutionOutcome::Failed { message: msg }
+                let code = classify_send_failure_code(Some(&err), &msg).to_string();
+                SendExecutionOutcome::Failed {
+                    message: msg,
+                    error_code: Some(code),
+                }
             } else {
                 let _ = mark_send_intent_unknown(&state.db, &key, &msg);
                 SendExecutionOutcome::Unknown { message: msg }
@@ -1440,7 +1584,7 @@ pub async fn send_message_with_sink(
         SendExecutionOutcome::RateLimited { message, .. }
         | SendExecutionOutcome::Offline { message }
         | SendExecutionOutcome::AlreadyInFlightOrUnknown { message }
-        | SendExecutionOutcome::Failed { message } => Err(message),
+        | SendExecutionOutcome::Failed { message, .. } => Err(message),
         SendExecutionOutcome::Unknown { message } => Err(format!(
             "Send outcome is unknown. Check Sent before retrying. ({message})"
         )),
@@ -3502,7 +3646,10 @@ fn parse_send_queue_kind(raw: Option<&str>, req: &SendMessageRequest) -> SendQue
     }
 }
 
-fn send_queue_row_to_outbox_item(row: SendQueueRow) -> Result<OutboxItem, String> {
+fn send_queue_row_to_outbox_item(
+    row: SendQueueRow,
+    counts: SendQueueAttachmentCounts,
+) -> Result<OutboxItem, String> {
     let payload = row.parse_payload().map_err(err_str)?;
     Ok(OutboxItem {
         id: row.id,
@@ -3522,11 +3669,25 @@ fn send_queue_row_to_outbox_item(row: SendQueueRow) -> Result<OutboxItem, String
         last_error: row.last_error,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        attachment_count: counts.attachment_count,
+        inline_image_count: counts.inline_image_count,
     })
 }
 
-fn send_queue_row_to_undo_result(row: SendQueueRow) -> Result<UndoQueuedSendResult, String> {
+fn send_queue_row_to_undo_result(
+    state: &AppState,
+    row: SendQueueRow,
+) -> Result<UndoQueuedSendResult, String> {
     let payload = row.parse_payload().map_err(err_str)?;
+    let attachments: Vec<DraftAttachmentItem> = if payload.attachment_ids.is_empty() {
+        Vec::new()
+    } else {
+        list_draft_attachments_by_ids(&state.db, &row.account_id, &payload.attachment_ids)
+            .map_err(err_str)?
+            .into_iter()
+            .map(DraftAttachmentItem::from)
+            .collect()
+    };
     Ok(UndoQueuedSendResult {
         id: row.id,
         account_id: row.account_id,
@@ -3543,7 +3704,10 @@ fn send_queue_row_to_undo_result(row: SendQueueRow) -> Result<UndoQueuedSendResu
             in_reply_to_message_id: payload.in_reply_to_message_id,
             thread_id: payload.thread_id,
             user_confirmed_send: payload.user_confirmed_send,
+            attachment_ids: payload.attachment_ids,
         },
+        attachments,
+        last_error: row.last_error,
     })
 }
 
@@ -3554,6 +3718,39 @@ pub async fn queue_send_with_sink(
 ) -> Result<QueueSendResult, String> {
     // HARD RULE #1: Must be created by explicit user Send confirmation.
     let _confirmed = validate_send_request(req.message.clone()).map_err(err_str)?;
+    if !req.message.attachment_ids.is_empty() {
+        if req.message.attachment_ids.len() > MAX_ATTACHMENT_COUNT {
+            return Err("You can attach up to 50 files and images.".to_string());
+        }
+        let records = list_draft_attachments_by_ids(
+            &state.db,
+            &req.message.account_id,
+            &req.message.attachment_ids,
+        )
+        .map_err(err_str)?;
+        if records.len() != req.message.attachment_ids.len() {
+            return Err("An attachment is missing.".to_string());
+        }
+        let part_sizes: Vec<usize> = records.iter().map(|r| r.active_size() as usize).collect();
+        let encoded_total = estimate_encoded_message_size(
+            req.message.body_text.len(),
+            req.message.body_html.as_deref().map_or(0, str::len),
+            &part_sizes,
+        );
+        if encoded_total > MAX_ENCODED_MESSAGE_BYTES {
+            let mb = encoded_total as f64 / (1024.0 * 1024.0);
+            let has_inline = records.iter().any(|r| r.is_inline);
+            return Err(if has_inline {
+                format!(
+                    "Attachments and images are over the 25 MB limit (encoded size {mb:.1} MB). Remove something or make an image smaller to send."
+                )
+            } else {
+                format!(
+                    "Attachments are over the 25 MB limit (encoded size {mb:.1} MB). Remove or replace a file to send."
+                )
+            });
+        }
+    }
     let key = req
         .idempotency_key
         .as_deref()
@@ -3566,6 +3763,9 @@ pub async fn queue_send_with_sink(
     if delay_seconds == 0 {
         let send_result =
             send_message_with_sink(state, sink, req.message.clone(), Some(key.clone())).await?;
+        if let Some(ref draft_id) = req.draft_id {
+            let _ = core_release_draft_attachments(&state.db, &req.message.account_id, draft_id);
+        }
         state.trigger_account_sync_nonblocking(&req.message.account_id);
         return Ok(QueueSendResult {
             id: None,
@@ -3590,6 +3790,7 @@ pub async fn queue_send_with_sink(
         thread_id: req.message.thread_id,
         in_reply_to_message_id: req.message.in_reply_to_message_id,
         user_confirmed_send: req.message.user_confirmed_send,
+        attachment_ids: req.message.attachment_ids,
     };
 
     let row = enqueue_send(
@@ -3632,7 +3833,15 @@ pub fn list_outbox_with_state(
     account_id: Option<String>,
 ) -> Result<Vec<OutboxItem>, String> {
     let rows = list_active_outbox(&state.db, account_id.as_deref()).map_err(err_str)?;
-    rows.into_iter().map(send_queue_row_to_outbox_item).collect()
+    let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let counts_map =
+        get_send_queue_attachment_counts_batch(&state.db, &ids).map_err(err_str)?;
+    rows.into_iter()
+        .map(|row| {
+            let counts = counts_map.get(&row.id).copied().unwrap_or_default();
+            send_queue_row_to_outbox_item(row, counts)
+        })
+        .collect()
 }
 
 pub fn undo_queued_send_with_sink(
@@ -3649,7 +3858,7 @@ pub fn undo_queued_send_with_sink(
                 Some(&row.id),
                 "undone",
             );
-            send_queue_row_to_undo_result(row)
+            send_queue_row_to_undo_result(state, row)
         }
         UndoQueuedSendOutcome::AlreadySending(_) => Err("Already sending".to_string()),
         UndoQueuedSendOutcome::NotFound => Err(format!("Queued send '{id}' not found")),
@@ -3661,7 +3870,20 @@ pub fn edit_queued_send_with_sink(
     sink: &dyn HearthEventSink,
     id: String,
 ) -> Result<UndoQueuedSendResult, String> {
-    undo_queued_send_with_sink(state, sink, id)
+    match core_edit_queued_send(&state.db, &id).map_err(err_str)? {
+        UndoQueuedSendOutcome::Undone(row) => {
+            crate::send_dispatcher::emit_send_queue_changed(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "undone",
+            );
+            send_queue_row_to_undo_result(state, row)
+        }
+        UndoQueuedSendOutcome::AlreadySending(_) => Err("Already sending".to_string()),
+        UndoQueuedSendOutcome::NotFound => Err(format!("Queued send '{id}' not found")),
+    }
 }
 
 pub async fn send_queued_now_with_sink(
@@ -3688,6 +3910,7 @@ pub fn retry_queued_send_with_sink(
     id: String,
 ) -> Result<OutboxItem, String> {
     let row = retry_failed(&state.db, &id, Utc::now()).map_err(err_str)?;
+    let counts = get_send_queue_attachment_counts(&state.db, &row.id).map_err(err_str)?;
     crate::send_dispatcher::emit_send_queue_changed(
         state,
         sink,
@@ -3696,7 +3919,7 @@ pub fn retry_queued_send_with_sink(
         "retrying",
     );
     state.wake_send_dispatcher();
-    send_queue_row_to_outbox_item(row)
+    send_queue_row_to_outbox_item(row, counts)
 }
 
 pub async fn send_all_queued_now_with_sink(
@@ -4550,6 +4773,7 @@ mod tests {
             in_reply_to_message_id: None,
             thread_id: None,
             user_confirmed_send: true,
+            attachment_ids: vec![],
         }
     }
 
@@ -4561,6 +4785,48 @@ mod tests {
         assert!(is_definitive_pre_accept_send_error(&HearthError::Config(
             "missing recipient".to_string()
         )));
+        // SMTP permanent 5xx replies are definitive failures (AC 54)
+        let smtp_552 = HearthError::Provider {
+            provider: "imap".to_string(),
+            message: "SMTP DATA failed (552): 5.3.4 Message size exceeds fixed maximum message size"
+                .to_string(),
+        };
+        assert!(is_definitive_pre_accept_send_error(&smtp_552));
+        assert_eq!(
+            classify_send_failure_code(Some(&smtp_552), &smtp_552.to_string()),
+            "size_limit"
+        );
+        let smtp_554_blocked = HearthError::Provider {
+            provider: "imap".to_string(),
+            message: "SMTP DATA failed (554): 5.7.1 Illegal Attachment rejected".to_string(),
+        };
+        assert!(is_definitive_pre_accept_send_error(&smtp_554_blocked));
+        assert_eq!(
+            classify_send_failure_code(Some(&smtp_554_blocked), &smtp_554_blocked.to_string()),
+            "blocked_type"
+        );
+        let gmail_413 = HearthError::Provider {
+            provider: "gmail".to_string(),
+            message: "Gmail messages.send HTTP 413: Message size exceeded".to_string(),
+        };
+        assert!(is_definitive_pre_accept_send_error(&gmail_413));
+        assert_eq!(
+            classify_send_failure_code(Some(&gmail_413), &gmail_413.to_string()),
+            "size_limit"
+        );
+        let gmail_blocked = HearthError::Provider {
+            provider: "gmail".to_string(),
+            message: "Gmail messages.send HTTP 400: blocked for security reasons".to_string(),
+        };
+        assert_eq!(
+            classify_send_failure_code(Some(&gmail_blocked), &gmail_blocked.to_string()),
+            "blocked_type"
+        );
+        // Transient SMTP 4xx is NOT a definitive pre-accept failure
+        assert!(!is_definitive_pre_accept_send_error(&HearthError::Provider {
+            provider: "imap".to_string(),
+            message: "SMTP DATA failed (451): 4.3.0 Temporary local problem".to_string(),
+        }));
         assert!(is_definitive_pre_accept_send_error(&HearthError::Provider {
             provider: "gmail".to_string(),
             message: "Gmail API returned HTTP 400: Invalid To header".to_string(),
@@ -8328,6 +8594,7 @@ mod tests {
                 in_reply_to_message_id: None,
                 thread_id: None,
                 user_confirmed_send: true,
+                attachment_ids: vec![],
             },
             Some("idem-contact-send-1".to_string()),
         )

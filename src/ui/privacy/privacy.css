@@ -356,6 +356,10 @@
   background: var(--amber);
 }
 
+.hearth-dist-seg.other {
+  background: var(--text-muted);
+}
+
 .hearth-dist-seg.empty {
   background: transparent;
 }
@@ -409,6 +413,10 @@
 
 .hearth-stat-dot.cloud {
   background: var(--amber);
+}
+
+.hearth-stat-dot.other {
+  background: var(--text-muted);
 }
 
 /* 3. Grouped Destination Summary Cards */
@@ -665,6 +673,11 @@
   align-items: center;
   gap: var(--space-1);
   flex-wrap: wrap;
+}
+
+.hearth-net-scope-empty {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 .hearth-tabular {
