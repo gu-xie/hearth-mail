@@ -46,7 +46,7 @@ const SAMPLE_ENTRIES: NetworkLogEntry[] = [
     purpose: "draft",
     provider_id: "strix",
     method: "POST",
-    host: "10.110.30.99:8081",
+    host: "192.168.1.42:8081",
     path: "/v1/chat/completions",
     status_code: 200,
     bytes_sent: 1840,
@@ -106,7 +106,7 @@ describe("URL privacy badge computation", () => {
 
   it("classifies RFC1918 and .local LAN endpoints as Stays on your network", () => {
     for (const url of [
-      "http://10.110.30.99:8081",
+      "http://192.168.1.42:8081",
       "http://192.168.1.5:8080/v1",
       "http://172.16.5.10:11434",
       "http://strix.local:8081",
@@ -210,7 +210,7 @@ describe("Network log filtering and summarization", () => {
       filterNetworkLog(SAMPLE_ENTRIES, { search: "unavailable" }).map((e) => e.id),
     ).toEqual(["log-3"]);
     expect(
-      filterNetworkLog(SAMPLE_ENTRIES, { search: "10.110.30.99" }).map((e) => e.id),
+      filterNetworkLog(SAMPLE_ENTRIES, { search: "192.168.1.42" }).map((e) => e.id),
     ).toEqual(["log-2"]);
   });
 
@@ -342,7 +342,7 @@ describe("Privacy UI SSR smoke tests", () => {
     expect(html).toContain("Sends email text");
     expect(html).toContain("Mail &amp; App");
     expect(html).toContain("127.0.0.1:11434");
-    expect(html).toContain("10.110.30.99:8081");
+    expect(html).toContain("192.168.1.42:8081");
     expect(html).toContain("api.jev.ai");
     expect(html).toContain("gmail.googleapis.com");
     expect(html).toContain("Classification");

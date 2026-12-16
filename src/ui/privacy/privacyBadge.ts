@@ -436,7 +436,7 @@ export function networkEntryUsesPrivacyBadge(
     return false;
   }
   if (entry.purpose === "external_approved") {
-    const provider = entry.provider_id.trim().toLowerCase();
+    const provider = (entry.provider_id ?? "").trim().toLowerCase();
     return !NON_EMAIL_TEXT_EXTERNAL_PROVIDERS.has(provider);
   }
   return true;

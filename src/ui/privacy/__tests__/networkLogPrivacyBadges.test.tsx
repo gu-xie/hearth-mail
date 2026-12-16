@@ -2,7 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NetworkLogEntry } from "../../../contracts";
+import type { AppConfig, ConnectionsHealth, NetworkLogEntry } from "../../../contracts";
+import { summarizeHealth } from "../../onboarding/connectionsHealth";
+import { EMPTY_GMAIL_CLIENT_STATUS } from "../../onboarding/gmailSetup";
+import { AiSettings } from "../../settings/AiSettings";
+import { DEFAULT_APP_CONFIG } from "../../settings/configUtils";
 import { setPlatformOverrideForTest } from "../../shared/platform";
 import {
   NetworkLogView,
@@ -552,5 +556,121 @@ describe("Purpose-based privacy badges across cards, raw log rows, filters, and 
       'tr[data-entry-id="oauth-token"]',
     )!;
     expect(oauthRow.querySelector("[data-scope]")).toBeNull();
+
+    const localRow = container.querySelector<HTMLTableRowElement>(
+      'tr[data-entry-id="ai-local-classify"]',
+    )!;
+    expect(localRow.querySelector('[data-scope="on_this_mac"]')?.textContent).toBe(
+      "Stays on this PC",
+    );
+
+    const scopeLabels = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".hearth-pill-group .hearth-filter-btn"),
+    ).map((b) => b.textContent);
+    expect(scopeLabels).toEqual([
+      "All",
+      "On This PC",
+      "Network",
+      "Sends email text",
+      "Mail & App",
+    ]);
+  });
+
+  it("renders identical generic AI badges in AI Settings and Connections Health across macOS and Windows", async () => {
+    const config: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      classifier: {
+        ...DEFAULT_APP_CONFIG.classifier,
+        profiles: {
+          local: { kind: "logprob", base_url: "http://127.0.0.1:11434", model: "qwen3" },
+          lan: { kind: "logprob", base_url: "http://192.168.1.42:8081", model: "qwen3" },
+          cloud: { kind: "jev", base_url: "https://ai.example.com/v1", model: "jev-latest" },
+        },
+      },
+      drafting: {
+        ...DEFAULT_APP_CONFIG.drafting,
+        profiles: {
+          local: { kind: "openai_compatible", base_url: "http://127.0.0.1:11434/v1", model: "qwen3" },
+          lan: { kind: "openai_compatible", base_url: "http://192.168.1.42:8081/v1", model: "qwen3" },
+          cloud: { kind: "openai_compatible", base_url: "https://draft.example.com/v1", model: "gpt-mini" },
+        },
+      },
+    };
+
+    for (const [platform, expectedLocal] of [
+      ["macos", "Stays on this Mac"],
+      ["windows", "Stays on this PC"],
+    ] as const) {
+      setPlatformOverrideForTest(platform);
+      for (const subtab of ["classifier", "general"] as const) {
+        await act(async () => {
+          root.render(
+            createElement(AiSettings, {
+              config,
+              onChange: () => {},
+              subtab,
+            }),
+          );
+        });
+
+        expect(container.textContent).toContain(expectedLocal);
+        expect(container.textContent).toContain("Stays on your network");
+        expect(container.textContent).toContain("Sends email text");
+        expect(container.textContent).not.toContain("Sends email text to ");
+        expect(
+          container.querySelector('[data-scope="external_host"]')?.classList.contains("badge-cloud"),
+        ).toBe(true);
+      }
+
+      const health: ConnectionsHealth = {
+        accounts: [],
+        gmail_client: EMPTY_GMAIL_CLIENT_STATUS,
+        classifier: {
+          domain: "classification",
+          profile_id: "local",
+          kind: "logprob",
+          base_url: "http://127.0.0.1:11434",
+          model: "qwen3",
+          badge: {
+            scope: "on_this_mac",
+            host: "127.0.0.1",
+            label: "Stays on this Mac",
+            leaves_device: false,
+            is_cloud: false,
+          },
+          off: false,
+          blocked_by_local_only: false,
+          keychain_item: null,
+          has_secret: null,
+          needs_attention: false,
+          detail: "Stays on this Mac",
+        },
+        drafting: {
+          domain: "drafting",
+          profile_id: "cloud",
+          kind: "openai_compatible",
+          base_url: "https://draft.example.com/v1",
+          model: "gpt-mini",
+          badge: {
+            scope: "external_host",
+            host: "draft.example.com",
+            label: "Sends email text",
+            leaves_device: true,
+            is_cloud: true,
+          },
+          off: false,
+          blocked_by_local_only: false,
+          keychain_item: null,
+          has_secret: true,
+          needs_attention: false,
+          detail: "Sends email text",
+        },
+        demo_mode: false,
+        checked_at: "2026-12-15T10:00:00.000Z",
+      };
+      const chips = summarizeHealth(health);
+      expect(chips[2].value).toBe(`local · ${expectedLocal}`);
+      expect(chips[3].value).toBe("cloud · Sends email text");
+    }
   });
 });
