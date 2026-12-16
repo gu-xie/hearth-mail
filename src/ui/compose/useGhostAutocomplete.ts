@@ -16,6 +16,10 @@ import type {
 import { buildDraftRequest, createDraftRequestId } from "./helpers";
 import { isDraftCancelledError } from "./aiStatus";
 import {
+  clearGhostRuntimeError,
+  recordGhostRuntimeError,
+} from "./ghostDiagnostics";
+import {
   BoundedGhostCache,
   INITIAL_GHOST_RECIPIENT_DEBOUNCE_MS,
   SlidingWindowRateLimiter,
@@ -488,13 +492,19 @@ export function useGhostAutocomplete(
             if (noteRef.current !== targetNote) return;
             if (!isCaretAtEnd(targetNote.length)) return;
           }
-          onSuccessRef.current?.();
           const suggested = resp?.body_text ?? "";
           if (suggested.trim().length > 0) {
+            clearGhostRuntimeError();
+            onSuccessRef.current?.();
             cacheRef.current.set(cacheKey, suggested);
             setGhostState(suggested, kind);
           } else {
             setGhostState(null, null);
+            const emptyErr = new Error(
+              "Empty suggestion returned by the drafting endpoint",
+            );
+            recordGhostRuntimeError(emptyErr);
+            onErrorRef.current?.(emptyErr);
           }
         })
         .catch((err) => {
@@ -509,6 +519,7 @@ export function useGhostAutocomplete(
             lastInitialSigRef.current = null;
           }
           if (seqRef.current === seq && !isDraftCancelledError(err)) {
+            recordGhostRuntimeError(err);
             onErrorRef.current?.(err);
           }
         })
@@ -887,8 +898,29 @@ export function useGhostAutocomplete(
 
   const handleEditorKeyDown = useCallback(
     (event: KeyboardEvent<HTMLElement>) => {
-      if (event.nativeEvent.isComposing || isComposingRef.current) {
+      const isKeyComposing =
+        event.nativeEvent.isComposing ||
+        event.keyCode === 229 ||
+        event.key === "Process" ||
+        event.key === "Dead";
+      if (isKeyComposing) {
         return;
+      }
+      if (isComposingRef.current) {
+        // Self-heal stuck composition state (e.g. WebView2 TSF firing compositionstart
+        // without compositionend) once a normal non-composing editing key arrives.
+        const isNormalEditingKey =
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          (event.key.length === 1 ||
+            event.key === "Backspace" ||
+            event.key === "Delete");
+        if (isNormalEditingKey) {
+          isComposingRef.current = false;
+        } else {
+          return;
+        }
       }
       if (
         event.key === "Tab" &&

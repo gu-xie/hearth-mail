@@ -2265,14 +2265,38 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       dom.className = `ProseMirror ${editorClasses}`;
     }, [editor, id, ariaLabel, editorClasses]);
 
-    // Sync macOS WKWebView native Edit > Undo / Redo (`beforeinput` historyUndo / historyRedo).
+    // Sync native Edit > Undo / Redo (`beforeinput`) and resilient IME composition listeners.
     useEffect(() => {
       if (!hasLiveEditorView(editor)) return;
       const dom = editor.view.dom;
+      let domComposing = false;
+      const emitCompositionEnd = () => {
+        domComposing = false;
+        if (!hasLiveEditorView(editor)) return;
+        const doc = editor.state.doc;
+        onCompositionEndRef.current?.({
+          html: serializeEditableHtml(editor),
+          plainText: extractEditablePlainText(doc),
+          selectionStart: docPosToPlainTextOffset(doc, editor.state.selection.from),
+          selectionEnd: docPosToPlainTextOffset(doc, editor.state.selection.to),
+        });
+      };
       const handleBeforeInput = (event: Event) => {
         if (!hasLiveEditorView(editor)) return;
         const inputEvent = event as InputEvent;
         if (inputEvent.defaultPrevented) return;
+        // Self-heal stuck composition state (e.g. Windows WebView2 TSF missing compositionend)
+        // when an explicitly non-composing text edit arrives.
+        const inputType = String(inputEvent.inputType ?? "");
+        if (
+          domComposing &&
+          inputEvent.isComposing === false &&
+          (inputType === "insertText" ||
+            inputType === "deleteContentBackward" ||
+            inputType === "deleteContentForward")
+        ) {
+          emitCompositionEnd();
+        }
         if (
           !quotedForwardRef.current &&
           forwardOriginalCollapsedRef.current &&
@@ -2300,25 +2324,21 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         }
       };
       const handleCompositionStartDom = () => {
+        domComposing = true;
         onCompositionStartRef.current?.();
       };
       const handleCompositionEndDom = () => {
-        if (!hasLiveEditorView(editor)) return;
-        const doc = editor.state.doc;
-        onCompositionEndRef.current?.({
-          html: serializeEditableHtml(editor),
-          plainText: extractEditablePlainText(doc),
-          selectionStart: docPosToPlainTextOffset(doc, editor.state.selection.from),
-          selectionEnd: docPosToPlainTextOffset(doc, editor.state.selection.to),
-        });
+        emitCompositionEnd();
       };
       dom.addEventListener("beforeinput", handleBeforeInput);
       dom.addEventListener("compositionstart", handleCompositionStartDom);
       dom.addEventListener("compositionend", handleCompositionEndDom);
+      dom.addEventListener("compositioncancel", handleCompositionEndDom);
       return () => {
         dom.removeEventListener("beforeinput", handleBeforeInput);
         dom.removeEventListener("compositionstart", handleCompositionStartDom);
         dom.removeEventListener("compositionend", handleCompositionEndDom);
+        dom.removeEventListener("compositioncancel", handleCompositionEndDom);
       };
     }, [editor]);
 

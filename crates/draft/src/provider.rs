@@ -84,6 +84,13 @@ struct ChatCompletionsRequest<'a> {
     stop: Option<&'static [&'static str]>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ChatRequestOverrides {
+    omit_reasoning_effort: bool,
+    omit_stop: bool,
+    max_tokens: Option<u32>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatCompletionsResponse {
     #[serde(default)]
@@ -94,11 +101,41 @@ struct ChatCompletionsResponse {
 struct ChatChoice {
     message: Option<ChatChoiceMessage>,
     text: Option<String>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ChatChoiceMessage {
     content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiErrorEnvelope {
+    error: Option<OpenAiErrorDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiErrorDetail {
+    message: Option<String>,
+}
+
+enum ChatAttemptOutcome {
+    Success {
+        body_text: String,
+        latency_ms: u64,
+    },
+    HttpError {
+        status: u16,
+        detail: Option<String>,
+    },
+    EmptySuggestion {
+        reasoning_exhausted: bool,
+    },
 }
 
 /// OpenAI-compatible AI drafting provider (`/chat/completions` + `/models`).
@@ -297,12 +334,23 @@ impl OpenAiCompatibleDraftProvider {
     }
 
     fn build_chat_completions_request(&self, req: &DraftRequest) -> ChatCompletionsRequest<'_> {
+        self.build_chat_completions_request_with_overrides(req, ChatRequestOverrides::default())
+    }
+
+    fn build_chat_completions_request_with_overrides(
+        &self,
+        req: &DraftRequest,
+        overrides: ChatRequestOverrides,
+    ) -> ChatCompletionsRequest<'_> {
         let effective_kind = Self::effective_suggestion_kind(req);
-        let max_tokens = Self::max_tokens_for_request(req);
+        let max_tokens = overrides
+            .max_tokens
+            .unwrap_or_else(|| Self::max_tokens_for_request(req));
         // Suppress hidden reasoning tokens on local/LAN OpenAI-compatible servers (e.g. Qwen4/Gufo)
         // for ghost suggestions; omit on cloud profiles because non-reasoning cloud models
         // (e.g. gpt-4o) reject `reasoning_effort` with HTTP 400.
-        let reasoning_effort = if !self.privacy_badge.is_cloud
+        let reasoning_effort = if !overrides.omit_reasoning_effort
+            && !self.privacy_badge.is_cloud
             && matches!(
                 effective_kind,
                 DraftSuggestionKind::InitialGhost | DraftSuggestionKind::ContinuationGhost
@@ -311,11 +359,12 @@ impl OpenAiCompatibleDraftProvider {
         } else {
             None
         };
-        let stop = if effective_kind == DraftSuggestionKind::ContinuationGhost {
-            Some(CONTINUATION_STOP_SEQUENCES)
-        } else {
-            None
-        };
+        let stop =
+            if !overrides.omit_stop && effective_kind == DraftSuggestionKind::ContinuationGhost {
+                Some(CONTINUATION_STOP_SEQUENCES)
+            } else {
+                None
+            };
 
         ChatCompletionsRequest {
             model: &self.model,
@@ -557,6 +606,195 @@ impl OpenAiCompatibleDraftProvider {
         })?;
         Ok((full, parsed.path().to_string()))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_chat_completions_once(
+        &self,
+        url: &str,
+        path: &str,
+        token: Option<&str>,
+        payload: &ChatCompletionsRequest<'_>,
+        effective_kind: DraftSuggestionKind,
+        typed_prefix: &str,
+        truncate_at_paragraph_break: bool,
+    ) -> Result<ChatAttemptOutcome> {
+        let body_bytes = serde_json::to_vec(payload)
+            .map_err(|e| HearthError::Serialization(format!("failed to serialize draft request: {e}")))?;
+        let bytes_sent = body_bytes.len() as u64;
+
+        let mut builder = self
+            .client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body_bytes);
+        if let Some(bearer) = token {
+            builder = builder.bearer_auth(bearer);
+        }
+
+        let start = Instant::now();
+        let response = match builder.send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let duration_ms = start.elapsed().as_millis() as u64;
+                let summary = summarize_reqwest_error(&err);
+                self.network_log.record(build_draft_network_log_entry(
+                    &self.provider_id,
+                    "POST",
+                    &self.privacy_badge.host,
+                    path,
+                    None,
+                    bytes_sent,
+                    0,
+                    duration_ms,
+                    true,
+                    Some(summary.clone()),
+                ))?;
+                return Err(HearthError::Provider {
+                    provider: self.provider_id.clone(),
+                    message: summary,
+                });
+            }
+        };
+
+        let status = response.status();
+        if let Some(message) = hearth_core::ai_http::redirect_error(status) {
+            self.network_log.record(build_draft_network_log_entry(
+                &self.provider_id,
+                "POST",
+                &self.privacy_badge.host,
+                path,
+                Some(status.as_u16()),
+                bytes_sent,
+                0,
+                start.elapsed().as_millis() as u64,
+                true,
+                Some(message.clone()),
+            ))?;
+            return Err(HearthError::Provider {
+                provider: self.provider_id.clone(),
+                message,
+            });
+        }
+        let resp_bytes = match response.bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let duration_ms = start.elapsed().as_millis() as u64;
+                let summary = summarize_reqwest_error(&err);
+                self.network_log.record(build_draft_network_log_entry(
+                    &self.provider_id,
+                    "POST",
+                    &self.privacy_badge.host,
+                    path,
+                    Some(status.as_u16()),
+                    bytes_sent,
+                    0,
+                    duration_ms,
+                    true,
+                    Some(summary.clone()),
+                ))?;
+                return Err(HearthError::Provider {
+                    provider: self.provider_id.clone(),
+                    message: summary,
+                });
+            }
+        };
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+        let bytes_received = resp_bytes.len() as u64;
+
+        if !status.is_success() {
+            let log_msg = format!("HTTP {} from drafting endpoint", status.as_u16());
+            self.network_log.record(build_draft_network_log_entry(
+                &self.provider_id,
+                "POST",
+                &self.privacy_badge.host,
+                path,
+                Some(status.as_u16()),
+                bytes_sent,
+                bytes_received,
+                duration_ms,
+                true,
+                Some(log_msg),
+            ))?;
+            let detail = extract_safe_openai_error_detail(&resp_bytes);
+            return Ok(ChatAttemptOutcome::HttpError {
+                status: status.as_u16(),
+                detail,
+            });
+        }
+
+        let parsed: ChatCompletionsResponse = match serde_json::from_slice(&resp_bytes) {
+            Ok(p) => p,
+            Err(err) => {
+                let err_msg = format!("invalid OpenAI response JSON: {err}");
+                self.network_log.record(build_draft_network_log_entry(
+                    &self.provider_id,
+                    "POST",
+                    &self.privacy_badge.host,
+                    path,
+                    Some(status.as_u16()),
+                    bytes_sent,
+                    bytes_received,
+                    duration_ms,
+                    true,
+                    Some(err_msg.clone()),
+                ))?;
+                return Err(HearthError::Provider {
+                    provider: self.provider_id.clone(),
+                    message: err_msg,
+                });
+            }
+        };
+
+        let draft_text = extract_draft_text(
+            &parsed,
+            effective_kind,
+            typed_prefix,
+            truncate_at_paragraph_break,
+        );
+        let Some(body_text) = draft_text else {
+            let reasoning_exhausted = response_exhausted_reasoning_budget(&parsed);
+            let err_msg = if reasoning_exhausted {
+                "OpenAI response contained empty suggestion (model spent max_tokens on reasoning)"
+                    .to_string()
+            } else {
+                "OpenAI response contained no draft choices".to_string()
+            };
+            self.network_log.record(build_draft_network_log_entry(
+                &self.provider_id,
+                "POST",
+                &self.privacy_badge.host,
+                path,
+                Some(status.as_u16()),
+                bytes_sent,
+                bytes_received,
+                duration_ms,
+                true,
+                Some(err_msg),
+            ))?;
+            return Ok(ChatAttemptOutcome::EmptySuggestion {
+                reasoning_exhausted,
+            });
+        };
+
+        self.network_log.record(build_draft_network_log_entry(
+            &self.provider_id,
+            "POST",
+            &self.privacy_badge.host,
+            path,
+            Some(status.as_u16()),
+            bytes_sent,
+            bytes_received,
+            duration_ms,
+            true,
+            None,
+        ))?;
+
+        Ok(ChatAttemptOutcome::Success {
+            body_text,
+            latency_ms: duration_ms,
+        })
+    }
 }
 
 #[async_trait]
@@ -593,182 +831,121 @@ impl DraftProvider for OpenAiCompatibleDraftProvider {
 
         let token = self.resolve_bearer_token()?;
         let (url, path) = self.endpoint_url_and_path("chat/completions")?;
-
-        let payload = self.build_chat_completions_request(&req);
-        let body_bytes = serde_json::to_vec(&payload)
-            .map_err(|e| HearthError::Serialization(format!("failed to serialize draft request: {e}")))?;
-        let bytes_sent = body_bytes.len() as u64;
-
-        let mut builder = self
-            .client
-            .post(&url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body_bytes);
-        if let Some(bearer) = token {
-            builder = builder.bearer_auth(bearer);
-        }
-
-        let start = Instant::now();
-        let response = match builder.send().await {
-            Ok(resp) => resp,
-            Err(err) => {
-                let duration_ms = start.elapsed().as_millis() as u64;
-                let summary = summarize_reqwest_error(&err);
-                self.network_log.record(build_draft_network_log_entry(
-                    &self.provider_id,
-                    "POST",
-                    &self.privacy_badge.host,
-                    &path,
-                    None,
-                    bytes_sent,
-                    0,
-                    duration_ms,
-                    true,
-                    Some(summary.clone()),
-                ))?;
-                return Err(HearthError::Provider {
-                    provider: self.provider_id.clone(),
-                    message: summary,
-                });
-            }
-        };
-
-        let status = response.status();
-        if let Some(message) = hearth_core::ai_http::redirect_error(status) {
-            self.network_log.record(build_draft_network_log_entry(
-                &self.provider_id,
-                "POST",
-                &self.privacy_badge.host,
-                &path,
-                Some(status.as_u16()),
-                bytes_sent,
-                0,
-                start.elapsed().as_millis() as u64,
-                true,
-                Some(message.clone()),
-            ))?;
-            return Err(HearthError::Provider {
-                provider: self.provider_id.clone(),
-                message,
-            });
-        }
-        let resp_bytes = match response.bytes().await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                let duration_ms = start.elapsed().as_millis() as u64;
-                let summary = summarize_reqwest_error(&err);
-                self.network_log.record(build_draft_network_log_entry(
-                    &self.provider_id,
-                    "POST",
-                    &self.privacy_badge.host,
-                    &path,
-                    Some(status.as_u16()),
-                    bytes_sent,
-                    0,
-                    duration_ms,
-                    true,
-                    Some(summary.clone()),
-                ))?;
-                return Err(HearthError::Provider {
-                    provider: self.provider_id.clone(),
-                    message: summary,
-                });
-            }
-        };
-
-        let duration_ms = start.elapsed().as_millis() as u64;
-        let bytes_received = resp_bytes.len() as u64;
-
-        if !status.is_success() {
-            let err_msg = format!("HTTP {} from drafting endpoint", status.as_u16());
-            self.network_log.record(build_draft_network_log_entry(
-                &self.provider_id,
-                "POST",
-                &self.privacy_badge.host,
-                &path,
-                Some(status.as_u16()),
-                bytes_sent,
-                bytes_received,
-                duration_ms,
-                true,
-                Some(err_msg.clone()),
-            ))?;
-            return Err(HearthError::Provider {
-                provider: self.provider_id.clone(),
-                message: err_msg,
-            });
-        }
-
-        let parsed: ChatCompletionsResponse = match serde_json::from_slice(&resp_bytes) {
-            Ok(p) => p,
-            Err(err) => {
-                let err_msg = format!("invalid OpenAI response JSON: {err}");
-                self.network_log.record(build_draft_network_log_entry(
-                    &self.provider_id,
-                    "POST",
-                    &self.privacy_badge.host,
-                    &path,
-                    Some(status.as_u16()),
-                    bytes_sent,
-                    bytes_received,
-                    duration_ms,
-                    true,
-                    Some(err_msg.clone()),
-                ))?;
-                return Err(HearthError::Provider {
-                    provider: self.provider_id.clone(),
-                    message: err_msg,
-                });
-            }
-        };
-
-        let draft_text = extract_draft_text(
-            &parsed,
+        let typed_prefix = req.typed_prefix.as_deref().unwrap_or("");
+        let is_ghost = matches!(
             effective_kind,
-            req.typed_prefix.as_deref().unwrap_or(""),
+            DraftSuggestionKind::InitialGhost | DraftSuggestionKind::ContinuationGhost
         );
-        let Some(body_text) = draft_text else {
-            let err_msg = "OpenAI response contained no draft choices".to_string();
-            self.network_log.record(build_draft_network_log_entry(
-                &self.provider_id,
-                "POST",
-                &self.privacy_badge.host,
+
+        let initial_payload = self.build_chat_completions_request(&req);
+        let sent_ghost_optional_fields =
+            initial_payload.reasoning_effort.is_some() || initial_payload.stop.is_some();
+        let sent_smaller_ghost_budget =
+            sent_ghost_optional_fields || initial_payload.max_tokens < PROMPTED_DRAFT_MAX_TOKENS;
+
+        let first_outcome = self
+            .send_chat_completions_once(
+                &url,
                 &path,
-                Some(status.as_u16()),
-                bytes_sent,
-                bytes_received,
-                duration_ms,
-                true,
-                Some(err_msg.clone()),
-            ))?;
-            return Err(HearthError::Provider {
-                provider: self.provider_id.clone(),
-                message: err_msg,
-            });
+                token.as_deref(),
+                &initial_payload,
+                effective_kind,
+                typed_prefix,
+                false,
+            )
+            .await?;
+
+        let final_outcome = match first_outcome {
+            ChatAttemptOutcome::Success { .. } => first_outcome,
+            ChatAttemptOutcome::HttpError { status, .. }
+                if is_ghost && matches!(status, 400 | 422) && sent_ghost_optional_fields =>
+            {
+                // Some OpenAI-compatible local/LAN servers reject `reasoning_effort: "none"`
+                // or `stop` with HTTP 400/422. Retry once aligned with the manual (Ctrl+J)
+                // request shape (no `reasoning_effort`, no `stop`, 512 max_tokens).
+                let fallback_payload = self.build_chat_completions_request_with_overrides(
+                    &req,
+                    ChatRequestOverrides {
+                        omit_reasoning_effort: true,
+                        omit_stop: true,
+                        max_tokens: Some(PROMPTED_DRAFT_MAX_TOKENS),
+                    },
+                );
+                self.send_chat_completions_once(
+                    &url,
+                    &path,
+                    token.as_deref(),
+                    &fallback_payload,
+                    effective_kind,
+                    typed_prefix,
+                    effective_kind == DraftSuggestionKind::ContinuationGhost,
+                )
+                .await?
+            }
+            ChatAttemptOutcome::EmptySuggestion { .. }
+                if is_ghost && sent_smaller_ghost_budget =>
+            {
+                // Reasoning models served by endpoints that ignore `reasoning_effort: "none"`
+                // can spend a small ghost `max_tokens` budget (60/240) on hidden reasoning
+                // tokens, or `stop: ["\n\n"]` can stop on a leading blank line. Retry once
+                // aligned with the manual (Ctrl+J) shape (`max_tokens: 512`, no `stop`).
+                let fallback_payload = self.build_chat_completions_request_with_overrides(
+                    &req,
+                    ChatRequestOverrides {
+                        omit_reasoning_effort: true,
+                        omit_stop: true,
+                        max_tokens: Some(PROMPTED_DRAFT_MAX_TOKENS),
+                    },
+                );
+                self.send_chat_completions_once(
+                    &url,
+                    &path,
+                    token.as_deref(),
+                    &fallback_payload,
+                    effective_kind,
+                    typed_prefix,
+                    effective_kind == DraftSuggestionKind::ContinuationGhost,
+                )
+                .await?
+            }
+            other => other,
         };
 
-        self.network_log.record(build_draft_network_log_entry(
-            &self.provider_id,
-            "POST",
-            &self.privacy_badge.host,
-            &path,
-            Some(status.as_u16()),
-            bytes_sent,
-            bytes_received,
-            duration_ms,
-            true,
-            None,
-        ))?;
-
-        Ok(DraftResponse {
-            request_id: req.request_id,
-            provider_id: self.provider_id.clone(),
-            model: self.model.clone(),
-            subject_suggestion: None,
-            body_text,
-            latency_ms: duration_ms,
-            leaves_device: self.leaves_device(),
-        })
+        match final_outcome {
+            ChatAttemptOutcome::Success {
+                body_text,
+                latency_ms,
+            } => Ok(DraftResponse {
+                request_id: req.request_id,
+                provider_id: self.provider_id.clone(),
+                model: self.model.clone(),
+                subject_suggestion: None,
+                body_text,
+                latency_ms,
+                leaves_device: self.leaves_device(),
+            }),
+            ChatAttemptOutcome::HttpError { status, detail } => {
+                let message = match detail {
+                    Some(reason) => format!("HTTP {status} from drafting endpoint: {reason}"),
+                    None => format!("HTTP {status} from drafting endpoint"),
+                };
+                Err(HearthError::Provider {
+                    provider: self.provider_id.clone(),
+                    message,
+                })
+            }
+            ChatAttemptOutcome::EmptySuggestion {
+                reasoning_exhausted,
+            } => Err(HearthError::Provider {
+                provider: self.provider_id.clone(),
+                message: if reasoning_exhausted {
+                    "OpenAI response contained empty suggestion (model spent max_tokens on reasoning)"
+                        .to_string()
+                } else {
+                    "OpenAI response contained no draft choices".to_string()
+                },
+            }),
+        }
     }
 
     async fn health(&self) -> Result<ProviderHealth> {
@@ -1174,10 +1351,94 @@ fn clean_draft_output(raw: &str) -> String {
     text.trim().to_string()
 }
 
+fn strip_leading_think_blocks(raw: &str) -> Option<&str> {
+    let mut current = raw;
+    loop {
+        let trimmed = current.trim_start();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("<think>") {
+            return Some(current);
+        }
+        let close_idx = lower.find("</think>")?;
+        let after = &trimmed[close_idx + "</think>".len()..];
+        let after_nl = after
+            .strip_prefix("\r\n")
+            .or_else(|| after.strip_prefix('\n'))
+            .unwrap_or(after);
+        current = after_nl;
+    }
+}
+
+fn response_exhausted_reasoning_budget(parsed: &ChatCompletionsResponse) -> bool {
+    let Some(choice) = parsed.choices.first() else {
+        return false;
+    };
+    let has_reasoning_field = choice.message.as_ref().is_some_and(|m| {
+        m.reasoning
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || m.reasoning_content
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    });
+    let has_unclosed_think = choice
+        .message
+        .as_ref()
+        .and_then(|m| m.content.as_deref())
+        .or(choice.text.as_deref())
+        .is_some_and(|raw| strip_leading_think_blocks(raw).is_none());
+    let truncated_by_length = choice
+        .finish_reason
+        .as_deref()
+        .is_some_and(|r| r.eq_ignore_ascii_case("length"));
+    has_reasoning_field || has_unclosed_think || truncated_by_length
+}
+
+fn extract_safe_openai_error_detail(resp_bytes: &[u8]) -> Option<String> {
+    let parsed: OpenAiErrorEnvelope = serde_json::from_slice(resp_bytes).ok()?;
+    let raw = parsed.error?.message?;
+    let collapsed = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let max_chars = 140;
+    if trimmed.chars().count() <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let cutoff = trimmed
+            .char_indices()
+            .nth(max_chars)
+            .map(|(i, _)| i)
+            .unwrap_or(trimmed.len());
+        Some(format!("{}…", trimmed[..cutoff].trim_end()))
+    }
+}
+
+fn truncate_continuation_at_paragraph_break(text: &str, typed_prefix: &str) -> String {
+    // Drop leading blank lines if the model began with `\n\n` when `stop` was omitted,
+    // then stop at the first paragraph break after content begins.
+    let mut candidate = text.trim_start_matches(['\r', '\n']);
+    let normalized_break = candidate
+        .find("\n\n")
+        .or_else(|| candidate.find("\r\n\r\n"));
+    if let Some(idx) = normalized_break {
+        candidate = &candidate[..idx];
+    }
+    if typed_prefix.ends_with([' ', '\t']) {
+        candidate = candidate.trim_start_matches([' ', '\t']);
+    }
+    candidate.trim_end().to_string()
+}
+
 fn extract_draft_text(
     parsed: &ChatCompletionsResponse,
     kind: DraftSuggestionKind,
     typed_prefix: &str,
+    truncate_at_paragraph_break: bool,
 ) -> Option<String> {
     let choice = parsed.choices.first()?;
     let raw = choice
@@ -1185,10 +1446,18 @@ fn extract_draft_text(
         .as_ref()
         .and_then(|m| m.content.as_deref())
         .or(choice.text.as_deref())?;
-    let cleaned = match kind {
-        DraftSuggestionKind::ContinuationGhost => clean_continuation_output(raw, typed_prefix),
-        DraftSuggestionKind::InitialGhost | DraftSuggestionKind::Manual => clean_draft_output(raw),
+    let without_think = strip_leading_think_blocks(raw)?;
+    let mut cleaned = match kind {
+        DraftSuggestionKind::ContinuationGhost => {
+            clean_continuation_output(without_think, typed_prefix)
+        }
+        DraftSuggestionKind::InitialGhost | DraftSuggestionKind::Manual => {
+            clean_draft_output(without_think)
+        }
     };
+    if truncate_at_paragraph_break && kind == DraftSuggestionKind::ContinuationGhost {
+        cleaned = truncate_continuation_at_paragraph_break(&cleaned, typed_prefix);
+    }
     if cleaned.is_empty() {
         None
     } else {
