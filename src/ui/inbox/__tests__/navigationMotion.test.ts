@@ -621,8 +621,8 @@ describe("mid-flight retargeting, no overshoot stacking, auto-repeat snap & WKWe
     controller.destroy();
   });
 
-  it("skips physics step instead of lurching when WKWebView rAF timestampMs <= performance.now() stamp", () => {
-    let nowMs = 100;
+  it("seeds rAF clock on frame 1 (dt = 0) and tracks exact 120 Hz cadence (8.333 ms) within all bounce & settle bands", () => {
+    const stepMs = 1000 / 120; // 8.3333 ms
     let scheduledCb: FrameRequestCallback | null = null;
     const requestFrame = vi.fn((cb: FrameRequestCallback) => {
       scheduledCb = cb;
@@ -634,7 +634,6 @@ describe("mid-flight retargeting, no overshoot stacking, auto-repeat snap & WKWe
 
     const marker = document.createElement("span");
     const controller = createSelectionBarController({
-      now: () => nowMs,
       requestFrame,
       cancelFrame,
       isForcedColors: () => false,
@@ -643,34 +642,162 @@ describe("mid-flight retargeting, no overshoot stacking, auto-repeat snap & WKWe
     controller.setTarget({ top: 0, height: ROW_H }, { snap: true });
     controller.setTarget({ top: ROW_H, height: ROW_H });
 
-    nowMs = 116;
-    const cb1 = scheduledCb!;
+    // Frame 1 at arbitrary rAF timestamp 1000 ms: seeds clock with dt = 0 (NO fabricated 1/60 jump!)
+    const seedCb = scheduledCb!;
     scheduledCb = null;
-    cb1(116);
-
-    nowMs = 126;
-    controller.setTarget({ top: ROW_H * 2, height: ROW_H });
-    const frameAtRetarget = controller.getFrame();
-
-    // Behind vsync timestamp (124 <= 126): must NOT inject a fake 16.67 ms lurch
-    const cb2 = scheduledCb!;
-    scheduledCb = null;
-    cb2(124);
-    expect(controller.getFrame().top).toBe(frameAtRetarget.top);
-    expect(controller.getFrame().bottom).toBe(frameAtRetarget.bottom);
+    seedCb(1000);
+    expect(controller.getFrame().top).toBe(0);
+    expect(controller.getFrame().scaleY).toBe(1);
+    expect(marker.style.transform).toBe("translateY(0px) scaleY(1)");
     expect(scheduledCb).not.toBeNull();
 
-    // Next normal vsync at 142 ms advances smoothly
-    nowMs = 142;
-    const cb3 = scheduledCb!;
+    // Frame 2 at 1000 + 8.3333 ms: advances by exact 120 Hz step (NOT 16.67 ms!)
+    const expectedAfter120Hz = stepUnderdampedSpring(
+      0,
+      0,
+      ROW_H,
+      SELECTION_BAR_SPRING_OMEGA,
+      SELECTION_BAR_SPRING_ZETA,
+      1 / 120,
+    ).value;
+    const expectedAfter60Hz = stepUnderdampedSpring(
+      0,
+      0,
+      ROW_H,
+      SELECTION_BAR_SPRING_OMEGA,
+      SELECTION_BAR_SPRING_ZETA,
+      1 / 60,
+    ).value;
+
+    const cb2 = scheduledCb!;
     scheduledCb = null;
-    cb3(142);
-    expect(controller.getFrame().top).toBeGreaterThan(frameAtRetarget.top);
+    cb2(1000 + stepMs);
+    const frame2 = controller.getFrame();
+    expect(frame2.bottom - ROW_H).toBeCloseTo(expectedAfter120Hz, 3);
+    expect(frame2.bottom - ROW_H).toBeLessThan(expectedAfter60Hz * 0.5);
+
+    // Run remaining 120 Hz frames to settle and verify overshoot, rebound, settle, and scaleY bands
+    let t = 1000 + stepMs;
+    let frames = 2;
+    let maxOver = 0;
+    let maxOverScale = 1;
+    let maxScale = frame2.scaleY;
+    let maxRebound = 0;
+    let secondOver = 0;
+    let enteredOver = false;
+    let enteredRebound = false;
+
+    while (controller.isAnimating() && frames < 60) {
+      t += stepMs;
+      frames++;
+      const cb = scheduledCb!;
+      scheduledCb = null;
+      cb(t);
+      const f = controller.getFrame();
+      if (f.scaleY > maxScale) maxScale = f.scaleY;
+      const signed = f.bottom - ROW_H * 2;
+      if (!enteredRebound && signed > maxOver) {
+        maxOver = signed;
+        maxOverScale = f.scaleY;
+      }
+      if (signed > 0.5) enteredOver = true;
+      if (enteredOver && signed < 0) {
+        enteredRebound = true;
+        if (-signed > maxRebound) maxRebound = -signed;
+      }
+      if (enteredRebound && signed > 0 && signed > secondOver) secondOver = signed;
+    }
+
+    const physicsMs = (frames - 1) * stepMs;
+    const wallMs = frames * stepMs;
+    expect(controller.isAnimating()).toBe(false);
+    expect(maxOver).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+    expect(maxOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+    expect(maxRebound).toBeGreaterThan(0);
+    expect(maxRebound).toBeLessThanOrEqual(MAX_REBOUND_PX);
+    expect(secondOver).toBe(0);
+    expect(physicsMs).toBeGreaterThanOrEqual(220);
+    expect(physicsMs).toBeLessThanOrEqual(260);
+    expect(wallMs).toBeGreaterThanOrEqual(220);
+    expect(wallMs).toBeLessThanOrEqual(260);
+    expect(maxScale).toBeGreaterThan(1.15);
+    expect(maxScale).toBeLessThanOrEqual(1.5);
+    expect(maxOverScale).toBeLessThanOrEqual(1.05);
+    expect(marker.style.transform).toBe(`translateY(${ROW_H}px) scaleY(1)`);
 
     controller.destroy();
   });
 
-  it("converges cleanly without stack overflow under synchronous constant-0 rAF stubs", () => {
+  it("ignores skewed nowFn() on mid-flight setTarget() and clamps backward/negative rAF dt to 0 without rewinding clock", () => {
+    let skewedNowMs = 5000;
+    let scheduledCb: FrameRequestCallback | null = null;
+    const requestFrame = vi.fn((cb: FrameRequestCallback) => {
+      scheduledCb = cb;
+      return 1;
+    });
+    const cancelFrame = vi.fn(() => {
+      scheduledCb = null;
+    });
+
+    const marker = document.createElement("span");
+    const controller = createSelectionBarController({
+      now: () => skewedNowMs,
+      requestFrame,
+      cancelFrame,
+      isForcedColors: () => false,
+    });
+    controller.attach(marker, ROW_H);
+    controller.setTarget({ top: 0, height: ROW_H }, { snap: true });
+    controller.setTarget({ top: ROW_H, height: ROW_H });
+
+    // Seed frame at rAF t = 1000 ms (dt = 0)
+    let cb = scheduledCb!;
+    scheduledCb = null;
+    cb(1000);
+    expect(controller.getFrame().top).toBe(0);
+
+    // Advance 1 frame at rAF t = 1016.67 ms
+    cb = scheduledCb!;
+    scheduledCb = null;
+    cb(1016.67);
+    const frameBeforeRetarget = controller.getFrame();
+    expect(frameBeforeRetarget.top).toBeGreaterThan(0);
+
+    // Mid-flight setTarget with wildly skewed nowFn() (5050 ms ahead of rAF 1016.67 ms):
+    // must add ZERO extra step and must NOT write nowFn() into lastFrameTimeMs!
+    skewedNowMs = 5050;
+    controller.setTarget({ top: ROW_H * 2, height: ROW_H });
+    const frameRightAfterRetarget = controller.getFrame();
+    expect(frameRightAfterRetarget.top).toBe(frameBeforeRetarget.top);
+    expect(frameRightAfterRetarget.bottom).toBe(frameBeforeRetarget.bottom);
+
+    // Backward/non-monotonic rAF timestamp (1012 < 1016.67): dt clamps to 0, zero movement,
+    // and lastFrameTimeMs stays at 1016.67 (does NOT rewind to 1012).
+    cb = scheduledCb!;
+    scheduledCb = null;
+    cb(1012);
+    expect(controller.getFrame().top).toBe(frameBeforeRetarget.top);
+    expect(controller.getFrame().bottom).toBe(frameBeforeRetarget.bottom);
+    expect(scheduledCb).not.toBeNull();
+
+    // Next normal rAF at 1033.34 ms advances smoothly by exact 16.67 ms from 1016.67 ms
+    const stateCheck = createSelectionBarState();
+    retargetSelectionBar(stateCheck, { top: 0, height: ROW_H }, { snap: true });
+    retargetSelectionBar(stateCheck, { top: ROW_H, height: ROW_H });
+    stepSelectionBar(stateCheck, 16.67 / 1000, true, ROW_H);
+    retargetSelectionBar(stateCheck, { top: ROW_H * 2, height: ROW_H });
+    const expectedNext = stepSelectionBar(stateCheck, 16.67 / 1000, true, ROW_H);
+
+    cb = scheduledCb!;
+    scheduledCb = null;
+    cb(1033.34);
+    expect(controller.getFrame().top).toBeCloseTo(expectedNext.top, 4);
+    expect(controller.getFrame().bottom).toBeCloseTo(expectedNext.bottom, 4);
+
+    controller.destroy();
+  });
+
+  it("converges cleanly without stack overflow under synchronous constant-0 rAF stubs without substituting 1/60", () => {
     const syncRaf = vi.fn((cb: FrameRequestCallback) => {
       cb(0);
       return 1;
@@ -688,7 +815,8 @@ describe("mid-flight retargeting, no overshoot stacking, auto-repeat snap & WKWe
     expect(controller.isAnimating()).toBe(false);
     expect(controller.getFrame().top).toBe(ROW_H * 3);
     expect(controller.getFrame().scaleY).toBe(1);
-    expect(syncRaf.mock.calls.length).toBeLessThan(25);
+    // Frame 1 seeds at t=0, frame 2 detects synchronous re-entry with dt=0 and snaps cleanly
+    expect(syncRaf.mock.calls.length).toBeLessThanOrEqual(2);
 
     controller.destroy();
   });
@@ -775,6 +903,8 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     expect(controller.isAnimating()).toBe(true);
     expect(raf.pendingCount()).toBe(1);
 
+    // Frame 1 seeds rAF clock (dt = 0); frames 2-3 advance ~33 ms mid-flight
+    raf.stepFrame(16.67);
     raf.stepFrame(16.67);
     raf.stepFrame(16.67);
     const mid = controller.getFrame();

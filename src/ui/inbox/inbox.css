@@ -527,10 +527,6 @@
   bottom: 0;
   width: 3px;
   z-index: 1;
-  transition: background var(--dur-fast) var(--ease-snappy);
-}
-.thread-row.selected .row-account-bar {
-  background: var(--accent);
 }
 .thread-row.multi-selected {
   background: var(--accent-soft);
@@ -1466,9 +1462,6 @@
   .bulk-triage-bar,
   .thread-row-skeleton {
     animation: none;
-  }
-  .row-account-bar {
-    transition: none;
   }
 }
 

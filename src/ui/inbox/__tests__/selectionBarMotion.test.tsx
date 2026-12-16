@@ -358,6 +358,7 @@ describe("Accent selection bar water-glide UI integration", () => {
     const navCss = readFileSync("src/ui/inbox/navigationMotion.css", "utf8");
     const tokensCss = readFileSync("src/ui/shared/tokens.css", "utf8");
     expect(inboxCss).toMatch(/\.thread-row\.selected\s*\{\s*background:\s*var\(--bg-surface-active\);\s*\}/);
+    expect(inboxCss).not.toMatch(/\.thread-row\.selected\s+\.row-account-bar/);
     expect(navCss).not.toContain("liquid-selection");
     expect(navCss).not.toMatch(/linear-gradient|background-position|@keyframes/);
     expect(navCss).toMatch(/\.thread-selection-marker[\s\S]*?width:\s*3px;/);
@@ -385,11 +386,12 @@ describe("Accent selection bar water-glide UI integration", () => {
 
     const marker = container.querySelector<HTMLElement>(".thread-selection-marker")!;
 
-    // Rapid clicks: row 0 -> row 5 (y = 380), step mid-flight, then retarget upward to row 1 (y = 76)
+    // Rapid clicks: row 0 -> row 5 (y = 380), step seed + 2 frames mid-flight, then retarget upward to row 1 (y = 76)
     await act(async () => {
       container.querySelector<HTMLElement>('[data-thread-id="thr-5"]')!.click();
     });
     expect(raf.pendingCount()).toBe(1);
+    raf.step(16.6667);
     raf.step(16.6667);
     raf.step(16.6667);
     const beforeRetarget = parseBarTransform(marker.style.transform);
@@ -468,12 +470,14 @@ describe("Accent selection bar water-glide UI integration", () => {
 
     await pressKey("j");
     expect(raf.pendingCount()).toBe(1);
+    // Frame 1 seeds rAF timestamp (dt = 0); frame 2 advances physics
+    raf.step(16.6667);
     raf.step(16.6667);
     const mid = parseBarTransform(marker.style.transform);
     expect(mid.y).toBeGreaterThan(0);
     expect(mid.y).toBeLessThan(76);
     expect(mid.scaleY).toBeGreaterThan(1);
-    expect(mid.scaleY).toBeLessThanOrEqual(1.501);
+    expect(mid.scaleY).toBeLessThanOrEqual(1.5);
 
     raf.stepAll(40, 16.6667);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 76, scaleY: 1 });
@@ -829,5 +833,54 @@ describe("Accent selection bar water-glide UI integration", () => {
     });
     expect(raf.pendingCount()).toBe(0);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 76, scaleY: 1 });
+  });
+
+  it("keeps .row-account-bar at its normal account color on select (never swapping to var(--accent)) while .thread-selection-marker glides over it", async () => {
+    const raf = installControlledRaf();
+    const threads = makeThreads(6);
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const getRowBar = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-thread-id="${id}"] .row-account-bar`)!;
+
+    const bar0Before = getRowBar("thr-0");
+    const bar3Before = getRowBar("thr-3");
+    const row0Color = bar0Before.style.background;
+    const row3Color = bar3Before.style.background;
+
+    expect(row0Color).toBeTruthy();
+    expect(row3Color).toBeTruthy();
+    expect(row0Color).not.toBe("var(--accent)");
+    expect(row3Color).not.toBe("var(--accent)");
+    expect(row0Color).not.toBe(row3Color);
+    expect(bar0Before.dataset.barState).toBe("account");
+    expect(bar3Before.dataset.barState).toBe("account");
+
+    // Click row 3: neither row 0 nor row 3 swaps its .row-account-bar to var(--accent) before or after glide
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-thread-id="thr-3"]')!.click();
+    });
+    expect(getRowBar("thr-0").style.background).toBe(row0Color);
+    expect(getRowBar("thr-3").style.background).toBe(row3Color);
+    expect(getRowBar("thr-3").dataset.barState).toBe("account");
+
+    raf.stepAll(45, 16.6667);
+    expect(getRowBar("thr-0").style.background).toBe(row0Color);
+    expect(getRowBar("thr-3").style.background).toBe(row3Color);
+    expect(getRowBar("thr-3").dataset.barState).toBe("account");
+
+    // CSS rule check: inbox.css has no .thread-row.selected .row-account-bar override
+    const inboxCss = readFileSync("src/ui/inbox/inbox.css", "utf8");
+    expect(inboxCss).not.toMatch(/\.thread-row\.selected\s+\.row-account-bar/);
   });
 });

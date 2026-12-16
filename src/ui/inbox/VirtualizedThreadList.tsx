@@ -1622,9 +1622,9 @@ export function VirtualizedThreadList({
                     title={bundleAcctEmail}
                     data-account-id={bundleAccountId || undefined}
                     data-account-color={bundleAccountColor}
-                    data-bar-state={isSelected ? "selected" : "account"}
+                    data-bar-state="account"
                     style={{
-                      background: isSelected ? "var(--accent)" : bundleAccountColor,
+                      background: bundleAccountColor,
                     }}
                   />
                   <div className="row-line-1">
@@ -1765,9 +1765,9 @@ export function VirtualizedThreadList({
                   title={acctEmail}
                   data-account-id={thread.account_id}
                   data-account-color={rowAccountColor}
-                  data-bar-state={isSelected ? "selected" : "account"}
+                  data-bar-state="account"
                   style={{
-                    background: isSelected ? "var(--accent)" : rowAccountColor,
+                    background: rowAccountColor,
                   }}
                 />
                 <div className="row-line-1">

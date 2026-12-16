@@ -2,10 +2,11 @@
  * Accent-bar water-glide & underdamped bounce selection motion engine + single-rAF DOM controller.
  *
  * Drives the single shared `.thread-selection-marker` accent bar along Y using:
- * - An exact closed-form underdamped position spring (`zeta = 0.65`, `omega = 40 rad/s`,
- *   `stiffness = 1600`, `damping = 52`, `mass = 1`), giving a crisp 4-6 px overshoot
+ * - An exact closed-form underdamped position spring (`zeta = 0.65`, `omega = 41 rad/s`,
+ *   `stiffness = 1681`, `damping = 53.3`, `mass = 1`), giving a crisp 4-6 px overshoot
  *   strictly capped `<= 6.0 px` via analytical crossing-velocity bounding, followed by a
- *   single smooth rebound (`<= 2.0 px`) and clean settle in `220-260 ms`.
+ *   single smooth rebound (`<= 2.0 px`) and clean settle in `220-260 ms` at both 60 Hz
+ *   and 120 Hz.
  * - A leading-edge-anchored velocity-coupled water stretch (critically damped follower,
  *   `omega = 175 rad/s`) smoothly capped `<= 1.5x` row height via `tanh` saturation during
  *   travel, contracting cleanly back to `~1.0x` by peak overshoot so the bounce reads as
@@ -20,8 +21,8 @@
 /** Underdamped damping ratio (`zeta` in `[0.65, 0.70]`): crisp 4-6 px bounce with a single <= 2 px rebound. */
 export const SELECTION_BAR_SPRING_ZETA = 0.65;
 
-/** Natural angular frequency (rad/s); stiffness k = omega^2 (1600), damping c = 2 * zeta * omega (52), mass = 1. */
-export const SELECTION_BAR_SPRING_OMEGA = 40;
+/** Natural angular frequency (rad/s); stiffness k = omega^2 (1681), damping c = 2 * zeta * omega (53.3), mass = 1. */
+export const SELECTION_BAR_SPRING_OMEGA = 41;
 
 /** Critically damped angular frequency (rad/s) for the velocity-coupled water-stretch follower. */
 export const SELECTION_BAR_STRETCH_OMEGA = 175;
@@ -36,7 +37,7 @@ export const SELECTION_BAR_MAX_STRETCH_RATIO = 1.5;
 export const SELECTION_BAR_MAX_OVERSHOOT_PX = 5.75;
 
 /** Sub-pixel settle threshold for position (px), allowing the single rebound to complete cleanly. */
-export const SELECTION_BAR_SETTLE_EPSILON_PX = 0.25;
+export const SELECTION_BAR_SETTLE_EPSILON_PX = 0.22;
 
 /** Sub-pixel settle threshold for velocity (px/s). */
 export const SELECTION_BAR_SETTLE_VELOCITY_EPSILON = 10;
@@ -906,18 +907,30 @@ export function createSelectionBarController(
         return;
       }
 
-      let dtSeconds: number;
+      let dtSeconds = 0;
       if (lastFrameTimeMs === null) {
-        dtSeconds = 1 / 60;
+        // Seed rAF clock on the first frame without fabricating a 1/60 step.
         lastFrameTimeMs = timestampMs;
-      } else if (timestampMs <= lastFrameTimeMs) {
-        // Real async WKWebView vsync arriving <= performance.now() stamp: skip
-        // step to avoid lurching. Synchronous constant-timestamp rAF stubs
-        // (re-entering tick directly) advance by 1/60 so they converge cleanly.
-        dtSeconds = isReentrant ? 1 / 60 : 0;
-      } else {
-        dtSeconds = (timestampMs - lastFrameTimeMs) / 1000;
+      } else if (timestampMs > lastFrameTimeMs) {
+        dtSeconds = clamp(
+          (timestampMs - lastFrameTimeMs) / 1000,
+          0,
+          SELECTION_BAR_MAX_DT_SECONDS,
+        );
         lastFrameTimeMs = timestampMs;
+      }
+      // If timestampMs <= lastFrameTimeMs: dtSeconds stays 0 and lastFrameTimeMs
+      // does not move backwards.
+
+      // Guard synchronous constant-timestamp rAF stubs (e.g. `(fn) => { fn(0); return 1; }`):
+      // re-entering tick synchronously with dt === 0 would otherwise recurse infinitely.
+      if (isReentrant && dtSeconds === 0) {
+        if (latestTarget) {
+          retargetSelectionBar(state, latestTarget, { snap: true }, viewport);
+        }
+        applyFrameToDom(computeSelectionBarFrame(state, resolveBaseHeight()));
+        lastFrameTimeMs = null;
+        return;
       }
 
       const frame =
@@ -1016,17 +1029,9 @@ export function createSelectionBarController(
         return;
       }
 
-      // If mid-flight in the same clock domain, advance up to `now` before
-      // retargeting so rapid taps start from the exact sub-frame position & velocity.
-      if (state.animating && lastFrameTimeMs !== null) {
-        const now = nowFn();
-        const deltaMs = now - lastFrameTimeMs;
-        if (deltaMs > 0 && deltaMs < 100) {
-          stepSelectionBar(state, deltaMs / 1000, true, resolveBaseHeight());
-          lastFrameTimeMs = now;
-        }
-      }
-
+      // Keep `lastFrameTimeMs` owned strictly by the rAF clock (`tick(timestampMs)`):
+      // never advance or seed it from `nowFn()` so a skewed wall clock cannot inject
+      // extra steps or produce negative `dt` on the next rAF callback.
       retargetSelectionBar(state, target, setOptions, viewport);
       applyFrameToDom(computeSelectionBarFrame(state, resolveBaseHeight()));
 
