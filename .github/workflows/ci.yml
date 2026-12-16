@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +15,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      run_heavy: ${{ steps.classify.outputs.run_heavy }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "Event '${EVENT_NAME}' is not pull_request; defaulting to running macOS and Windows jobs."
+            echo "run_heavy=true" >> "$GITHUB_OUTPUT"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! node scripts/classify-ci-changes.mjs \
+            --base "${PR_BASE_SHA}" \
+            --head "${PR_HEAD_SHA}" \
+            --github-output "$GITHUB_OUTPUT"; then
+            echo "::warning::Change classification failed; defaulting to running macOS and Windows jobs."
+            echo "run_heavy=true" >> "$GITHUB_OUTPUT"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
   frontend:
     name: Frontend (typecheck, test, build)
     runs-on: ubuntu-latest
@@ -48,7 +83,8 @@ jobs:
 
   macos-rust-and-smoke:
     name: macOS Rust & Smoke Test
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [changes]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy != 'false') }}
     runs-on: [self-hosted, macOS, hearth-mail-mac]
     env:
       CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
@@ -96,6 +132,8 @@ jobs:
 
   windows-rust-and-nsis:
     name: Windows Rust & Unsigned NSIS Build
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +154,8 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Install Tauri CLI
         uses: taiki-e/install-action@v2
