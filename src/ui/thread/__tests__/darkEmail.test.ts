@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DARK_EMAIL_STYLE_ID,
   DEFAULT_TARGETS,
+  HEARTH_BASE_STYLE_ATTR,
   MAX_CACHE_ENTRIES,
   adapt,
   adaptAsync,
@@ -14,6 +15,7 @@ import {
   contrast,
   detectDarkSupport,
   ensureContrast,
+  extractRawBodyBackground,
   forceAuthoredDark,
   getDarkEmailCacheSize,
   keepSeparation,
@@ -34,6 +36,7 @@ import {
   showAuthoredLight,
   type RgbaColor,
 } from "../darkEmail";
+import { prepareEmailHtml } from "../htmlEmail";
 
 function makeDoc(html: string): Document {
   const iframe = document.createElement("iframe");
@@ -305,6 +308,46 @@ describe("detectDarkSupport", () => {
       via: null,
     });
   });
+
+  it("extracts raw <body bgcolor> and <body style> backgrounds before sanitization", () => {
+    expect(extractRawBodyBackground('<body bgcolor="#111111"><p>Dark</p></body>')).toEqual({
+      r: 17,
+      g: 17,
+      b: 17,
+      a: 1,
+    });
+    expect(extractRawBodyBackground('<BODY BGCOLOR="0f1419"><p>Legacy hex</p></BODY>')).toEqual({
+      r: 15,
+      g: 20,
+      b: 25,
+      a: 1,
+    });
+    expect(
+      extractRawBodyBackground(
+        '<body style="margin:0; background-color: rgb(18, 20, 24) !important; color:#fff"><p>Hi</p></body>',
+      ),
+    ).toEqual({ r: 18, g: 20, b: 24, a: 1 });
+    expect(
+      extractRawBodyBackground(
+        '<body style="background: #14171c url(https://cdn.example.com/bg.png) no-repeat"><p>Hi</p></body>',
+      ),
+    ).toEqual({ r: 20, g: 23, b: 28, a: 1 });
+    // Inline style overrides bgcolor attribute
+    expect(
+      extractRawBodyBackground('<body bgcolor="#111111" style="background-color:#ffffff"><p>Light</p></body>'),
+    ).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    // Explicit transparent inline style overrides dark bgcolor
+    expect(
+      extractRawBodyBackground('<body bgcolor="#111111" style="background:transparent"><p>Light</p></body>'),
+    ).toEqual({ r: 0, g: 0, b: 0, a: 0 });
+    // Ignores commented-out or <style>-embedded <body> tags
+    expect(
+      extractRawBodyBackground(
+        '<!-- <body bgcolor="#000000"> --><style>/* <body bgcolor="#000"> */</style><body bgcolor="#12141a"><p>Real</p></body>',
+      ),
+    ).toEqual({ r: 18, g: 20, b: 26, a: 1 });
+    expect(extractRawBodyBackground("<p>No body tag</p>")).toBeNull();
+  });
 });
 
 // ---------- 3. Authored dark media query control ----------
@@ -375,6 +418,82 @@ describe("analyze and pageLightness", () => {
     expect(pageLightness(doc)).toBeLessThan(0.3);
     const info = analyze(doc);
     expect(info.imageHeavy).toBe(true);
+  });
+
+  it("ignores Hearth BASE_STYLE white html so full-width dark table emails are classified already-dark while light tables stay light", () => {
+    const darkTableDoc = makeDoc(`<!doctype html><html><head>
+      <style ${HEARTH_BASE_STYLE_ATTR}="1">html { background: #ffffff; color-scheme: light; }</style>
+    </head><body>
+      <table id="outer" width="100%" bgcolor="#111111"><tr><td><p style="color:#e6e9ee">Dark table</p></td></tr></table>
+    </body></html>`);
+    mockRect(darkTableDoc.documentElement, 600, 800);
+    mockRect(darkTableDoc.body, 600, 800);
+    mockRect(darkTableDoc.getElementById("outer")!, 600, 800);
+
+    expect(pageLightness(darkTableDoc)).toBeLessThan(0.5);
+    const darkInfo = analyze(darkTableDoc);
+    expect(darkInfo.alreadyDark).toBe(true);
+    expect(darkInfo.lightArea).toBe(0);
+    expect(darkInfo.darkArea).toBeGreaterThan(0);
+
+    const lightTableDoc = makeDoc(`<!doctype html><html><head>
+      <style ${HEARTH_BASE_STYLE_ATTR}="1">html { background: #ffffff; color-scheme: light; }</style>
+    </head><body>
+      <table id="outer" width="100%" bgcolor="#ffffff"><tr><td><p style="color:#222">Light table</p></td></tr></table>
+    </body></html>`);
+    mockRect(lightTableDoc.documentElement, 600, 800);
+    mockRect(lightTableDoc.body, 600, 800);
+    mockRect(lightTableDoc.getElementById("outer")!, 600, 800);
+
+    expect(pageLightness(lightTableDoc)).toBeGreaterThan(0.95);
+    expect(analyze(lightTableDoc).alreadyDark).toBe(false);
+
+    // Light transparent-body email with 25% nested dark header (table + td must not double-count to 50%)
+    const nestedHeaderDoc = makeDoc(`<!doctype html><html><head>
+      <style ${HEARTH_BASE_STYLE_ATTR}="1">html { background: #ffffff; color-scheme: light; }</style>
+    </head><body>
+      <table id="hdr" bgcolor="#1f3a5f"><tr><td id="hdr-cell" bgcolor="#1f3a5f"><p style="color:#ffffff">Header</p></td></tr></table>
+      <p style="color:#222222">Main body copy on default white canvas from team@example.com.</p>
+    </body></html>`);
+    mockRect(nestedHeaderDoc.documentElement, 600, 800);
+    mockRect(nestedHeaderDoc.body, 600, 800);
+    mockRect(nestedHeaderDoc.getElementById("hdr")!, 600, 200);
+    mockRect(nestedHeaderDoc.getElementById("hdr-cell")!, 600, 200);
+
+    const nestedInfo = analyze(nestedHeaderDoc);
+    expect(nestedInfo.alreadyDark).toBe(false);
+    expect(nestedInfo.darkArea).toBe(120000);
+    expect(nestedInfo.lightArea).toBe(360000);
+
+    // Light transparent-body email with 40% dark hero banner and 60% unpainted white body
+    const heroBannerDoc = makeDoc(`<!doctype html><html><head>
+      <style ${HEARTH_BASE_STYLE_ATTR}="1">html { background: #ffffff; color-scheme: light; }</style>
+    </head><body>
+      <div id="hero" style="background:#14171c;color:#ffffff">Hero banner</div>
+      <p style="color:#222222">Remaining 60% of the email sits on unpainted white canvas.</p>
+    </body></html>`);
+    mockRect(heroBannerDoc.documentElement, 600, 800);
+    mockRect(heroBannerDoc.body, 600, 800);
+    mockRect(heroBannerDoc.getElementById("hero")!, 600, 320);
+
+    const heroInfo = analyze(heroBannerDoc);
+    expect(heroInfo.alreadyDark).toBe(false);
+    expect(heroInfo.darkArea).toBe(192000);
+    expect(heroInfo.lightArea).toBe(288000);
+
+    // Split dark sections (45% + 45% dark, 10% unpainted) stay already-dark
+    const splitDarkDoc = makeDoc(`<!doctype html><html><head>
+      <style ${HEARTH_BASE_STYLE_ATTR}="1">html { background: #ffffff; color-scheme: light; }</style>
+    </head><body>
+      <div id="top" style="background:#111111;color:#ffffff">Top half</div>
+      <div id="bot" style="background:#14171c;color:#ffffff">Bottom half</div>
+    </body></html>`);
+    mockRect(splitDarkDoc.documentElement, 600, 800);
+    mockRect(splitDarkDoc.body, 600, 800);
+    mockRect(splitDarkDoc.getElementById("top")!, 600, 360);
+    mockRect(splitDarkDoc.getElementById("bot")!, 600, 360);
+
+    expect(analyze(splitDarkDoc).alreadyDark).toBe(true);
   });
 });
 
@@ -580,7 +699,7 @@ describe("adapt()", () => {
     }) as typeof doc.createElement);
 
     const stats = adapt(doc);
-    expect(stats.chips).toBe(1);
+    expect(stats.chips).toBe(2);
 
     // Dark transparent inline logo got light rounded chip
     const chipRule = extractRuleForEl(doc, darkLogo);
@@ -592,9 +711,76 @@ describe("adapt()", () => {
     expect(extractRuleForEl(doc, opaquePhoto)).toBe("");
     expect(extractRuleForEl(doc, lightLogo)).toBe("");
 
-    // Remote image was NEVER drawn to canvas or given a chip
+    // Remote wordmark logo was NEVER drawn to canvas, and received the CSS-only soft plate
     expect(drawSpy).not.toHaveBeenCalledWith(remoteLogo);
-    expect(extractRuleForEl(doc, remoteLogo)).toBe("");
+    const remoteRule = extractRuleForEl(doc, remoteLogo);
+    expect(remoteRule).toContain("background:rgba(236,238,241,0.88) !important");
+    expect(remoteRule).toContain("border-radius:6px !important");
+    expect(remoteRule).toContain("padding:3px 6px !important");
+    expect(remoteRule).toContain("box-sizing:content-box !important");
+  });
+
+  it("applies no-network soft plate only to qualifying remote wordmark logos and excludes banners, photos, opaque imgs, bg-image parents, and light parents", () => {
+    const doc = makeDoc(`<html><body style="background:#ffffff">
+      <img id="wordmark-rect" src="https://cdn.example.com/brand-logo.png" alt="Brand">
+      <img id="wordmark-attrs" src="http://cdn.example.com/wordmark.svg" width="180" height="40" alt="Wordmark">
+      <img id="tall-photo" src="https://cdn.example.com/photo.jpg" alt="Photo">
+      <img id="wide-banner" src="https://cdn.example.com/banner.png" alt="Banner">
+      <img id="square-avatar" src="https://cdn.example.com/avatar.png" alt="Avatar">
+      <img id="tiny-pixel" src="https://cdn.example.com/pixel.gif" width="1" height="1" alt="">
+      <img id="opaque-bg-logo" src="https://cdn.example.com/boxed-logo.png" style="background-color:#ffffff" alt="Boxed">
+      <div style="background-image:url(data:image/png;base64,AA==)">
+        <img id="over-bgimg-logo" src="https://cdn.example.com/over-bg.png" alt="Over bg image">
+      </div>
+    </body></html>`);
+
+    const wordmarkRect = doc.getElementById("wordmark-rect") as HTMLImageElement;
+    const wordmarkAttrs = doc.getElementById("wordmark-attrs") as HTMLImageElement;
+    const tallPhoto = doc.getElementById("tall-photo") as HTMLImageElement;
+    const wideBanner = doc.getElementById("wide-banner") as HTMLImageElement;
+    const squareAvatar = doc.getElementById("square-avatar") as HTMLImageElement;
+    const tinyPixel = doc.getElementById("tiny-pixel") as HTMLImageElement;
+    const opaqueBgLogo = doc.getElementById("opaque-bg-logo") as HTMLImageElement;
+    const overBgImgLogo = doc.getElementById("over-bgimg-logo") as HTMLImageElement;
+
+    mockRect(wordmarkRect, 180, 40);
+    mockRect(wordmarkAttrs, 0, 0); // Falls back to width="180" height="40" attributes
+    mockRect(tallPhoto, 220, 140); // height > 96
+    mockRect(wideBanner, 520, 80); // width > 420
+    mockRect(squareAvatar, 40, 40); // aspect 1.0 < 2
+    mockRect(tinyPixel, 1, 1); // < 12x8
+    mockRect(opaqueBgLogo, 180, 40); // has opaque background-color
+    mockRect(overBgImgLogo, 180, 40); // inside url() background-image
+
+    // Spy on canvas creation to prove zero canvas reads occur for remote images
+    const createElSpy = vi.spyOn(doc, "createElement");
+
+    adapt(doc);
+
+    const canvasCalls = createElSpy.mock.calls.filter(([tag]) => tag.toLowerCase() === "canvas");
+    expect(canvasCalls.length).toBe(0);
+
+    const expectedPlate =
+      "background:rgba(236,238,241,0.88) !important;border-radius:6px !important;padding:3px 6px !important;box-sizing:content-box !important";
+    expect(extractRuleForEl(doc, wordmarkRect)).toContain(expectedPlate);
+    expect(extractRuleForEl(doc, wordmarkAttrs)).toContain(expectedPlate);
+
+    expect(extractRuleForEl(doc, tallPhoto)).toBe("");
+    expect(extractRuleForEl(doc, wideBanner)).toBe("");
+    expect(extractRuleForEl(doc, squareAvatar)).toBe("");
+    expect(extractRuleForEl(doc, tinyPixel)).toBe("");
+    expect(extractRuleForEl(doc, opaqueBgLogo)).toBe("");
+    expect(extractRuleForEl(doc, overBgImgLogo)).toBe("");
+
+    // Also verify skipping when behind is already light (L > 0.5), e.g. bright brand button parent
+    const lightBtnDoc = makeDoc(`<html><body style="background:#ffffff">
+      <a href="https://example.com" style="display:inline-block;padding:12px 20px;background-color:#facc15">
+        <img id="on-yellow-btn" src="https://cdn.example.com/mark.png" width="140" height="32" alt="Mark">
+      </a>
+    </body></html>`);
+    mockRect(lightBtnDoc.getElementById("on-yellow-btn")!, 140, 32);
+    adapt(lightBtnDoc);
+    expect(extractRuleForEl(lightBtnDoc, lightBtnDoc.getElementById("on-yellow-btn")!)).toBe("");
   });
 
   it("supports dimImages without ever inverting images", () => {
@@ -790,17 +976,104 @@ describe("applyDarkEmail and setOriginalView", () => {
     expect(neededRes.canToggle).toBe(true);
     expect(neededRes.authoredDark).toBe(true);
     expect(doc.getElementById(DARK_EMAIL_STYLE_ID)).toBeNull();
+    // Fix 2: html background painted to sender's dark colour (no 1px white bottom strip)
+    expect(parseColor(doc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 15,
+      g: 20,
+      b: 25,
+      a: 1,
+    });
+    expect(doc.documentElement.style.getPropertyPriority("background-color")).toBe("important");
 
     // Toggle authored dark -> original -> back to authored dark in place
     const origRes = setOriginalView(doc, true, neededRes);
     expect(origRes.state).toBe("original");
     expect(origRes.canvas).toBe("light");
     expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("light");
+    expect(doc.documentElement.style.getPropertyValue("background-color")).toBe("");
+    expect(doc.documentElement.style.getPropertyValue("background")).toBe("");
 
     const backRes = setOriginalView(doc, false, origRes);
     expect(backRes.state).toBe("authored");
     expect(backRes.canvas).toBe("sender-dark");
     expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("dark");
+    expect(parseColor(doc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 15,
+      g: 20,
+      b: 25,
+      a: 1,
+    });
+
+    // Restores html background cleanly on restoreAuthoredMedia and preserves any pre-existing inline value
+    restoreAuthoredMedia(doc);
+    expect(doc.documentElement.style.getPropertyValue("background-color")).toBe("");
+    expect(doc.documentElement.style.getPropertyValue("background")).toBe("");
+
+    const fallbackDoc = makeDoc('<html><head><style data-hearth-base="1">html{background:#ffffff}</style></head><body><p>Fallback test</p></body></html>');
+    fallbackDoc.documentElement.style.setProperty("background-color", "rgb(250, 250, 250)");
+    const fallbackAuthored = setOriginalView(fallbackDoc, false, {
+      state: "original",
+      canvas: "light",
+      canToggle: true,
+      authoredDark: true,
+    });
+    expect(fallbackAuthored.state).toBe("authored");
+    expect(parseColor(fallbackDoc.documentElement.style.getPropertyValue("background-color"))).toEqual(
+      parseColor(DEFAULT_TARGETS.canvas),
+    );
+    showAuthoredLight(fallbackDoc);
+    expect(parseColor(fallbackDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 250,
+      g: 250,
+      b: 250,
+      a: 1,
+    });
+
+    // Painting background-color must not clobber a sender background-image/gradient on html
+    const gradientDoc = makeDoc('<html><head><style data-hearth-base="1">html{background:#ffffff}</style></head><body style="background:#0f1419"><p>Gradient</p></body></html>');
+    gradientDoc.documentElement.style.setProperty(
+      "background-image",
+      "linear-gradient(rgb(10, 12, 16), rgb(20, 24, 30))",
+    );
+    setOriginalView(gradientDoc, false, {
+      state: "original",
+      canvas: "light",
+      canToggle: true,
+      authoredDark: true,
+    });
+    expect(parseColor(gradientDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 15,
+      g: 20,
+      b: 25,
+      a: 1,
+    });
+    expect(gradientDoc.documentElement.style.getPropertyValue("background-image")).toContain("linear-gradient");
+    showAuthoredLight(gradientDoc);
+    expect(gradientDoc.documentElement.style.getPropertyValue("background-color")).toBe("");
+    expect(gradientDoc.documentElement.style.getPropertyValue("background-image")).toContain("linear-gradient");
+
+    // Initial showOriginal: true on authored-dark preserves custom targets for later toggle back to dark
+    const origTargetsDoc = makeDoc(
+      '<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>@media (prefers-color-scheme: dark) { body { background: #0f1419 !important; } }</style></head><body><p>Custom target</p></body></html>',
+    );
+    const initialOrig = applyDarkEmail(origTargetsDoc, {
+      rawHtml:
+        '<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>@media (prefers-color-scheme: dark) { body { background: #0f1419 !important; } }</style></head><body><p>Custom target</p></body></html>',
+      theme: "dark",
+      mode: "needed",
+      showOriginal: true,
+      targets: { canvas: "#12161c" },
+    });
+    expect(initialOrig.state).toBe("original");
+    expect(initialOrig.authoredDark).toBe(true);
+    // Remove media rule dark color so fallback to persisted custom targets.canvas is exercised
+    const sheet = origTargetsDoc.styleSheets[0];
+    while (sheet.cssRules.length > 0) sheet.deleteRule(0);
+    const toggledDark = setOriginalView(origTargetsDoc, false, initialOrig);
+    expect(toggledDark.state).toBe("authored");
+    expect(parseColor(origTargetsDoc.documentElement.style.getPropertyValue("background-color"))).toEqual(
+      parseColor("#12161c"),
+    );
 
     // Mode "always" redraws dark-aware email on Hearth surfaces (AC #7)
     const alwaysRes = applyDarkEmail(doc, { rawHtml: darkAwareHtml, theme: "dark", mode: "always" });
@@ -1010,12 +1283,184 @@ describe("applyDarkEmail and setOriginalView", () => {
     remove(doc);
     expect(doc.getElementById(DARK_EMAIL_STYLE_ID)).toBeNull();
   });
+
+  it("classifies <body bgcolor='#111111'>, dark table emails, and light table emails accurately through prepareEmailHtml (AC #8, #22)", () => {
+    // 1. Dark email with <body bgcolor="#111111"> (stripped by prepareEmailHtml)
+    const rawDarkBodyBg =
+      '<!doctype html><html><body bgcolor="#111111"><p style="color:#f0f2f5">Dark update from ops@example.com</p></body></html>';
+    const prepDarkBody = prepareEmailHtml(rawDarkBodyBg, { allowRemoteImages: false });
+    const darkBodyDoc = makeDoc(prepDarkBody.document);
+    mockRect(darkBodyDoc.documentElement, 600, 400);
+    mockRect(darkBodyDoc.body, 600, 400);
+
+    const darkBodyRes = applyDarkEmail(darkBodyDoc, {
+      rawHtml: rawDarkBodyBg,
+      theme: "dark",
+      mode: "needed",
+    });
+    expect(darkBodyRes).toEqual({
+      state: "already-dark",
+      canvas: "sender-dark",
+      canToggle: false,
+      authoredDark: false,
+    });
+    expect(darkBodyDoc.getElementById(DARK_EMAIL_STYLE_ID)).toBeNull();
+    expect(parseColor(darkBodyDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 17,
+      g: 17,
+      b: 17,
+      a: 1,
+    });
+    expect(parseColor(darkBodyDoc.body.style.getPropertyValue("background-color"))).toEqual({
+      r: 17,
+      g: 17,
+      b: 17,
+      a: 1,
+    });
+
+    // Switching to light mode restores both html and body cleanly
+    const lightBodyRes = applyDarkEmail(darkBodyDoc, {
+      rawHtml: rawDarkBodyBg,
+      theme: "light",
+      mode: "needed",
+    });
+    expect(lightBodyRes.state).toBe("light");
+    expect(darkBodyDoc.documentElement.style.getPropertyValue("background-color")).toBe("");
+    expect(darkBodyDoc.body.style.getPropertyValue("background-color")).toBe("");
+
+    // 2. Full-width dark table email (<table bgcolor="#111111">)
+    const rawDarkTable =
+      '<!doctype html><html><body><table id="t" width="100%" bgcolor="#111111"><tr><td><p style="color:#e6e9ee">Dark table from team@example.com</p></td></tr></table></body></html>';
+    const prepDarkTable = prepareEmailHtml(rawDarkTable, { allowRemoteImages: false });
+    const darkTableDoc = makeDoc(prepDarkTable.document);
+    mockRect(darkTableDoc.documentElement, 600, 400);
+    mockRect(darkTableDoc.body, 600, 400);
+    mockRect(darkTableDoc.getElementById("t")!, 600, 400);
+
+    const darkTableRes = applyDarkEmail(darkTableDoc, {
+      rawHtml: rawDarkTable,
+      theme: "dark",
+      mode: "needed",
+    });
+    expect(darkTableRes).toEqual({
+      state: "already-dark",
+      canvas: "sender-dark",
+      canToggle: false,
+      authoredDark: false,
+    });
+    expect(parseColor(darkTableDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 17,
+      g: 17,
+      b: 17,
+      a: 1,
+    });
+
+    // 3. Full-width CSS dark table email (<table style="background:#14171c">)
+    const rawCssDarkTable =
+      '<!doctype html><html><body><table id="t" width="100%" style="background:#14171c"><tr><td><p style="color:#e6e9ee">CSS dark table from alerts@example.com</p></td></tr></table></body></html>';
+    const prepCssDarkTable = prepareEmailHtml(rawCssDarkTable, { allowRemoteImages: false });
+    const cssDarkTableDoc = makeDoc(prepCssDarkTable.document);
+    mockRect(cssDarkTableDoc.documentElement, 600, 400);
+    mockRect(cssDarkTableDoc.body, 600, 400);
+    mockRect(cssDarkTableDoc.getElementById("t")!, 600, 400);
+
+    const cssDarkTableRes = applyDarkEmail(cssDarkTableDoc, {
+      rawHtml: rawCssDarkTable,
+      theme: "dark",
+      mode: "needed",
+    });
+    expect(cssDarkTableRes).toEqual({
+      state: "already-dark",
+      canvas: "sender-dark",
+      canToggle: false,
+      authoredDark: false,
+    });
+    expect(parseColor(cssDarkTableDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 20,
+      g: 23,
+      b: 28,
+      a: 1,
+    });
+
+    // 4. Dark <body bgcolor="#111111"> overridden by a light content wrapper -> STILL adapted
+    const rawDarkGutterLightCard =
+      '<!doctype html><html><body bgcolor="#111111"><table id="card" width="560" bgcolor="#ffffff"><tr><td><p style="color:#222">Light card from news@example.com</p></td></tr></table></body></html>';
+    const prepLightCard = prepareEmailHtml(rawDarkGutterLightCard, { allowRemoteImages: false });
+    const lightCardDoc = makeDoc(prepLightCard.document);
+    mockRect(lightCardDoc.documentElement, 600, 400);
+    mockRect(lightCardDoc.body, 600, 400);
+    mockRect(lightCardDoc.getElementById("card")!, 560, 360);
+
+    const lightCardRes = applyDarkEmail(lightCardDoc, {
+      rawHtml: rawDarkGutterLightCard,
+      theme: "dark",
+      mode: "needed",
+    });
+    expect(lightCardRes.state).toBe("adapted");
+    expect(lightCardRes.canToggle).toBe(true);
+
+    // 5. Light table-layout email (<table bgcolor="#ffffff"> / <table style="background:#f8f9fa">) -> adapted
+    for (const rawLightTable of [
+      '<!doctype html><html><body><table id="lt" width="100%" bgcolor="#ffffff"><tr><td><p style="color:#222">Light table from billing@example.com</p></td></tr></table></body></html>',
+      '<!doctype html><html><body><table id="lt" width="100%" style="background:#f8f9fa"><tr><td><p style="color:#222">Light CSS table from billing@example.com</p></td></tr></table></body></html>',
+    ]) {
+      const prep = prepareEmailHtml(rawLightTable, { allowRemoteImages: false });
+      const doc = makeDoc(prep.document);
+      mockRect(doc.documentElement, 600, 400);
+      mockRect(doc.body, 600, 400);
+      mockRect(doc.getElementById("lt")!, 600, 400);
+      const res = applyDarkEmail(doc, {
+        rawHtml: rawLightTable,
+        theme: "dark",
+        mode: "needed",
+      });
+      expect(res.state).toBe("adapted");
+      expect(res.canToggle).toBe(true);
+    }
+
+    // 6. Light transparent-body email with 25% nested dark header or 40% dark hero banner -> MUST stay adapted (canToggle: true)
+    const rawNestedDarkHeader =
+      '<!doctype html><html><body><table id="hdr" bgcolor="#1f3a5f"><tr><td id="hdr-td" bgcolor="#1f3a5f"><p style="color:#fff">Header</p></td></tr></table><p style="color:#222">Body text from ops@example.com</p></body></html>';
+    const prepNestedHeader = prepareEmailHtml(rawNestedDarkHeader, { allowRemoteImages: false });
+    const nestedHeaderDoc = makeDoc(prepNestedHeader.document);
+    mockRect(nestedHeaderDoc.documentElement, 600, 800);
+    mockRect(nestedHeaderDoc.body, 600, 800);
+    mockRect(nestedHeaderDoc.getElementById("hdr")!, 600, 200);
+    mockRect(nestedHeaderDoc.getElementById("hdr-td")!, 600, 200);
+    const nestedHeaderRes = applyDarkEmail(nestedHeaderDoc, {
+      rawHtml: rawNestedDarkHeader,
+      theme: "dark",
+      mode: "needed",
+    });
+    expect(nestedHeaderRes.state).toBe("adapted");
+    expect(nestedHeaderRes.canToggle).toBe(true);
+
+    const rawDarkHeroBanner =
+      '<!doctype html><html><body><div id="hero" style="background:#14171c;color:#fff">Hero</div><p style="color:#222">Body text from news@example.com</p></body></html>';
+    const prepHeroBanner = prepareEmailHtml(rawDarkHeroBanner, { allowRemoteImages: false });
+    const heroBannerDoc = makeDoc(prepHeroBanner.document);
+    mockRect(heroBannerDoc.documentElement, 600, 800);
+    mockRect(heroBannerDoc.body, 600, 800);
+    mockRect(heroBannerDoc.getElementById("hero")!, 600, 320);
+    const heroBannerRes = applyDarkEmail(heroBannerDoc, {
+      rawHtml: rawDarkHeroBanner,
+      theme: "dark",
+      mode: "needed",
+    });
+    expect(heroBannerRes.state).toBe("adapted");
+    expect(heroBannerRes.canToggle).toBe(true);
+  });
 });
 
 // ---------- 9. Synthetic email fixtures (all addresses @example.com) ----------
 
 describe("synthetic email fixtures", () => {
-  const FIXTURES: Array<{ id: string; html: string; expectAuthored?: boolean }> = [
+  const FIXTURES: Array<{
+    id: string;
+    html: string;
+    expectAuthored?: boolean;
+    expectAlreadyDark?: boolean;
+  }> = [
     {
       id: "newsletter",
       html: `<!doctype html><html><head><style>
@@ -1128,6 +1573,32 @@ describe("synthetic email fixtures", () => {
         <p>Hi Robin (robin@example.com), see you at <b>Winter Mixer</b>.
         <div style="background:#eef3ff;color:#1a3d8f">Code: CE-7731<table><tr><td style="color:#333">Doors open 7 PM`,
     },
+    {
+      id: "already-dark-body-bgcolor",
+      expectAlreadyDark: true,
+      html: `<!doctype html><html><body bgcolor="#111111" style="color:#e6e9ee">
+        <p style="color:#e6e9ee">Midnight digest from digest@example.com</p>
+      </body></html>`,
+    },
+    {
+      id: "already-dark-table",
+      expectAlreadyDark: true,
+      html: `<!doctype html><html><body>
+        <table width="100%" bgcolor="#111111"><tr><td style="padding:24px;color:#e6e9ee">
+          <h1 style="color:#ffffff">Status update</h1>
+          <p style="color:#b8c0cc">All systems nominal · status@example.com</p>
+        </td></tr></table>
+      </body></html>`,
+    },
+    {
+      id: "light-table",
+      html: `<!doctype html><html><body>
+        <table width="100%" bgcolor="#ffffff"><tr><td style="padding:24px;color:#222222">
+          <h1 style="color:#111111">Invoice ready</h1>
+          <p style="color:#444444">Sent by billing@example.com</p>
+        </td></tr></table>
+      </body></html>`,
+    },
   ];
 
   for (const fixture of FIXTURES) {
@@ -1144,6 +1615,11 @@ describe("synthetic email fixtures", () => {
         expect(res.state).toBe("authored");
         expect(res.canvas).toBe("sender-dark");
         expect(res.canToggle).toBe(true);
+      } else if (fixture.expectAlreadyDark) {
+        expect(res.state).toBe("already-dark");
+        expect(res.canvas).toBe("sender-dark");
+        expect(res.canToggle).toBe(false);
+        expect(doc.getElementById(DARK_EMAIL_STYLE_ID)).toBeNull();
       } else {
         expect(res.state).toBe("adapted");
         expect(res.canvas).toBe("dark");
@@ -1187,7 +1663,7 @@ describe("synthetic email fixtures", () => {
   });
 
   it("achieves 0 WCAG contrast failures across all adapted synthetic fixtures (AC #9)", () => {
-    const adaptedFixtures = FIXTURES.filter((f) => !f.expectAuthored);
+    const adaptedFixtures = FIXTURES.filter((f) => !f.expectAuthored && !f.expectAlreadyDark);
     for (const fixture of adaptedFixtures) {
       const doc = makeDoc(fixture.html);
       const stats = adapt(doc);

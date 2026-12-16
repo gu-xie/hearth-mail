@@ -19,7 +19,7 @@ import { PopoutHost } from "../../popout/PopoutHost";
 import { setPlatformOverrideForTest } from "../../shared/platform";
 import { HtmlEmailBody } from "../HtmlEmailBody";
 import { ThreadView } from "../ThreadView";
-import { DARK_EMAIL_STYLE_ID, clearDarkEmailCache } from "../darkEmail";
+import { DARK_EMAIL_STYLE_ID, HEARTH_BASE_STYLE_ATTR, clearDarkEmailCache, parseColor } from "../darkEmail";
 import { prepareEmailHtml } from "../htmlEmail";
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -163,6 +163,12 @@ function installSrcdocIframeHarness() {
               const activeRuleBg = readActiveStyleProp(doc, el, "background-color");
               if (activeRuleBg) return activeRuleBg;
               if (inlineStyle?.backgroundColor) return inlineStyle.backgroundColor;
+              if (
+                el === doc.documentElement &&
+                doc.querySelector(`style[${HEARTH_BASE_STYLE_ATTR}]`)
+              ) {
+                return "rgb(255, 255, 255)";
+              }
               return target.backgroundColor || "rgba(0, 0, 0, 0)";
             }
             if (prop === "color") {
@@ -203,8 +209,24 @@ function installSrcdocIframeHarness() {
     // Give elements non-zero bounding rects so `analyze` / `pageLightness` measure areas accurately.
     const rectFor = (el: Element) => {
       const tag = el.tagName.toLowerCase();
-      if (tag === "html" || tag === "body" || el.classList.contains("dark-page")) {
+      if (el.classList.contains("dark-hdr")) {
+        return { width: 600, height: 100, top: 0, left: 0, bottom: 100, right: 600, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      if (el.classList.contains("dark-hero")) {
+        return { width: 600, height: 160, top: 0, left: 0, bottom: 160, right: 600, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      if (
+        tag === "html" ||
+        tag === "body" ||
+        el.classList.contains("dark-page") ||
+        (tag === "table" && el.getAttribute("width") === "100%")
+      ) {
         return { width: 600, height: 400, top: 0, left: 0, bottom: 400, right: 600, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      if (tag === "img") {
+        const w = Number.parseFloat(el.getAttribute("width") ?? "0") || 0;
+        const h = Number.parseFloat(el.getAttribute("height") ?? "0") || 0;
+        return { width: w, height: h, top: 0, left: 0, bottom: h, right: w, x: 0, y: 0, toJSON: () => ({}) };
       }
       return { width: 560, height: 120, top: 10, left: 10, bottom: 130, right: 570, x: 10, y: 10, toJSON: () => ({}) };
     };
@@ -219,7 +241,7 @@ function installSrcdocIframeHarness() {
     }
 
     // Parse `<style>` tags into lightweight mock `styleSheets` supporting `@media (prefers-color-scheme: ...)`
-    const sheets: Array<{ cssRules: unknown[] }> = [];
+    const sheets: Array<{ ownerNode: Element; cssRules: unknown[] }> = [];
     for (const styleEl of doc.querySelectorAll("style")) {
       const css = styleEl.textContent ?? "";
       const rules: unknown[] = [];
@@ -236,7 +258,7 @@ function installSrcdocIframeHarness() {
           _innerCss: inner,
         });
       }
-      sheets.push({ cssRules: rules });
+      sheets.push({ ownerNode: styleEl, cssRules: rules });
     }
     Object.defineProperty(doc, "styleSheets", {
       value: sheets,
@@ -1006,6 +1028,247 @@ describe("Dark email UI & reader integration", () => {
 
     // Re-adaptation bypassed the stale cache and added the light rounded logo chip
     expect(doc.getElementById(DARK_EMAIL_STYLE_ID)?.textContent).toContain("#eceef1");
+  });
+
+  it("classifies <body bgcolor='#111111'>, dark table emails, and light table emails accurately in ThreadView (AC #8, #22)", async () => {
+    const harness = installSrcdocIframeHarness();
+
+    // 1. Dark email with <body bgcolor="#111111">: already-dark, no toggle, html & body painted dark, untouched in light mode
+    const darkBodyBgHtml =
+      '<!doctype html><html><body bgcolor="#111111"><p style="color:#f0f2f5">Dark notice from ops@example.com</p></body></html>';
+    const darkBodyThread = makeFetchedThread([
+      makeMessage({ id: "msg-dark-body-bg", body_html: darkBodyBgHtml }),
+    ]);
+
+    await act(async () => {
+      root.render(<ThreadView thread={darkBodyThread} theme="dark" darkEmailMode="needed" />);
+    });
+    const darkBodyFrame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    const darkBodyDoc = harness.getDoc(darkBodyFrame)!;
+    expect(host.querySelector<HTMLElement>(".msg-html-canvas")?.getAttribute("data-canvas")).toBe(
+      "sender-dark",
+    );
+    expect(host.querySelector(".de-toggle")).toBeNull();
+    expect(darkBodyDoc.getElementById(DARK_EMAIL_STYLE_ID)).toBeNull();
+    expect(parseColor(darkBodyDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 17,
+      g: 17,
+      b: 17,
+      a: 1,
+    });
+    expect(parseColor(darkBodyDoc.body.style.getPropertyValue("background-color"))).toEqual({
+      r: 17,
+      g: 17,
+      b: 17,
+      a: 1,
+    });
+
+    // Switch to light mode: restores html & body cleanly
+    await act(async () => {
+      root.render(<ThreadView thread={darkBodyThread} theme="light" darkEmailMode="needed" />);
+    });
+    expect(host.querySelector<HTMLElement>(".msg-html-canvas")?.hasAttribute("data-canvas")).toBe(false);
+    expect(darkBodyDoc.documentElement.style.getPropertyValue("background-color")).toBe("");
+    expect(darkBodyDoc.body.style.getPropertyValue("background-color")).toBe("");
+
+    // 2. Full-width dark table email (<table bgcolor="#111111"> and CSS dark table) -> already-dark, no toggle, html painted dark
+    for (const [id, tableHtml] of [
+      [
+        "msg-dark-table-attr",
+        '<!doctype html><html><body><table width="100%" bgcolor="#111111"><tr><td><p style="color:#e6e9ee">Dark table from team@example.com</p></td></tr></table></body></html>',
+      ],
+      [
+        "msg-dark-table-css",
+        '<!doctype html><html><body><table width="100%" style="background-color:#14171c"><tr><td><p style="color:#e6e9ee">CSS dark table from team@example.com</p></td></tr></table></body></html>',
+      ],
+    ] as const) {
+      const thread = makeFetchedThread([makeMessage({ id, body_html: tableHtml })]);
+      await act(async () => {
+        root.render(<ThreadView thread={thread} theme="dark" darkEmailMode="needed" />);
+      });
+      const frame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+      const doc = harness.getDoc(frame)!;
+      expect(host.querySelector<HTMLElement>(".msg-html-canvas")?.getAttribute("data-canvas"), id).toBe(
+        "sender-dark",
+      );
+      expect(host.querySelector(".de-toggle"), id).toBeNull();
+      expect(doc.getElementById(DARK_EMAIL_STYLE_ID), id).toBeNull();
+      expect(doc.documentElement.style.getPropertyValue("background-color"), id).not.toBe("");
+    }
+
+    // 3. Light table-layout email (<table bgcolor="#ffffff">) -> adapted, toggle shown
+    const lightTableHtml =
+      '<!doctype html><html><body><table width="100%" bgcolor="#ffffff"><tr><td><p style="color:#222">Light invoice from billing@example.com</p></td></tr></table></body></html>';
+    const lightTableThread = makeFetchedThread([
+      makeMessage({ id: "msg-light-table", body_html: lightTableHtml }),
+    ]);
+    await act(async () => {
+      root.render(<ThreadView thread={lightTableThread} theme="dark" darkEmailMode="needed" />);
+    });
+    const lightFrame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    expect(host.querySelector<HTMLElement>(".msg-html-canvas")?.getAttribute("data-canvas")).toBe("dark");
+    expect(harness.getDoc(lightFrame)?.getElementById(DARK_EMAIL_STYLE_ID)).not.toBeNull();
+    expect(host.querySelector(".de-toggle")).not.toBeNull();
+
+    // 4. Light transparent-body email with 25% nested dark header or 40% dark hero -> stays adapted with toggle shown
+    for (const [id, partialDarkHtml] of [
+      [
+        "msg-nested-dark-header",
+        '<!doctype html><html><body><table class="dark-hdr" bgcolor="#1f3a5f"><tr><td class="dark-hdr" bgcolor="#1f3a5f"><p style="color:#ffffff">Header</p></td></tr></table><p style="color:#222">Main copy from team@example.com</p></body></html>',
+      ],
+      [
+        "msg-dark-hero-banner",
+        '<!doctype html><html><body><div class="dark-hero" style="background-color:#14171c;color:#ffffff">Hero banner</div><p style="color:#222">Main copy from news@example.com</p></body></html>',
+      ],
+    ] as const) {
+      const thread = makeFetchedThread([makeMessage({ id, body_html: partialDarkHtml })]);
+      await act(async () => {
+        root.render(<ThreadView thread={thread} theme="dark" darkEmailMode="needed" />);
+      });
+      const frame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+      expect(host.querySelector<HTMLElement>(".msg-html-canvas")?.getAttribute("data-canvas"), id).toBe(
+        "dark",
+      );
+      expect(harness.getDoc(frame)?.getElementById(DARK_EMAIL_STYLE_ID), id).not.toBeNull();
+      expect(host.querySelector(".de-toggle"), id).not.toBeNull();
+    }
+  });
+
+  it("repaints html background in authored-dark mode and restores on toggle/light in both ThreadView and PopoutHost", async () => {
+    const harness = installSrcdocIframeHarness();
+    const darkAwareThread = makeFetchedThread([
+      makeMessage({ id: "msg-aware-bg", thread_id: "thr-aware-bg", body_html: DARK_AWARE_HTML }),
+    ]);
+
+    // Reader (ThreadView)
+    await act(async () => {
+      root.render(<ThreadView thread={darkAwareThread} theme="dark" darkEmailMode="needed" />);
+    });
+    const readerFrame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    const readerDoc = harness.getDoc(readerFrame)!;
+    expect(parseColor(readerDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 13,
+      g: 17,
+      b: 23,
+      a: 1,
+    });
+
+    // Toggle to original light -> html background restored
+    const toggle = host.querySelector<HTMLButtonElement>(".de-toggle")!;
+    await act(async () => {
+      toggle.click();
+    });
+    expect(readerDoc.documentElement.style.getPropertyValue("background-color")).toBe("");
+
+    // Toggle back to authored dark -> html background repainted dark
+    await act(async () => {
+      toggle.click();
+    });
+    expect(parseColor(readerDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 13,
+      g: 17,
+      b: 23,
+      a: 1,
+    });
+
+    // PopoutHost: identical behaviour
+    const popoutConfig: AppConfig = {
+      ...BROWSER_DEMO_CONFIG,
+      layout: {
+        ...BROWSER_DEMO_CONFIG.layout,
+        theme: "dark",
+        dark_email_mode: "needed",
+        dark_email_dim_images: false,
+        dark_email_sender_prefs: {},
+      },
+    };
+    vi.spyOn(hearthApi, "getConfig").mockResolvedValue(popoutConfig);
+    vi.spyOn(hearthApi, "listAccounts").mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+    vi.spyOn(hearthApi, "listCategories").mockResolvedValue(BROWSER_DEMO_CATEGORIES);
+    vi.spyOn(hearthApi, "getThread").mockResolvedValue(darkAwareThread);
+    vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
+
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "thread", id: "thr-aware-bg" }} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const popoutFrame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    const popoutDoc = harness.getDoc(popoutFrame)!;
+    expect(parseColor(popoutDoc.documentElement.style.getPropertyValue("background-color"))).toEqual({
+      r: 13,
+      g: 17,
+      b: 23,
+      a: 1,
+    });
+  });
+
+  it("re-adapts and applies soft plate when an un-dimensioned remote logo finishes loading (zero canvas reads)", async () => {
+    const harness = installSrcdocIframeHarness();
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+
+    const remoteLogoHtml = `<!doctype html><html><body style="background-color:#ffffff;color:#1f2328">
+      <img id="remote-logo" src="https://cdn.example.com/brand-logo.png" alt="Example Brand" />
+      <img id="remote-photo" src="https://cdn.example.com/hero-photo.jpg" alt="Hero" />
+      <p>Verification code from no-reply@example.com.</p>
+    </body></html>`;
+
+    const canvasSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+
+    await act(async () => {
+      root.render(
+        <HtmlEmailBody
+          html={remoteLogoHtml}
+          messageId="msg-remote-logo"
+          theme="dark"
+          darkEmailMode="needed"
+          loadRemoteImagesByDefault={true}
+        />,
+      );
+    });
+
+    const frame = host.querySelector<HTMLIFrameElement>("iframe.msg-html-frame")!;
+    const doc = harness.getDoc(frame)!;
+    const logo = doc.getElementById("remote-logo") as HTMLImageElement;
+    const photo = doc.getElementById("remote-photo") as HTMLImageElement;
+
+    // Initially 0x0 -> no soft plate yet
+    expect(doc.getElementById(DARK_EMAIL_STYLE_ID)?.textContent).not.toContain(
+      "rgba(236,238,241,0.88)",
+    );
+
+    // Remote logo and photo finish loading
+    Object.defineProperty(logo, "getBoundingClientRect", {
+      value: () => ({ width: 180, height: 40, top: 0, left: 0, bottom: 40, right: 180, x: 0, y: 0, toJSON: () => ({}) }),
+      configurable: true,
+    });
+    Object.defineProperty(photo, "getBoundingClientRect", {
+      value: () => ({ width: 260, height: 150, top: 0, left: 0, bottom: 150, right: 260, x: 0, y: 0, toJSON: () => ({}) }),
+      configurable: true,
+    });
+
+    await act(async () => {
+      logo.dispatchEvent(new Event("load"));
+      photo.dispatchEvent(new Event("load"));
+      const batch = rafQueue.splice(0);
+      for (const cb of batch) cb(performance.now());
+    });
+
+    const css = doc.getElementById(DARK_EMAIL_STYLE_ID)?.textContent ?? "";
+    const logoId = logo.getAttribute("data-hdm");
+    expect(logoId).not.toBeNull();
+    expect(css).toContain(
+      `[data-hdm="${logoId}"]{background:rgba(236,238,241,0.88) !important;border-radius:6px !important;padding:3px 6px !important;box-sizing:content-box !important}`,
+    );
+    expect(photo.getAttribute("data-hdm")).toBeNull();
+    // Zero canvas inspection for remote images
+    expect(canvasSpy).not.toHaveBeenCalled();
   });
 
   it("disables canvas and toggle transitions under prefers-reduced-motion: reduce (AC #38)", () => {

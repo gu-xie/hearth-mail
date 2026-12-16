@@ -8,6 +8,7 @@
 
 export const ENGINE_VERSION = "1";
 export const DARK_EMAIL_STYLE_ID = "hearth-dark-email";
+export const HEARTH_BASE_STYLE_ATTR = "data-hearth-base";
 export const MAX_CACHE_ENTRIES = 200;
 export const LARGE_EMAIL_THRESHOLD = 5000;
 export const ASYNC_BUDGET_MS = 150;
@@ -711,6 +712,153 @@ export function detectDarkSupport(rawHtml: string | null | undefined): DarkSuppo
   return { supported: false, via: null };
 }
 
+function stripCssImportant(raw: string): { value: string; important: boolean } {
+  const m = /\s*!\s*important\s*$/i.exec(raw);
+  if (m) {
+    return { value: raw.slice(0, m.index).trim(), important: true };
+  }
+  return { value: raw.trim(), important: false };
+}
+
+function parseColorFromShorthand(raw: string): RgbaColor | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (bgImageKind(trimmed) === "gradient") {
+    const st = gradientColors(trimmed);
+    if (st.length > 0) return avgColor(st);
+  }
+  const direct = parseColor(trimmed);
+  if (direct) return direct;
+
+  // Remove url(...) fragments before scanning for a color token.
+  const withoutUrls = trimmed.replace(/url\((?:"[^"]*"|'[^']*'|[^)]*)\)/gi, " ").trim();
+  if (!withoutUrls) return null;
+
+  const funcMatch = /(rgba?\([^)]*\)|color\(\s*srgb\s+[^)]*\))/i.exec(withoutUrls);
+  if (funcMatch) {
+    const parsed = parseColor(funcMatch[1]);
+    if (parsed) return parsed;
+  }
+
+  const tokens = withoutUrls.split(/\s+/);
+  for (const tok of tokens) {
+    const clean = tok.replace(/[,;]+$/g, "");
+    if (!clean) continue;
+    const parsed = parseColor(clean);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function splitCssDeclarations(styleText: string): string[] {
+  const decls: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < styleText.length; i += 1) {
+    const ch = styleText[i];
+    if (quote) {
+      if (ch === quote && styleText[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")" && depth > 0) {
+      depth -= 1;
+    } else if (ch === ";" && depth === 0) {
+      decls.push(styleText.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < styleText.length) {
+    decls.push(styleText.slice(start));
+  }
+  return decls;
+}
+
+function parseBgFromInlineStyleText(styleText: string): { found: boolean; color: RgbaColor | null } {
+  let found = false;
+  let color: RgbaColor | null = null;
+  let colorImportant = false;
+
+  for (const rawDecl of splitCssDeclarations(styleText)) {
+    const colon = rawDecl.indexOf(":");
+    if (colon === -1) continue;
+    const prop = rawDecl.slice(0, colon).trim().toLowerCase();
+    if (prop !== "background-color" && prop !== "background") continue;
+    const { value, important } = stripCssImportant(rawDecl.slice(colon + 1));
+    if (!value) continue;
+    if (colorImportant && !important) continue;
+
+    if (prop === "background-color") {
+      const parsed = parseColor(value);
+      if (parsed) {
+        found = true;
+        color = parsed;
+        colorImportant = important;
+      }
+    } else {
+      const parsed = parseColorFromShorthand(value);
+      if (parsed) {
+        found = true;
+        color = parsed;
+        colorImportant = important;
+      } else if (/^(?:none|transparent|initial|unset)$/i.test(value)) {
+        found = true;
+        color = { r: 0, g: 0, b: 0, a: 0 };
+        colorImportant = important;
+      }
+    }
+  }
+
+  return { found, color };
+}
+
+function extractAttrFromTag(tagAttrs: string, attrName: string): string | null {
+  const re = new RegExp(
+    `(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + "`" + `]+))`,
+    "i",
+  );
+  const m = re.exec(tagAttrs);
+  if (!m) return null;
+  return (m[1] ?? m[2] ?? m[3] ?? "").trim();
+}
+
+/**
+ * Extracts a `<body bgcolor="...">` or `<body style="...background(-color)...">` color from
+ * raw email HTML before DOMPurify / `prepareEmailHtml` strips attributes from `<body>`.
+ */
+export function extractRawBodyBackground(rawHtml: string | null | undefined): RgbaColor | null {
+  const s = String(rawHtml ?? "");
+  if (!s || !/<body\b/i.test(s)) return null;
+
+  // Strip comments, <style>, and <script> blocks so we match the real opening <body> tag.
+  const stripped = s
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+
+  const bodyTagMatch = /<body\b((?:[^>"']|"[^"]*"|'[^']*')*)>/i.exec(stripped);
+  if (!bodyTagMatch) return null;
+  const attrs = bodyTagMatch[1] ?? "";
+
+  const styleAttr = extractAttrFromTag(attrs, "style");
+  if (styleAttr) {
+    const fromStyle = parseBgFromInlineStyleText(styleAttr);
+    if (fromStyle.found) {
+      return fromStyle.color;
+    }
+  }
+
+  const bgcolorAttr = extractAttrFromTag(attrs, "bgcolor");
+  if (bgcolorAttr) {
+    return parseBgcolorAttr(bgcolorAttr);
+  }
+
+  return null;
+}
+
 // ---------- authored dark-mode media query control ----------
 
 interface AuthoredMediaRecord {
@@ -719,12 +867,22 @@ interface AuthoredMediaRecord {
   kind: "dark" | "light";
 }
 
+interface SavedInlineBg {
+  backgroundColor: string;
+  backgroundColorPriority: string;
+}
+
 interface AuthoredDocState {
   records: AuthoredMediaRecord[];
   seenMedia: Set<MediaList>;
   prevColorScheme: string;
   prevColorSchemePriority: string;
   hasCapturedColorScheme: boolean;
+  prevHtmlBg: SavedInlineBg | null;
+  prevBodyBg: SavedInlineBg | null;
+  appliedAuthoredHtmlBg: boolean;
+  appliedAlreadyDarkBg: boolean;
+  lastTargets?: Partial<DarkEmailTargets>;
 }
 
 const authoredStateMap = new WeakMap<Document, AuthoredDocState>();
@@ -738,10 +896,144 @@ function getOrCreateAuthoredState(doc: Document): AuthoredDocState {
       prevColorScheme: "",
       prevColorSchemePriority: "",
       hasCapturedColorScheme: false,
+      prevHtmlBg: null,
+      prevBodyBg: null,
+      appliedAuthoredHtmlBg: false,
+      appliedAlreadyDarkBg: false,
     };
     authoredStateMap.set(doc, state);
   }
   return state;
+}
+
+function captureInlineBg(el: HTMLElement): SavedInlineBg {
+  return {
+    backgroundColor: el.style.getPropertyValue("background-color"),
+    backgroundColorPriority: el.style.getPropertyPriority("background-color"),
+  };
+}
+
+function restoreInlineBg(el: HTMLElement, saved: SavedInlineBg): void {
+  if (saved.backgroundColor) {
+    el.style.setProperty("background-color", saved.backgroundColor, saved.backgroundColorPriority);
+  } else {
+    el.style.removeProperty("background-color");
+  }
+}
+
+function paintElementBg(el: HTMLElement, color: RgbaColor): void {
+  const css = toCssColor({ ...color, a: 1 });
+  el.style.setProperty("background-color", css, "important");
+}
+
+function restoreEnginePaintedBg(doc: Document): void {
+  const state = authoredStateMap.get(doc);
+  if (!state) return;
+  if (state.prevHtmlBg && doc.documentElement) {
+    restoreInlineBg(doc.documentElement, state.prevHtmlBg);
+    state.prevHtmlBg = null;
+  }
+  if (state.prevBodyBg && doc.body) {
+    restoreInlineBg(doc.body, state.prevBodyBg);
+    state.prevBodyBg = null;
+  }
+  state.appliedAuthoredHtmlBg = false;
+  state.appliedAlreadyDarkBg = false;
+}
+
+function paintAlreadyDarkBg(doc: Document, color: RgbaColor, paintBody: boolean): void {
+  const state = getOrCreateAuthoredState(doc);
+  if (doc.documentElement) {
+    if (!state.prevHtmlBg) {
+      state.prevHtmlBg = captureInlineBg(doc.documentElement);
+    }
+    paintElementBg(doc.documentElement, color);
+  }
+  if (paintBody && doc.body) {
+    if (!state.prevBodyBg) {
+      state.prevBodyBg = captureInlineBg(doc.body);
+    }
+    paintElementBg(doc.body, color);
+  }
+  state.appliedAlreadyDarkBg = true;
+}
+
+function resolveAuthoredDarkPageColor(
+  doc: Document,
+  targets?: Partial<DarkEmailTargets>,
+): RgbaColor {
+  const fallback =
+    parseColor(resolveTargets(targets).canvas) ??
+    parseColor(DEFAULT_TARGETS.canvas) ?? { r: 23, g: 25, b: 29, a: 1 };
+  const win = doc.defaultView;
+  if (!win || !doc.body || !doc.documentElement) return fallback;
+
+  // 1. Computed body background after forcing authored dark.
+  const bodyBg = elementBgColor(doc.body, getComputed(win, doc.body));
+  if (bodyBg && bodyBg.a >= 0.5 && rgbToOklch(bodyBg).L < 0.7) {
+    return bodyBg;
+  }
+
+  // 2. Sender-authored dark background on html/:root (never Hearth's BASE_STYLE white).
+  if (hasSenderHtmlBackground(doc, win)) {
+    const htmlBg = elementBgColor(doc.documentElement, getComputed(win, doc.documentElement));
+    if (htmlBg && htmlBg.a >= 0.5 && rgbToOklch(htmlBg).L < 0.7) {
+      return htmlBg;
+    }
+  }
+
+  const bodyRect = doc.body.getBoundingClientRect();
+  const rawBodyArea = Math.max(0, bodyRect.width) * Math.max(0, bodyRect.height);
+
+  // 3. Headless/jsdom fallback for rewritten @media (prefers-color-scheme: dark) rules.
+  if (rawBodyArea === 0) {
+    const authoredRoot = activeAuthoredRootBg(doc);
+    if (authoredRoot && rgbToOklch(authoredRoot).L < 0.7) {
+      return authoredRoot;
+    }
+  }
+
+  // 4. Largest dark painted descendant when body is transparent.
+  if (rawBodyArea > 0) {
+    let bestDark: RgbaColor | null = null;
+    let bestArea = 0;
+    const descendants = doc.body.querySelectorAll("*");
+    for (let i = 0; i < descendants.length; i += 1) {
+      const el = descendants[i];
+      const tag = el.tagName.toLowerCase();
+      if (SKIP_TAGS.has(tag)) continue;
+      const r = el.getBoundingClientRect();
+      const area = Math.max(0, r.width) * Math.max(0, r.height);
+      if (area < 400 || area < bestArea) continue;
+      const c = elementBgColor(el, getComputed(win, el));
+      if (c && c.a >= 0.5 && rgbToOklch(c).L < 0.7) {
+        bestDark = c;
+        bestArea = area;
+      }
+    }
+    if (bestDark) return bestDark;
+  } else {
+    const wrapperBg = findHeadlessWrapperBg(doc, win);
+    if (wrapperBg && rgbToOklch(wrapperBg).L < 0.7) {
+      return wrapperBg;
+    }
+  }
+
+  return fallback;
+}
+
+function paintAuthoredHtmlBg(doc: Document, targets?: Partial<DarkEmailTargets>): void {
+  if (!doc.documentElement) return;
+  const state = getOrCreateAuthoredState(doc);
+  if (targets !== undefined) {
+    state.lastTargets = targets;
+  }
+  const darkColor = resolveAuthoredDarkPageColor(doc, targets ?? state.lastTargets);
+  if (!state.prevHtmlBg) {
+    state.prevHtmlBg = captureInlineBg(doc.documentElement);
+  }
+  paintElementBg(doc.documentElement, darkColor);
+  state.appliedAuthoredHtmlBg = true;
 }
 
 function captureColorScheme(doc: Document, state: AuthoredDocState): void {
@@ -839,9 +1131,10 @@ export function showAuthoredLight(doc: Document): void {
     }
   }
   doc.documentElement?.style.setProperty("color-scheme", "light");
+  restoreEnginePaintedBg(doc);
 }
 
-/** Restores all rewritten media rules and `color-scheme` back to their pre-engine values. */
+/** Restores all rewritten media rules, painted backgrounds, and `color-scheme` back to pre-engine values. */
 export function restoreAuthoredMedia(doc: Document): void {
   const state = authoredStateMap.get(doc);
   if (!state) return;
@@ -865,6 +1158,7 @@ export function restoreAuthoredMedia(doc: Document): void {
     }
     state.hasCapturedColorScheme = false;
   }
+  restoreEnginePaintedBg(doc);
 }
 
 // ---------- DOM & style helpers ----------
@@ -956,6 +1250,221 @@ function getComputed(win: Window, el: Element): CSSStyleDeclaration {
   return win.getComputedStyle(el);
 }
 
+function elementBgColor(el: Element, cs: CSSStyleDeclaration): RgbaColor | null {
+  let c = ownBg(el, cs);
+  if (bgImageKind(cs.backgroundImage) === "gradient") {
+    const st = gradientColors(cs.backgroundImage);
+    if (st.length) c = avgColor(st);
+  }
+  return c;
+}
+
+function styleDeclHasPaintedBg(style: CSSStyleDeclaration): boolean {
+  const biKind = bgImageKind(style.backgroundImage);
+  if (biKind === "gradient" || biKind === "image") return true;
+  const bgc = parseColor(style.backgroundColor);
+  if (bgc && bgc.a >= 0.5) return true;
+  if (style.background) {
+    const shorthandKind = bgImageKind(style.background);
+    if (shorthandKind === "gradient" || shorthandKind === "image") return true;
+    const parsed = parseColorFromShorthand(style.background);
+    if (parsed && parsed.a >= 0.5) return true;
+  }
+  return false;
+}
+
+function mediaTextMatches(win: Window, mediaText: string): boolean {
+  const trimmed = mediaText.trim().toLowerCase();
+  if (!trimmed || trimmed === "all" || trimmed === "screen") return true;
+  if (trimmed === "not all" || trimmed === "print") return false;
+  try {
+    if (typeof win.matchMedia === "function") {
+      return win.matchMedia(mediaText).matches;
+    }
+  } catch {
+    // Ignore unsupported media queries.
+  }
+  return false;
+}
+
+/**
+ * Returns true when `<html>` has a sender-authored painted background rather than only
+ * Hearth's `BASE_STYLE` (`<style data-hearth-base="1">html { background: #ffffff; }</style>`)
+ * or a transparent default.
+ */
+function hasSenderHtmlBackground(doc: Document, win: Window): boolean {
+  const root = doc.documentElement;
+  if (!root) return false;
+
+  const state = authoredStateMap.get(doc);
+  const enginePaintedHtml = Boolean(state && (state.appliedAuthoredHtmlBg || state.appliedAlreadyDarkBg));
+  if (!enginePaintedHtml && styleDeclHasPaintedBg(root.style)) {
+    return true;
+  }
+
+  const hasBaseStyle = Boolean(doc.querySelector(`style[${HEARTH_BASE_STYLE_ATTR}]`));
+  const htmlCs = getComputed(win, root);
+  const htmlBg = elementBgColor(root, htmlCs);
+  const htmlBgKind = bgImageKind(htmlCs.backgroundImage);
+
+  if (!hasBaseStyle) {
+    if (enginePaintedHtml) return false;
+    return Boolean(
+      (htmlBg && htmlBg.a >= 0.5) || htmlBgKind === "gradient" || htmlBgKind === "image",
+    );
+  }
+
+  // Hearth's BASE_STYLE sets `html { background: #ffffff }`. Any gradient/image or non-white
+  // computed background (when not painted by our own engine) must have come from the sender.
+  if (!enginePaintedHtml) {
+    if (htmlBgKind === "gradient" || htmlBgKind === "image") return true;
+    if (
+      htmlBg &&
+      htmlBg.a >= 0.5 &&
+      !(htmlBg.r === 255 && htmlBg.g === 255 && htmlBg.b === 255 && htmlBg.a === 1)
+    ) {
+      return true;
+    }
+  }
+
+  // Check sender stylesheets (excluding Hearth's base style and injected dark-email override).
+  const scanRules = (rules: CSSRuleList): boolean => {
+    for (let i = 0; i < rules.length; i += 1) {
+      const rule = rules[i] as CSSRule & {
+        media?: MediaList;
+        cssRules?: CSSRuleList;
+        selectorText?: string;
+        style?: CSSStyleDeclaration;
+      };
+      if (rule.media && rule.cssRules) {
+        if (mediaTextMatches(win, rule.media.mediaText || "")) {
+          if (scanRules(rule.cssRules)) return true;
+        }
+      } else if (rule.selectorText && rule.style) {
+        let matchesRoot = false;
+        try {
+          matchesRoot = root.matches(rule.selectorText);
+        } catch {
+          matchesRoot = false;
+        }
+        if (matchesRoot && styleDeclHasPaintedBg(rule.style)) {
+          return true;
+        }
+      } else if (rule.cssRules) {
+        try {
+          if (scanRules(rule.cssRules)) return true;
+        } catch {
+          // Ignore inaccessible nested rules.
+        }
+      }
+    }
+    return false;
+  };
+
+  const scannedSheets = new Set<CSSStyleSheet>();
+  const styleEls = doc.querySelectorAll("style");
+  for (let i = 0; i < styleEls.length; i += 1) {
+    const styleEl = styleEls[i] as HTMLStyleElement;
+    if (
+      styleEl.id === DARK_EMAIL_STYLE_ID ||
+      styleEl.hasAttribute(HEARTH_BASE_STYLE_ATTR)
+    ) {
+      if (styleEl.sheet) scannedSheets.add(styleEl.sheet);
+      continue;
+    }
+    const sheet = styleEl.sheet;
+    if (!sheet) continue;
+    scannedSheets.add(sheet);
+    try {
+      if (sheet.cssRules && scanRules(sheet.cssRules)) return true;
+    } catch {
+      // Cross-origin or inaccessible stylesheet.
+    }
+  }
+
+  const sheets = doc.styleSheets;
+  if (sheets) {
+    for (let i = 0; i < sheets.length; i += 1) {
+      const sheet = sheets[i];
+      if (scannedSheets.has(sheet)) continue;
+      const owner = sheet.ownerNode as Element | null;
+      if (!owner) continue;
+      if (
+        owner.id === DARK_EMAIL_STYLE_ID ||
+        owner.hasAttribute(HEARTH_BASE_STYLE_ATTR)
+      ) {
+        continue;
+      }
+      try {
+        if (sheet.cssRules && scanRules(sheet.cssRules)) return true;
+      } catch {
+        // Cross-origin or inaccessible stylesheet.
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Headless/jsdom fallback when `getBoundingClientRect()` returns 0x0: walks single-container
+ * outer layout wrappers (e.g. `<body><table width="100%" bgcolor="#111"><tr><td>...`) to find
+ * a painted full-page wrapper background.
+ */
+function findHeadlessWrapperBg(doc: Document, win: Window): RgbaColor | null {
+  if (!doc.body) return null;
+  let cur: Element | null = doc.body;
+  for (let depth = 0; depth < 6 && cur; depth += 1) {
+    const visibleChildren: Element[] = [];
+    for (let i = 0; i < cur.children.length; i += 1) {
+      const child = cur.children[i];
+      const tag = child.tagName.toLowerCase();
+      if (SKIP_TAGS.has(tag)) continue;
+      const cs = getComputed(win, child);
+      if (cs.display === "none") continue;
+      visibleChildren.push(child);
+    }
+    if (visibleChildren.length !== 1) break;
+    const only = visibleChildren[0];
+    const c = elementBgColor(only, getComputed(win, only));
+    if (c && c.a >= 0.5) return c;
+    const tag = only.tagName.toLowerCase();
+    if (
+      tag === "table" ||
+      tag === "tbody" ||
+      tag === "thead" ||
+      tag === "tr" ||
+      tag === "td" ||
+      tag === "div" ||
+      tag === "center"
+    ) {
+      cur = only;
+    } else {
+      break;
+    }
+  }
+  return null;
+}
+
+function bodyHasDomBg(doc: Document, win: Window | null): boolean {
+  if (!doc.body || !win) return false;
+  const c = elementBgColor(doc.body, getComputed(win, doc.body));
+  return Boolean(c && c.a >= 0.5);
+}
+
+type AreaPolarity = "light" | "dark" | "mid";
+
+function findPaintedAncestorPolarity(
+  el: Element,
+  paintedMap: Map<Element, AreaPolarity>,
+): AreaPolarity | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const polarity = paintedMap.get(p);
+    if (polarity !== undefined) return polarity;
+  }
+  return null;
+}
+
 // ---------- analysis ----------
 
 export function analyze(doc: Document): AnalyzeResult {
@@ -971,14 +1480,24 @@ export function analyze(doc: Document): AnalyzeResult {
     };
   }
 
-  const base: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
   let lightArea = 0;
   let darkArea = 0;
   let imgArea = 0;
+  let coveredArea = 0;
+  let best: RgbaColor | null = null;
+  let bestArea = 0;
 
+  const htmlHasSenderBg = hasSenderHtmlBackground(doc, win);
+  const bodyDomBg = elementBgColor(doc.body, getComputed(win, doc.body));
+  const bodyHasPaintedDomBg = Boolean(bodyDomBg && bodyDomBg.a >= 0.5);
   const bodyRect = doc.body.getBoundingClientRect();
   const rawBodyArea = Math.max(0, bodyRect.width) * Math.max(0, bodyRect.height);
-  const els: Element[] = [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))];
+  const bodyArea = Math.max(1, rawBodyArea);
+  const els: Element[] = htmlHasSenderBg
+    ? [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))]
+    : [doc.body, ...Array.from(doc.body.querySelectorAll("*"))];
+
+  const paintedMap = new Map<Element, AreaPolarity>();
 
   for (const el of els) {
     const tag = el.tagName.toLowerCase();
@@ -988,31 +1507,48 @@ export function analyze(doc: Document): AnalyzeResult {
       imgArea += area;
       continue;
     }
-    if (SKIP_TAGS.has(tag) || area < 400) continue;
+    if ((SKIP_TAGS.has(tag) && el !== doc.body && el !== doc.documentElement) || area < 400) {
+      continue;
+    }
     const cs = getComputed(win, el);
-    const kind = bgImageKind(cs.backgroundImage);
-    let c = ownBg(el, cs);
-    if (kind === "gradient") {
-      const st = gradientColors(cs.backgroundImage);
-      if (st.length) c = avgColor(st);
-    }
-    if (el === doc.documentElement || el === doc.body) {
-      if (!c || c.a < 0.5) c = el === doc.documentElement ? base : null;
-    }
+    const c = elementBgColor(el, cs);
     if (!c || c.a < 0.5) continue;
+    if (area >= bodyArea * 0.5 && area >= bestArea) {
+      best = c;
+      bestArea = area;
+    }
     const L = rgbToOklch(c).L;
-    if (L >= 0.7) lightArea += area;
-    else if (L < 0.5) darkArea += area;
+    const polarity: AreaPolarity = L >= 0.7 ? "light" : L < 0.5 ? "dark" : "mid";
+    const ancestorPolarity = findPaintedAncestorPolarity(el, paintedMap);
+    paintedMap.set(el, polarity);
+    if (ancestorPolarity === null && el !== doc.documentElement && el !== doc.body) {
+      coveredArea += Math.min(bodyArea, area);
+    }
+    if (ancestorPolarity !== polarity) {
+      if (polarity === "light") lightArea += area;
+      else if (polarity === "dark") darkArea += area;
+    }
   }
 
-  const bodyArea = Math.max(1, rawBodyArea);
-  let alreadyDark = darkArea > lightArea * 1.5 && darkArea > bodyArea * 0.35;
+  if (rawBodyArea > 0 && !htmlHasSenderBg && !bodyHasPaintedDomBg) {
+    const unpaintedArea = Math.max(0, bodyArea - Math.min(bodyArea, coveredArea));
+    lightArea += unpaintedArea;
+  }
+
+  let alreadyDark =
+    (darkArea > lightArea * 1.5 && darkArea > bodyArea * 0.35) ||
+    (best !== null && rgbToOklch(best).L < 0.5);
 
   // Fallback when layout metrics are unavailable (e.g., headless DOM without layout rects).
   if (rawBodyArea === 0 && lightArea === 0 && darkArea === 0) {
-    const bodyBg = ownBg(doc.body, getComputed(win, doc.body));
-    const htmlBg = ownBg(doc.documentElement, getComputed(win, doc.documentElement));
-    const rootBg = (bodyBg && bodyBg.a >= 0.5 ? bodyBg : null) ?? (htmlBg && htmlBg.a >= 0.5 ? htmlBg : null);
+    const bodyBg = elementBgColor(doc.body, getComputed(win, doc.body));
+    const htmlBg = htmlHasSenderBg
+      ? elementBgColor(doc.documentElement, getComputed(win, doc.documentElement))
+      : null;
+    const rootBg =
+      (bodyBg && bodyBg.a >= 0.5 ? bodyBg : null) ??
+      (htmlBg && htmlBg.a >= 0.5 ? htmlBg : null) ??
+      findHeadlessWrapperBg(doc, win);
     if (rootBg && rgbToOklch(rootBg).L < 0.5) {
       alreadyDark = true;
     }
@@ -1106,21 +1642,13 @@ function activeAuthoredRootBg(doc: Document): RgbaColor | null {
 }
 
 function rootComputedBg(doc: Document, win: Window): RgbaColor | null {
-  const bodyCs = getComputed(win, doc.body);
-  let bodyBg = ownBg(doc.body, bodyCs);
-  if (bgImageKind(bodyCs.backgroundImage) === "gradient") {
-    const st = gradientColors(bodyCs.backgroundImage);
-    if (st.length) bodyBg = avgColor(st);
-  }
+  const bodyBg = elementBgColor(doc.body, getComputed(win, doc.body));
   if (bodyBg && bodyBg.a >= 0.5) return bodyBg;
 
-  const htmlCs = getComputed(win, doc.documentElement);
-  let htmlBg = ownBg(doc.documentElement, htmlCs);
-  if (bgImageKind(htmlCs.backgroundImage) === "gradient") {
-    const st = gradientColors(htmlCs.backgroundImage);
-    if (st.length) htmlBg = avgColor(st);
+  if (hasSenderHtmlBackground(doc, win)) {
+    const htmlBg = elementBgColor(doc.documentElement, getComputed(win, doc.documentElement));
+    if (htmlBg && htmlBg.a >= 0.5) return htmlBg;
   }
-  if (htmlBg && htmlBg.a >= 0.5) return htmlBg;
   return null;
 }
 
@@ -1133,28 +1661,42 @@ function rootComputedBg(doc: Document, win: Window): RgbaColor | null {
 function measureDocumentLightnessAndDarkness(
   doc: Document,
   skipFullWalk = false,
-): { lightness: number; alreadyDark: boolean } {
+  rawBodyBg: RgbaColor | null = null,
+): { lightness: number; alreadyDark: boolean; pageColor: RgbaColor | null } {
   const win = doc.defaultView;
   if (!win || !doc.body || !doc.documentElement) {
-    return { lightness: 1, alreadyDark: false };
+    return { lightness: 1, alreadyDark: false, pageColor: null };
   }
 
   const base: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
+  const htmlHasSenderBg = hasSenderHtmlBackground(doc, win);
+  const bodyDomBg = elementBgColor(doc.body, getComputed(win, doc.body));
+  const bodyHasPaintedDomBg = Boolean(bodyDomBg && bodyDomBg.a >= 0.5);
+  const effectiveBodyBg = bodyHasPaintedDomBg
+    ? bodyDomBg
+    : rawBodyBg && rawBodyBg.a >= 0.5
+      ? rawBodyBg
+      : null;
+
   const bodyRect = doc.body.getBoundingClientRect();
   const rawBodyArea = Math.max(0, bodyRect.width) * Math.max(0, bodyRect.height);
   const bodyArea = Math.max(1, rawBodyArea);
 
   let best: RgbaColor | null = null;
   let bestArea = 0;
+  let bestDescendant: RgbaColor | null = null;
+  let bestDescendantArea = 0;
   let lightArea = 0;
   let darkArea = 0;
+  let coveredArea = 0;
+
+  let lightWrapperOverridesRawBody = false;
 
   if (rawBodyArea > 0 && !skipFullWalk) {
-    const els: Element[] = [
-      doc.documentElement,
-      doc.body,
-      ...Array.from(doc.body.querySelectorAll("*")),
-    ];
+    const els: Element[] = htmlHasSenderBg
+      ? [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))]
+      : [doc.body, ...Array.from(doc.body.querySelectorAll("*"))];
+    const paintedMap = new Map<Element, AreaPolarity>();
     for (const el of els) {
       const tag = el.tagName.toLowerCase();
       if (SKIP_TAGS.has(tag) && el !== doc.body && el !== doc.documentElement) continue;
@@ -1162,32 +1704,76 @@ function measureDocumentLightnessAndDarkness(
       const area = Math.max(0, r.width) * Math.max(0, r.height);
       if (area < 400 && area < bodyArea * 0.5) continue;
       const cs = getComputed(win, el);
-      const kind = bgImageKind(cs.backgroundImage);
-      let c = ownBg(el, cs);
-      if (kind === "gradient") {
-        const st = gradientColors(cs.backgroundImage);
-        if (st.length) c = avgColor(st);
+      let c = elementBgColor(el, cs);
+      if (el === doc.body && (!c || c.a < 0.5) && rawBodyBg && rawBodyBg.a >= 0.5) {
+        c = rawBodyBg;
       }
-      if (c && c.a >= 0.5 && area >= bodyArea * 0.5 && area >= bestArea) {
+      if (!c || c.a < 0.5) continue;
+
+      if (area >= bodyArea * 0.5 && area >= bestArea) {
         best = c;
         bestArea = area;
       }
-      let areaColor = c;
-      if (el === doc.documentElement || el === doc.body) {
-        if (!areaColor || areaColor.a < 0.5) {
-          areaColor = el === doc.documentElement ? base : null;
+      if (
+        el !== doc.documentElement &&
+        el !== doc.body &&
+        area >= bodyArea * 0.5 &&
+        area >= bestDescendantArea
+      ) {
+        bestDescendant = c;
+        bestDescendantArea = area;
+      }
+      if (area >= 400) {
+        const L = rgbToOklch(c).L;
+        const polarity: AreaPolarity = L >= 0.7 ? "light" : L < 0.5 ? "dark" : "mid";
+        const ancestorPolarity = findPaintedAncestorPolarity(el, paintedMap);
+        paintedMap.set(el, polarity);
+        if (ancestorPolarity === null && el !== doc.documentElement && el !== doc.body) {
+          coveredArea += Math.min(bodyArea, area);
+        }
+        if (ancestorPolarity !== polarity) {
+          if (polarity === "light") lightArea += area;
+          else if (polarity === "dark") darkArea += area;
         }
       }
-      if (area >= 400 && areaColor && areaColor.a >= 0.5) {
-        const L = rgbToOklch(areaColor).L;
-        if (L >= 0.7) lightArea += area;
-        else if (L < 0.5) darkArea += area;
-      }
+    }
+
+    if (!htmlHasSenderBg && !bodyHasPaintedDomBg && !(rawBodyBg && rawBodyBg.a >= 0.5)) {
+      const unpaintedArea = Math.max(0, bodyArea - Math.min(bodyArea, coveredArea));
+      lightArea += unpaintedArea;
+    }
+
+    // If a dark raw <body bgcolor>/<body style> is overridden by a light wrapper covering >= 50%
+    // of body (e.g. dark gutter + white newsletter card), let the light wrapper win.
+    if (
+      bestDescendant &&
+      rgbToOklch(bestDescendant).L >= 0.5 &&
+      !bodyHasPaintedDomBg &&
+      rawBodyBg &&
+      rawBodyBg.a >= 0.5 &&
+      rgbToOklch(rawBodyBg).L < 0.5
+    ) {
+      lightWrapperOverridesRawBody = true;
+      best = bestDescendant;
     }
   }
 
   if (!best) {
-    best = rootComputedBg(doc, win) ?? base;
+    const headlessWrapper =
+      rawBodyArea === 0 && !skipFullWalk ? findHeadlessWrapperBg(doc, win) : null;
+    if (
+      headlessWrapper &&
+      rgbToOklch(headlessWrapper).L >= 0.5 &&
+      !bodyHasPaintedDomBg &&
+      rawBodyBg &&
+      rawBodyBg.a >= 0.5 &&
+      rgbToOklch(rawBodyBg).L < 0.5
+    ) {
+      lightWrapperOverridesRawBody = true;
+      best = headlessWrapper;
+    } else {
+      best = effectiveBodyBg ?? rootComputedBg(doc, win) ?? headlessWrapper ?? base;
+    }
   }
 
   let L = rgbToOklch(best).L;
@@ -1195,6 +1781,7 @@ function measureDocumentLightnessAndDarkness(
   if (rawBodyArea === 0 && L >= 0.7) {
     const authoredBg = activeAuthoredRootBg(doc);
     if (authoredBg) {
+      best = authoredBg;
       L = rgbToOklch(authoredBg).L;
     }
   }
@@ -1202,10 +1789,17 @@ function measureDocumentLightnessAndDarkness(
   const lightness = +L.toFixed(3);
   const alreadyDark =
     rawBodyArea > 0 && !skipFullWalk
-      ? darkArea > lightArea * 1.5 && darkArea > bodyArea * 0.35
+      ? !lightWrapperOverridesRawBody &&
+        (lightness < 0.5 || (darkArea > lightArea * 1.5 && darkArea > bodyArea * 0.35))
       : lightness < 0.5;
 
-  return { lightness, alreadyDark };
+  // Prefer body's own dark color (or dark rawBodyBg) over an inner card when painting html/body.
+  const pageColor =
+    effectiveBodyBg && rgbToOklch(effectiveBodyBg).L < 0.5
+      ? effectiveBodyBg
+      : best;
+
+  return { lightness, alreadyDark, pageColor };
 }
 
 export function pageLightness(doc: Document): number {
@@ -1214,16 +1808,15 @@ export function pageLightness(doc: Document): number {
 
   let best: RgbaColor | null = null;
   let bestArea = 0;
+  const htmlHasSenderBg = hasSenderHtmlBackground(doc, win);
   const bodyRect = doc.body.getBoundingClientRect();
   const rawBodyArea = Math.max(0, bodyRect.width) * Math.max(0, bodyRect.height);
   const bodyArea = Math.max(1, rawBodyArea);
 
   if (rawBodyArea > 0) {
-    const els: Element[] = [
-      doc.documentElement,
-      doc.body,
-      ...Array.from(doc.body.querySelectorAll("*")),
-    ];
+    const els: Element[] = htmlHasSenderBg
+      ? [doc.documentElement, doc.body, ...Array.from(doc.body.querySelectorAll("*"))]
+      : [doc.body, ...Array.from(doc.body.querySelectorAll("*"))];
     for (const el of els) {
       const tag = el.tagName.toLowerCase();
       if (SKIP_TAGS.has(tag) && el !== doc.body && el !== doc.documentElement) continue;
@@ -1231,11 +1824,7 @@ export function pageLightness(doc: Document): number {
       const area = Math.max(0, r.width) * Math.max(0, r.height);
       if (area < bodyArea * 0.5) continue;
       const cs = getComputed(win, el);
-      let c = ownBg(el, cs);
-      if (bgImageKind(cs.backgroundImage) === "gradient") {
-        const st = gradientColors(cs.backgroundImage);
-        if (st.length) c = avgColor(st);
-      }
+      const c = elementBgColor(el, cs);
       if (c && c.a >= 0.5 && area >= bestArea) {
         best = c;
         bestArea = area;
@@ -1244,7 +1833,10 @@ export function pageLightness(doc: Document): number {
   }
 
   if (!best) {
-    best = rootComputedBg(doc, win) ?? { r: 255, g: 255, b: 255, a: 1 };
+    best =
+      rootComputedBg(doc, win) ??
+      (rawBodyArea === 0 ? findHeadlessWrapperBg(doc, win) : null) ??
+      { r: 255, g: 255, b: 255, a: 1 };
   }
 
   let L = rgbToOklch(best).L;
@@ -1404,6 +1996,11 @@ interface ImageReadInfo {
   info: ImageLuminanceInfo;
 }
 
+interface RemoteLogoReadInfo {
+  img: HTMLImageElement;
+  index: number;
+}
+
 interface AdaptRunState {
   doc: Document;
   win: Window;
@@ -1429,6 +2026,7 @@ interface AdaptRunState {
   uid: number;
   stats: AdaptStats;
   imageReads: ImageReadInfo[];
+  remoteLogoReads: RemoteLogoReadInfo[];
 }
 
 function initRunState(doc: Document, opts?: AdaptOptions): AdaptRunState | null {
@@ -1507,6 +2105,7 @@ function initRunState(doc: Document, opts?: AdaptOptions): AdaptRunState | null 
       rules: 0,
     },
     imageReads: [],
+    remoteLogoReads: [],
   };
 }
 
@@ -1623,18 +2222,56 @@ function readElementSnapshot(state: AdaptRunState, index: number): void {
   };
 }
 
+function parseHtmlDimensionAttr(raw: string | null): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?(?:px)?$/i.test(trimmed)) return 0;
+  const n = Number.parseFloat(trimmed);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function readInlineImages(state: AdaptRunState): void {
   const imgs = Array.from(state.doc.images);
   for (const img of imgs) {
     const src = img.currentSrc || img.src || "";
-    if (!/^data:image\/(png|gif|webp|svg\+xml)/i.test(src)) continue;
-    const r = img.getBoundingClientRect();
-    if (r.width < 12 || r.height < 8 || r.width > 420 || r.height > 200) continue;
-    const info = inspectInlineImage(img, state.doc);
-    if (!info) continue;
-    const index = state.indexByEl.get(img);
-    if (index === undefined) continue;
-    state.imageReads.push({ img, index, info });
+    if (/^data:image\/(png|gif|webp|svg\+xml)/i.test(src)) {
+      const r = img.getBoundingClientRect();
+      if (r.width < 12 || r.height < 8 || r.width > 420 || r.height > 200) continue;
+      const info = inspectInlineImage(img, state.doc);
+      if (!info) continue;
+      const index = state.indexByEl.get(img);
+      if (index === undefined) continue;
+      state.imageReads.push({ img, index, info });
+      continue;
+    }
+
+    // Remote wordmark logo mitigation: zero network requests, never drawImage/getImageData.
+    if (/^https?:\/\//i.test(src)) {
+      const r = img.getBoundingClientRect();
+      let width = r.width;
+      let height = r.height;
+      if (width <= 0 || height <= 0) {
+        width = parseHtmlDimensionAttr(img.getAttribute("width"));
+        height = parseHtmlDimensionAttr(img.getAttribute("height"));
+      }
+      if (
+        width < 12 ||
+        width > 420 ||
+        height < 8 ||
+        height > 96 ||
+        width / height < 2
+      ) {
+        continue;
+      }
+      const cs = getCachedCs(state, img);
+      if (cs.display === "none") continue;
+      const own = parseColor(cs.backgroundColor);
+      if (own && own.a > 0) continue;
+      if (bgImageKind(cs.backgroundImage) !== null) continue;
+      const index = state.indexByEl.get(img);
+      if (index === undefined) continue;
+      state.remoteLogoReads.push({ img, index });
+    }
   }
 }
 
@@ -1893,6 +2530,19 @@ function processPass3Images(state: AdaptRunState): void {
       );
       state.stats.chips += 1;
     }
+  }
+
+  for (const { img, index } of state.remoteLogoReads) {
+    const behind = getBgAfterFor(state, img.parentElement ?? img);
+    if (behind.image) continue;
+    if (rgbToOklch(behind.color).L > 0.5) continue;
+    addDecl(
+      state,
+      img,
+      index,
+      "background:rgba(236,238,241,0.88) !important;border-radius:6px !important;padding:3px 6px !important;box-sizing:content-box !important",
+    );
+    state.stats.chips += 1;
   }
 }
 
@@ -2208,7 +2858,7 @@ export async function adaptAsync(doc: Document, opts?: AdaptAsyncOptions): Promi
 
 // ---------- stylesheet lifecycle ----------
 
-/** Removes the injected override stylesheet and all `data-hdm*` / `data-hearth-dark` attributes. */
+/** Removes the injected override stylesheet, painted backgrounds, and all `data-hdm*` / `data-hearth-dark` attributes. */
 export function remove(doc: Document): void {
   const style = doc.getElementById(DARK_EMAIL_STYLE_ID);
   if (style) style.remove();
@@ -2218,6 +2868,7 @@ export function remove(doc: Document): void {
     marked[i].removeAttribute("data-hdm");
     marked[i].removeAttribute("data-hdm-bgimg");
   }
+  restoreEnginePaintedBg(doc);
 }
 
 /** Toggles the injected override stylesheet on/off without removing marks or reloading the frame. */
@@ -2307,11 +2958,15 @@ export function applyDarkEmail(doc: Document, options: ApplyDarkEmailOptions): D
   if (support.supported && options.mode === "needed") {
     forceAuthoredDark(doc);
     if (pageLightness(doc) < 0.7) {
+      if (options.targets !== undefined) {
+        getOrCreateAuthoredState(doc).lastTargets = options.targets;
+      }
       if (options.showOriginal) {
         showAuthoredLight(doc);
         doc.documentElement?.removeAttribute("data-hearth-dark");
         return { state: "original", canvas: "light", canToggle: true, authoredDark: true };
       }
+      paintAuthoredHtmlBg(doc, options.targets);
       doc.documentElement?.setAttribute("data-hearth-dark", "authored");
       return { state: "authored", canvas: "sender-dark", canToggle: true, authoredDark: true };
     }
@@ -2322,9 +2977,26 @@ export function applyDarkEmail(doc: Document, options: ApplyDarkEmailOptions): D
     showAuthoredLight(doc);
   }
 
+  const rawBodyBg = extractRawBodyBackground(options.rawHtml);
   const skipFullPreWalk = Boolean(doc.body && doc.body.querySelectorAll("*").length >= LARGE_EMAIL_THRESHOLD);
-  const { lightness, alreadyDark } = measureDocumentLightnessAndDarkness(doc, skipFullPreWalk);
+  const { lightness, alreadyDark, pageColor } = measureDocumentLightnessAndDarkness(
+    doc,
+    skipFullPreWalk,
+    rawBodyBg,
+  );
   if (lightness < 0.5 || alreadyDark) {
+    const darkBg =
+      (pageColor && rgbToOklch(pageColor).L < 0.5 ? pageColor : null) ??
+      (rawBodyBg && rawBodyBg.a >= 0.5 && rgbToOklch(rawBodyBg).L < 0.5 ? rawBodyBg : null) ??
+      parseColor(resolveTargets(options.targets).canvas) ??
+      { r: 23, g: 25, b: 29, a: 1 };
+    const paintBody = Boolean(
+      rawBodyBg &&
+        rawBodyBg.a >= 0.5 &&
+        rgbToOklch(rawBodyBg).L < 0.5 &&
+        !bodyHasDomBg(doc, doc.defaultView),
+    );
+    paintAlreadyDarkBg(doc, darkBg, paintBody);
     return { state: "already-dark", canvas: "sender-dark", canToggle: false, authoredDark: false };
   }
 
@@ -2439,11 +3111,15 @@ export async function applyDarkEmailAsync(
   if (support.supported && options.mode === "needed") {
     forceAuthoredDark(doc);
     if (pageLightness(doc) < 0.7) {
+      if (options.targets !== undefined) {
+        getOrCreateAuthoredState(doc).lastTargets = options.targets;
+      }
       if (options.showOriginal) {
         showAuthoredLight(doc);
         doc.documentElement?.removeAttribute("data-hearth-dark");
         return { state: "original", canvas: "light", canToggle: true, authoredDark: true };
       }
+      paintAuthoredHtmlBg(doc, options.targets);
       doc.documentElement?.setAttribute("data-hearth-dark", "authored");
       return { state: "authored", canvas: "sender-dark", canToggle: true, authoredDark: true };
     }
@@ -2452,10 +3128,27 @@ export async function applyDarkEmailAsync(
     showAuthoredLight(doc);
   }
 
+  const rawBodyBg = extractRawBodyBackground(options.rawHtml);
   const largeThreshold = options.largeThreshold ?? LARGE_EMAIL_THRESHOLD;
   const skipFullPreWalk = Boolean(doc.body && doc.body.querySelectorAll("*").length >= largeThreshold);
-  const { lightness, alreadyDark } = measureDocumentLightnessAndDarkness(doc, skipFullPreWalk);
+  const { lightness, alreadyDark, pageColor } = measureDocumentLightnessAndDarkness(
+    doc,
+    skipFullPreWalk,
+    rawBodyBg,
+  );
   if (lightness < 0.5 || alreadyDark) {
+    const darkBg =
+      (pageColor && rgbToOklch(pageColor).L < 0.5 ? pageColor : null) ??
+      (rawBodyBg && rawBodyBg.a >= 0.5 && rgbToOklch(rawBodyBg).L < 0.5 ? rawBodyBg : null) ??
+      parseColor(resolveTargets(options.targets).canvas) ??
+      { r: 23, g: 25, b: 29, a: 1 };
+    const paintBody = Boolean(
+      rawBodyBg &&
+        rawBodyBg.a >= 0.5 &&
+        rgbToOklch(rawBodyBg).L < 0.5 &&
+        !bodyHasDomBg(doc, doc.defaultView),
+    );
+    paintAlreadyDarkBg(doc, darkBg, paintBody);
     return { state: "already-dark", canvas: "sender-dark", canToggle: false, authoredDark: false };
   }
 
@@ -2520,6 +3213,7 @@ export function setOriginalView(
       return { ...current, state: "original", canvas: "light" };
     }
     forceAuthoredDark(doc);
+    paintAuthoredHtmlBg(doc);
     doc.documentElement?.setAttribute("data-hearth-dark", "authored");
     return { ...current, state: "authored", canvas: "sender-dark" };
   }

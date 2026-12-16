@@ -1,5 +1,9 @@
 import DOMPurify from "dompurify";
-import { detectDarkSupport, type DarkSupportDetection } from "./darkEmail";
+import {
+  HEARTH_BASE_STYLE_ATTR,
+  detectDarkSupport,
+  type DarkSupportDetection,
+} from "./darkEmail";
 
 /**
  * Safe rendering of HTML email bodies.
@@ -353,7 +357,7 @@ export function prepareEmailHtml(
     '<meta name="referrer" content="no-referrer">' +
     // CSP does not cover DNS prefetch of link hostnames, which could signal an open.
     '<meta http-equiv="x-dns-prefetch-control" content="off">' +
-    `<style>${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
+    `<style ${HEARTH_BASE_STYLE_ATTR}="1">${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
 
   return { document, blockedRemoteImages, unresolvedCids, darkSupport };
 }

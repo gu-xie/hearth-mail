@@ -470,7 +470,7 @@ export function HtmlEmailBody({
       return runDarkEmail();
     };
 
-    const scheduleInlineImageReAdapt = () => {
+    const scheduleImageReAdapt = () => {
       if (disposed || imageReAdaptRafId !== null) return;
       if (effectiveThemeRef.current !== "dark" || darkEmailModeRef.current === "off") return;
       imageReAdaptRafId = requestAnimationFrame(() => {
@@ -485,8 +485,8 @@ export function HtmlEmailBody({
       scheduleMeasure();
       const target = event.currentTarget as HTMLImageElement | null;
       const src = target?.currentSrc || target?.src || "";
-      if (/^data:image\//i.test(src)) {
-        scheduleInlineImageReAdapt();
+      if (/^(?:data:image\/|https?:\/\/)/i.test(src)) {
+        scheduleImageReAdapt();
       }
     };
 
