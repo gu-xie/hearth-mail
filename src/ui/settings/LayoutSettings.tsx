@@ -75,8 +75,8 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         { action: "Next / Previous thread", keys: ["J", "K"] },
         { action: "Open / Focus thread", keys: [enterKeyLabel()] },
         { action: "Scroll thread reader", keys: ["Space", "Shift+Space"] },
-        { action: "Inbox tabs (Primary–Forums) / All", keys: ["1–5", "0"] },
-        { action: "Needs Reply / Spam", keys: ["6", "9"] },
+        { action: "Inbox tabs (Primary–Updates) / All", keys: ["1–4", "0"] },
+        { action: "Needs Reply / Forums / Spam", keys: ["5", "6", "9"] },
         {
           action: "Updates sub-labels",
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],

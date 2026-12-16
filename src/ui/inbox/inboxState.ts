@@ -59,8 +59,8 @@ const CANONICAL_TOP_LEVEL_ORDER: Record<string, number> = {
   social: 2,
   promotions: 3,
   updates: 4,
-  forums: 5,
-  "needs-reply": 6,
+  "needs-reply": 5,
+  forums: 6,
 };
 
 const CANONICAL_SHORTCUT_BY_SLUG: Record<string, string> = {
@@ -68,8 +68,8 @@ const CANONICAL_SHORTCUT_BY_SLUG: Record<string, string> = {
   social: "2",
   promotions: "3",
   updates: "4",
-  forums: "5",
-  "needs-reply": "6",
+  "needs-reply": "5",
+  forums: "6",
 };
 
 const CANONICAL_SLUG_BY_SHORTCUT: Record<string, string> = {
@@ -77,8 +77,8 @@ const CANONICAL_SLUG_BY_SHORTCUT: Record<string, string> = {
   "2": "social",
   "3": "promotions",
   "4": "updates",
-  "5": "forums",
-  "6": "needs-reply",
+  "5": "needs-reply",
+  "6": "forums",
 };
 
 export function normalizeCategorySlug(ref: string | null | undefined): string {
@@ -437,30 +437,30 @@ export const DEFAULT_SPLIT_CATEGORIES: Category[] = [
     icon: null,
   },
   {
-    id: "forums",
-    slug: "forums",
-    name: "Forums",
-    description: "Mailing lists, discussion groups, and forum threads (hidden when empty)",
-    sort_order: 5,
-    is_system: true,
-    is_hidden: false,
-    parent_slug: null,
-    kind: "tab",
-    color: "#14b8a6",
-    icon: null,
-  },
-  {
     id: "needs-reply",
     slug: "needs-reply",
     name: "Needs Reply",
     description: "Cross-category view of threads where a person is waiting on your reply",
-    sort_order: 6,
+    sort_order: 5,
     is_system: true,
     is_hidden: false,
     parent_slug: null,
     kind: "view",
     color: "#f97316",
     icon: "reply",
+  },
+  {
+    id: "forums",
+    slug: "forums",
+    name: "Forums",
+    description: "Mailing lists, discussion groups, and forum threads (hidden when empty)",
+    sort_order: 6,
+    is_system: true,
+    is_hidden: false,
+    parent_slug: null,
+    kind: "tab",
+    color: "#14b8a6",
+    icon: null,
   },
   ...DEFAULT_UPDATES_SUB_CATEGORIES,
 ];
@@ -470,8 +470,8 @@ export const SPLIT_CATEGORY_KEY_ORDER = [
   "social",
   "promotions",
   "updates",
-  "forums",
   "needs-reply",
+  "forums",
 ] as const;
 
 export const ALL_CATEGORY_BAR_SLUGS = [
@@ -654,7 +654,7 @@ function topLevelSortOrder(cat: Category): number {
 
 /**
  * Resolves visible top-level inbox bar categories (`Primary`, `Social`, `Promotions`,
- * `Updates`, `Forums`, plus cross-category `Needs Reply`).
+ * `Updates`, cross-category `Needs Reply`, plus `Forums`).
  * NEVER returns Updates sub-labels (`Receipts`, `Shipping`, `Security`, `Notifications`),
  * `Newsletters`, `Important`, `Other`, or `Spam`.
  */
