@@ -295,12 +295,17 @@ describe("Compose v1 Editor Suite (AC 1–15, 17, 21, 30, 34, 36)", () => {
     expect(menu?.querySelector('[data-slash-group="Insert"]')).toBeTruthy();
     expect(menu?.querySelector('[data-slash-id="summarize"]')).toBeTruthy();
 
-    // Attach file is disabled with coming-soon tooltip in Phase 1
+    // Attach file and Insert image… are enabled in Phase 2
     const attachBtn = menu?.querySelector<HTMLButtonElement>(
       '[data-slash-id="attach"]',
     );
-    expect(attachBtn?.disabled).toBe(true);
-    expect(attachBtn?.getAttribute("title")).toBe("Attachments — coming soon");
+    expect(attachBtn?.disabled).toBe(false);
+    expect(attachBtn?.getAttribute("title")).toMatch(/Attach file/);
+    const insertImgBtn = menu?.querySelector<HTMLButtonElement>(
+      '[data-slash-id="insertImage"]',
+    );
+    expect(insertImgBtn?.disabled).toBe(false);
+    expect(insertImgBtn?.textContent).toContain("Insert image…");
 
     // Esc closes SlashMenu keeping "/" in editor
     await dispatchKey(el, { key: "Escape" });

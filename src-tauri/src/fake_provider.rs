@@ -29,6 +29,7 @@ pub struct FakeMailProvider {
     applied_ops: Arc<Mutex<Vec<(String, OpKind)>>>,
     sent_messages: Arc<Mutex<Vec<SendResult>>>,
     sent_requests: Arc<Mutex<Vec<UserInitiatedSend>>>,
+    next_send_error: Arc<Mutex<Option<HearthError>>>,
 }
 
 impl Default for FakeMailProvider {
@@ -76,6 +77,7 @@ impl FakeMailProvider {
             applied_ops: Arc::new(Mutex::new(Vec::new())),
             sent_messages: Arc::new(Mutex::new(Vec::new())),
             sent_requests: Arc::new(Mutex::new(Vec::new())),
+            next_send_error: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -133,6 +135,12 @@ impl FakeMailProvider {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn set_next_send_error(&self, err: Option<HearthError>) {
+        if let Ok(mut guard) = self.next_send_error.lock() {
+            *guard = err;
+        }
     }
 }
 
@@ -271,6 +279,11 @@ impl MailProvider for FakeMailProvider {
     ) -> Result<SendResult> {
         if !req.is_user_confirmed() {
             return Err(HearthError::ExplicitSendConfirmationRequired);
+        }
+        if let Ok(mut guard) = self.next_send_error.lock() {
+            if let Some(err) = guard.take() {
+                return Err(err);
+            }
         }
         let result = SendResult {
             provider_message_id: format!("demo-sent-msg-{}", Uuid::new_v4()),

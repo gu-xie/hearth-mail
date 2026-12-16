@@ -33,7 +33,8 @@ Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React
 
 - **Split inbox.** Gmail's own tabs (Primary, Social, Promotions, Updates, Forums), with Updates split into Receipts, Shipping, Security and Notifications. **Needs Reply** collects threads waiting on you from every category. New mail appears at the top of the list and pushes older mail down.
 - **Keyboard-first.** Single keys for triage, local search (`/`), a command palette (`⌘K` / `Ctrl+K`), multi-select, and pop-out windows for threads and compose.
-- **Write and reply.** Rich-text compose, per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing.
+- **Write and reply.** Rich-text compose, per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing, and forwards carry over the original attachments and inline images.
+- **Attachments and inline images.** Add file attachments and inline images in New Message, inline replies, and pop-out compose windows via the paperclip button (`⌘⇧A` / `Ctrl+Shift+A`), drag-and-drop, paste, or the `/` menu. Inline images support resize presets (**Small**, **Medium**, **Large**, **Original**) and drag handles, alt text, automatic HEIC-to-JPEG conversion, EXIF and location metadata stripping, and zero remote image fetches. Messages support up to **25 MB encoded total** and **50 items**, and block executable file types (including inside `.zip` archives).
 - **Sent, Outbox and undo send.** Sent mail and messages waiting to go out share one view. After you press Send, a message waits 10 seconds by default so you can undo it. You can set the delay from Off to 5 minutes.
 - **AI sorting and drafting (optional).** Sorting runs on a model on your computer, a server on your network, or a cloud provider you choose. In the editor, AI suggests text as you type (press `Tab` to accept or `Esc` to dismiss), and `⌘J` / `Ctrl+J` (or the selection toolbar: **Shorten**, **Friendlier**, **Fix grammar**, **Custom…**) asks AI to rewrite or shorten. Every AI change is shown inline for review before it is kept. AI never sends mail.
 - **Default mail app.** Set Hearth Mail as your default mail app, and `mailto:` links open a pre-filled compose window.
@@ -68,7 +69,7 @@ Setup starts by asking for your mail provider. Hearth Mail connects directly to 
 
 ## Privacy
 
-- **Your mail stays on your device.** Mail, drafts, signatures, contacts and the search index are stored in a local SQLite database: `~/Library/Application Support/Hearth Mail/` on macOS and `%APPDATA%\Hearth Mail` on Windows.
+- **Your mail stays on your device.** Mail, drafts, signatures, contacts, and the search index are stored in an encrypted local SQLite database (SQLCipher): `~/Library/Application Support/Hearth Mail/` on macOS and `%LOCALAPPDATA%\Hearth Mail\` on Windows. Attachment and inline-image bytes for drafts are stored in the same encrypted local SQLite database—never in plaintext files or IndexedDB—and are cleaned up when references are removed or accounts are deleted.
 - **Passwords and tokens are stored by the operating system:** macOS Keychain, or Windows Credential Manager.
 - **Hearth runs no mail servers.** Mail syncs between your computer and your provider.
 - **AI is optional and local by default.** If you point Hearth at a cloud AI provider with your own key, the mail text needed for sorting or drafting goes to that provider. Every AI endpoint shows a badge for where it runs ("Stays on this Mac" / "Stays on this PC", "Stays on your network" or "External Cloud"), and the composer always shows where AI requests go. **Local-only mode** blocks cloud AI and update checks.
@@ -80,7 +81,7 @@ Full details: [Privacy Policy](https://hearthmail.app/privacy.html).
 
 ## Keyboard shortcuts
 
-Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+J`, `Ctrl+,`).
+Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+Shift+A`, `Ctrl+J`, `Ctrl+,`).
 
 | Action | Shortcut |
 |---|---|
@@ -96,6 +97,7 @@ Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `�
 | Command palette | `⌘K` |
 | Go to Inbox / Archived / Starred / Drafts | `G` then `I` / `A` / `S` / `D` |
 | Send | `⌘↵` |
+| Attach files (in compose) | `⌘⇧A` |
 | Ask AI (in compose) | `⌘J` |
 | Settings | `⌘,` |
 

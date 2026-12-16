@@ -335,6 +335,7 @@ export interface SendMessageRequest {
   body_html?: string | null;
   in_reply_to_message_id?: string | null;
   thread_id?: string | null;
+  attachment_ids?: string[];
   /** HARD RULE #1: Must be true only when user explicitly clicks Send. */
   user_confirmed_send: true;
 }
@@ -930,6 +931,8 @@ export interface OutboxItem {
   send_at: string;
   attempts: number;
   last_error?: string | null;
+  attachment_count?: number;
+  inline_image_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -940,6 +943,8 @@ export interface UndoQueuedSendResult {
   draft_id?: string | null;
   kind: SendQueueKind;
   request: SendMessageRequest;
+  attachments?: DraftAttachmentItem[];
+  last_error?: string | null;
 }
 
 export interface SendQueuedNowResult {
@@ -1105,4 +1110,102 @@ export interface StorageStatus {
 export interface ResetEncryptedMailCacheResult {
   status: StorageStatus;
   restored_accounts: number;
+}
+
+export type DraftAttachmentErrorCode =
+  | "blocked_type"
+  | "folder_not_supported"
+  | "unreadable_file"
+  | "download_failed"
+  | "storage_write_failed"
+  | "too_many_items"
+  | "over_limit"
+  | "cancelled";
+
+export interface DraftAttachmentItem {
+  id: string;
+  draft_id: string;
+  account_id: string;
+  file_name: string;
+  mime_type: string;
+  size: number;
+  encoded_size: number;
+  sha256: string;
+  is_inline: boolean;
+  content_id?: string | null;
+  display_width?: number | null;
+  alt_text?: string | null;
+  width?: number | null;
+  height?: number | null;
+  original_width?: number | null;
+  original_height?: number | null;
+  original_size?: number | null;
+  use_original_size: boolean;
+  is_image: boolean;
+  created_at: string;
+}
+
+export interface AddDraftAttachmentResult {
+  ok: boolean;
+  item?: DraftAttachmentItem | null;
+  preview_data_url?: string | null;
+  converted_to_attachment: boolean;
+  error_code?: DraftAttachmentErrorCode | null;
+  error_message?: string | null;
+  file_name: string;
+  source_path?: string | null;
+  size?: number | null;
+  encoded_size?: number | null;
+}
+
+export interface AddDraftAttachmentFromPathRequest {
+  request_id: string;
+  account_id: string;
+  draft_id: string;
+  path: string;
+  requested_inline: boolean;
+  display_width?: number | null;
+}
+
+export interface AddDraftAttachmentFromBytesRequest {
+  request_id: string;
+  account_id: string;
+  draft_id: string;
+  file_name: string;
+  mime_type?: string | null;
+  data_base64: string;
+  requested_inline: boolean;
+  display_width?: number | null;
+  alt_text?: string | null;
+}
+
+export interface ImportMessageAttachmentRequest {
+  request_id: string;
+  account_id: string;
+  draft_id: string;
+  thread_id: string;
+  message_id: string;
+  part_id: string;
+  file_name: string;
+  mime_type?: string | null;
+}
+
+export interface ImportMessageInlineImageRequest {
+  request_id: string;
+  account_id: string;
+  draft_id: string;
+  thread_id: string;
+  message_id: string;
+  original_content_id: string;
+  alt_text?: string | null;
+}
+
+export interface UpdateDraftAttachmentRequest {
+  account_id: string;
+  draft_id: string;
+  attachment_id: string;
+  is_inline?: boolean | null;
+  display_width?: number | null;
+  alt_text?: string | null;
+  use_original_size?: boolean | null;
 }

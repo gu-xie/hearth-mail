@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
 } from "react";
 import { hearthApi } from "../../contracts/commands";
@@ -55,9 +56,20 @@ import {
   hasRichFormatting,
   htmlToPlainText,
   prepareOutgoingBody,
-  sanitizeOutgoingHtml,
+  sanitizeDraftHtml,
+  sanitizeForwardHtml,
   type QuotedForwardPayload,
 } from "./composeHtml";
+import { AttachmentChipStrip } from "./AttachmentChipStrip";
+import {
+  INLINE_IMAGE_PICKER_ACCEPT,
+  type DraftAttachmentApi,
+  type DraftAttachmentMeta,
+} from "./attachmentTypes";
+import {
+  extractDroppedFilesAndFolders,
+  useDraftAttachments,
+} from "./useDraftAttachments";
 import { useSelfAliases } from "./selfAliases";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
@@ -108,6 +120,8 @@ export interface ReplyDraftState {
   accountId?: string;
   messageId?: string;
   quotedReplyExpanded?: boolean;
+  attachments?: DraftAttachmentMeta[];
+  sendFailureNotice?: string;
 }
 
 export interface ReplyDraftCardProps {
@@ -132,6 +146,9 @@ export interface ReplyDraftCardProps {
   message?: Message;
   selfEmails?: string[];
   initialTone?: DraftTone;
+  demoMode?: boolean;
+  attachmentApi?: DraftAttachmentApi;
+  releaseAttachmentsOnDiscard?: boolean;
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
   autoDraftOnReply?: boolean;
@@ -175,6 +192,9 @@ export function ReplyDraftCard({
   message,
   selfEmails = [],
   initialTone = DEFAULT_DRAFT_TONE,
+  demoMode = false,
+  attachmentApi,
+  releaseAttachmentsOnDiscard = false,
   privacyBadge = null,
   autoDraftOnOpen = true,
   autoDraftOnReply = true,
@@ -206,10 +226,18 @@ export function ReplyDraftCard({
   const [selectedAccountId, setSelectedAccountId] = useState(
     initialDraft?.accountId ?? accountId,
   );
-  const defaultForwardHtmlPayload = useMemo(
-    () => (message ? buildForwardedHtmlPayload(message) : null),
-    [message],
-  );
+  const defaultForwardHtmlPayload = useMemo(() => {
+    if (!message) return null;
+    const base = buildForwardedHtmlPayload(message);
+    if (!base) return null;
+    // Keep forwarded HTML in draft mode so any original `cid:` images become
+    // `data-hearth-orig-cid` placeholders (zero `src` in draft state).
+    const draftBodyHtml = sanitizeForwardHtml(base.bodyHtml, { mode: "draft" });
+    return {
+      headerText: base.headerText,
+      bodyHtml: draftBodyHtml || base.bodyHtml,
+    };
+  }, [message]);
   const [mode, setMode] = useState<ReplyMode>(initialDraft?.mode ?? initialMode);
   const [quotedForward, setQuotedForward] = useState<QuotedForwardPayload | null>(() => {
     if (initialDraft?.quotedForwardHtml && initialDraft?.quotedForwardHeader) {
@@ -274,6 +302,10 @@ export function ReplyDraftCard({
   const [isDiscarding, setIsDiscarding] = useState(false);
   const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sendFailureNotice, setSendFailureNotice] = useState<string | null>(
+    initialDraft?.sendFailureNotice ?? null,
+  );
+  const [isDragOver, setIsDragOver] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [sent, setSent] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
@@ -297,6 +329,13 @@ export function ReplyDraftCard({
   const bccRef = useRef<HTMLInputElement>(null);
   const pendingFocusFieldRef = useRef<"cc" | "bcc" | null>(null);
   const editorRef = useRef<RichTextEditorHandle>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const forwardCidMapRef = useRef<
+    Record<string, { attachmentId: string; contentId: string }>
+  >({});
+  const forwardHydratedKeyRef = useRef<string | null>(null);
   const suppressGhostBodyChangeRef = useRef(false);
   const isDiffActiveRef = useRef(false);
   const originRef = useRef<DraftOrigin>(origin);
@@ -392,10 +431,146 @@ export function ReplyDraftCard({
         : `Fwd: ${subject || "(No subject)"}`
       : deriveReplySubject(subject);
 
+  const handleForwardCidResolved = useCallback(
+    (
+      originalCid: string,
+      resolved: { attachmentId: string; contentId: string },
+    ) => {
+      forwardCidMapRef.current = {
+        ...forwardCidMapRef.current,
+        [originalCid]: resolved,
+      };
+      setQuotedForward((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          bodyHtml: sanitizeForwardHtml(prev.bodyHtml, {
+            mode: "draft",
+            cidMap: forwardCidMapRef.current,
+          }),
+        };
+      });
+    },
+    [],
+  );
+
+  const handleForwardCidRemoved = useCallback((originalCid: string) => {
+    const nextMap = { ...forwardCidMapRef.current };
+    delete nextMap[originalCid];
+    forwardCidMapRef.current = nextMap;
+    setQuotedForward((prev) => {
+      if (!prev) return prev;
+      if (typeof DOMParser === "undefined") return prev;
+      const doc = new DOMParser().parseFromString(prev.bodyHtml, "text/html");
+      const targetLower = originalCid.toLowerCase();
+      let changed = false;
+      doc.querySelectorAll("img").forEach((img) => {
+        const orig = (img.getAttribute("data-hearth-orig-cid") ?? "").toLowerCase();
+        if (orig && orig === targetLower) {
+          img.remove();
+          changed = true;
+        }
+      });
+      return changed ? { ...prev, bodyHtml: doc.body.innerHTML } : prev;
+    });
+  }, []);
+
+  const attachments = useDraftAttachments({
+    accountId: selectedAccountId,
+    draftId,
+    bodyText: cleanBodyText,
+    bodyHtml: cleanEditorHtml,
+    quotedForwardHtml: mode === "forward" ? (quotedForward?.bodyHtml ?? null) : null,
+    demoMode,
+    api: attachmentApi,
+    editorRef,
+    onForwardCidResolved: handleForwardCidResolved,
+    onForwardCidRemoved: handleForwardCidRemoved,
+  });
+
+  const initialAttachmentsHydratedRef = useRef(false);
+  useEffect(() => {
+    if (
+      !initialAttachmentsHydratedRef.current &&
+      !restoredDraftRef.current &&
+      initialDraft?.attachments &&
+      initialDraft.attachments.length > 0
+    ) {
+      initialAttachmentsHydratedRef.current = true;
+      attachments.restoreFromDraftMeta(
+        initialDraft.attachments,
+        initialDraft.accountId ?? selectedAccountId,
+      );
+    }
+  }, [initialDraft, selectedAccountId, attachments.restoreFromDraftMeta]);
+
+  const handleAttachFiles = useCallback(async () => {
+    const pickedNative = await attachments.pickWithNativePicker(false);
+    if (!pickedNative) {
+      fileInputRef.current?.click();
+    }
+  }, [attachments.pickWithNativePicker]);
+
+  const handleInsertImage = useCallback(async () => {
+    const pickedNative = await attachments.pickWithNativePicker(true);
+    if (!pickedNative) {
+      imageInputRef.current?.click();
+    }
+  }, [attachments.pickWithNativePicker]);
+
+  const hasDraggedFiles = (event: DragEvent<HTMLElement>): boolean => {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  };
+
+  const handleDragEnter = useCallback((event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  }, []);
+
+  const handleDragOver = useCallback((event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+  }, []);
+
+  const handleDragLeave = useCallback((event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLElement>) => {
+      if (
+        !hasDraggedFiles(event) &&
+        !(event.dataTransfer?.files && event.dataTransfer.files.length > 0)
+      ) {
+        return;
+      }
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      const { files, hadFolder } = extractDroppedFilesAndFolders(
+        event.dataTransfer,
+      );
+      void attachments.addFiles(files, { dropOnBody: false, hadFolder });
+    },
+    [attachments.addFiles],
+  );
+
   const persistedBodyHtml = useMemo(
     () =>
       hasRichFormatting(cleanEditorHtml)
-        ? sanitizeOutgoingHtml(cleanEditorHtml)
+        ? sanitizeDraftHtml(cleanEditorHtml)
         : undefined,
     [cleanEditorHtml],
   );
@@ -422,6 +597,10 @@ export function ReplyDraftCard({
       ...(aiLabel ? { aiLabel } : {}),
       pendingAiReply,
       quotedReplyExpanded,
+      ...(sendFailureNotice ? { sendFailureNotice } : {}),
+      ...(attachments.persistedMeta.length > 0
+        ? { attachments: attachments.persistedMeta }
+        : {}),
     }),
     [
       cleanBodyText,
@@ -439,6 +618,8 @@ export function ReplyDraftCard({
       aiLabel,
       pendingAiReply,
       quotedReplyExpanded,
+      sendFailureNotice,
+      attachments.persistedMeta,
     ],
   );
 
@@ -459,6 +640,16 @@ export function ReplyDraftCard({
       }
       if (typeof draft.quotedReplyExpanded === "boolean") {
         setQuotedReplyExpanded(draft.quotedReplyExpanded);
+      }
+      if (typeof draft.sendFailureNotice === "string") {
+        setSendFailureNotice(draft.sendFailureNotice);
+      }
+      if (draft.attachments && draft.attachments.length > 0) {
+        initialAttachmentsHydratedRef.current = true;
+        attachments.restoreFromDraftMeta(
+          draft.attachments,
+          draft.accountId ?? selectedAccountId,
+        );
       }
       if (draft.pendingAiReply && !initialPendingAiDraft && resolved.plainText.trim()) {
         setPendingAiReply(true);
@@ -553,10 +744,45 @@ export function ReplyDraftCard({
     restoredDraftRef.current = false;
     signatureAutoInsertedRef.current = false;
     startedPendingAiKeyRef.current = null;
+    forwardHydratedKeyRef.current = null;
+    forwardCidMapRef.current = {};
     const key = loadOrCreateIdempotencyKey(draftId);
     idempotencyKeyRef.current = key;
     setIdempotencyKey(key);
   }, [draftId]);
+
+  // AC 50, 51, 93: Forward hydrates original message attachments & inline cid: images on demand.
+  // Reply / Reply All NEVER carry original attachments or inline images.
+  useEffect(() => {
+    if (
+      mode !== "forward" ||
+      !message ||
+      collapsed ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      localDraft.pendingSend
+    ) {
+      return;
+    }
+    if (restoredDraftRef.current || initialDraft?.attachments?.length) {
+      return;
+    }
+    const key = `${draftId ?? threadId}:${message.id}`;
+    if (forwardHydratedKeyRef.current === key) return;
+    forwardHydratedKeyRef.current = key;
+    void attachments.hydrateForwardAttachments(message);
+  }, [
+    mode,
+    message,
+    collapsed,
+    localDraft.ready,
+    localDraft.owned,
+    localDraft.pendingSend,
+    draftId,
+    threadId,
+    initialDraft?.attachments?.length,
+    attachments.hydrateForwardAttachments,
+  ]);
 
   // Spec §9.4: Open Pending AI reply in inline review mode (Keep ↵ / Discard Esc / Try again).
   const activePendingAiPayload = initialPendingAiDraft ?? restoredPendingAiDraft;
@@ -725,9 +951,32 @@ export function ReplyDraftCard({
     selectedAccountEmail,
   ]);
 
-  const effectiveValidationBody = quotedForward
-    ? `${bodyText}${quotedForwardPlainTail}`
-    : bodyText;
+  const hasReadyAttachments = useMemo(
+    () => attachments.entries.some((e) => e.status === "ready"),
+    [attachments.entries],
+  );
+  const effectiveValidationBody = useMemo(() => {
+    if (bodyText.trim().length > 0) {
+      return quotedForward ? `${bodyText}${quotedForwardPlainTail}` : bodyText;
+    }
+    if (quotedForward) {
+      return `${bodyText}${quotedForwardPlainTail}`;
+    }
+    if (attachments.activeInlineCount > 0) {
+      return htmlToPlainText(cleanEditorHtml).trim() || "[image]";
+    }
+    if (hasReadyAttachments) {
+      return "[attachment]";
+    }
+    return bodyText;
+  }, [
+    bodyText,
+    quotedForward,
+    quotedForwardPlainTail,
+    attachments.activeInlineCount,
+    cleanEditorHtml,
+    hasReadyAttachments,
+  ]);
   const validation = validateComposeSend({
     accountId: selectedAccountId,
     toRaw,
@@ -742,7 +991,8 @@ export function ReplyDraftCard({
     !isSending &&
     localDraft.ready &&
     localDraft.owned &&
-    !localDraft.pendingSend;
+    !localDraft.pendingSend &&
+    !attachments.sendBlockedByAttachments;
 
   const parsedTo = useMemo(() => parseRecipientList(toRaw), [toRaw]);
   const parsedCc = useMemo(() => parseRecipientList(ccRaw), [ccRaw]);
@@ -951,9 +1201,12 @@ export function ReplyDraftCard({
       if (editorRef.current) {
         setCleanBodyText(editorRef.current.getCleanPlainText());
         setCleanEditorHtml(editorRef.current.getCleanHtml());
+        if (typeof editorRef.current.getInlineImageIds === "function") {
+          attachments.syncInlineImageIds(editorRef.current.getInlineImageIds());
+        }
       }
     }
-  }, []);
+  }, [attachments.syncInlineImageIds]);
 
   const handleAiEditAccepted = useCallback(
     (kind: "draft" | "edit", label: string) => {
@@ -1033,6 +1286,9 @@ export function ReplyDraftCard({
       editor?.focus(0);
     } else if (initialMode !== "forward") {
       setQuotedForward(null);
+      forwardCidMapRef.current = {};
+      forwardHydratedKeyRef.current = null;
+      attachments.dropAutoCarriedForwardAttachments();
       if (defaultForwardBody && bodyTextRef.current === defaultForwardBody) {
         setBodyText("");
         setEditorHtml("");
@@ -1091,6 +1347,9 @@ export function ReplyDraftCard({
       editorRef.current?.focus(0);
     } else if (next !== "forward") {
       setQuotedForward(null);
+      forwardCidMapRef.current = {};
+      forwardHydratedKeyRef.current = null;
+      attachments.dropAutoCarriedForwardAttachments();
       if (defaultForwardBody && bodyText === defaultForwardBody) {
         setBodyText("");
         setEditorHtml("");
@@ -1116,8 +1375,12 @@ export function ReplyDraftCard({
       sendLock.current ||
       !localDraft.ready ||
       !localDraft.owned ||
-      localDraft.pendingSend
+      localDraft.pendingSend ||
+      attachments.sendBlockedByAttachments
     ) {
+      if (attachments.sendBlockedReason) {
+        setErrorMsg(attachments.sendBlockedReason);
+      }
       return;
     }
     const errors = validation.errors;
@@ -1144,7 +1407,7 @@ export function ReplyDraftCard({
       });
 
       if (sendDelaySeconds > 0) {
-        const sendReq = buildSendMessageRequest({
+        const baseReq = buildSendMessageRequest({
           accountId: selectedAccountId,
           to: validation.to,
           cc: validation.cc,
@@ -1156,6 +1419,12 @@ export function ReplyDraftCard({
           threadId: mode === "forward" ? null : threadId,
           explicitUserSendAction: true,
         });
+        const sendReq: SendMessageRequest = {
+          ...baseReq,
+          ...(attachments.sendAttachmentIds.length > 0
+            ? { attachment_ids: attachments.sendAttachmentIds }
+            : {}),
+        };
         const queueFn = onQueueSend ?? hearthApi.queueSend;
         const queueResult = await queueFn({
           ...sendReq,
@@ -1172,11 +1441,13 @@ export function ReplyDraftCard({
         setCleanBodyText("");
         setCleanEditorHtml("");
         setQuotedForward(null);
+        setSendFailureNotice(null);
         setOrigin("hand-written");
         setAiLabel(undefined);
         setPendingAiReply(false);
         aiAcceptedBaselineLenRef.current = null;
         editorRef.current?.setContentFromPlainText("");
+        attachments.clearLocalState({ releaseRemote: false });
         setSent(true);
         const removed = await localDraft.clear();
         if (queueResult.status === "sent") {
@@ -1203,7 +1474,12 @@ export function ReplyDraftCard({
           threadId: mode === "forward" ? null : threadId,
           explicitUserSendAction: true,
         },
-        onSend,
+        (req) =>
+          onSend(
+            attachments.sendAttachmentIds.length > 0
+              ? { ...req, attachment_ids: attachments.sendAttachmentIds }
+              : req,
+          ),
       );
       if (draftId && !result) throw new Error("No send confirmation was returned.");
       clearIdempotencyKey(draftId);
@@ -1215,11 +1491,13 @@ export function ReplyDraftCard({
       setCleanBodyText("");
       setCleanEditorHtml("");
       setQuotedForward(null);
+      setSendFailureNotice(null);
       setOrigin("hand-written");
       setAiLabel(undefined);
       setPendingAiReply(false);
       aiAcceptedBaselineLenRef.current = null;
       editorRef.current?.setContentFromPlainText("");
+      attachments.clearLocalState({ releaseRemote: true });
       setSent(true);
       const removed = await localDraft.clear();
       onSent?.(result);
@@ -1249,7 +1527,7 @@ export function ReplyDraftCard({
     const liveHtml = editorRef.current?.getCleanHtml() ?? cleanEditorHtml;
     const livePlain = editorRef.current?.getCleanPlainText() ?? cleanBodyText;
     const collapseBodyHtml = hasRichFormatting(liveHtml)
-      ? sanitizeOutgoingHtml(liveHtml)
+      ? sanitizeDraftHtml(liveHtml)
       : undefined;
     onCollapse?.({
       body: pendingAiReply ? cleanBodyText : livePlain,
@@ -1267,6 +1545,10 @@ export function ReplyDraftCard({
       accountId: selectedAccountId,
       messageId: message?.id,
       quotedReplyExpanded,
+      ...(attachments.persistedMeta.length > 0
+        ? { attachments: attachments.persistedMeta }
+        : {}),
+      ...(sendFailureNotice ? { sendFailureNotice } : {}),
     });
   }
 
@@ -1281,7 +1563,8 @@ export function ReplyDraftCard({
       existing ||
         cleanBodyText.trim() ||
         quotedForward ||
-        pendingAiReply,
+        pendingAiReply ||
+        attachments.entries.length > 0,
     );
     const removed = await localDraft.clear();
     if (!removed) {
@@ -1309,12 +1592,16 @@ export function ReplyDraftCard({
     setCleanBodyText("");
     setCleanEditorHtml("");
     setQuotedForward(null);
+    setSendFailureNotice(null);
     setOrigin("hand-written");
     setAiLabel(undefined);
     setPendingAiReply(false);
     setRestoredPendingAiDraft(null);
     aiAcceptedBaselineLenRef.current = null;
     editorRef.current?.setContentFromPlainText("");
+    attachments.clearLocalState({
+      releaseRemote: Boolean(releaseAttachmentsOnDiscard),
+    });
     setErrorMsg(null);
     if (discardedSnapshot) {
       onDraftDiscarded?.(discardedSnapshot);
@@ -1349,6 +1636,13 @@ export function ReplyDraftCard({
       return;
     }
 
+    if (mod && event.shiftKey && !event.altKey && lower === "a") {
+      event.preventDefault();
+      event.stopPropagation();
+      void handleAttachFiles();
+      return;
+    }
+
     if (event.key === "Escape") {
       if (event.defaultPrevented || event.nativeEvent.isComposing || ghost.isComposing()) {
         return;
@@ -1369,7 +1663,11 @@ export function ReplyDraftCard({
         return;
       }
       if (!canSend) {
-        setErrorMsg(validationErrors[0] ?? "Cannot send right now.");
+        setErrorMsg(
+          attachments.sendBlockedReason ??
+            validationErrors[0] ??
+            "Cannot send right now.",
+        );
         return;
       }
       void handleExplicitSendClick();
@@ -1448,7 +1746,49 @@ export function ReplyDraftCard({
       data-reply-mode={mode}
       aria-label="Reply Draft Review"
       onKeyDown={handleEditorKeyDown}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
+      {isDragOver && (
+        <div className="drop-overlay" data-testid="composer-drop-overlay">
+          Drop files to attach
+        </div>
+      )}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        className="attach-hidden-input"
+        data-testid="composer-file-input"
+        onChange={(e) => {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = "";
+          if (picked.length > 0) {
+            void attachments.addFiles(picked, { dropOnBody: false });
+          }
+        }}
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        multiple
+        accept={INLINE_IMAGE_PICKER_ACCEPT}
+        tabIndex={-1}
+        aria-hidden="true"
+        className="attach-hidden-input"
+        data-testid="composer-image-input"
+        onChange={(e) => {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = "";
+          if (picked.length > 0) {
+            void attachments.addFiles(picked, { forceInline: true });
+          }
+        }}
+      />
       {localDraft.error && (
         <div
           className="ai-draft-error"
@@ -1607,7 +1947,12 @@ export function ReplyDraftCard({
               disabled={isSending}
               value={selectedAccountId}
               onChange={(e) => {
-                setSelectedAccountId(e.target.value);
+                const next = e.target.value;
+                const prev = selectedAccountId;
+                setSelectedAccountId(next);
+                if (draftId && prev && prev !== next) {
+                  void attachments.migrateAccount(prev, draftId, next, draftId);
+                }
               }}
             >
               {accounts && accounts.length > 0 ? (
@@ -1798,6 +2143,54 @@ export function ReplyDraftCard({
             </div>
           )}
 
+          {sendFailureNotice && (
+            <div
+              className="attach-limit-banner"
+              role="alert"
+              data-testid="reply-send-failure-notice"
+            >
+              <span className="attach-limit-banner-icon" aria-hidden="true">
+                <Icon name="warning" size={14} />
+              </span>
+              <span>{sendFailureNotice}</span>
+            </div>
+          )}
+
+          {attachments.overLimitBannerText && (
+            <div
+              className="attach-limit-banner"
+              role="alert"
+              data-testid="attach-limit-banner"
+            >
+              <span className="attach-limit-banner-icon" aria-hidden="true">
+                <Icon name="warning" size={14} />
+              </span>
+              <span>{attachments.overLimitBannerText}</span>
+            </div>
+          )}
+
+          {attachments.toastMessage && (
+            <div
+              className="attach-toast"
+              role="status"
+              aria-live="polite"
+              data-testid="attach-toast"
+            >
+              <span className="attach-toast-text">
+                <Icon name="warning" size={14} />
+                <span>{attachments.toastMessage}</span>
+              </span>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Dismiss notice"
+                onClick={attachments.dismissToast}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+          )}
+
           <RichTextEditor
             ref={editorRef}
             ariaLabel="Reply draft body"
@@ -1824,6 +2217,31 @@ export function ReplyDraftCard({
             onRunAiAction={handleRunAiAction}
             onCancelAiAction={handleCancelAiAction}
             onInsertSignature={handleInsertSignature}
+            onAttachFile={() => void handleAttachFiles()}
+            onInsertImage={() => void handleInsertImage()}
+            onPasteFiles={(files) => {
+              void attachments.addFiles(files, { fromPaste: true });
+            }}
+            onPasteRemoteImageBlocked={attachments.notifyRemoteImageBlocked}
+            onDropFilesOnBody={(files, hadFolder, insertPos) => {
+              dragDepthRef.current = 0;
+              setIsDragOver(false);
+              void attachments.addFiles(files, {
+                dropOnBody: true,
+                insertPos,
+                hadFolder,
+              });
+            }}
+            resolveInlineImageUrl={attachments.resolveInlineImageUrl}
+            onInlineImageToAttachment={(attId) =>
+              void attachments.convertInlineToChip(attId)
+            }
+            onInlineImageRemoved={attachments.removeByAttachmentId}
+            onInlineImageRetry={(attId) => void attachments.retryItem(attId)}
+            onInlineImageRequestOriginal={attachments.requestOriginalInlineImage}
+            forwardInlineImageStates={attachments.forwardInlineImageStates}
+            onRetryForwardInlineImage={attachments.retryForwardInlineImage}
+            onRemoveForwardInlineImage={attachments.removeForwardInlineImage}
             onAiEditAccepted={handleAiEditAccepted}
             onActiveDiffChange={handleActiveDiffChange}
             ghostText={ghost.ghostText}
@@ -1847,6 +2265,11 @@ export function ReplyDraftCard({
               if (!isDiffActiveRef.current) {
                 setCleanBodyText(plainText);
                 setCleanEditorHtml(html);
+                if (typeof editorRef.current?.getInlineImageIds === "function") {
+                  attachments.syncInlineImageIds(
+                    editorRef.current.getInlineImageIds(),
+                  );
+                }
               }
               const nextNote = quotedForward
                 ? plainText
@@ -1859,6 +2282,11 @@ export function ReplyDraftCard({
               if (!isDiffActiveRef.current) {
                 setCleanBodyText(plainText);
                 setCleanEditorHtml(html);
+                if (typeof editorRef.current?.getInlineImageIds === "function") {
+                  attachments.syncInlineImageIds(
+                    editorRef.current.getInlineImageIds(),
+                  );
+                }
                 if (!suppressGhostBodyChangeRef.current) {
                   if (plainText.trim().length === 0) {
                     if (originRef.current !== "hand-written") {
@@ -1884,6 +2312,32 @@ export function ReplyDraftCard({
             }}
           />
 
+          <AttachmentChipStrip
+            chips={attachments.regularChips}
+            inlineCount={attachments.activeInlineCount}
+            totalEncodedBytes={attachments.totalEncodedBytes}
+            showTotalLine={attachments.showTotalLine}
+            isWarningLimit={attachments.isWarningLimit}
+            isOverLimit={attachments.isOverLimit}
+            accountProvider={selectedAccount?.provider ?? "gmail"}
+            disabled={isSending || sent || isDiscarding}
+            liveStatus={attachments.liveStatus}
+            activeLightbox={attachments.activeLightbox}
+            lightboxQuickLookPending={attachments.lightboxQuickLookPending}
+            lightboxQuickLookFeedback={attachments.lightboxQuickLookFeedback}
+            onPreview={(localId, openNative) =>
+              void attachments.openPreview(localId, openNative)
+            }
+            onCloseLightbox={attachments.closeLightbox}
+            onRemove={(localId) => void attachments.removeItem(localId)}
+            onCancel={(localId) => void attachments.cancelItem(localId)}
+            onRetry={(localId) => void attachments.retryItem(localId)}
+            onShowInBody={(localId) =>
+              void attachments.convertChipToInline(localId)
+            }
+            onFocusEditor={() => editorRef.current?.focus()}
+          />
+
           {sent && (
             <div className="ai-draft-status-bar is-sent" role="status">
               <Icon name="check" size={14} />
@@ -1899,6 +2353,17 @@ export function ReplyDraftCard({
 
           <div className="ai-draft-footer">
             <div className="composer-footer-tools">
+              <button
+                type="button"
+                className="btn-icon composer-footer-icon-btn"
+                data-testid="composer-attach-btn"
+                aria-label="Attach files"
+                title={`Attach files (${formatShortcut({ mod: true, shift: true, key: "A" })})`}
+                disabled={isSending}
+                onClick={() => void handleAttachFiles()}
+              >
+                <Icon name="paperclip" size={14} />
+              </button>
               <button
                 type="button"
                 className="btn-icon composer-footer-icon-btn"

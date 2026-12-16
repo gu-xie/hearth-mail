@@ -6,6 +6,7 @@ import type {
   LocalDraftListEntry,
 } from "../compose/localDraftStore";
 import { PrivacyBadgePill } from "../compose/PrivacyBadgePill";
+import { formatAttachmentSize } from "../shared/AttachmentPreviewLightbox";
 import { enterKeyLabel } from "../shared/platform";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -312,6 +313,16 @@ export function DraftsView({
         ) : null}
         <div className="draft-row-badges">
           {renderOriginMarker(entry.origin)}
+          {entry.hasAttachments || (entry.attachmentCount ?? 0) > 0 ? (
+            <span
+              className="draft-row-attach"
+              data-testid={`draft-row-attach-${entry.id}`}
+              title={`${entry.attachmentCount ?? entry.attachments?.length ?? 1} attachment${(entry.attachmentCount ?? entry.attachments?.length ?? 1) === 1 ? "" : "s"}`}
+              aria-label="Has attachments"
+            >
+              <Icon name="paperclip" size={12} />
+            </span>
+          ) : null}
           {entry.hasConflict ? (
             <span
               className="draft-conflict-badge"
@@ -583,6 +594,17 @@ export function DraftsView({
               </div>
             )}
 
+            {selectedDraft.sendFailureNotice && (
+              <div
+                className="draft-send-failure-banner"
+                role="alert"
+                data-testid="draft-send-failure-banner"
+              >
+                <Icon name="warning" size={14} />
+                <span>{selectedDraft.sendFailureNotice}</span>
+              </div>
+            )}
+
             <div className="draft-preview-card">
               <div className="draft-preview-fields">
                 <div className="draft-preview-field-row">
@@ -624,6 +646,34 @@ export function DraftsView({
                   <p className="draft-preview-body-empty">Empty draft</p>
                 )}
               </div>
+
+              {selectedDraft.attachments && selectedDraft.attachments.length > 0 && (
+                <div
+                  className="draft-preview-attachments"
+                  data-testid="draft-preview-attachments"
+                >
+                  {selectedDraft.attachments.map((att) => (
+                    <span
+                      key={att.id}
+                      className="draft-preview-attach-chip"
+                      title={att.filename}
+                    >
+                      <Icon
+                        name={att.inline ? "paperclip" : "fileText"}
+                        size={12}
+                      />
+                      <span className="draft-preview-attach-name">
+                        {att.filename}
+                      </span>
+                      <span className="draft-preview-attach-size tabular">
+                        {att.inline
+                          ? `Inline · ${formatAttachmentSize(att.sizeBytes)}`
+                          : formatAttachmentSize(att.sizeBytes)}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div className="draft-preview-foot">
                 <span className="draft-preview-status">

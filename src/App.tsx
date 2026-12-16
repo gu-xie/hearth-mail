@@ -55,6 +55,7 @@ import {
   BROWSER_DEMO_STORAGE_STATUS,
   BROWSER_DEMO_THREADS,
   browserFallbackCancelDraftRequest,
+  browserFallbackDraftAttachmentApi,
   browserFallbackGenerateDraft,
   browserFallbackPreflightApi,
   browserFallbackSendMessage,
@@ -62,14 +63,17 @@ import {
   createBrowserFallbackInboxApi,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
+import type { DraftAttachmentMeta } from "./ui/compose/attachmentTypes";
 import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
 import { buildQuotedReplyPayload, mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
 import {
+  listAllLiveDraftIds,
   listAllLocalDrafts,
   localDraftId,
   newComposeId,
   readLocalDraft,
+  remapClonedDraftAttachments,
   resolveDraftConflict,
   restoreDeletedLocalDraft,
   restoreQueuedSendToLocalDraft,
@@ -224,7 +228,22 @@ type DraftUndoToastState = {
   id: string;
   message: string;
   snapshot: DeletedDraftSnapshot;
+  pendingRelease?: { accountId: string; draftId: string } | null;
 };
+
+function extractDraftAccountId(snapshot: DeletedDraftSnapshot): string {
+  const fromValue = snapshot.value.accountId?.trim();
+  if (fromValue) return fromValue;
+  try {
+    const parsed: unknown = JSON.parse(snapshot.id);
+    if (Array.isArray(parsed) && parsed.length === 4 && typeof parsed[1] === "string") {
+      return parsed[1];
+    }
+  } catch {
+    // Ignore malformed draft IDs.
+  }
+  return "";
+}
 
 type PendingAiReplyDraftState = {
   threadId: string;
@@ -353,6 +372,7 @@ function MainApp() {
     bodyHtml?: string;
     quotedForward?: QuotedForwardPayload | null;
     notice?: string;
+    attachments?: DraftAttachmentMeta[];
   } | null>(null);
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [renderedSendDelayToast, setRenderedSendDelayToast] =
@@ -363,6 +383,11 @@ function MainApp() {
   const sendUndoneSeqRef = useRef(0);
   const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
+  const pendingDraftReleaseRef = useRef<{ accountId: string; draftId: string } | null>(
+    null,
+  );
+  const orphanSweepRanRef = useRef(false);
+  const handledProviderRejectIdsRef = useRef(new Set<string>());
   const demoQueuedSendsRef = useRef(
     new Map<string, { req: QueuedSendRequest; timer: number }>(),
   );
@@ -636,17 +661,47 @@ function MainApp() {
     const timer = window.setTimeout(() => setRenderedSendUndoneToast(null), 130);
     return () => window.clearTimeout(timer);
   }, [sendUndoneToast, renderedSendUndoneToast]);
+  const releaseDraftAttachmentsSafe = useCallback(
+    (accountId: string, draftId: string) => {
+      if (!accountId || !draftId) return;
+      if (tauri && typeof hearthApi.releaseDraftAttachments === "function") {
+        void hearthApi.releaseDraftAttachments(accountId, draftId).catch(() => {});
+      } else {
+        void browserFallbackDraftAttachmentApi
+          .releaseDraftAttachments(accountId, draftId)
+          .catch(() => {});
+      }
+    },
+    [tauri],
+  );
+  const releaseDraftAttachmentsSafeRef = useRef(releaseDraftAttachmentsSafe);
+  releaseDraftAttachmentsSafeRef.current = releaseDraftAttachmentsSafe;
+
   useEffect(() => {
     return () => {
       for (const entry of demoQueuedSendsRef.current.values()) {
         window.clearTimeout(entry.timer);
       }
       demoQueuedSendsRef.current.clear();
+      const pending = pendingDraftReleaseRef.current;
+      if (pending) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafeRef.current(pending.accountId, pending.draftId);
+      }
     };
   }, []);
   useEffect(() => {
     if (!draftUndoToast) return;
     const timer = window.setTimeout(() => {
+      const pending = draftUndoToast.pendingRelease;
+      if (
+        pending &&
+        pendingDraftReleaseRef.current?.draftId === pending.draftId &&
+        pendingDraftReleaseRef.current?.accountId === pending.accountId
+      ) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafeRef.current(pending.accountId, pending.draftId);
+      }
       setDraftUndoToast((curr) => (curr?.id === draftUndoToast.id ? null : curr));
     }, 8000);
     return () => window.clearTimeout(timer);
@@ -1419,6 +1474,40 @@ function MainApp() {
           );
         }
         if (
+          payload.reason === "failed" &&
+          payload.queue_id &&
+          (payload.error_code === "size_limit" ||
+            payload.error_code === "blocked_type") &&
+          !handledProviderRejectIdsRef.current.has(payload.queue_id)
+        ) {
+          // AC 54: Provider rejected for size/type — return message to Drafts with attachments & reason.
+          handledProviderRejectIdsRef.current.add(payload.queue_id);
+          const qid = payload.queue_id;
+          const providerReason =
+            payload.error?.trim() ||
+            (payload.error_code === "size_limit"
+              ? "The mail provider rejected this message because it exceeded the size limit."
+              : "The mail provider rejected an attachment due to its file type.");
+          void hearthApi
+            .editQueuedSend(qid)
+            .then(async (undone) => {
+              const reason = undone.last_error?.trim() || providerReason;
+              await restoreQueuedSendToLocalDraft(undone, {
+                demo: false,
+                sendFailureNotice: reason,
+              });
+              if (!active) return;
+              setDraftStoreRevision((rev) => rev + 1);
+              void refreshOutbox();
+              setSentNotice({
+                message: `Message returned to Drafts: ${reason}`,
+              });
+            })
+            .catch(() => {
+              handledProviderRejectIdsRef.current.delete(qid);
+            });
+        }
+        if (
           payload.reason === "sent" ||
           payload.reason === "send_succeeded" ||
           activeFolderRef.current.folder === "sent"
@@ -1914,6 +2003,18 @@ function MainApp() {
     });
   }, [refreshLocalDrafts, draftStoreRevision]);
 
+  // AC 49: Run launch orphan sweep on SQLite draft_attachments once IndexedDB drafts are known.
+  useEffect(() => {
+    if (!tauri || showDemoData || orphanSweepRanRef.current) return;
+    if (typeof hearthApi.sweepOrphanDraftAttachments !== "function") return;
+    orphanSweepRanRef.current = true;
+    void listAllLiveDraftIds()
+      .then((liveDraftIds) =>
+        hearthApi.sweepOrphanDraftAttachments(liveDraftIds, 60),
+      )
+      .catch(() => {});
+  }, [tauri, showDemoData]);
+
   const composeOpenRef = useRef(false);
   composeOpenRef.current = composeOpen;
   const { pendingMailtoCount } = useMailtoHandler({
@@ -2015,6 +2116,8 @@ function MainApp() {
                   bodyHtml: stored.quotedForwardHtml,
                 }
               : null,
+          notice: stored?.mailtoNotice ?? stored?.sendFailureNotice ?? entry.sendFailureNotice,
+          attachments: stored?.attachments ?? entry.attachments,
         });
         setComposeDraftId(entry.id);
         setComposeMountSeq((seq) => seq + 1);
@@ -2066,6 +2169,8 @@ function MainApp() {
             mode,
             accountId: entry.accountId,
             messageId: stored?.messageId,
+            attachments: stored?.attachments ?? entry.attachments,
+            sendFailureNotice: stored?.sendFailureNotice ?? entry.sendFailureNotice,
           },
         });
         return;
@@ -2090,37 +2195,63 @@ function MainApp() {
     [combinedShownThreads, showDemoData],
   );
 
+  const flushPreviousPendingRelease = useCallback(
+    (nextDraftId: string) => {
+      const prev = pendingDraftReleaseRef.current;
+      if (prev && prev.draftId !== nextDraftId) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafe(prev.accountId, prev.draftId);
+      }
+    },
+    [releaseDraftAttachmentsSafe],
+  );
+
   const handleDeleteLocalDraft = useCallback(
     async (entry: LocalDraftListEntry) => {
       const snapshot = await softDeleteLocalDraft(entry.id);
       if (!snapshot) return;
+      flushPreviousPendingRelease(entry.id);
+      const pendingRelease = entry.accountId
+        ? { accountId: entry.accountId, draftId: entry.id }
+        : null;
+      pendingDraftReleaseRef.current = pendingRelease;
       setDraftStoreRevision((rev) => rev + 1);
       void refreshLocalDrafts();
       setDraftUndoToast({
         id: `${entry.id}:${Date.now()}`,
         message: "Draft deleted",
         snapshot,
+        pendingRelease,
       });
     },
-    [refreshLocalDrafts],
+    [refreshLocalDrafts, flushPreviousPendingRelease],
   );
 
   const handleDraftDiscarded = useCallback(
     (snapshot: DeletedDraftSnapshot) => {
+      flushPreviousPendingRelease(snapshot.id);
+      const acctId = extractDraftAccountId(snapshot);
+      const pendingRelease = acctId
+        ? { accountId: acctId, draftId: snapshot.id }
+        : null;
+      pendingDraftReleaseRef.current = pendingRelease;
       setDraftStoreRevision((rev) => rev + 1);
       void refreshLocalDrafts();
       setDraftUndoToast({
         id: `${snapshot.id}:${Date.now()}`,
         message: "Draft discarded",
         snapshot,
+        pendingRelease,
       });
     },
-    [refreshLocalDrafts],
+    [refreshLocalDrafts, flushPreviousPendingRelease],
   );
 
   const handleUndoDraftToast = useCallback(async () => {
     const current = draftUndoToast;
     if (!current) return;
+    // Cancel pending SQLite attachment cleanup so restored draft retains all bytes (AC 48).
+    pendingDraftReleaseRef.current = null;
     setDraftUndoToast(null);
     await restoreDeletedLocalDraft(current.snapshot);
     setDraftStoreRevision((rev) => rev + 1);
@@ -2129,7 +2260,24 @@ function MainApp() {
 
   const handleResolveDraftConflict = useCallback(
     async (entry: LocalDraftListEntry, choice: DraftConflictChoice) => {
-      await resolveDraftConflict(entry.id, choice);
+      const resolved = await resolveDraftConflict(entry.id, choice);
+      if (choice === "keep_both" && resolved.copyId && entry.hasAttachments) {
+        const cloned =
+          tauri && typeof hearthApi.cloneDraftAttachments === "function"
+            ? await hearthApi
+                .cloneDraftAttachments(entry.accountId, entry.id, resolved.copyId)
+                .catch(() => [])
+            : await browserFallbackDraftAttachmentApi
+                .cloneDraftAttachments(entry.accountId, entry.id, resolved.copyId)
+                .catch(() => []);
+        if (cloned.length > 0) {
+          await remapClonedDraftAttachments(
+            resolved.copyId,
+            entry.attachments ?? [],
+            cloned,
+          ).catch(() => {});
+        }
+      }
       setDraftStoreRevision((rev) => rev + 1);
       await refreshLocalDrafts();
       setSentNotice({
@@ -2139,7 +2287,7 @@ function MainApp() {
             : "Draft conflict resolved",
       });
     },
-    [refreshLocalDrafts],
+    [refreshLocalDrafts, tauri],
   );
 
   const reopenRestoredQueuedDraft = useCallback(
@@ -2184,6 +2332,8 @@ function MainApp() {
                   bodyHtml: restored.composeDraft.quotedForwardHtml,
                 }
               : null,
+          notice: restored.composeDraft.sendFailureNotice,
+          attachments: restored.composeDraft.attachments,
         });
         setComposeDraftId(restored.draftId);
         setComposeMountSeq((seq) => seq + 1);
@@ -2307,6 +2457,11 @@ function MainApp() {
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
         if (stored) {
+          const demoAttachments = stored.req.draft_id
+            ? await browserFallbackDraftAttachmentApi
+                .listDraftAttachments(stored.req.account_id, stored.req.draft_id)
+                .catch(() => [])
+            : [];
           const undone: UndoQueuedSendResult = {
             id: queueId,
             account_id: stored.req.account_id,
@@ -2322,8 +2477,10 @@ function MainApp() {
               body_html: stored.req.body_html ?? null,
               in_reply_to_message_id: stored.req.in_reply_to_message_id ?? null,
               thread_id: stored.req.thread_id ?? null,
+              attachment_ids: stored.req.attachment_ids,
               user_confirmed_send: true,
             },
+            attachments: demoAttachments,
           };
           const restored = await restoreQueuedSendToLocalDraft(undone, {
             demo: true,
@@ -3107,6 +3264,7 @@ function MainApp() {
             <ReplyDraftCard
               key={draftKey}
               draftId={localDraftId(showDemoData, ctx.thread.account_id, ctx.thread.id)}
+              demoMode={showDemoData}
               onPopout={!tauri ? undefined : async (_, accountId) => {
                 await openPopout({ kind: "reply", id: ctx.thread.id, accountId });
                 collapsedReplies.current.delete(draftKey);
@@ -3182,6 +3340,7 @@ function MainApp() {
       {composeDraftId && <ComposeModal
         key={`${composeDraftId}:${composeMountSeq}`}
         draftId={composeDraftId}
+        demoMode={showDemoData}
         onPopout={!tauri ? undefined : async (id, accountId) => {
           await openPopout({ kind: "compose", id, accountId });
           setComposeOpen(false);
@@ -3197,6 +3356,7 @@ function MainApp() {
         initialBodyHtml={composePrefill?.bodyHtml}
         initialQuotedForward={composePrefill?.quotedForward}
         initialNotice={composePrefill?.notice}
+        initialAttachments={composePrefill?.attachments}
         privacyBadge={draftPrivacyBadge}
         autoDraftOnOpen={showDemoData || configReady}
         autoDraftOnReply={showDemoData ? true : config.drafting.auto_draft_on_reply}

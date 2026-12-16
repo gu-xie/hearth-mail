@@ -85,6 +85,51 @@ export {
   type PrivacyBadgePillProps,
 } from "./PrivacyBadgePill";
 export * from "./aiStatus";
+export {
+  BLOCKED_EXECUTABLE_EXTENSIONS,
+  BLOCKED_TYPE_TOOLTIP_GMAIL,
+  BLOCKED_TYPE_TOOLTIP_IMAP,
+  INLINE_ELIGIBLE_IMAGE_EXTENSIONS,
+  INLINE_ELIGIBLE_IMAGE_MIMES,
+  INLINE_IMAGE_PICKER_ACCEPT,
+  TOAST_FOLDER_NOT_SUPPORTED,
+  TOAST_REMOTE_IMAGE_BLOCKED,
+  TOAST_TOO_MANY_ITEMS,
+  TOAST_UNSUPPORTED_INLINE_IMAGE,
+  UNSUPPORTED_INLINE_IMAGE_EXTENSIONS,
+  defaultAltTextFromFilename,
+  draftAttachmentItemToMeta,
+  estimateMessageEncodedBytes,
+  estimatePartEncodedBytes,
+  extractBasename,
+  extractFileExtension,
+  formatAttachmentErrorLabel,
+  formatAttachmentTotalLine,
+  formatEncodedSizeMb,
+  formatOverLimitBanner,
+  getBlockedTypeTooltip,
+  inferMimeTypeFromFilename,
+  isBlockedFilename,
+  isInlineEligibleImage,
+  isPreviewableInLightbox,
+  isRasterImageFile,
+  isRetryableAttachmentError,
+  isUnsupportedInlineImage,
+  isValidDraftAttachmentMeta,
+  middleTruncateFilename,
+  rewriteCidImagesToDraftAttrs,
+  sanitizeDraftAttachmentMeta,
+  utf8ByteLength,
+  type DraftAttachmentApi,
+  type DraftAttachmentEntry,
+  type DraftAttachmentMeta,
+  type DraftAttachmentStatus,
+  type ForwardInlineImageState,
+  type InlineImageNodeAttrs,
+  type InlineImageSizePreset,
+} from "./attachmentTypes";
+export * from "./AttachmentChipStrip";
+export * from "./useDraftAttachments";
 export * from "./signatureStore";
 export * from "./composeHtml";
 export * from "./helpers";

@@ -2133,6 +2133,7 @@ mod tests {
                     thread_id: None,
                     in_reply_to_message_id: None,
                     user_confirmed_send: true,
+                    attachment_ids: vec![],
                 },
                 send_at: now + chrono::Duration::seconds(30),
             },

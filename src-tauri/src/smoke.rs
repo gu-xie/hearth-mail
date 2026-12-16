@@ -602,6 +602,7 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         in_reply_to_message_id: None,
         thread_id: Some(target.id.clone()),
         user_confirmed_send: false,
+        attachment_ids: vec![],
     });
     if !matches!(rejected, Err(HearthError::ExplicitSendConfirmationRequired)) {
         return Err(
