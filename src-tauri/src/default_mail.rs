@@ -30,8 +30,21 @@ pub const WINDOWS_PROG_ID_COMMAND_KEY: &str =
 /// Windows shell `UserChoice` key recording the user's chosen `mailto:` ProgID.
 pub const WINDOWS_USER_CHOICE_MAILTO_KEY: &str =
     r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto\UserChoice";
-/// Windows Settings URI for Default Apps.
+/// Windows Settings URI for Default Apps (generic fallback, e.g. Windows 10).
 pub const WINDOWS_DEFAULT_APPS_SETTINGS_URI: &str = "ms-settings:defaultapps";
+/// Windows 11 Settings deep-link URI targeting Hearth Mail's per-user HKCU RegisteredApplications entry.
+pub const WINDOWS_DEFAULT_APPS_HEARTH_URI: &str =
+    "ms-settings:defaultapps?registeredAppUser=Hearth%20Mail";
+
+/// Returns the ordered Windows Default Apps `ms-settings:` URIs to try when opening Settings:
+/// Hearth Mail's per-user Default Apps page first (Windows 11; ignored gracefully on Windows 10),
+/// falling back to the generic Default Apps page if launching the deep-link fails.
+pub fn windows_default_apps_uri_candidates() -> [&'static str; 2] {
+    [
+        WINDOWS_DEFAULT_APPS_HEARTH_URI,
+        WINDOWS_DEFAULT_APPS_SETTINGS_URI,
+    ]
+}
 
 /// A single `REG_SZ` entry written strictly under `HKEY_CURRENT_USER` for Windows Default Programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,8 +243,8 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     use super::{
-        build_windows_status_from_prog_id, windows_default_mail_registry_entries,
-        DefaultMailAppStatus, WINDOWS_DEFAULT_APPS_SETTINGS_URI, WINDOWS_USER_CHOICE_MAILTO_KEY,
+        build_windows_status_from_prog_id, windows_default_apps_uri_candidates,
+        windows_default_mail_registry_entries, DefaultMailAppStatus, WINDOWS_USER_CHOICE_MAILTO_KEY,
     };
 
     fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -382,10 +395,9 @@ mod platform {
         Ok(build_windows_status_from_prog_id(prog_id, friendly_name))
     }
 
-    pub fn set_default() -> Result<DefaultMailAppStatus, String> {
-        let _ = ensure_registered();
+    fn launch_settings_uri(uri: &str) -> bool {
         let verb = to_wide_nul("open");
-        let target = to_wide_nul(WINDOWS_DEFAULT_APPS_SETTINGS_URI);
+        let target = to_wide_nul(uri);
         let result = unsafe {
             ShellExecuteW(
                 null_mut(),
@@ -396,7 +408,15 @@ mod platform {
                 SW_SHOWNORMAL,
             )
         };
-        if result as usize <= 32 {
+        result as usize > 32
+    }
+
+    pub fn set_default() -> Result<DefaultMailAppStatus, String> {
+        let _ = ensure_registered();
+        let opened = windows_default_apps_uri_candidates()
+            .into_iter()
+            .any(launch_settings_uri);
+        if !opened {
             return Err("Could not open Windows Default Apps settings.".to_string());
         }
         get_status()
@@ -635,5 +655,25 @@ mod tests {
         assert!(!unknown.is_default);
         assert_eq!(unknown.current_handler_name, None);
         assert_eq!(unknown.current_handler_id, None);
+    }
+
+    #[test]
+    fn windows_default_apps_deep_link_targets_registered_hkcu_app_with_fallback() {
+        let uris = windows_default_apps_uri_candidates();
+        assert_eq!(
+            uris,
+            [
+                "ms-settings:defaultapps?registeredAppUser=Hearth%20Mail",
+                "ms-settings:defaultapps",
+            ]
+        );
+        assert_eq!(
+            uris[0],
+            format!(
+                "{}?registeredAppUser={}",
+                WINDOWS_DEFAULT_APPS_SETTINGS_URI,
+                WINDOWS_APP_NAME.replace(' ', "%20")
+            )
+        );
     }
 }

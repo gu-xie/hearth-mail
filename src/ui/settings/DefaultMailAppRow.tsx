@@ -27,9 +27,9 @@ export function formatDefaultMailAppStatus(
   const current = status.current_handler_name?.trim();
   if (isWindows()) {
     if (current) {
-      return `Hearth is not your default mail app. ${current} is. Choose Hearth Mail for MAILTO in Windows Settings.`;
+      return `${current} is your default mail app. Choose Hearth Mail for MAILTO in Default apps.`;
     }
-    return "Choose Hearth Mail for MAILTO in Windows Settings";
+    return "Choose Hearth Mail for MAILTO in Default apps.";
   }
   if (current) {
     return `Hearth is not your default mail app. ${current} is.`;
@@ -122,6 +122,7 @@ export function DefaultMailAppRow({ api }: DefaultMailAppRowProps) {
     return null;
   }
 
+  const windows = isWindows();
   const isDefault = status?.is_default ?? false;
   const statusText = loading && !status
     ? "Checking default mail app…"
@@ -145,7 +146,7 @@ export function DefaultMailAppRow({ api }: DefaultMailAppRowProps) {
       </div>
 
       <div className="hearth-toggle-row">
-        <div>
+        <div className={windows ? "hearth-default-mail-copy" : undefined}>
           <div
             className="hearth-toggle-title"
             role="status"
@@ -156,22 +157,26 @@ export function DefaultMailAppRow({ api }: DefaultMailAppRowProps) {
           </div>
           <div className="hearth-toggle-desc">
             Open <code className="hearth-mono">mailto:</code> links from{" "}
-            {isWindows() ? "Edge" : "Safari"}, Chrome, and other apps in Hearth
+            {windows ? "Edge" : "Safari"}, Chrome, and other apps in Hearth
             Mail.
           </div>
         </div>
         {!isDefault && status?.supported && (
           <button
             type="button"
-            className="hearth-btn small primary"
+            className={
+              windows
+                ? "hearth-btn small primary hearth-default-mail-btn"
+                : "hearth-btn small primary"
+            }
             data-testid="make-default-mail-app-btn"
             disabled={updating}
             onClick={() => void handleSetDefault()}
           >
-            {isWindows()
+            {windows
               ? updating
-                ? "Opening Windows Settings…"
-                : "Open Windows Settings"
+                ? "Opening…"
+                : "Open Default apps"
               : updating
                 ? "Updating…"
                 : "Make Hearth my default mail app"}
