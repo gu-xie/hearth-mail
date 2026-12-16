@@ -20,7 +20,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 let root: ReturnType<typeof createRoot>;
 let origGetThread: typeof defaultInboxApi.getThread;
-let getThreadMock: ReturnType<typeof vi.fn>;
+let getThreadMock: ReturnType<typeof vi.fn<NonNullable<typeof defaultInboxApi.getThread>>>;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
