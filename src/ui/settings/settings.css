@@ -689,6 +689,67 @@
   flex-shrink: 0;
 }
 
+/* Settings → Sending: background scheduled-send helper */
+.sending-helper-toggle-row {
+  align-items: flex-start;
+}
+
+.sending-helper-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.sending-helper-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-muted);
+}
+
+.sending-helper-status .hearth-icon {
+  flex-shrink: 0;
+}
+
+.sending-helper-status.is-ok .hearth-icon {
+  color: var(--green);
+}
+
+.sending-helper-status.is-warn {
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--amber-outline);
+  background: var(--amber-soft);
+  color: var(--text-primary);
+}
+
+.sending-helper-status.is-warn .hearth-icon {
+  color: var(--amber);
+}
+
+.sending-helper-status.is-error {
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--hairline) solid var(--red-outline);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.sending-helper-status-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.sending-helper-status-sub {
+  width: 100%;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+
 .hearth-switch {
   position: relative;
   width: 34px;

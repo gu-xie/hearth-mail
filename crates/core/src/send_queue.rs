@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -25,6 +25,15 @@ use crate::types::{EmailAddress, OutgoingAttachment, UserInitiatedSend};
 const LAUNCH_RECONCILE_UNKNOWN_ERR: &str =
     "App restarted while sending; checking Sent before retrying.";
 const LAUNCH_RECONCILE_FAILED_ERR: &str = "Previous send attempt failed.";
+
+/// Minimum lead time in seconds for scheduling a message with Send Later (AC 59).
+pub const SCHEDULED_SEND_MIN_LEAD_SECS: i64 = 60;
+/// Number of hours past a scheduled message's `send_at` after which it is held as `missed` (AC 67).
+pub const SCHEDULED_LATE_THRESHOLD_HOURS: i64 = 12;
+
+const SEND_QUEUE_SELECT_COLUMNS: &str = "id, idempotency_key, account_id, draft_id, kind, request_json,
+    status, status_detail, send_at, scheduled, missed_at, next_attempt_at,
+    attempts, last_error, created_at, updated_at";
 
 /// Origin kind of a queued outgoing message.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +84,7 @@ pub enum SendQueueStatus {
     Failed,
     Unknown,
     Undone,
+    Missed,
 }
 
 impl SendQueueStatus {
@@ -86,13 +96,14 @@ impl SendQueueStatus {
             Self::Failed => "failed",
             Self::Unknown => "unknown",
             Self::Undone => "undone",
+            Self::Missed => "missed",
         }
     }
 
     pub fn is_active_outbox(self) -> bool {
         matches!(
             self,
-            Self::Queued | Self::Sending | Self::Failed | Self::Unknown
+            Self::Queued | Self::Sending | Self::Failed | Self::Unknown | Self::Missed
         )
     }
 
@@ -104,6 +115,7 @@ impl SendQueueStatus {
             "failed" => Ok(Self::Failed),
             "unknown" => Ok(Self::Unknown),
             "undone" => Ok(Self::Undone),
+            "missed" => Ok(Self::Missed),
             other => Err(rusqlite::Error::FromSqlConversionFailure(
                 6,
                 rusqlite::types::Type::Text,
@@ -204,6 +216,7 @@ pub struct NewQueuedSend {
     pub kind: SendQueueKind,
     pub payload: QueuedSendPayload,
     pub send_at: DateTime<Utc>,
+    pub scheduled: bool,
 }
 
 /// Persisted row in `send_queue`.
@@ -218,6 +231,9 @@ pub struct SendQueueRow {
     pub status: SendQueueStatus,
     pub status_detail: Option<SendQueueStatusDetail>,
     pub send_at: DateTime<Utc>,
+    pub scheduled: bool,
+    pub missed_at: Option<DateTime<Utc>>,
+    pub next_attempt_at: Option<DateTime<Utc>>,
     pub attempts: u32,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -230,6 +246,24 @@ impl SendQueueRow {
         serde_json::from_str(&self.request_json)
             .map_err(|e| HearthError::Serialization(format!("invalid send_queue request_json: {e}")))
     }
+
+    /// Returns the effective due timestamp (`next_attempt_at` during backoff, otherwise `send_at`).
+    pub fn effective_due_at(&self) -> DateTime<Utc> {
+        self.next_attempt_at.unwrap_or(self.send_at)
+    }
+}
+
+/// Outcome of an atomic [`claim_due_send_ex`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimDueSendOutcome {
+    /// Row was atomically transitioned from `queued` to `sending`.
+    Claimed(SendQueueRow),
+    /// Scheduled row was at least [`SCHEDULED_LATE_THRESHOLD_HOURS`] hours past its original
+    /// `send_at` and was atomically held in `missed` status for explicit user confirmation.
+    MarkedMissed(SendQueueRow),
+    /// Row was missing, not `queued`, not yet due, excluded by `scheduled_only`/confirmation
+    /// checks, or lost a concurrent claim race.
+    NotEligible,
 }
 
 /// Outcome of an atomic [`undo_queued_send`] call.
@@ -287,13 +321,16 @@ pub fn enqueue_send(db: &Database, input: NewQueuedSend) -> Result<SendQueueRow>
     let now_str = format_utc_ts(Utc::now());
     let send_at_str = format_utc_ts(input.send_at);
 
+    let scheduled_int = i64::from(input.scheduled);
+
     db.with_connection(|conn| {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO send_queue (
                 id, idempotency_key, account_id, draft_id, kind, request_json,
-                status, status_detail, send_at, attempts, last_error, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', NULL, ?7, 0, NULL, ?8, ?8)",
+                status, status_detail, send_at, scheduled, missed_at, next_attempt_at,
+                attempts, last_error, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued', NULL, ?7, ?8, NULL, NULL, 0, NULL, ?9, ?9)",
             params![
                 id,
                 key,
@@ -302,6 +339,7 @@ pub fn enqueue_send(db: &Database, input: NewQueuedSend) -> Result<SendQueueRow>
                 input.kind.as_str(),
                 request_json,
                 send_at_str,
+                scheduled_int,
                 now_str,
             ],
         )?;
@@ -340,26 +378,24 @@ pub fn get_queued_send_by_idempotency_key(
     if trimmed.is_empty() {
         return Ok(None);
     }
+    let sql = format!(
+        "SELECT {SEND_QUEUE_SELECT_COLUMNS}
+         FROM send_queue
+         WHERE idempotency_key = ?1"
+    );
     db.with_connection(|conn| {
-        conn.query_row(
-            "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
-                    status, status_detail, send_at, attempts, last_error, created_at, updated_at
-             FROM send_queue
-             WHERE idempotency_key = ?1",
-            params![trimmed],
-            map_send_queue_row,
-        )
-        .optional()
-        .map_err(HearthError::from)
+        conn.query_row(&sql, params![trimmed], map_send_queue_row)
+            .optional()
+            .map_err(HearthError::from)
     })
 }
 
-/// Lists all `queued` rows whose `send_at <= now`, ordered oldest first.
+/// Lists all `queued` rows whose `effective_due_at() <= now`, ordered oldest due first.
 pub fn list_due_queued(db: &Database, now: DateTime<Utc>) -> Result<Vec<SendQueueRow>> {
     db.with_connection(|conn| {
         let mut rows = query_rows_by_status_in_conn(conn, SendQueueStatus::Queued)?;
-        rows.retain(|row| row.send_at <= now);
-        sort_chronological(&mut rows);
+        rows.retain(|row| row.effective_due_at() <= now);
+        sort_by_effective_due(&mut rows);
         Ok(rows)
     })
 }
@@ -369,6 +405,17 @@ pub fn list_due_queued(db: &Database, now: DateTime<Utc>) -> Result<Vec<SendQueu
 pub fn list_due_queued_one_per_account(
     db: &Database,
     now: DateTime<Utc>,
+) -> Result<Vec<SendQueueRow>> {
+    list_due_queued_one_per_account_ex(db, now, false)
+}
+
+/// Lists at most one oldest due `queued` row per `account_id` (`effective_due_at() <= now`),
+/// skipping accounts with an active `sending` row. When `scheduled_only` is `true`, only
+/// rows with `scheduled = 1` are considered (used by the headless background send helper).
+pub fn list_due_queued_one_per_account_ex(
+    db: &Database,
+    now: DateTime<Utc>,
+    scheduled_only: bool,
 ) -> Result<Vec<SendQueueRow>> {
     db.with_connection(|conn| {
         let mut busy_accounts: HashSet<String> = {
@@ -383,8 +430,8 @@ pub fn list_due_queued_one_per_account(
         };
 
         let mut rows = query_rows_by_status_in_conn(conn, SendQueueStatus::Queued)?;
-        rows.retain(|row| row.send_at <= now);
-        sort_chronological(&mut rows);
+        rows.retain(|row| row.effective_due_at() <= now && (!scheduled_only || row.scheduled));
+        sort_by_effective_due(&mut rows);
 
         let mut picked = Vec::new();
         for row in rows {
@@ -414,19 +461,19 @@ pub fn list_unknown_sends(db: &Database) -> Result<Vec<SendQueueRow>> {
     })
 }
 
-/// Lists all active Outbox rows (`queued`, `sending`, `failed`, `unknown`), optionally
+/// Lists all active Outbox rows (`queued`, `sending`, `failed`, `unknown`, `missed`), optionally
 /// scoped to `account_id`, ordered by `send_at ASC, created_at ASC`.
 pub fn list_active_outbox(db: &Database, account_id: Option<&str>) -> Result<Vec<SendQueueRow>> {
     let scoped = account_id.map(str::trim).filter(|s| !s.is_empty());
+    let sql = format!(
+        "SELECT {SEND_QUEUE_SELECT_COLUMNS}
+         FROM send_queue
+         WHERE status IN ('queued', 'sending', 'failed', 'unknown', 'missed')
+           AND (?1 IS NULL OR account_id = ?1)
+         ORDER BY send_at ASC, created_at ASC, id ASC"
+    );
     db.with_connection(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
-                    status, status_detail, send_at, attempts, last_error, created_at, updated_at
-             FROM send_queue
-             WHERE status IN ('queued', 'sending', 'failed', 'unknown')
-               AND (?1 IS NULL OR account_id = ?1)
-             ORDER BY send_at ASC, created_at ASC, id ASC",
-        )?;
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![scoped], map_send_queue_row)?;
         let mut out = Vec::new();
         for row in rows {
@@ -437,13 +484,37 @@ pub fn list_active_outbox(db: &Database, account_id: Option<&str>) -> Result<Vec
     })
 }
 
-/// Counts active Outbox rows (`queued`, `sending`, `failed`, `unknown`), optionally scoped to `account_id`.
+/// Lists all active scheduled (`scheduled = 1`) rows (`queued`, `sending`, `missed`, `failed`,
+/// `unknown`), optionally scoped to `account_id`, ordered by `send_at ASC, created_at ASC, id ASC`.
+pub fn list_scheduled_sends(db: &Database, account_id: Option<&str>) -> Result<Vec<SendQueueRow>> {
+    let scoped = account_id.map(str::trim).filter(|s| !s.is_empty());
+    let sql = format!(
+        "SELECT {SEND_QUEUE_SELECT_COLUMNS}
+         FROM send_queue
+         WHERE scheduled = 1
+           AND status IN ('queued', 'sending', 'missed', 'failed', 'unknown')
+           AND (?1 IS NULL OR account_id = ?1)
+         ORDER BY send_at ASC, created_at ASC, id ASC"
+    );
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![scoped], map_send_queue_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        sort_chronological(&mut out);
+        Ok(out)
+    })
+}
+
+/// Counts active Outbox rows (`queued`, `sending`, `failed`, `unknown`, `missed`), optionally scoped to `account_id`.
 pub fn count_active_outbox(db: &Database, account_id: Option<&str>) -> Result<usize> {
     let scoped = account_id.map(str::trim).filter(|s| !s.is_empty());
     db.with_connection(|conn| {
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM send_queue
-             WHERE status IN ('queued', 'sending', 'failed', 'unknown')
+             WHERE status IN ('queued', 'sending', 'failed', 'unknown', 'missed')
                AND (?1 IS NULL OR account_id = ?1)",
             params![scoped],
             |row| row.get(0),
@@ -452,9 +523,82 @@ pub fn count_active_outbox(db: &Database, account_id: Option<&str>) -> Result<us
     })
 }
 
-/// Counts rows currently waiting in `queued` state across all accounts (for Quit dialog guard).
+/// Counts rows currently waiting in `queued` state across all accounts.
 pub fn count_queued_sends(db: &Database) -> Result<usize> {
     count_by_status(db, SendQueueStatus::Queued)
+}
+
+/// Counts undo-window queued rows (`status = 'queued' AND scheduled = 0`) across all accounts
+/// (used by the Quit dialog guard so scheduled Send Later rows do not block quitting, AC 68).
+pub fn count_undo_window_queued_sends(db: &Database) -> Result<usize> {
+    db.with_connection(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM send_queue WHERE status = 'queued' AND scheduled = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    })
+}
+
+/// Lists undo-window queued rows (`status = 'queued' AND scheduled = 0`), ordered oldest first
+/// (used by `send_all_queued_now` so scheduled Send Later rows are never flushed early, AC 68).
+pub fn list_undo_window_queued_sends(db: &Database) -> Result<Vec<SendQueueRow>> {
+    let sql = format!(
+        "SELECT {SEND_QUEUE_SELECT_COLUMNS}
+         FROM send_queue
+         WHERE status = 'queued' AND scheduled = 0
+         ORDER BY send_at ASC, created_at ASC, id ASC"
+    );
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], map_send_queue_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        sort_chronological(&mut out);
+        Ok(out)
+    })
+}
+
+/// Counts active scheduled sends (`scheduled = 1` in `queued|sending|missed|failed|unknown`).
+pub fn count_active_scheduled_sends(db: &Database) -> Result<usize> {
+    db.with_connection(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM send_queue
+             WHERE scheduled = 1
+               AND status IN ('queued', 'sending', 'missed', 'failed', 'unknown')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    })
+}
+
+/// Returns the earliest effective due timestamp (`COALESCE(next_attempt_at, send_at)`) across
+/// all `queued` scheduled (`scheduled = 1`) rows, or `None` if no scheduled sends are queued.
+pub fn earliest_upcoming_scheduled_due(db: &Database) -> Result<Option<DateTime<Utc>>> {
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(next_attempt_at, send_at)
+             FROM send_queue
+             WHERE scheduled = 1 AND status = 'queued'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let raw: String = row.get(0)?;
+            parse_rfc3339(&raw)
+        })?;
+        let mut earliest: Option<DateTime<Utc>> = None;
+        for row in rows {
+            let dt = row?;
+            earliest = Some(match earliest {
+                Some(cur) if cur <= dt => cur,
+                _ => dt,
+            });
+        }
+        Ok(earliest)
+    })
 }
 
 /// Counts rows currently in `sending` state across all accounts (for Quit interlock guard).
@@ -462,52 +606,111 @@ pub fn count_sending_sends(db: &Database) -> Result<usize> {
     count_by_status(db, SendQueueStatus::Sending)
 }
 
-/// Atomically claims a due `queued` row (`send_at <= now`) by transitioning it to `sending`.
+/// Atomically claims a due `queued` row (`effective_due_at() <= now`) by transitioning it to `sending`.
 ///
-/// Returns `Ok(Some(row))` ONLY if `rows_changed == 1` (the caller won the claim race).
-/// Returns `Ok(None)` if the row does not exist, is not due yet, or was already claimed/undone.
-pub fn claim_due_send(
+/// If the row is a scheduled send that is >= 12 hours past its original `send_at`, marks it
+/// `missed` and returns `Ok(None)`. Use [`claim_due_send_ex`] to distinguish `MarkedMissed`
+/// from `NotEligible`.
+pub fn claim_due_send(db: &Database, id: &str, now: DateTime<Utc>) -> Result<Option<SendQueueRow>> {
+    match claim_due_send_ex(db, id, now, false)? {
+        ClaimDueSendOutcome::Claimed(row) => Ok(Some(row)),
+        ClaimDueSendOutcome::MarkedMissed(_) | ClaimDueSendOutcome::NotEligible => Ok(None),
+    }
+}
+
+/// Atomically claims a due `queued` row (`effective_due_at() <= now`) with full Send Later rules:
+/// 1. Rejects missing rows, non-`queued` rows, not-yet-due rows, and (when `scheduled_only`)
+///    non-scheduled rows.
+/// 2. When `scheduled_only`, enforces HARD RULE #1 (`user_confirmed_send == true`, AC 102).
+/// 3. If `scheduled && now - send_at >= 12 hours`, atomically transitions the row to `missed`
+///    and returns [`ClaimDueSendOutcome::MarkedMissed`] without sending (AC 67).
+/// 4. Otherwise atomically transitions the row to `sending` and returns
+///    [`ClaimDueSendOutcome::Claimed`].
+pub fn claim_due_send_ex(
     db: &Database,
     id: &str,
     now: DateTime<Utc>,
-) -> Result<Option<SendQueueRow>> {
+    scheduled_only: bool,
+) -> Result<ClaimDueSendOutcome> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
-        return Ok(None);
+        return Ok(ClaimDueSendOutcome::NotEligible);
     }
     let now_str = format_utc_ts(now);
     db.with_connection(|conn| {
         let tx = conn.unchecked_transaction()?;
         let Some(existing) = query_row_by_id_in_conn(&tx, trimmed)? else {
             tx.commit()?;
-            return Ok(None);
+            return Ok(ClaimDueSendOutcome::NotEligible);
         };
-        if existing.status != SendQueueStatus::Queued || existing.send_at > now {
+        if existing.status != SendQueueStatus::Queued
+            || existing.effective_due_at() > now
+            || (scheduled_only && !existing.scheduled)
+        {
             tx.commit()?;
-            return Ok(None);
+            return Ok(ClaimDueSendOutcome::NotEligible);
         }
+        if scheduled_only
+            && !existing
+                .parse_payload()
+                .is_ok_and(|p| p.user_confirmed_send)
+        {
+            tx.commit()?;
+            return Ok(ClaimDueSendOutcome::NotEligible);
+        }
+        if existing.scheduled
+            && now.signed_duration_since(existing.send_at)
+                >= ChronoDuration::hours(SCHEDULED_LATE_THRESHOLD_HOURS)
+        {
+            let affected = tx.execute(
+                "UPDATE send_queue
+                 SET status = 'missed',
+                     status_detail = NULL,
+                     next_attempt_at = NULL,
+                     missed_at = ?2,
+                     updated_at = ?2
+                 WHERE id = ?1 AND status = 'queued'",
+                params![trimmed, now_str],
+            )?;
+            if affected != 1 {
+                tx.commit()?;
+                return Ok(ClaimDueSendOutcome::NotEligible);
+            }
+            let missed = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+                HearthError::NotFound(format!(
+                    "send_queue row '{trimmed}' missing after mark missed"
+                ))
+            })?;
+            tx.commit()?;
+            return Ok(ClaimDueSendOutcome::MarkedMissed(missed));
+        }
+
         let affected = tx.execute(
             "UPDATE send_queue
              SET status = 'sending',
                  status_detail = NULL,
+                 next_attempt_at = NULL,
                  updated_at = ?2
              WHERE id = ?1 AND status = 'queued'",
             params![trimmed, now_str],
         )?;
         if affected != 1 {
             tx.commit()?;
-            return Ok(None);
+            return Ok(ClaimDueSendOutcome::NotEligible);
         }
-        let claimed = query_row_by_id_in_conn(&tx, trimmed)?;
+        let claimed = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' missing after claim"))
+        })?;
         tx.commit()?;
-        Ok(claimed)
+        Ok(ClaimDueSendOutcome::Claimed(claimed))
     })
 }
 
-/// Atomically claims a `queued` row regardless of `send_at` (used by "Send now" and Quit "Send now").
+/// Atomically claims a `queued` or `missed` row regardless of `send_at` (used by "Send now"
+/// on undo-window rows, scheduled rows, and missed scheduled rows, AC 67).
 ///
-/// Uses the exact same atomic `WHERE id = ?1 AND status = 'queued'` transition as
-/// [`claim_due_send`] so Send-now racing the background timer sends at most once.
+/// Uses an atomic `WHERE id = ?1 AND status IN ('queued', 'missed')` transition so Send-now
+/// racing the background timer sends at most once.
 pub fn claim_send_by_id(db: &Database, id: &str) -> Result<Option<SendQueueRow>> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
@@ -520,8 +723,10 @@ pub fn claim_send_by_id(db: &Database, id: &str) -> Result<Option<SendQueueRow>>
             "UPDATE send_queue
              SET status = 'sending',
                  status_detail = NULL,
+                 missed_at = NULL,
+                 next_attempt_at = NULL,
                  updated_at = ?2
-             WHERE id = ?1 AND status = 'queued'",
+             WHERE id = ?1 AND status IN ('queued', 'missed')",
             params![trimmed, now_str],
         )?;
         if affected != 1 {
@@ -534,12 +739,70 @@ pub fn claim_send_by_id(db: &Database, id: &str) -> Result<Option<SendQueueRow>>
     })
 }
 
-/// Atomically cancels a `queued` or `failed` row by transitioning it to `undone`,
-/// removing its `send_queue_attachments` pins, and resetting `draft_released = 0` so the
-/// reopened draft owns its attachments again (AC 48, AC 54).
+/// Atomically reschedules a `queued`, `missed`, or `failed` row to `new_send_at`, resetting
+/// status to `queued` and clearing `next_attempt_at`, `missed_at`, `status_detail`, and `last_error`.
 ///
-/// Preserves `last_error` on the returned [`SendQueueRow`] so failed sends returned to Drafts
-/// surface the provider rejection reason.
+/// Returns `HearthError::Unsupported("Already sending")` if the row is currently `sending`,
+/// and `HearthError::NotFound` if the row does not exist (AC 64).
+pub fn reschedule_queued_send(
+    db: &Database,
+    id: &str,
+    new_send_at: DateTime<Utc>,
+) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(HearthError::NotFound(
+            "send_queue id cannot be empty".to_string(),
+        ));
+    }
+    let send_at_str = format_utc_ts(new_send_at);
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'queued',
+                 send_at = ?2,
+                 next_attempt_at = NULL,
+                 missed_at = NULL,
+                 status_detail = NULL,
+                 last_error = NULL,
+                 updated_at = ?3
+             WHERE id = ?1 AND status IN ('queued', 'missed', 'failed')",
+            params![trimmed, send_at_str, now_str],
+        )?;
+        if affected == 1 {
+            let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+                HearthError::NotFound(format!(
+                    "send_queue row '{trimmed}' missing after reschedule"
+                ))
+            })?;
+            tx.commit()?;
+            return Ok(row);
+        }
+        let existing = query_row_by_id_in_conn(&tx, trimmed)?;
+        tx.commit()?;
+        match existing {
+            None => Err(HearthError::NotFound(format!(
+                "send_queue row '{trimmed}' not found"
+            ))),
+            Some(row) if row.status == SendQueueStatus::Sending => {
+                Err(HearthError::Unsupported("Already sending".to_string()))
+            }
+            Some(row) => Err(HearthError::Unsupported(format!(
+                "cannot reschedule send_queue row '{}' in status '{}'",
+                row.id,
+                row.status.as_str()
+            ))),
+        }
+    })
+}
+
+/// Atomically cancels a `queued`, `missed`, or `failed` row by transitioning it to `undone`,
+/// removing its `send_queue_attachments` pins, and resetting `draft_released = 0` so the
+/// reopened draft owns its attachments again (AC 48, AC 54, AC 60, AC 64).
+///
+/// Preserves `send_at`, `missed_at`, and `last_error` on the returned [`SendQueueRow`].
 ///
 /// If the dispatcher already claimed the row (`sending`, `sent`, `unknown`, `undone`), returns
 /// [`UndoQueuedSendOutcome::AlreadySending`] without modifying the row so Undo racing
@@ -556,8 +819,9 @@ pub fn undo_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome
             "UPDATE send_queue
              SET status = 'undone',
                  status_detail = NULL,
+                 next_attempt_at = NULL,
                  updated_at = ?2
-             WHERE id = ?1 AND status IN ('queued', 'failed')",
+             WHERE id = ?1 AND status IN ('queued', 'missed', 'failed')",
             params![trimmed, now_str],
         )?;
         if affected == 1 {
@@ -577,8 +841,156 @@ pub fn undo_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome
     })
 }
 
-/// Atomically reclaims a `queued` or `failed` `send_queue` row back to Drafts for editing
-/// (`status -> 'undone'`, unpinning `send_queue_attachments` and resetting `draft_released = 0`).
+/// Atomically cancels a scheduled (`scheduled = 1`) row in `queued`, `missed`, or `failed`
+/// status by transitioning it to `undone`, unpinning `send_queue_attachments`, and restoring
+/// `draft_released = 0` while preserving `send_at`, `missed_at`, and `last_error` (AC 64).
+pub fn cancel_scheduled_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Ok(UndoQueuedSendOutcome::NotFound);
+    }
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = 'undone',
+                 status_detail = NULL,
+                 next_attempt_at = NULL,
+                 updated_at = ?2
+             WHERE id = ?1 AND scheduled = 1 AND status IN ('queued', 'missed', 'failed')",
+            params![trimmed, now_str],
+        )?;
+        if affected == 1 {
+            let _ = unpin_and_restore_draft_in_conn(&tx, trimmed, &now_str)?;
+            let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+                HearthError::NotFound(format!("send_queue row '{trimmed}' missing after cancel"))
+            })?;
+            tx.commit()?;
+            return Ok(UndoQueuedSendOutcome::Undone(row));
+        }
+        let existing = query_row_by_id_in_conn(&tx, trimmed)?;
+        tx.commit()?;
+        match existing {
+            None => Ok(UndoQueuedSendOutcome::NotFound),
+            Some(row) if !row.scheduled => Err(HearthError::Unsupported(format!(
+                "send_queue row '{}' is not a scheduled send",
+                row.id
+            ))),
+            Some(row) => Ok(UndoQueuedSendOutcome::AlreadySending(row)),
+        }
+    })
+}
+
+/// Atomically restores a recently canceled scheduled send (`status = 'undone' AND scheduled = 1`)
+/// for the 8-second `"Schedule canceled · Undo"` flow (AC 64), re-pinning any attachments in
+/// `payload.attachment_ids` inside the same transaction.
+///
+/// Target status selection:
+/// - If `new_send_at` is `Some(dt)`: transitions to `queued` at `dt`, clearing `missed_at` and `last_error`.
+/// - If `new_send_at` is `None`: restores `missed` (when `missed_at` is set), `failed` (when
+///   `last_error` is set), or `queued` otherwise, preserving the original `send_at`.
+pub fn restore_canceled_scheduled_send(
+    db: &Database,
+    id: &str,
+    new_send_at: Option<DateTime<Utc>>,
+) -> Result<SendQueueRow> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(HearthError::NotFound(
+            "send_queue id cannot be empty".to_string(),
+        ));
+    }
+    let now_str = format_utc_ts(Utc::now());
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let existing = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' not found"))
+        })?;
+        if !existing.scheduled {
+            return Err(HearthError::Unsupported(format!(
+                "send_queue row '{}' is not a scheduled send",
+                existing.id
+            )));
+        }
+        if existing.status != SendQueueStatus::Undone {
+            return Err(HearthError::Unsupported(format!(
+                "cannot restore send_queue row '{}' in status '{}'",
+                existing.id,
+                existing.status.as_str()
+            )));
+        }
+
+        let payload = existing.parse_payload()?;
+        let (target_status, target_send_at, target_missed_at, target_last_error) =
+            if let Some(dt) = new_send_at {
+                (SendQueueStatus::Queued, dt, None, None)
+            } else if existing.missed_at.is_some() {
+                (
+                    SendQueueStatus::Missed,
+                    existing.send_at,
+                    existing.missed_at,
+                    existing.last_error.clone(),
+                )
+            } else if existing.last_error.is_some() {
+                (
+                    SendQueueStatus::Failed,
+                    existing.send_at,
+                    None,
+                    existing.last_error.clone(),
+                )
+            } else {
+                (SendQueueStatus::Queued, existing.send_at, None, None)
+            };
+
+        let target_send_at_str = format_utc_ts(target_send_at);
+        let target_missed_at_str = target_missed_at.map(format_utc_ts);
+
+        let affected = tx.execute(
+            "UPDATE send_queue
+             SET status = ?2,
+                 send_at = ?3,
+                 missed_at = ?4,
+                 next_attempt_at = NULL,
+                 status_detail = NULL,
+                 last_error = ?5,
+                 updated_at = ?6
+             WHERE id = ?1 AND status = 'undone' AND scheduled = 1",
+            params![
+                trimmed,
+                target_status.as_str(),
+                target_send_at_str,
+                target_missed_at_str,
+                target_last_error,
+                now_str,
+            ],
+        )?;
+        if affected != 1 {
+            return Err(HearthError::Unsupported(format!(
+                "send_queue row '{trimmed}' could not be restored"
+            )));
+        }
+
+        if !payload.attachment_ids.is_empty() {
+            pin_attachments_for_send_in_conn(
+                &tx,
+                trimmed,
+                &existing.account_id,
+                &payload.attachment_ids,
+                &now_str,
+            )?;
+        }
+
+        let restored = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
+            HearthError::NotFound(format!("send_queue row '{trimmed}' missing after restore"))
+        })?;
+        tx.commit()?;
+        Ok(restored)
+    })
+}
+
+/// Atomically reclaims a `queued`, `missed`, or `failed` `send_queue` row back to Drafts for
+/// editing (`status -> 'undone'`, unpinning `send_queue_attachments` and resetting `draft_released = 0`).
 pub fn edit_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome> {
     undo_queued_send(db, id)
 }
@@ -594,6 +1006,7 @@ pub fn mark_sent(db: &Database, id: &str) -> Result<SendQueueRow> {
             "UPDATE send_queue
              SET status = 'sent',
                  status_detail = NULL,
+                 next_attempt_at = NULL,
                  last_error = NULL,
                  updated_at = ?2
              WHERE id = ?1",
@@ -623,6 +1036,7 @@ pub fn mark_failed(db: &Database, id: &str, error_message: &str) -> Result<SendQ
             "UPDATE send_queue
              SET status = 'failed',
                  status_detail = NULL,
+                 next_attempt_at = NULL,
                  attempts = attempts + 1,
                  last_error = ?2,
                  updated_at = ?3
@@ -652,6 +1066,7 @@ pub fn mark_unknown(db: &Database, id: &str, error_message: Option<&str>) -> Res
             "UPDATE send_queue
              SET status = 'unknown',
                  status_detail = NULL,
+                 next_attempt_at = NULL,
                  last_error = ?2,
                  updated_at = ?3
              WHERE id = ?1",
@@ -670,25 +1085,28 @@ pub fn mark_unknown(db: &Database, id: &str, error_message: Option<&str>) -> Res
     })
 }
 
-/// Requeues a row with backoff (`status = 'queued'`, `send_at = next_send_at`, `attempts + 1`)
-/// and records why it is waiting (`waiting_connection` or `waiting_quota`).
+/// Requeues a row with backoff (`status = 'queued'`, `next_attempt_at = next_attempt_at`,
+/// `attempts + 1`) and records why it is waiting (`waiting_connection` or `waiting_quota`).
+///
+/// Keeps `send_at` immutable so the user's original scheduled instant and the 12-hour late
+/// threshold remain exact across offline/quota retries (AC 67, AC 70).
 pub fn requeue_with_backoff(
     db: &Database,
     id: &str,
-    next_send_at: DateTime<Utc>,
+    next_attempt_at: DateTime<Utc>,
     detail: SendQueueStatusDetail,
     last_error: Option<&str>,
 ) -> Result<SendQueueRow> {
     let trimmed = id.trim();
     let now_str = format_utc_ts(Utc::now());
-    let next_str = format_utc_ts(next_send_at);
+    let next_str = format_utc_ts(next_attempt_at);
     db.with_connection(|conn| {
         let tx = conn.unchecked_transaction()?;
         let affected = tx.execute(
             "UPDATE send_queue
              SET status = 'queued',
                  status_detail = ?2,
-                 send_at = ?3,
+                 next_attempt_at = ?3,
                  attempts = attempts + 1,
                  last_error = ?4,
                  updated_at = ?5
@@ -724,6 +1142,8 @@ pub fn retry_failed(db: &Database, id: &str, send_at: DateTime<Utc>) -> Result<S
              SET status = 'queued',
                  status_detail = NULL,
                  send_at = ?2,
+                 next_attempt_at = NULL,
+                 missed_at = NULL,
                  last_error = NULL,
                  updated_at = ?3
              WHERE id = ?1 AND status = 'failed'",
@@ -870,33 +1290,28 @@ fn count_by_status(db: &Database, status: SendQueueStatus) -> Result<usize> {
     })
 }
 
-fn query_row_by_id_in_conn(
-    conn: &rusqlite::Connection,
-    id: &str,
-) -> Result<Option<SendQueueRow>> {
-    conn.query_row(
-        "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
-                status, status_detail, send_at, attempts, last_error, created_at, updated_at
+fn query_row_by_id_in_conn(conn: &rusqlite::Connection, id: &str) -> Result<Option<SendQueueRow>> {
+    let sql = format!(
+        "SELECT {SEND_QUEUE_SELECT_COLUMNS}
          FROM send_queue
-         WHERE id = ?1",
-        params![id],
-        map_send_queue_row,
-    )
-    .optional()
-    .map_err(HearthError::from)
+         WHERE id = ?1"
+    );
+    conn.query_row(&sql, params![id], map_send_queue_row)
+        .optional()
+        .map_err(HearthError::from)
 }
 
 fn query_rows_by_status_in_conn(
     conn: &rusqlite::Connection,
     status: SendQueueStatus,
 ) -> Result<Vec<SendQueueRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, idempotency_key, account_id, draft_id, kind, request_json,
-                status, status_detail, send_at, attempts, last_error, created_at, updated_at
+    let sql = format!(
+        "SELECT {SEND_QUEUE_SELECT_COLUMNS}
          FROM send_queue
          WHERE status = ?1
-         ORDER BY send_at ASC, created_at ASC, id ASC",
-    )?;
+         ORDER BY send_at ASC, created_at ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![status.as_str()], map_send_queue_row)?;
     let mut out = Vec::new();
     for row in rows {
@@ -914,6 +1329,16 @@ fn sort_chronological(rows: &mut [SendQueueRow]) {
     });
 }
 
+fn sort_by_effective_due(rows: &mut [SendQueueRow]) {
+    rows.sort_by(|a, b| {
+        a.effective_due_at()
+            .cmp(&b.effective_due_at())
+            .then_with(|| a.send_at.cmp(&b.send_at))
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
 fn format_utc_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
@@ -923,12 +1348,23 @@ fn map_send_queue_row(row: &Row<'_>) -> rusqlite::Result<SendQueueRow> {
     let status_raw: String = row.get(6)?;
     let detail_raw: Option<String> = row.get(7)?;
     let send_at_raw: String = row.get(8)?;
-    let attempts_raw: i64 = row.get(9)?;
-    let created_raw: String = row.get(11)?;
-    let updated_raw: String = row.get(12)?;
+    let scheduled_raw: i64 = row.get(9)?;
+    let missed_at_raw: Option<String> = row.get(10)?;
+    let next_attempt_at_raw: Option<String> = row.get(11)?;
+    let attempts_raw: i64 = row.get(12)?;
+    let created_raw: String = row.get(14)?;
+    let updated_raw: String = row.get(15)?;
 
     let status_detail = match detail_raw {
         Some(raw) => Some(SendQueueStatusDetail::from_db_str(&raw)?),
+        None => None,
+    };
+    let missed_at = match missed_at_raw {
+        Some(raw) => Some(parse_rfc3339(&raw)?),
+        None => None,
+    };
+    let next_attempt_at = match next_attempt_at_raw {
+        Some(raw) => Some(parse_rfc3339(&raw)?),
         None => None,
     };
 
@@ -942,8 +1378,11 @@ fn map_send_queue_row(row: &Row<'_>) -> rusqlite::Result<SendQueueRow> {
         status: SendQueueStatus::from_db_str(&status_raw)?,
         status_detail,
         send_at: parse_rfc3339(&send_at_raw)?,
+        scheduled: scheduled_raw != 0,
+        missed_at,
+        next_attempt_at,
         attempts: attempts_raw.max(0) as u32,
-        last_error: row.get(10)?,
+        last_error: row.get(13)?,
         created_at: parse_rfc3339(&created_raw)?,
         updated_at: parse_rfc3339(&updated_raw)?,
     })
@@ -962,7 +1401,7 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use chrono::Duration;
+    use chrono::{Duration, SubsecRound};
 
     use super::*;
     use crate::outbox::{
@@ -1019,6 +1458,7 @@ mod tests {
             kind: SendQueueKind::Reply,
             payload: sample_payload(account_id, true),
             send_at,
+            scheduled: false,
         }
     }
 
@@ -1035,6 +1475,7 @@ mod tests {
             kind: SendQueueKind::New,
             payload: sample_payload("acc-1", false),
             send_at: Utc::now() + Duration::seconds(10),
+            scheduled: false,
         };
         let err = enqueue_send(&db, unconfirmed).expect_err("unconfirmed send must be rejected");
         assert!(matches!(err, HearthError::ExplicitSendConfirmationRequired));
@@ -1393,6 +1834,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: first_payload.clone(),
                 send_at: send_at_first,
+                scheduled: false,
             },
         )
         .unwrap();
@@ -1429,6 +1871,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: restored,
                 send_at: send_at_second,
+                scheduled: false,
             },
         )
         .unwrap();
@@ -1508,6 +1951,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: cross_payload,
                 send_at: Utc::now(),
+                scheduled: false,
             },
         )
         .expect_err("cross-account attachment must fail enqueue");
@@ -1528,6 +1972,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: ok_payload,
                 send_at: Utc::now(),
+                scheduled: false,
             },
         )
         .unwrap();
@@ -1557,5 +2002,400 @@ mod tests {
             })
             .unwrap();
         assert_eq!(remaining_blobs, 0);
+    }
+
+    fn now_micros() -> DateTime<Utc> {
+        Utc::now().trunc_subsecs(6)
+    }
+
+    fn sample_scheduled(
+        id: &str,
+        key: &str,
+        account_id: &str,
+        send_at: DateTime<Utc>,
+        attachment_ids: Vec<String>,
+    ) -> NewQueuedSend {
+        let mut payload = sample_payload(account_id, true);
+        payload.attachment_ids = attachment_ids;
+        NewQueuedSend {
+            id: Some(id.to_string()),
+            idempotency_key: key.to_string(),
+            account_id: account_id.to_string(),
+            draft_id: Some(format!("draft-{id}")),
+            kind: SendQueueKind::New,
+            payload,
+            send_at,
+            scheduled: true,
+        }
+    }
+
+    #[test]
+    fn late_scheduled_send_is_held_as_missed_and_send_now_claims_it() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+
+        let now = now_micros();
+        // 11h59m late scheduled send -> still eligible to claim!
+        enqueue_send(
+            &db,
+            sample_scheduled(
+                "q-on-time",
+                "k-on-time",
+                "acc-1",
+                now - Duration::hours(11) - Duration::minutes(59),
+                vec![],
+            ),
+        )
+        .unwrap();
+        let claimed = claim_due_send_ex(&db, "q-on-time", now, true).unwrap();
+        assert!(matches!(
+            claimed,
+            ClaimDueSendOutcome::Claimed(ref r) if r.status == SendQueueStatus::Sending
+        ));
+
+        // 12h00m late scheduled send -> held as Missed with missed_at recorded (AC 67).
+        let late_send_at = now - Duration::hours(SCHEDULED_LATE_THRESHOLD_HOURS);
+        enqueue_send(
+            &db,
+            sample_scheduled("q-late", "k-late", "acc-1", late_send_at, vec![]),
+        )
+        .unwrap();
+        let missed = claim_due_send_ex(&db, "q-late", now, true).unwrap();
+        match missed {
+            ClaimDueSendOutcome::MarkedMissed(row) => {
+                assert_eq!(row.status, SendQueueStatus::Missed);
+                assert!(row.status.is_active_outbox());
+                assert!(row.missed_at.is_some());
+                assert_eq!(row.send_at, late_send_at);
+            }
+            other => panic!("expected MarkedMissed, got {other:?}"),
+        }
+
+        // Subsequent due claims ignore Missed rows; Send now (`claim_send_by_id`) claims it and clears missed_at.
+        assert_eq!(
+            claim_due_send_ex(&db, "q-late", now, true).unwrap(),
+            ClaimDueSendOutcome::NotEligible
+        );
+        let sent_now = claim_send_by_id(&db, "q-late")
+            .unwrap()
+            .expect("claim_send_by_id must claim missed scheduled send");
+        assert_eq!(sent_now.status, SendQueueStatus::Sending);
+        assert_eq!(sent_now.missed_at, None);
+        assert_eq!(sent_now.next_attempt_at, None);
+
+        // Non-scheduled undo-window row that is > 12h old is NOT held as Missed.
+        enqueue_send(
+            &db,
+            sample_new_queued(
+                "q-undo-old",
+                "k-undo-old",
+                "acc-1",
+                now - Duration::hours(24),
+            ),
+        )
+        .unwrap();
+        let undo_claimed = claim_due_send_ex(&db, "q-undo-old", now, false).unwrap();
+        assert!(matches!(
+            undo_claimed,
+            ClaimDueSendOutcome::Claimed(ref r) if r.status == SendQueueStatus::Sending
+        ));
+    }
+
+    #[test]
+    fn requeue_with_backoff_keeps_send_at_immutable_and_respects_12h_clock() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+
+        let scheduled_at = now_micros() - Duration::hours(11);
+        enqueue_send(
+            &db,
+            sample_scheduled("q-bo", "k-bo", "acc-1", scheduled_at, vec![]),
+        )
+        .unwrap();
+        claim_send_by_id(&db, "q-bo").unwrap().unwrap();
+
+        let retry_at = scheduled_at + Duration::hours(12) + Duration::minutes(5);
+        let backed_off = requeue_with_backoff(
+            &db,
+            "q-bo",
+            retry_at,
+            SendQueueStatusDetail::WaitingConnection,
+            Some("offline"),
+        )
+        .unwrap();
+        assert_eq!(backed_off.status, SendQueueStatus::Queued);
+        assert_eq!(
+            backed_off.send_at, scheduled_at,
+            "send_at must remain immutable"
+        );
+        assert_eq!(backed_off.next_attempt_at, Some(retry_at));
+        assert_eq!(backed_off.effective_due_at(), retry_at);
+
+        // Not due before next_attempt_at even though original send_at is in the past.
+        assert!(list_due_queued(&db, retry_at - Duration::seconds(10))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            claim_due_send_ex(&db, "q-bo", retry_at - Duration::seconds(10), true).unwrap(),
+            ClaimDueSendOutcome::NotEligible
+        );
+
+        // At next_attempt_at (which is 12h05m after immutable send_at), claim holds as Missed!
+        assert_eq!(list_due_queued(&db, retry_at).unwrap().len(), 1);
+        let outcome = claim_due_send_ex(&db, "q-bo", retry_at, true).unwrap();
+        assert!(matches!(
+            outcome,
+            ClaimDueSendOutcome::MarkedMissed(ref r)
+                if r.status == SendQueueStatus::Missed
+                    && r.send_at == scheduled_at
+                    && r.next_attempt_at.is_none()
+        ));
+    }
+
+    #[test]
+    fn reschedule_cancel_and_restore_scheduled_sends_preserve_and_repin_attachments() {
+        use crate::draft_attachments::{
+            get_send_queue_attachment_counts, insert_draft_attachment, list_draft_attachments,
+            DraftAttachmentInsert,
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "sender@example.com");
+
+        let att = insert_draft_attachment(
+            &db,
+            DraftAttachmentInsert {
+                id: Some("att-sched".to_string()),
+                draft_id: "draft-q-sched".to_string(),
+                account_id: "acc-1".to_string(),
+                file_name: "proposal.pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                bytes: b"PDF-PROPOSAL".to_vec(),
+                is_inline: false,
+                content_id: None,
+                display_width: None,
+                alt_text: None,
+                width: None,
+                height: None,
+                original_bytes: None,
+                original_width: None,
+                original_height: None,
+                use_original_size: false,
+            },
+        )
+        .unwrap();
+
+        let now = now_micros();
+        let initial_time = now - Duration::hours(13);
+        enqueue_send(
+            &db,
+            sample_scheduled(
+                "q-sched",
+                "k-sched",
+                "acc-1",
+                initial_time,
+                vec![att.id.clone()],
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            get_send_queue_attachment_counts(&db, "q-sched")
+                .unwrap()
+                .attachment_count,
+            1
+        );
+
+        // Transition to missed, then cancel -> unpins attachment (draft_released = 0) and preserves missed_at.
+        let missed_outcome = claim_due_send_ex(&db, "q-sched", now, true).unwrap();
+        assert!(matches!(
+            missed_outcome,
+            ClaimDueSendOutcome::MarkedMissed(_)
+        ));
+
+        let canceled = match cancel_scheduled_send(&db, "q-sched").unwrap() {
+            UndoQueuedSendOutcome::Undone(row) => row,
+            other => panic!("expected Undone, got {other:?}"),
+        };
+        assert_eq!(canceled.status, SendQueueStatus::Undone);
+        assert!(canceled.missed_at.is_some());
+        assert_eq!(canceled.send_at, initial_time);
+        assert_eq!(
+            get_send_queue_attachment_counts(&db, "q-sched")
+                .unwrap()
+                .attachment_count,
+            0
+        );
+        assert_eq!(
+            list_draft_attachments(&db, "acc-1", "draft-q-sched")
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Restore without new_send_at -> returns to `missed` and re-pins attachment atomically!
+        let restored_missed = restore_canceled_scheduled_send(&db, "q-sched", None).unwrap();
+        assert_eq!(restored_missed.status, SendQueueStatus::Missed);
+        assert!(restored_missed.missed_at.is_some());
+        assert_eq!(
+            get_send_queue_attachment_counts(&db, "q-sched")
+                .unwrap()
+                .attachment_count,
+            1
+        );
+        assert!(list_draft_attachments(&db, "acc-1", "draft-q-sched")
+            .unwrap()
+            .is_empty());
+
+        // Reschedule from `missed` to future time -> becomes `queued` with cleared missed_at/last_error.
+        let new_time = now + Duration::hours(3);
+        let rescheduled = reschedule_queued_send(&db, "q-sched", new_time).unwrap();
+        assert_eq!(rescheduled.status, SendQueueStatus::Queued);
+        assert_eq!(rescheduled.send_at, new_time);
+        assert_eq!(rescheduled.missed_at, None);
+        assert_eq!(rescheduled.last_error, None);
+
+        // Cancel failed scheduled send -> restore with None brings back `failed`; restore with Some(time) -> `queued`.
+        claim_send_by_id(&db, "q-sched").unwrap().unwrap();
+        // While `sending`, reschedule MUST return Unsupported("Already sending")!
+        let sending_err = reschedule_queued_send(&db, "q-sched", now + Duration::hours(4))
+            .expect_err("sending row cannot be rescheduled");
+        assert!(
+            matches!(sending_err, HearthError::Unsupported(ref msg) if msg == "Already sending")
+        );
+
+        mark_failed(&db, "q-sched", "SMTP 550 rejected").unwrap();
+        let canceled_failed = cancel_scheduled_send(&db, "q-sched").unwrap();
+        assert!(matches!(canceled_failed, UndoQueuedSendOutcome::Undone(_)));
+        let restored_failed = restore_canceled_scheduled_send(&db, "q-sched", None).unwrap();
+        assert_eq!(restored_failed.status, SendQueueStatus::Failed);
+        assert_eq!(
+            restored_failed.last_error.as_deref(),
+            Some("SMTP 550 rejected")
+        );
+        assert_eq!(
+            get_send_queue_attachment_counts(&db, "q-sched")
+                .unwrap()
+                .attachment_count,
+            1
+        );
+
+        cancel_scheduled_send(&db, "q-sched").unwrap();
+        let future_restore = now + Duration::hours(5);
+        let restored_queued =
+            restore_canceled_scheduled_send(&db, "q-sched", Some(future_restore)).unwrap();
+        assert_eq!(restored_queued.status, SendQueueStatus::Queued);
+        assert_eq!(restored_queued.send_at, future_restore);
+        assert_eq!(restored_queued.last_error, None);
+        assert_eq!(
+            get_send_queue_attachment_counts(&db, "q-sched")
+                .unwrap()
+                .attachment_count,
+            1
+        );
+
+        // Non-scheduled row rejects cancel_scheduled_send, and missing row rejects reschedule.
+        enqueue_send(&db, sample_new_queued("q-normal", "k-normal", "acc-1", now)).unwrap();
+        assert!(matches!(
+            cancel_scheduled_send(&db, "q-normal"),
+            Err(HearthError::Unsupported(_))
+        ));
+        assert!(matches!(
+            reschedule_queued_send(&db, "q-does-not-exist", now + Duration::hours(1)),
+            Err(HearthError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn undo_window_queries_exclude_scheduled_and_scheduled_only_enforces_hard_rule_1() {
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "one@example.com");
+        seed_account(&db, "acc-2", "two@example.com");
+
+        let now = now_micros();
+        // Undo-window row (scheduled = 0) on acc-1 (already due).
+        enqueue_send(
+            &db,
+            sample_new_queued("q-undo-1", "k-undo-1", "acc-1", now - Duration::seconds(5)),
+        )
+        .unwrap();
+        // Scheduled row (scheduled = 1) on acc-1 (due in 2 hours).
+        let t_later = now + Duration::hours(2);
+        enqueue_send(
+            &db,
+            sample_scheduled("q-sched-1", "k-sched-1", "acc-1", t_later, vec![]),
+        )
+        .unwrap();
+        // Scheduled row (scheduled = 1) on acc-2 (already due).
+        let t_due = now - Duration::seconds(10);
+        enqueue_send(
+            &db,
+            sample_scheduled("q-sched-2", "k-sched-2", "acc-2", t_due, vec![]),
+        )
+        .unwrap();
+
+        // Quit-guard helpers MUST count/list ONLY undo-window rows (scheduled = 0, AC 68).
+        assert_eq!(count_queued_sends(&db).unwrap(), 3);
+        assert_eq!(count_undo_window_queued_sends(&db).unwrap(), 1);
+        let undo_rows = list_undo_window_queued_sends(&db).unwrap();
+        assert_eq!(undo_rows.len(), 1);
+        assert_eq!(undo_rows[0].id, "q-undo-1");
+
+        // Scheduled list/count/earliest helpers.
+        assert_eq!(count_active_scheduled_sends(&db).unwrap(), 2);
+        let sched_all = list_scheduled_sends(&db, None).unwrap();
+        assert_eq!(
+            sched_all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["q-sched-2", "q-sched-1"]
+        );
+        let sched_acc1 = list_scheduled_sends(&db, Some("acc-1")).unwrap();
+        assert_eq!(sched_acc1.len(), 1);
+        assert_eq!(sched_acc1[0].id, "q-sched-1");
+        assert_eq!(earliest_upcoming_scheduled_due(&db).unwrap(), Some(t_due));
+
+        // scheduled_only = true excludes q-undo-1!
+        let due_sched_only = list_due_queued_one_per_account_ex(&db, now, true).unwrap();
+        assert_eq!(
+            due_sched_only
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["q-sched-2"]
+        );
+        assert_eq!(
+            claim_due_send_ex(&db, "q-undo-1", now, true).unwrap(),
+            ClaimDueSendOutcome::NotEligible
+        );
+
+        // HARD RULE #1 (AC 102): even if a tampered/unconfirmed scheduled row exists directly in DB,
+        // `claim_due_send_ex(..., scheduled_only = true)` refuses to claim it.
+        let unconfirmed_json = serde_json::to_string(&sample_payload("acc-1", false)).unwrap();
+        let ts = format_utc_ts(now - Duration::seconds(30));
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO send_queue (
+                    id, idempotency_key, account_id, draft_id, kind, request_json,
+                    status, status_detail, send_at, scheduled, missed_at, next_attempt_at,
+                    attempts, last_error, created_at, updated_at
+                 ) VALUES (
+                    'q-unconfirmed-tampered', 'k-tampered', 'acc-1', NULL, 'new', ?1,
+                    'queued', NULL, ?2, 1, NULL, NULL, 0, NULL, ?2, ?2
+                 )",
+                params![unconfirmed_json, ts],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            claim_due_send_ex(&db, "q-unconfirmed-tampered", now, true).unwrap(),
+            ClaimDueSendOutcome::NotEligible
+        );
+        assert_eq!(
+            get_queued_send(&db, "q-unconfirmed-tampered")
+                .unwrap()
+                .unwrap()
+                .status,
+            SendQueueStatus::Queued
+        );
     }
 }

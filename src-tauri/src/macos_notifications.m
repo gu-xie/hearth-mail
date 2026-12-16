@@ -5,8 +5,10 @@
 #include <stdint.h>
 
 typedef void (*HearthNotificationClickCallback)(const char *thread_id, const char *account_id);
+typedef void (*HearthScheduledNotificationClickCallback)(const char *queue_id, const char *account_id);
 
 static HearthNotificationClickCallback g_click_callback = NULL;
+static HearthScheduledNotificationClickCallback g_scheduled_click_callback = NULL;
 
 @interface HearthNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -43,12 +45,17 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
         if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
             NSDictionary *userInfo = response.notification.request.content.userInfo;
             NSString *threadId = nil;
+            NSString *queueId = nil;
             NSString *accountId = nil;
 
             if ([userInfo isKindOfClass:[NSDictionary class]]) {
                 id rawThread = userInfo[@"thread_id"];
                 if ([rawThread isKindOfClass:[NSString class]]) {
                     threadId = (NSString *)rawThread;
+                }
+                id rawQueue = userInfo[@"queue_id"];
+                if ([rawQueue isKindOfClass:[NSString class]]) {
+                    queueId = (NSString *)rawQueue;
                 }
                 id rawAccount = userInfo[@"account_id"];
                 if ([rawAccount isKindOfClass:[NSString class]]) {
@@ -67,11 +74,20 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
                 }
             });
 
-            HearthNotificationClickCallback cb = g_click_callback;
-            if (cb != NULL) {
-                const char *cThread = threadId != nil ? [threadId UTF8String] : "";
-                const char *cAccount = accountId != nil ? [accountId UTF8String] : "";
-                cb(cThread != NULL ? cThread : "", cAccount != NULL ? cAccount : "");
+            if (queueId != nil && [queueId length] > 0) {
+                HearthScheduledNotificationClickCallback schedCb = g_scheduled_click_callback;
+                if (schedCb != NULL) {
+                    const char *cQueue = [queueId UTF8String];
+                    const char *cAccount = accountId != nil ? [accountId UTF8String] : "";
+                    schedCb(cQueue != NULL ? cQueue : "", cAccount != NULL ? cAccount : "");
+                }
+            } else {
+                HearthNotificationClickCallback cb = g_click_callback;
+                if (cb != NULL) {
+                    const char *cThread = threadId != nil ? [threadId UTF8String] : "";
+                    const char *cAccount = accountId != nil ? [accountId UTF8String] : "";
+                    cb(cThread != NULL ? cThread : "", cAccount != NULL ? cAccount : "");
+                }
             }
         }
     } @catch (NSException *exception) {
@@ -131,6 +147,12 @@ bool hearth_macos_notifications_install_delegate(HearthNotificationClickCallback
         center.delegate = g_delegate;
         return true;
     }
+}
+
+void hearth_macos_notifications_set_scheduled_click_callback(
+    HearthScheduledNotificationClickCallback callback
+) {
+    g_scheduled_click_callback = callback;
 }
 
 bool hearth_macos_notifications_request_permission_if_not_determined(void) {
@@ -218,5 +240,86 @@ bool hearth_macos_notifications_deliver(
                      (void)error;
                  }];
         return true;
+    }
+}
+
+bool hearth_macos_notifications_deliver_scheduled(
+    const char *identifier,
+    const char *title,
+    const char *subtitle,
+    const char *body,
+    const char *queue_id,
+    const char *account_id,
+    bool quiet,
+    bool wait_sync
+) {
+    @autoreleasepool {
+        if (identifier == NULL || title == NULL || body == NULL) {
+            return false;
+        }
+        UNUserNotificationCenter *center = hearth_notification_center_if_available();
+        if (center == nil) {
+            return false;
+        }
+
+        NSString *nsIdentifier = [NSString stringWithUTF8String:identifier];
+        NSString *nsTitle = [NSString stringWithUTF8String:title];
+        NSString *nsBody = [NSString stringWithUTF8String:body];
+        if (nsIdentifier == nil || [nsIdentifier length] == 0 || nsTitle == nil || nsBody == nil) {
+            return false;
+        }
+
+        UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+        content.title = nsTitle;
+        content.body = nsBody;
+        if (!quiet) {
+            content.sound = [UNNotificationSound defaultSound];
+        }
+
+        if (subtitle != NULL && subtitle[0] != '\0') {
+            NSString *nsSubtitle = [NSString stringWithUTF8String:subtitle];
+            if (nsSubtitle != nil && [nsSubtitle length] > 0) {
+                content.subtitle = nsSubtitle;
+            }
+        }
+
+        NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+        if (queue_id != NULL && queue_id[0] != '\0') {
+            NSString *nsQueueId = [NSString stringWithUTF8String:queue_id];
+            if (nsQueueId != nil && [nsQueueId length] > 0) {
+                userInfo[@"queue_id"] = nsQueueId;
+            }
+        }
+        if (account_id != NULL && account_id[0] != '\0') {
+            NSString *nsAccountId = [NSString stringWithUTF8String:account_id];
+            if (nsAccountId != nil && [nsAccountId length] > 0) {
+                userInfo[@"account_id"] = nsAccountId;
+            }
+        }
+        if ([userInfo count] > 0) {
+            content.userInfo = userInfo;
+        }
+
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:nsIdentifier
+                                                                              content:content
+                                                                              trigger:nil];
+        if (!wait_sync) {
+            [center addNotificationRequest:request
+                     withCompletionHandler:^(NSError *error) {
+                         (void)error;
+                     }];
+            return true;
+        }
+
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        __block BOOL delivered = NO;
+        [center addNotificationRequest:request
+                 withCompletionHandler:^(NSError *error) {
+                     delivered = (error == nil);
+                     dispatch_semaphore_signal(sem);
+                 }];
+        dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC));
+        long waited = dispatch_semaphore_wait(sem, timeout);
+        return (waited == 0 && delivered) ? true : false;
     }
 }

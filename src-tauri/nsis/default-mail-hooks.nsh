@@ -11,6 +11,11 @@
   WriteRegStr HKCU "Software\Classes\HearthMail.mailto" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\HearthMail.mailto\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\HearthMail.mailto\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  ; Per-user notification deep-link protocol so headless background-helper toasts can open Hearth Mail.
+  WriteRegStr HKCU "Software\Classes\hearth-notification" "" "Hearth Mail Notification URL"
+  WriteRegStr HKCU "Software\Classes\hearth-notification" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\hearth-notification\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\hearth-notification\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
@@ -18,4 +23,7 @@
   DeleteRegKey HKCU "Software\Hearth Mail\Capabilities"
   DeleteRegKey /ifempty HKCU "Software\Hearth Mail"
   DeleteRegKey HKCU "Software\Classes\HearthMail.mailto"
+  DeleteRegKey HKCU "Software\Classes\hearth-notification"
+  nsExec::ExecToLog 'schtasks.exe /Delete /TN "Hearth Mail scheduled send" /F'
+  Pop $0
 !macroend

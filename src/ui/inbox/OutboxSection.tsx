@@ -73,13 +73,18 @@ export function OutboxSection({
   onSendNow,
   onRetry,
 }: OutboxSectionProps) {
+  const visibleItems = useMemo(
+    () => items.filter((item) => !item.scheduled && item.status !== "missed"),
+    [items],
+  );
+
   const hasActiveCountdown = useMemo(
     () =>
       overrideNowMs === undefined &&
-      items.some(
+      visibleItems.some(
         (item) => item.status === "queued" && !item.status_detail?.trim(),
       ),
-    [items, overrideNowMs],
+    [visibleItems, overrideNowMs],
   );
 
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
@@ -105,7 +110,7 @@ export function OutboxSection({
     return map;
   }, [accounts]);
 
-  if (items.length === 0) {
+  if (visibleItems.length === 0) {
     return null;
   }
 
@@ -126,12 +131,12 @@ export function OutboxSection({
           className="badge badge-neutral tabular"
           data-testid="outbox-section-count"
         >
-          {items.length}
+          {visibleItems.length}
         </span>
       </div>
 
       <div className="outbox-list" role="list">
-        {items.map((item) => {
+        {visibleItems.map((item) => {
           const isBusy = Boolean(busyIds?.has(item.id));
           const recipientLabel = formatOutboxRecipients(item);
           const subjectLabel = item.subject?.trim() || "(No subject)";

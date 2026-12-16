@@ -4,19 +4,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use hearth_core::{
-    begin_send_intent, compute_body_hash, enqueue_send, imap_password_secret_key,
-    insert_draft_attachment, inspect_db_file, needs_encryption_migration,
+    begin_send_intent, claim_due_send_ex, compute_body_hash, enqueue_send,
+    imap_password_secret_key, insert_draft_attachment, inspect_db_file, needs_encryption_migration,
     open_or_migrate_encrypted_db, open_or_migrate_encrypted_db_with_fault_hook,
     open_or_migrate_encrypted_db_with_secrets, reset_encrypted_database,
-    reset_encrypted_database_with_secrets, sqlcipher_version, staging_path, Database, DbFileState,
-    DbKey, DbKeyStore, DbOpenStatus, DbUnlockError, DraftAttachmentInsert, EmailAddress,
-    ImapAccountConfig, ImapPreset, ImapTlsMode, InMemoryDbKeyStore, InMemorySecretStore, KeyLookup,
-    MigrationFaultPoint, MigrationPhase, MigrationProgress, NetworkLogEntry, NetworkLogPurpose,
-    NewQueuedSend, NewSendIntent, QueuedSendPayload, SecretStore, SecretStoreDbKeyStore,
-    SendQueueKind, SenderRuleSource, UpsertSenderRule, DB_ENCRYPTION_KEY_SECRET_KEY,
-    PRIMARY_CATEGORY_ID, SQLITE_PLAINTEXT_HEADER,
+    reset_encrypted_database_with_secrets, sqlcipher_version, staging_path, ClaimDueSendOutcome,
+    Database, DbFileState, DbKey, DbKeyStore, DbOpenStatus, DbUnlockError, DraftAttachmentInsert,
+    EmailAddress, ImapAccountConfig, ImapPreset, ImapTlsMode, InMemoryDbKeyStore,
+    InMemorySecretStore, KeyLookup, MigrationFaultPoint, MigrationPhase, MigrationProgress,
+    NetworkLogEntry, NetworkLogPurpose, NewQueuedSend, NewSendIntent, QueuedSendPayload,
+    SecretStore, SecretStoreDbKeyStore, SendQueueKind, SendQueueStatus, SenderRuleSource,
+    UpsertSenderRule, DB_ENCRYPTION_KEY_SECRET_KEY, PRIMARY_CATEGORY_ID, SQLITE_PLAINTEXT_HEADER,
 };
 use rusqlite::{params, Connection, OpenFlags};
 
@@ -318,9 +318,124 @@ fn seed_full_representative_db(db: &Database) {
                 user_confirmed_send: true,
             },
             send_at: now,
+            scheduled: false,
         },
     )
     .expect("enqueue send");
+
+    // 8b. Scheduled (queued) + missed scheduled rows with pinned attachments (Phase 3 Send Later).
+    let scheduled_att = insert_draft_attachment(
+        db,
+        DraftAttachmentInsert {
+            id: Some("draft-att-sched-1".to_string()),
+            draft_id: "draft-sched-1".to_string(),
+            account_id: "acc-gmail-1".to_string(),
+            file_name: "scheduled-brief.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            bytes: b"Scheduled attachment secret ScheduledBlobNeedle-7788".to_vec(),
+            is_inline: false,
+            content_id: None,
+            display_width: None,
+            alt_text: None,
+            width: None,
+            height: None,
+            original_bytes: None,
+            original_width: None,
+            original_height: None,
+            use_original_size: false,
+        },
+    )
+    .expect("seed scheduled draft attachment");
+
+    let missed_att = insert_draft_attachment(
+        db,
+        DraftAttachmentInsert {
+            id: Some("draft-att-missed-1".to_string()),
+            draft_id: "draft-missed-1".to_string(),
+            account_id: "acc-gmail-1".to_string(),
+            file_name: "missed-brief.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            bytes: b"Missed attachment secret MissedBlobNeedle-9900".to_vec(),
+            is_inline: false,
+            content_id: None,
+            display_width: None,
+            alt_text: None,
+            width: None,
+            height: None,
+            original_bytes: None,
+            original_width: None,
+            original_height: None,
+            use_original_size: false,
+        },
+    )
+    .expect("seed missed draft attachment");
+
+    enqueue_send(
+        db,
+        NewQueuedSend {
+            id: Some("sq-scheduled-1".to_string()),
+            idempotency_key: "sq-sched-key-1".to_string(),
+            account_id: "acc-gmail-1".to_string(),
+            draft_id: Some("draft-sched-1".to_string()),
+            kind: SendQueueKind::New,
+            payload: QueuedSendPayload {
+                account_id: "acc-gmail-1".to_string(),
+                to: vec![EmailAddress {
+                    name: Some("Pat".to_string()),
+                    email: "pat@example.com".to_string(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Scheduled Send Later Subject SchedNeedle-1122".to_string(),
+                body_text: "Scheduled Send Later Body SchedBodyNeedle-3344".to_string(),
+                body_html: None,
+                thread_id: None,
+                in_reply_to_message_id: None,
+                attachment_ids: vec![scheduled_att.id],
+                user_confirmed_send: true,
+            },
+            send_at: now + Duration::hours(2),
+            scheduled: true,
+        },
+    )
+    .expect("enqueue scheduled send");
+
+    enqueue_send(
+        db,
+        NewQueuedSend {
+            id: Some("sq-missed-1".to_string()),
+            idempotency_key: "sq-missed-key-1".to_string(),
+            account_id: "acc-gmail-1".to_string(),
+            draft_id: Some("draft-missed-1".to_string()),
+            kind: SendQueueKind::New,
+            payload: QueuedSendPayload {
+                account_id: "acc-gmail-1".to_string(),
+                to: vec![EmailAddress {
+                    name: Some("Pat".to_string()),
+                    email: "pat@example.com".to_string(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Missed Scheduled Subject MissedSubjNeedle-5544".to_string(),
+                body_text: "Missed Scheduled Body MissedBodyNeedle-6655".to_string(),
+                body_html: None,
+                thread_id: None,
+                in_reply_to_message_id: None,
+                attachment_ids: vec![missed_att.id],
+                user_confirmed_send: true,
+            },
+            send_at: now - Duration::hours(13),
+            scheduled: true,
+        },
+    )
+    .expect("enqueue late scheduled send");
+
+    let missed_outcome =
+        claim_due_send_ex(db, "sq-missed-1", now, true).expect("mark late scheduled send missed");
+    assert!(matches!(
+        missed_outcome,
+        ClaimDueSendOutcome::MarkedMissed(ref row) if row.status == SendQueueStatus::Missed
+    ));
 
     // Set non-zero PRAGMA user_version so migration preservation is explicitly verified.
     db.with_connection(|conn| {
@@ -435,6 +550,12 @@ fn grep_test_zero_plaintext_bytes_across_all_data_dir_files() {
         b"HTML secret message body Needle-4455",
         b"LocalDraftNeedle-5566",
         b"AttachmentBlobNeedle-6677",
+        b"ScheduledBlobNeedle-7788",
+        b"MissedBlobNeedle-9900",
+        b"SchedNeedle-1122",
+        b"SchedBodyNeedle-3344",
+        b"MissedSubjNeedle-5544",
+        b"MissedBodyNeedle-6655",
         b"pat@example.com",
         b"alex@example.com",
         b"sam@example.com",
@@ -612,6 +733,10 @@ fn full_table_plaintext_upgrade_preserves_every_row_user_version_and_credentials
         b"Plain text secret message body Needle-9933",
         b"LocalDraftNeedle-5566",
         b"AttachmentBlobNeedle-6677",
+        b"ScheduledBlobNeedle-7788",
+        b"MissedBlobNeedle-9900",
+        b"SchedNeedle-1122",
+        b"MissedSubjNeedle-5544",
     ];
     let hits = scan_dir_for_needles(&dir, needles);
     assert!(hits.is_empty(), "plaintext leaked after upgrade: {hits:?}");

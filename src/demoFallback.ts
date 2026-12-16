@@ -8,6 +8,7 @@ import type {
   AttachmentInfo,
   AttachmentPreviewResult,
   AttachmentSaveResult,
+  BackgroundSendHelperStatus,
   ConnectImapAccountResult,
   DraftAttachmentItem,
   DraftRequest,
@@ -20,16 +21,22 @@ import type {
   ImportMessageInlineImageRequest,
   NetworkLogEntry,
   Operation,
+  OutboxItem,
+  OutboxItemStatus,
+  QueuedSendRequest,
+  QueueSendResult,
   ReconnectImapAccountRequest,
   ReconnectImapAccountResult,
   SenderBundlePref,
   SenderRule,
   SendMessageRequest,
+  SendQueuedNowResult,
   SendResult,
   StorageStatus,
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   Thread,
+  UndoQueuedSendResult,
   UpdateDraftAttachmentRequest,
   UpsertSenderRuleRequest,
 } from "./contracts/types";
@@ -46,6 +53,8 @@ import {
   isUnsupportedInlineImage,
   type DraftAttachmentApi,
 } from "./ui/compose/attachmentTypes";
+import { validateCustomScheduleTime } from "./ui/compose/sendLaterTime";
+import { getPlatform } from "./ui/shared/platform";
 import {
   DEFAULT_SENDER_BUNDLE_PREFS,
   DEFAULT_SPLIT_CATEGORIES,
@@ -1905,9 +1914,14 @@ export const browserFallbackDraftAttachmentApi: DraftAttachmentApi = {
     accountId: string,
     draftId: string,
   ): Promise<number> => {
+    const pinned = collectPinnedDemoAttachmentIds();
     let removed = 0;
     for (const [id, rec] of [...demoDraftAttachments.entries()]) {
-      if (rec.item.account_id === accountId && rec.item.draft_id === draftId) {
+      if (
+        rec.item.account_id === accountId &&
+        rec.item.draft_id === draftId &&
+        !pinned.has(id)
+      ) {
         demoDraftAttachments.delete(id);
         demoReleaseBlob(accountId, rec.item.sha256);
         if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
@@ -1925,12 +1939,14 @@ export const browserFallbackDraftAttachmentApi: DraftAttachmentApi = {
     activeAttachmentIds: string[],
   ): Promise<number> => {
     const keep = new Set(activeAttachmentIds);
+    const pinned = collectPinnedDemoAttachmentIds();
     let removed = 0;
     for (const [id, rec] of [...demoDraftAttachments.entries()]) {
       if (
         rec.item.account_id === accountId &&
         rec.item.draft_id === draftId &&
-        !keep.has(id)
+        !keep.has(id) &&
+        !pinned.has(id)
       ) {
         demoDraftAttachments.delete(id);
         demoReleaseBlob(accountId, rec.item.sha256);
@@ -1948,10 +1964,15 @@ export const browserFallbackDraftAttachmentApi: DraftAttachmentApi = {
     graceSeconds = 60,
   ): Promise<number> => {
     const live = new Set(liveDraftIds);
+    const pinned = collectPinnedDemoAttachmentIds();
     const cutoff = Date.now() - Math.max(0, graceSeconds ?? 60) * 1000;
     let removed = 0;
     for (const [id, rec] of [...demoDraftAttachments.entries()]) {
-      if (!live.has(rec.item.draft_id) && rec.createdAtMs <= cutoff) {
+      if (
+        !live.has(rec.item.draft_id) &&
+        !pinned.has(id) &&
+        rec.createdAtMs <= cutoff
+      ) {
         demoDraftAttachments.delete(id);
         demoReleaseBlob(rec.item.account_id, rec.item.sha256);
         if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
@@ -2040,4 +2061,486 @@ export const browserFallbackDraftAttachmentApi: DraftAttachmentApi = {
     }
     return migrated;
   },
+};
+
+// ---------------------------------------------------------------------------
+// Browser Demo / Vitest Fallback for Phase 3 Send Later & Background Helper
+// ---------------------------------------------------------------------------
+
+interface DemoScheduledSendRecord {
+  item: OutboxItem;
+  request: SendMessageRequest;
+  pinnedAttachmentIds: string[];
+  previousStatusBeforeCancel?: OutboxItemStatus;
+}
+
+const demoScheduledSends = new Map<string, DemoScheduledSendRecord>();
+const demoCanceledScheduledSends = new Map<string, DemoScheduledSendRecord>();
+let demoScheduledSeq = 0;
+
+function collectPinnedDemoAttachmentIds(): Set<string> {
+  const pinned = new Set<string>();
+  for (const rec of demoScheduledSends.values()) {
+    if (
+      rec.item.status === "queued" ||
+      rec.item.status === "sending" ||
+      rec.item.status === "missed" ||
+      rec.item.status === "failed" ||
+      rec.item.status === "unknown"
+    ) {
+      for (const attId of rec.pinnedAttachmentIds) {
+        pinned.add(attId);
+      }
+    }
+  }
+  return pinned;
+}
+
+function resolveDemoAttachmentsForIds(
+  accountId: string,
+  attachmentIds?: string[],
+): DraftAttachmentItem[] {
+  if (!attachmentIds || attachmentIds.length === 0) return [];
+  const out: DraftAttachmentItem[] = [];
+  for (const id of attachmentIds) {
+    const rec = demoDraftAttachments.get(id);
+    if (rec && rec.item.account_id === accountId) {
+      out.push({ ...rec.item });
+    }
+  }
+  return out;
+}
+
+function cloneDemoScheduledItem(rec: DemoScheduledSendRecord): OutboxItem {
+  const liveAttachments =
+    rec.pinnedAttachmentIds.length > 0
+      ? resolveDemoAttachmentsForIds(rec.item.account_id, rec.pinnedAttachmentIds)
+      : (rec.item.attachments ?? []).map((att) => ({ ...att }));
+  const attachments =
+    liveAttachments.length > 0
+      ? liveAttachments
+      : (rec.item.attachments ?? []).map((att) => ({ ...att }));
+  const regularCount = attachments.filter((att) => !att.is_inline).length;
+  const inlineCount = attachments.filter((att) => att.is_inline).length;
+  return {
+    ...rec.item,
+    to: rec.item.to.map((addr) => ({ ...addr })),
+    cc: rec.item.cc.map((addr) => ({ ...addr })),
+    bcc: rec.item.bcc.map((addr) => ({ ...addr })),
+    attachments,
+    attachment_count: rec.item.attachment_count ?? regularCount,
+    inline_image_count: rec.item.inline_image_count ?? inlineCount,
+  };
+}
+
+/** Resets all in-memory demo scheduled sends (useful in Vitest suites). */
+export function resetDemoScheduledSends(): void {
+  demoScheduledSends.clear();
+  demoCanceledScheduledSends.clear();
+  demoScheduledSeq = 0;
+}
+
+export interface DemoScheduledSendSeed {
+  id?: string;
+  account_id?: string;
+  draft_id?: string | null;
+  kind?: "new" | "reply" | "forward";
+  to?: { name?: string | null; email: string }[];
+  cc?: { name?: string | null; email: string }[];
+  bcc?: { name?: string | null; email: string }[];
+  subject?: string;
+  body_text?: string;
+  body_html?: string | null;
+  thread_id?: string | null;
+  in_reply_to_message_id?: string | null;
+  status?: OutboxItemStatus;
+  status_detail?: string | null;
+  send_at?: string;
+  missed_at?: string | null;
+  last_error?: string | null;
+  error_code?: string | null;
+  attachments?: DraftAttachmentItem[];
+}
+
+/** Seeds a scheduled send directly into the browser demo store (queued, missed, failed, etc.). */
+export function demoSeedScheduledSend(seed: DemoScheduledSendSeed): OutboxItem {
+  const nowIso = new Date().toISOString();
+  const id = seed.id ?? `demo-sched-${++demoScheduledSeq}`;
+  const accountId = seed.account_id ?? BROWSER_DEMO_ACCOUNTS[0].id;
+  const to = seed.to ?? [{ name: "Maya Lin", email: "maya.lin@northstar-demo.example" }];
+  const cc = seed.cc ?? [];
+  const bcc = seed.bcc ?? [];
+  const subject = seed.subject ?? "Scheduled follow-up";
+  const bodyText = seed.body_text ?? "Following up as discussed.";
+  const bodyHtml = seed.body_html ?? null;
+  const sendAt =
+    seed.send_at ?? new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const attachments = (seed.attachments ?? []).map((att) => ({ ...att }));
+  const pinnedAttachmentIds = attachments.map((att) => att.id);
+  const status = seed.status ?? "queued";
+
+  const item: OutboxItem = {
+    id,
+    idempotency_key: `idem-${id}`,
+    account_id: accountId,
+    draft_id: seed.draft_id ?? null,
+    kind: seed.kind ?? "new",
+    to,
+    cc,
+    bcc,
+    subject,
+    thread_id: seed.thread_id ?? null,
+    in_reply_to_message_id: seed.in_reply_to_message_id ?? null,
+    status,
+    status_detail: seed.status_detail ?? null,
+    send_at: sendAt,
+    scheduled: true,
+    missed_at:
+      seed.missed_at !== undefined
+        ? seed.missed_at
+        : status === "missed"
+          ? nowIso
+          : null,
+    body_text: bodyText,
+    body_html: bodyHtml,
+    attachments,
+    attempts: status === "failed" ? 1 : 0,
+    last_error: seed.last_error ?? null,
+    error_code: seed.error_code ?? null,
+    attachment_count: attachments.filter((a) => !a.is_inline).length,
+    inline_image_count: attachments.filter((a) => a.is_inline).length,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const request: SendMessageRequest = {
+    account_id: accountId,
+    to,
+    cc,
+    bcc,
+    subject,
+    body_text: bodyText,
+    body_html: bodyHtml,
+    in_reply_to_message_id: seed.in_reply_to_message_id ?? null,
+    thread_id: seed.thread_id ?? null,
+    ...(pinnedAttachmentIds.length > 0
+      ? { attachment_ids: pinnedAttachmentIds }
+      : {}),
+    user_confirmed_send: true,
+  };
+
+  const rec: DemoScheduledSendRecord = {
+    item,
+    request,
+    pinnedAttachmentIds,
+  };
+  demoScheduledSends.set(id, rec);
+  return cloneDemoScheduledItem(rec);
+}
+
+/** Queues a scheduled send in the browser demo store, pinning its draft attachments. */
+export async function demoQueueScheduledSend(
+  req: QueuedSendRequest,
+): Promise<QueueSendResult> {
+  if (req.user_confirmed_send !== true) {
+    throw new Error("queueSend requires explicit user_confirmed_send === true");
+  }
+  if (!req.send_at) {
+    throw new Error("Scheduled sends require send_at");
+  }
+  const validation = validateCustomScheduleTime(new Date(req.send_at));
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+
+  const nowIso = new Date().toISOString();
+  const id = `demo-sched-${++demoScheduledSeq}`;
+  const idempotencyKey = req.idempotency_key?.trim() || `idem-${id}`;
+  const pinnedIds = [...(req.attachment_ids ?? [])];
+  const resolvedAttachments = resolveDemoAttachmentsForIds(
+    req.account_id,
+    pinnedIds,
+  );
+
+  const item: OutboxItem = {
+    id,
+    idempotency_key: idempotencyKey,
+    account_id: req.account_id,
+    draft_id: req.draft_id ?? null,
+    kind: req.kind ?? "new",
+    to: req.to.map((addr) => ({ ...addr })),
+    cc: req.cc.map((addr) => ({ ...addr })),
+    bcc: req.bcc.map((addr) => ({ ...addr })),
+    subject: req.subject,
+    thread_id: req.thread_id ?? null,
+    in_reply_to_message_id: req.in_reply_to_message_id ?? null,
+    status: "queued",
+    status_detail: null,
+    send_at: validation.sendAtIso,
+    scheduled: true,
+    missed_at: null,
+    body_text: req.body_text,
+    body_html: req.body_html ?? null,
+    attachments: resolvedAttachments,
+    attempts: 0,
+    last_error: null,
+    error_code: null,
+    attachment_count: resolvedAttachments.filter((a) => !a.is_inline).length,
+    inline_image_count: resolvedAttachments.filter((a) => a.is_inline).length,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const request: SendMessageRequest = {
+    account_id: req.account_id,
+    to: req.to.map((addr) => ({ ...addr })),
+    cc: req.cc.map((addr) => ({ ...addr })),
+    bcc: req.bcc.map((addr) => ({ ...addr })),
+    subject: req.subject,
+    body_text: req.body_text,
+    body_html: req.body_html ?? null,
+    in_reply_to_message_id: req.in_reply_to_message_id ?? null,
+    thread_id: req.thread_id ?? null,
+    ...(pinnedIds.length > 0 ? { attachment_ids: pinnedIds } : {}),
+    user_confirmed_send: true,
+  };
+
+  demoScheduledSends.set(id, {
+    item,
+    request,
+    pinnedAttachmentIds: pinnedIds,
+  });
+
+  return {
+    id,
+    idempotency_key: idempotencyKey,
+    status: "queued",
+    delay_seconds: 0,
+    send_at: validation.sendAtIso,
+    send_result: null,
+    scheduled: true,
+  };
+}
+
+/** Browser demo `queueSend` adapter supporting both Send Later (`scheduled: true`) and immediate sends. */
+export async function browserFallbackQueueSend(
+  req: QueuedSendRequest,
+): Promise<QueueSendResult> {
+  if (req.scheduled || req.send_at) {
+    return demoQueueScheduledSend(req);
+  }
+  const sendResult = await browserFallbackSendMessage(req);
+  return {
+    id: null,
+    idempotency_key: req.idempotency_key?.trim() || `idem-demo-${Date.now()}`,
+    status: "sent",
+    delay_seconds: 0,
+    send_at: sendResult.sent_at,
+    send_result: sendResult,
+    scheduled: false,
+  };
+}
+
+export async function demoListScheduledSends(
+  accountId?: string | null,
+): Promise<OutboxItem[]> {
+  const items: OutboxItem[] = [];
+  for (const rec of demoScheduledSends.values()) {
+    if (accountId && rec.item.account_id !== accountId) continue;
+    items.push(cloneDemoScheduledItem(rec));
+  }
+  items.sort((a, b) => {
+    const tDiff = Date.parse(a.send_at) - Date.parse(b.send_at);
+    if (tDiff !== 0) return tDiff;
+    const cDiff = Date.parse(a.created_at) - Date.parse(b.created_at);
+    if (cDiff !== 0) return cDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return items;
+}
+
+export async function demoRescheduleQueuedSend(
+  id: string,
+  sendAt: string,
+): Promise<OutboxItem> {
+  const rec = demoScheduledSends.get(id);
+  if (!rec) {
+    throw new Error("Scheduled message not found");
+  }
+  if (rec.item.status === "sending") {
+    throw new Error("Already sending");
+  }
+  const validation = validateCustomScheduleTime(new Date(sendAt));
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+  rec.item = {
+    ...rec.item,
+    status: "queued",
+    send_at: validation.sendAtIso,
+    missed_at: null,
+    status_detail: null,
+    last_error: null,
+    error_code: null,
+    updated_at: new Date().toISOString(),
+  };
+  return cloneDemoScheduledItem(rec);
+}
+
+export async function demoCancelScheduledSend(
+  id: string,
+): Promise<UndoQueuedSendResult> {
+  const rec = demoScheduledSends.get(id);
+  if (!rec) {
+    throw new Error("Scheduled message not found");
+  }
+  if (rec.item.status === "sending") {
+    throw new Error("Already sending");
+  }
+  const snapshot = cloneDemoScheduledItem(rec);
+  demoScheduledSends.delete(id);
+  demoCanceledScheduledSends.set(id, {
+    ...rec,
+    previousStatusBeforeCancel: rec.item.status,
+  });
+
+  return {
+    id: rec.item.id,
+    account_id: rec.item.account_id,
+    draft_id: rec.item.draft_id ?? null,
+    kind: rec.item.kind,
+    request: {
+      ...rec.request,
+      to: rec.request.to.map((addr) => ({ ...addr })),
+      cc: rec.request.cc.map((addr) => ({ ...addr })),
+      bcc: rec.request.bcc.map((addr) => ({ ...addr })),
+      ...(rec.request.attachment_ids
+        ? { attachment_ids: [...rec.request.attachment_ids] }
+        : {}),
+    },
+    attachments: snapshot.attachments ?? [],
+    last_error: rec.item.last_error ?? null,
+    scheduled: true,
+    send_at: rec.item.send_at,
+  };
+}
+
+export async function demoRestoreCanceledScheduledSend(
+  id: string,
+  sendAt?: string | null,
+): Promise<OutboxItem> {
+  const rec = demoCanceledScheduledSends.get(id);
+  if (!rec) {
+    throw new Error("Canceled scheduled message not found");
+  }
+  let nextSendAt = rec.item.send_at;
+  let nextStatus: OutboxItemStatus = "queued";
+  if (sendAt) {
+    const validation = validateCustomScheduleTime(new Date(sendAt));
+    if (!validation.valid) {
+      throw new Error(validation.error);
+    }
+    nextSendAt = validation.sendAtIso;
+    nextStatus = "queued";
+  } else if (rec.previousStatusBeforeCancel === "missed" || rec.item.missed_at) {
+    nextStatus = "missed";
+  } else if (rec.previousStatusBeforeCancel === "failed" || rec.item.last_error) {
+    nextStatus = "failed";
+  }
+
+  const restored: DemoScheduledSendRecord = {
+    ...rec,
+    item: {
+      ...rec.item,
+      status: nextStatus,
+      send_at: nextSendAt,
+      updated_at: new Date().toISOString(),
+    },
+  };
+  demoCanceledScheduledSends.delete(id);
+  demoScheduledSends.set(id, restored);
+  return cloneDemoScheduledItem(restored);
+}
+
+export async function demoSendScheduledNow(
+  id: string,
+): Promise<SendQueuedNowResult> {
+  const rec = demoScheduledSends.get(id);
+  if (!rec) {
+    throw new Error("Scheduled message not found");
+  }
+  if (rec.item.status !== "queued" && rec.item.status !== "missed") {
+    throw new Error("Message cannot be sent right now");
+  }
+  const sendResult = await browserFallbackSendMessage(rec.request);
+  demoScheduledSends.delete(id);
+  return {
+    id: rec.item.id,
+    idempotency_key: rec.item.idempotency_key,
+    status: "sent",
+    send_result: sendResult,
+    error: null,
+  };
+}
+
+// Background send helper demo state
+let demoHelperEnabled = true;
+let demoHelperOsDisabled = false;
+
+function buildDemoHelperStatus(): BackgroundSendHelperStatus {
+  const platform = getPlatform();
+  if (demoHelperOsDisabled) {
+    return {
+      platform,
+      enabled: demoHelperEnabled,
+      state: "disabled_in_os",
+      registered: false,
+      os_disabled: true,
+      detail:
+        platform === "windows"
+          ? "Disabled in Windows Startup Apps / Task Scheduler."
+          : "Disabled in macOS Login Items.",
+    };
+  }
+  if (!demoHelperEnabled) {
+    return {
+      platform,
+      enabled: false,
+      state: "disabled_by_user",
+      registered: false,
+      os_disabled: false,
+      detail: null,
+    };
+  }
+  return {
+    platform,
+    enabled: true,
+    state: "registered",
+    registered: true,
+    os_disabled: false,
+    detail: null,
+  };
+}
+
+export function setDemoBackgroundHelperOsDisabled(disabled: boolean): void {
+  demoHelperOsDisabled = disabled;
+}
+
+export function resetDemoBackgroundHelper(): void {
+  demoHelperEnabled = true;
+  demoHelperOsDisabled = false;
+}
+
+export const browserFallbackBackgroundHelperApi = {
+  getStatus: async (): Promise<BackgroundSendHelperStatus> =>
+    buildDemoHelperStatus(),
+  setEnabled: async (enabled: boolean): Promise<BackgroundSendHelperStatus> => {
+    demoHelperEnabled = enabled;
+    return buildDemoHelperStatus();
+  },
+  openOsSettings: async (): Promise<void> => {
+    return;
+  },
+  setDemoBackgroundHelperOsDisabled,
+  resetDemoBackgroundHelper,
 };

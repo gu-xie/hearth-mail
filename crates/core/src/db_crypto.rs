@@ -382,6 +382,9 @@ pub enum DbUnlockError {
 
     #[error("database open failed: {0}")]
     OpenFailed(String),
+
+    #[error("database schema version {found} is newer than supported version {supported}")]
+    NewerSchemaVersion { found: i64, supported: i64 },
 }
 
 impl DbUnlockError {
@@ -391,6 +394,7 @@ impl DbUnlockError {
             Self::KeyStoreUnavailable(_) => "key_store_unavailable",
             Self::WrongKey => "wrong_key",
             Self::OpenFailed(_) => "open_failed",
+            Self::NewerSchemaVersion { .. } => "newer_schema_version",
         }
     }
 }
@@ -540,6 +544,76 @@ pub fn open_or_migrate_encrypted_db_with_secrets(
     open_or_migrate_encrypted_db(db_path, &key_store, progress)
 }
 
+/// Opens an existing SQLCipher-encrypted database for the headless `--background-send` helper.
+///
+/// Unlike [`open_or_migrate_encrypted_db`], the background helper enforces strict safety rules:
+/// - [`DbFileState::Missing`] -> returns `Ok(None)` without creating a DB, generating a key, or touching Keychain.
+/// - [`DbFileState::Plaintext`] -> returns `Err(DbUnlockError::OpenFailed("database not yet encrypted"))`
+///   without running plaintext migration or writing plaintext files (AC 101).
+/// - [`DbFileState::Encrypted`] -> unlocks with the existing key and refuses without modifying the file
+///   if the DB schema version exceeds [`crate::db::LATEST_MIGRATION_VERSION`] (AC 107).
+pub fn open_encrypted_db_for_background_helper(
+    db_path: &Path,
+    key_store: &dyn DbKeyStore,
+) -> std::result::Result<Option<Database>, DbUnlockError> {
+    let file_state = inspect_db_file(db_path).map_err(|e| {
+        DbUnlockError::OpenFailed(format!("failed inspecting database header: {e}"))
+    })?;
+
+    match file_state {
+        DbFileState::Missing => Ok(None),
+        DbFileState::Plaintext => Err(DbUnlockError::OpenFailed(
+            "database not yet encrypted".to_string(),
+        )),
+        DbFileState::Encrypted => match key_store.load_key() {
+            KeyLookup::Found(key) => {
+                recover_post_swap_artifacts(db_path)?;
+                let db = Database::open_encrypted_with_key_no_newer_schema(
+                    db_path,
+                    &key,
+                    crate::db::LATEST_MIGRATION_VERSION,
+                )?;
+                Ok(Some(db))
+            }
+            KeyLookup::NotFound => Err(DbUnlockError::KeyMissing),
+            KeyLookup::StoreError(msg) => Err(DbUnlockError::KeyStoreUnavailable(msg)),
+        },
+    }
+}
+
+/// Convenience wrapper for [`open_encrypted_db_for_background_helper`] accepting a [`SecretStore`].
+pub fn open_encrypted_db_for_background_helper_with_secrets(
+    db_path: &Path,
+    secrets: Arc<dyn SecretStore>,
+) -> std::result::Result<Option<Database>, DbUnlockError> {
+    let key_store = SecretStoreDbKeyStore::new(secrets);
+    open_encrypted_db_for_background_helper(db_path, &key_store)
+}
+
+fn recover_post_swap_artifacts(db_path: &Path) -> std::result::Result<(), DbUnlockError> {
+    let swap_marker = swap_marker_path(db_path);
+    let staging = staging_path(db_path);
+    if swap_marker.exists() {
+        // Previous launch crashed AFTER atomic swap of the encrypted DB into place,
+        // BEFORE deleting leftover plaintext sidecars (-wal/-shm/-journal) or the marker.
+        // Deleting those plaintext sidecars BEFORE opening prevents SQLCipher from
+        // attempting to replay plaintext WAL/journal frames onto the encrypted DB.
+        // Only remove the swap marker once all sidecars are confirmed gone; if a sidecar
+        // cannot be removed (e.g. transient AV lock), keep the marker and fail safely
+        // rather than opening the encrypted DB alongside a stale plaintext WAL/journal.
+        cleanup_sidecars_strict_with_retry(db_path).map_err(|e| {
+            DbUnlockError::OpenFailed(format!(
+                "could not remove leftover plaintext sidecar files after encryption swap: {e}"
+            ))
+        })?;
+        let _ = std::fs::remove_file(&swap_marker);
+    }
+    if staging.exists() {
+        cleanup_file_and_sidecars_best_effort(&staging);
+    }
+    Ok(())
+}
+
 /// Explicitly wipes ONLY the local database file (plus SQLite sidecars and migration staging
 /// files), generates and verifies a fresh 256-bit key in `key_store`, and creates a brand-new
 /// encrypted database.
@@ -656,27 +730,7 @@ pub fn open_or_migrate_encrypted_db_with_fault_hook(
 
         // State 3: Key present + encrypted DB -> recover any post-swap crash leftovers, then unlock.
         (DbFileState::Encrypted, KeyLookup::Found(key)) => {
-            let swap_marker = swap_marker_path(db_path);
-            let staging = staging_path(db_path);
-            if swap_marker.exists() {
-                // Previous launch crashed AFTER atomic swap of the encrypted DB into place,
-                // BEFORE deleting leftover plaintext sidecars (-wal/-shm/-journal) or the marker.
-                // Deleting those plaintext sidecars BEFORE opening prevents SQLCipher from
-                // attempting to replay plaintext WAL/journal frames onto the encrypted DB.
-                // Only remove the swap marker once all sidecars are confirmed gone; if a sidecar
-                // cannot be removed (e.g. transient AV lock), keep the marker and fail safely
-                // rather than opening the encrypted DB alongside a stale plaintext WAL/journal.
-                cleanup_sidecars_strict_with_retry(db_path).map_err(|e| {
-                    DbUnlockError::OpenFailed(format!(
-                        "could not remove leftover plaintext sidecar files after encryption swap: {e}"
-                    ))
-                })?;
-                let _ = std::fs::remove_file(&swap_marker);
-            }
-            if staging.exists() {
-                cleanup_file_and_sidecars_best_effort(&staging);
-            }
-
+            recover_post_swap_artifacts(db_path)?;
             let db = Database::open_encrypted_with_key(db_path, &key)?;
             Ok(EncryptedDbOpenResult {
                 db,
@@ -1596,6 +1650,109 @@ mod tests {
         assert_eq!(reopened.db.get_metadata("k").unwrap().as_deref(), Some("v"));
 
         drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_helper_open_enforces_missing_plaintext_and_newer_schema_guards() {
+        let dir =
+            std::env::temp_dir().join(format!("hearth-bg-helper-open-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing_path = dir.join("missing.db");
+        let plain_path = dir.join("plain.db");
+        let enc_path = dir.join("encrypted.db");
+
+        let key_store = InMemoryDbKeyStore::new();
+
+        // 1. Missing DB -> Ok(None), never creates DB file or key.
+        assert!(
+            open_encrypted_db_for_background_helper(&missing_path, &key_store)
+                .expect("missing DB returns Ok(None)")
+                .is_none()
+        );
+        assert!(!missing_path.exists());
+        assert!(key_store.current_key().is_none());
+
+        // 2. Plaintext DB -> Err(OpenFailed), never migrates or modifies plaintext DB.
+        {
+            let plain = Database::open_file(&plain_path).unwrap();
+            plain.set_metadata("k", "v").unwrap();
+        }
+        let plain_bytes = std::fs::read(&plain_path).unwrap();
+        let plain_err = open_encrypted_db_for_background_helper(&plain_path, &key_store)
+            .err()
+            .expect("plaintext DB must be rejected by background helper");
+        assert!(matches!(plain_err, DbUnlockError::OpenFailed(_)));
+        assert_eq!(
+            inspect_db_file(&plain_path).unwrap(),
+            DbFileState::Plaintext
+        );
+        assert_eq!(std::fs::read(&plain_path).unwrap(), plain_bytes);
+        assert!(key_store.current_key().is_none());
+
+        // 3. Valid encrypted DB -> unlocks cleanly for background helper.
+        {
+            let opened = open_or_migrate_encrypted_db(&enc_path, &key_store, None).unwrap();
+            opened.db.set_metadata("helper_ok", "1").unwrap();
+        }
+        {
+            let helper_db = open_encrypted_db_for_background_helper(&enc_path, &key_store)
+                .expect("encrypted DB opens for helper")
+                .expect("expected Some(Database)");
+            assert_eq!(
+                helper_db.get_metadata("helper_ok").unwrap().as_deref(),
+                Some("1")
+            );
+        }
+
+        // 4. Encrypted DB with schema v99 -> Err(NewerSchemaVersion), file untouched!
+        {
+            let opened = open_or_migrate_encrypted_db(&enc_path, &key_store, None).unwrap();
+            opened
+                .db
+                .with_connection(|conn| {
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at)
+                         VALUES (99, '0099_future', '2030-01-01T00:00:00Z')",
+                        [],
+                    )?;
+                    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let enc_v99_bytes = std::fs::read(&enc_path).unwrap();
+        let v99_err = open_encrypted_db_for_background_helper(&enc_path, &key_store)
+            .err()
+            .expect("v99 encrypted DB must be refused by background helper");
+        assert_eq!(
+            v99_err,
+            DbUnlockError::NewerSchemaVersion {
+                found: 99,
+                supported: crate::db::LATEST_MIGRATION_VERSION,
+            }
+        );
+        assert_eq!(v99_err.reason_code(), "newer_schema_version");
+        assert_eq!(
+            std::fs::read(&enc_path).unwrap(),
+            enc_v99_bytes,
+            "encrypted v99 DB must remain byte-identical when refused"
+        );
+
+        // 5. Missing key & key store unavailable on encrypted DB.
+        let empty_store = InMemoryDbKeyStore::new();
+        assert_eq!(
+            open_encrypted_db_for_background_helper(&enc_path, &empty_store).err(),
+            Some(DbUnlockError::KeyMissing)
+        );
+        empty_store.set_load_error(Some("keychain locked".to_string()));
+        assert_eq!(
+            open_encrypted_db_for_background_helper(&enc_path, &empty_store).err(),
+            Some(DbUnlockError::KeyStoreUnavailable(
+                "keychain locked".to_string()
+            ))
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

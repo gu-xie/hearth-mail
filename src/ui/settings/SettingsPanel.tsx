@@ -24,6 +24,7 @@ import {
   type Account,
   type AccountTabSource,
   type AppConfig,
+  type BackgroundSendHelperStatus,
   type Category,
   type ClassifyBacklogResult,
   type NetworkLogEntry,
@@ -47,7 +48,10 @@ import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
 import { SelfAliasesSettings } from "./SelfAliasesSettings";
-import { SendingSettings } from "./SendingSettings";
+import {
+  SendingSettings,
+  type BackgroundSendHelperApi,
+} from "./SendingSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DEFAULT_APP_CONFIG,
@@ -173,6 +177,10 @@ export interface SettingsPanelProps {
   onDeleteSenderRule?: (ruleId: string) => Promise<void>;
   /** Optional contacts API override for tests or custom environments. */
   contactsApi?: ContactsSettingsApi;
+  /** Optional background send helper API override (tests / demo). */
+  backgroundHelperApi?: BackgroundSendHelperApi;
+  /** Called whenever background send helper status refreshes or changes. */
+  onBackgroundHelperStatusChange?: (status: BackgroundSendHelperStatus) => void;
 }
 
 export function SettingsPanel({
@@ -209,6 +217,8 @@ export function SettingsPanel({
   senderRules,
   onDeleteSenderRule,
   contactsApi,
+  backgroundHelperApi,
+  onBackgroundHelperStatusChange,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -732,6 +742,8 @@ export function SettingsPanel({
                 config={config}
                 accounts={accounts}
                 onChange={handleConfigChange}
+                backgroundHelperApi={backgroundHelperApi}
+                onBackgroundHelperStatusChange={onBackgroundHelperStatusChange}
               />
             )}
 

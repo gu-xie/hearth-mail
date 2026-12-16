@@ -253,10 +253,13 @@
   :root .quit-queued-dialog,
   :root .toast,
   :root .toast.send-delay-toast,
+  :root .toast.schedule-toast,
   :root .popout-undo-toast,
   :root .attachment-lightbox,
   :root .compose-modal,
   :root .slash-menu,
+  :root .send-later-menu,
+  :root .send-later-picker,
   :root .selection-toolbar,
   :root .recipient-suggestions,
   :root .privacy-pill-popover,
@@ -310,6 +313,9 @@
   :root .draft-preview-card,
   :root .draft-conflict-panel,
   :root .draft-conflict-version,
+  :root .sched-banner,
+  :root .sending-helper-status.is-warn,
+  :root .sending-helper-status.is-error,
   :root .hearth-section-card,
   :root .hearth-profile-row,
   :root .hearth-config-field,
@@ -422,6 +428,7 @@
   :root .outbox-count-pill,
   :root .draft-origin,
   :root .draft-conflict-badge,
+  :root .sched-chip,
   :root .mail-search-badge,
   :root .participant-chip,
   :root .thread-ai-pill,
@@ -505,6 +512,7 @@
     .thread-context-item,
     .move-picker-item,
     .slash-menu-item,
+    .send-later-menu-item,
     .recipient-suggestion-row,
     .forwarded-original-toggle,
     .hearth-settings-tab,
@@ -617,6 +625,8 @@
   :root .thread-context-item.is-submenu-open,
   :root .slash-menu-item.is-active:not(:disabled),
   :root .slash-menu-item:hover:not(:disabled),
+  :root .send-later-menu-item.is-active:not(:disabled),
+  :root .send-later-menu-item:hover:not(:disabled),
   :root .recipient-suggestion-row.is-active,
   :root .recipient-chip.is-selected,
   :root .updates-sublabel-tab.active,
@@ -1396,6 +1406,7 @@
     .rich-text-editor-content a,
     .classify-link-btn,
     .attachment-fallback-link,
+    .schedule-toast-link,
     .sync-feedback button:not(.sync-feedback-reconnect-btn)
   ) {
     color: LinkText;
@@ -1410,6 +1421,7 @@
     .rich-text-editor-content a,
     .classify-link-btn,
     .attachment-fallback-link,
+    .schedule-toast-link,
     .sync-feedback button:not(.sync-feedback-reconnect-btn)
   ):active {
     color: ActiveText;

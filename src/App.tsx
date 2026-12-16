@@ -27,6 +27,7 @@ import {
   type Account,
   type AccountTabSource,
   type AppConfig,
+  type BackgroundSendHelperStatus,
   type Category,
   type ClassifyBacklogResult,
   type DarkEmailSenderPref,
@@ -64,6 +65,7 @@ import {
   BROWSER_DEMO_SENDER_RULES,
   BROWSER_DEMO_STORAGE_STATUS,
   BROWSER_DEMO_THREADS,
+  browserFallbackBackgroundHelperApi,
   browserFallbackCancelDraftRequest,
   browserFallbackDraftAttachmentApi,
   browserFallbackGenerateDraft,
@@ -71,6 +73,12 @@ import {
   browserFallbackSendMessage,
   classifyDemoThread,
   createBrowserFallbackInboxApi,
+  demoCancelScheduledSend,
+  demoListScheduledSends,
+  demoQueueScheduledSend,
+  demoRescheduleQueuedSend,
+  demoRestoreCanceledScheduledSend,
+  demoSendScheduledNow,
 } from "./demoFallback";
 import { ComposeModal, ReplyDraftCard } from "./ui/compose";
 import type { DraftAttachmentMeta } from "./ui/compose/attachmentTypes";
@@ -78,6 +86,7 @@ import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
 import { buildQuotedReplyPayload, mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
 import type { ReplyDraftState } from "./ui/compose/ReplyDraftCard";
 import {
+  deleteLocalDraft,
   listAllLiveDraftIds,
   listAllLocalDrafts,
   localDraftId,
@@ -97,6 +106,7 @@ import {
   type RestoredQueuedDraft,
 } from "./ui/compose/localDraftStore";
 import { useSelfAliases } from "./ui/compose/selfAliases";
+import { formatScheduledTimeLabel } from "./ui/compose/sendLaterTime";
 import { useMailtoHandler } from "./ui/compose/useMailtoHandler";
 import { renderSafeEmailBody } from "./ui/thread";
 import { ThreadMessageActionContext } from "./ui/thread/ThreadView";
@@ -147,9 +157,11 @@ import {
   type SettingsTabId,
 } from "./ui/settings";
 import {
+  resolveBackgroundSendHelperEnabled,
   resolveDarkEmailDimImages,
   resolveDarkEmailMode,
   resolveDarkEmailSenderPrefs,
+  resolveScheduledSendNoticeSeen,
   setDarkEmailSenderPref,
 } from "./ui/settings/configUtils";
 import {
@@ -225,6 +237,24 @@ type DraftUndoToastState = {
   snapshot: DeletedDraftSnapshot;
   pendingRelease?: { accountId: string; draftId: string } | null;
 };
+
+type ScheduleToastState =
+  | {
+      id: number;
+      kind: "scheduled";
+      queueId: string;
+      sendAt: string;
+      showFirstTimeNote: boolean;
+      undoing?: boolean;
+    }
+  | {
+      id: number;
+      kind: "schedule_canceled";
+      queueId: string;
+      sendAt?: string | null;
+      restoredDraftId: string;
+      undoing?: boolean;
+    };
 
 function extractDraftAccountId(snapshot: DeletedDraftSnapshot): string {
   const fromValue = snapshot.value.accountId?.trim();
@@ -328,10 +358,17 @@ function MainApp() {
     accountId?: string | null;
     seq: number;
   } | null>(null);
+  const [openScheduledRequest, setOpenScheduledRequest] = useState<{
+    queueId: string;
+    accountId?: string | null;
+    seq: number;
+  } | null>(null);
   // Desktop app only: the sample inbox opened from the first-run wizard. It lives in memory and
   // never touches the real database, so nothing needs cleaning up when the user connects Gmail.
   const [demoInbox, setDemoInbox] = useState(false);
   const showDemoData = !tauri || demoInbox;
+  const showDemoDataRef = useRef(showDemoData);
+  showDemoDataRef.current = showDemoData;
   const [accounts, setAccounts] = useState<Account[]>(() =>
     tauri ? [] : BROWSER_DEMO_ACCOUNTS,
   );
@@ -348,6 +385,10 @@ function MainApp() {
   const [sentThreads, setSentThreads] = useState<Thread[]>([]);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [busyOutboxIds, setBusyOutboxIds] = useState<Set<string>>(() => new Set());
+  const [scheduledSends, setScheduledSends] = useState<OutboxItem[]>([]);
+  const [busyScheduledIds, setBusyScheduledIds] = useState<Set<string>>(() => new Set());
+  const [backgroundHelperStatus, setBackgroundHelperStatus] =
+    useState<BackgroundSendHelperStatus | null>(null);
   const [quitPrompt, setQuitPrompt] = useState<{
     queuedCount: number;
     mode: QuitWithQueuedMode;
@@ -378,6 +419,10 @@ function MainApp() {
   const sendUndoneSeqRef = useRef(0);
   const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
+  const [scheduleToast, setScheduleToast] = useState<ScheduleToastState | null>(null);
+  const scheduleToastSeqRef = useRef(0);
+  const lastScheduledToastQueueIdRef = useRef<string | null>(null);
+  const showScheduledToastRef = useRef<(queueId: string, sendAt: string) => void>(() => {});
   const pendingDraftReleaseRef = useRef<{ accountId: string; draftId: string } | null>(
     null,
   );
@@ -426,6 +471,38 @@ function MainApp() {
       return rows;
     }
     return [];
+  }, [tauri]);
+  const refreshScheduledSends = useCallback(async () => {
+    if (showDemoDataRef.current) {
+      const rows = await demoListScheduledSends().catch(() => null);
+      if (Array.isArray(rows)) {
+        setScheduledSends(rows);
+        return rows;
+      }
+      return [];
+    }
+    if (!tauri) return [];
+    const rows = await Promise.resolve(hearthApi.listScheduledSends?.()).catch(() => null);
+    if (Array.isArray(rows)) {
+      setScheduledSends(rows);
+      return rows;
+    }
+    return [];
+  }, [tauri]);
+  const refreshBackgroundHelperStatus = useCallback(async () => {
+    if (showDemoDataRef.current) {
+      const status = await browserFallbackBackgroundHelperApi.getStatus().catch(() => null);
+      if (status) setBackgroundHelperStatus(status);
+      return status;
+    }
+    if (!tauri || typeof hearthApi.getBackgroundSendHelperStatus !== "function") {
+      return null;
+    }
+    const status = await Promise.resolve(hearthApi.getBackgroundSendHelperStatus()).catch(
+      () => null,
+    );
+    if (status) setBackgroundHelperStatus(status);
+    return status;
   }, [tauri]);
   const loadSentThreads = useCallback(async (accountId?: string | null) => {
     const generation = ++sentLoadGeneration.current;
@@ -724,6 +801,44 @@ function MainApp() {
     }, 8000);
     return () => window.clearTimeout(timer);
   }, [draftUndoToast]);
+
+  useEffect(() => {
+    if (!scheduleToast) return;
+    const timeoutMs = scheduleToast.kind === "scheduled" ? 10_000 : 8_000;
+    const timer = window.setTimeout(() => {
+      setScheduleToast((curr) => (curr?.id === scheduleToast.id ? null : curr));
+    }, timeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [scheduleToast]);
+
+  const helperActive = useMemo(() => {
+    if (!resolveBackgroundSendHelperEnabled(config)) return false;
+    if (
+      backgroundHelperStatus &&
+      (backgroundHelperStatus.os_disabled ||
+        backgroundHelperStatus.state === "disabled_in_os" ||
+        backgroundHelperStatus.state === "disabled_by_user")
+    ) {
+      return false;
+    }
+    return true;
+  }, [config, backgroundHelperStatus]);
+
+  useEffect(() => {
+    void refreshBackgroundHelperStatus();
+    if (showDemoData) {
+      void refreshScheduledSends();
+    }
+  }, [showDemoData, refreshBackgroundHelperStatus, refreshScheduledSends]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocus = () => {
+      void refreshBackgroundHelperStatus();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshBackgroundHelperStatus]);
   if (sentNotice && sentNotice !== renderedSentNotice) {
     setRenderedSentNotice(sentNotice);
   }
@@ -802,7 +917,9 @@ function MainApp() {
         });
         return;
       }
-      const queuedCount = items.filter((item) => item.status === "queued").length;
+      const queuedCount = items.filter(
+        (item) => item.status === "queued" && !item.scheduled,
+      ).length;
       if (queuedCount > 0) {
         setQuitError(null);
         setQuitSubmitting(false);
@@ -940,6 +1057,7 @@ function MainApp() {
       void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
     }
     void refreshOutbox();
+    void refreshScheduledSends();
     void hearthApi
       .listAccountTabSources()
       .then((rows) => {
@@ -954,7 +1072,7 @@ function MainApp() {
     if (cats.status === "fulfilled") setCategories(cats.value);
     setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
     setIsLoadingList(false);
-  }, [tauri, loadInboxPages, loadSpamThreads, loadSentThreads, refreshOutbox]);
+  }, [tauri, loadInboxPages, loadSpamThreads, loadSentThreads, refreshOutbox, refreshScheduledSends]);
 
   const reloadLiveAppData = useCallback(async () => {
     if (!tauri) return;
@@ -1109,6 +1227,20 @@ function MainApp() {
         })
         .catch(() => {});
       void refreshOutbox();
+      void refreshScheduledSends();
+      void refreshBackgroundHelperStatus();
+      void Promise.resolve(hearthApi.takePendingScheduledNotification?.())
+        .then((pending) => {
+          if (!active || !pending?.queue_id) return;
+          setView("inbox");
+          setOpenScheduledRequest({
+            queueId: pending.queue_id,
+            accountId: pending.account_id ?? null,
+            seq: ++notificationOpenSeq.current,
+          });
+          void refreshScheduledSends();
+        })
+        .catch(() => {});
       void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
         .then((status) => {
           if (
@@ -1475,8 +1607,58 @@ function MainApp() {
     );
 
     register(
+      listenHearthEvent(HEARTH_EVENTS.NOTIFICATION_OPEN_SCHEDULED, (payload) => {
+        if (!active || !payload.queue_id) return;
+        setView("inbox");
+        setOpenScheduledRequest({
+          queueId: payload.queue_id,
+          accountId: payload.account_id ?? null,
+          seq: ++notificationOpenSeq.current,
+        });
+        void refreshScheduledSends();
+      }),
+    );
+
+    register(
       listenHearthEvent(HEARTH_EVENTS.SEND_QUEUE_CHANGED, (payload) => {
         if (!active) return;
+        // AC 71 & AC 72: Scheduled sends are strictly isolated from undo-send toasts
+        // and are NEVER auto-evicted back to Drafts on failure.
+        if (payload.scheduled) {
+          void refreshScheduledSends();
+          if (
+            payload.reason === "queued" &&
+            payload.queue_id &&
+            payload.send_at
+          ) {
+            showScheduledToastRef.current(payload.queue_id, payload.send_at);
+          } else if (
+            payload.queue_id &&
+            (payload.reason === "sent" ||
+              payload.reason === "send_succeeded" ||
+              payload.reason === "sending" ||
+              payload.reason === "failed" ||
+              payload.reason === "missed")
+          ) {
+            setScheduleToast((curr) =>
+              curr?.kind === "scheduled" && curr.queueId === payload.queue_id
+                ? null
+                : curr,
+            );
+          }
+          if (
+            payload.reason === "sent" ||
+            payload.reason === "send_succeeded" ||
+            activeFolderRef.current.folder === "sent"
+          ) {
+            void loadSentThreads(
+              activeFolderRef.current.folder === "sent"
+                ? activeFolderRef.current.accountId
+                : ALL_ACCOUNT_ID,
+            ).catch(() => {});
+          }
+          return;
+        }
         void refreshOutbox();
         if (payload.reason === "queued" && payload.queue_id) {
           const delaySecs =
@@ -1628,7 +1810,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast, applyZoomAction]);
+  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, refreshScheduledSends, showSendDelayToast, applyZoomAction]);
 
   const checkForUpdatesNow = updater.checkNow;
   const openWhatsNewForVersion = whatsNew.openForVersion;
@@ -2079,6 +2261,7 @@ function MainApp() {
       activeFolderRef.current = { folder, accountId };
       if (folder === "drafts") {
         void refreshLocalDrafts();
+        void refreshScheduledSends();
       } else if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
       } else if (folder === "sent" && !showDemoData) {
@@ -2086,7 +2269,7 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, refreshLocalDrafts, loadSpamThreads, loadSentThreads, refreshOutbox],
+    [showDemoData, refreshLocalDrafts, refreshScheduledSends, loadSpamThreads, loadSentThreads, refreshOutbox],
   );
 
   const handleResumeLocalDraft = useCallback(
@@ -2348,8 +2531,22 @@ function MainApp() {
     });
   }, []);
 
+  const setScheduledItemBusy = useCallback((id: string, busy: boolean) => {
+    setBusyScheduledIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
   const handleDemoQueueSend = useCallback(
     async (req: QueuedSendRequest): Promise<QueueSendResult> => {
+      if (req.scheduled || req.send_at) {
+        const result = await demoQueueScheduledSend(req);
+        void refreshScheduledSends();
+        return result;
+      }
       const delaySeconds = resolveSendingDelaySeconds(configRef.current);
       const idempotencyKey =
         req.idempotency_key?.trim() ||
@@ -2432,9 +2629,10 @@ function MainApp() {
         delay_seconds: delaySeconds,
         send_at: sendAtIso,
         send_result: null,
+        scheduled: false,
       };
     },
-    [],
+    [refreshScheduledSends],
   );
 
   const handleUndoQueuedById = useCallback(
@@ -2658,8 +2856,48 @@ function MainApp() {
     [showDemoData, setOutboxItemBusy, refreshOutbox, refreshLocalDrafts, reopenRestoredQueuedDraft],
   );
 
+  const showScheduledToast = useCallback(
+    (queueId: string, sendAt: string) => {
+      if (lastScheduledToastQueueIdRef.current === queueId) {
+        return;
+      }
+      lastScheduledToastQueueIdRef.current = queueId;
+      const currentConfig = configRef.current;
+      const firstTime = !resolveScheduledSendNoticeSeen(currentConfig);
+      if (firstTime) {
+        const nextConfig: AppConfig = {
+          ...currentConfig,
+          sending: {
+            delay_seconds: resolveSendingDelaySeconds(currentConfig),
+            background_send_helper_enabled:
+              resolveBackgroundSendHelperEnabled(currentConfig),
+            scheduled_send_notice_seen: true,
+          },
+        };
+        setConfig(nextConfig);
+        void handleSaveConfig(nextConfig).catch(() => {});
+      }
+      setScheduleToast({
+        id: ++scheduleToastSeqRef.current,
+        kind: "scheduled",
+        queueId,
+        sendAt,
+        showFirstTimeNote: firstTime,
+      });
+    },
+    [handleSaveConfig],
+  );
+  showScheduledToastRef.current = showScheduledToast;
+
   const handleQueuedSendComplete = useCallback(
     (result: QueueSendResult) => {
+      if (result.scheduled) {
+        if (result.status === "queued" && result.id && result.send_at) {
+          showScheduledToast(result.id, result.send_at);
+        }
+        void refreshScheduledSends();
+        return;
+      }
       if (result.status === "queued" && result.id) {
         showSendDelayToast(
           result.id,
@@ -2671,7 +2909,203 @@ function MainApp() {
       }
       void refreshOutbox();
     },
-    [showSendDelayToast, refreshOutbox],
+    [showScheduledToast, refreshScheduledSends, showSendDelayToast, refreshOutbox],
+  );
+
+  const handleRescheduleScheduled = useCallback(
+    async (item: OutboxItem, newSendAtIso: string) => {
+      setScheduledItemBusy(item.id, true);
+      try {
+        if (showDemoData) {
+          await demoRescheduleQueuedSend(item.id, newSendAtIso);
+        } else {
+          await hearthApi.rescheduleQueuedSend(item.id, newSendAtIso);
+        }
+        await refreshScheduledSends();
+        setSentNotice({
+          message: `Rescheduled for ${formatScheduledTimeLabel(newSendAtIso)}`,
+        });
+      } catch (err) {
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setScheduledItemBusy(item.id, false);
+      }
+    },
+    [showDemoData, setScheduledItemBusy, refreshScheduledSends],
+  );
+
+  const handleCancelScheduled = useCallback(
+    async (item: OutboxItem, options?: { openEditor?: boolean }) => {
+      setScheduledItemBusy(item.id, true);
+      try {
+        const undone = showDemoData
+          ? await demoCancelScheduledSend(item.id)
+          : await hearthApi.cancelScheduledSend(item.id);
+        const restored = await restoreQueuedSendToLocalDraft(undone, {
+          demo: showDemoData,
+          previousIdempotencyKey: item.idempotency_key,
+        });
+        setDraftStoreRevision((rev) => rev + 1);
+        void refreshLocalDrafts();
+        setScheduledSends((prev) => prev.filter((row) => row.id !== item.id));
+        if (options?.openEditor) {
+          setScheduleToast((curr) => (curr?.queueId === item.id ? null : curr));
+          reopenRestoredQueuedDraft(undone, restored);
+        } else {
+          setScheduleToast({
+            id: ++scheduleToastSeqRef.current,
+            kind: "schedule_canceled",
+            queueId: item.id,
+            sendAt: undone.send_at ?? item.send_at,
+            restoredDraftId: restored.draftId,
+          });
+        }
+      } catch (err) {
+        setSentNotice({
+          message: isAlreadySendingError(err)
+            ? "Already sending"
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        });
+      } finally {
+        setScheduledItemBusy(item.id, false);
+        void refreshScheduledSends();
+      }
+    },
+    [
+      showDemoData,
+      setScheduledItemBusy,
+      refreshLocalDrafts,
+      reopenRestoredQueuedDraft,
+      refreshScheduledSends,
+    ],
+  );
+
+  const handleUndoScheduleToast = useCallback(async () => {
+    if (!scheduleToast || scheduleToast.kind !== "scheduled" || scheduleToast.undoing) {
+      return;
+    }
+    const { queueId, id: toastId } = scheduleToast;
+    setScheduleToast((curr) =>
+      curr?.id === toastId ? { ...curr, undoing: true } : curr,
+    );
+    setScheduledItemBusy(queueId, true);
+    try {
+      const undone = showDemoData
+        ? await demoCancelScheduledSend(queueId)
+        : await hearthApi.cancelScheduledSend(queueId);
+      const restored = await restoreQueuedSendToLocalDraft(undone, {
+        demo: showDemoData,
+      });
+      setDraftStoreRevision((rev) => rev + 1);
+      void refreshLocalDrafts();
+      setScheduledSends((prev) => prev.filter((row) => row.id !== queueId));
+      setScheduleToast((curr) => (curr?.id === toastId ? null : curr));
+      reopenRestoredQueuedDraft(undone, restored);
+    } catch (err) {
+      setScheduleToast((curr) => (curr?.id === toastId ? null : curr));
+      setSentNotice({
+        message: isAlreadySendingError(err)
+          ? "Already sending"
+          : err instanceof Error
+            ? err.message
+            : String(err),
+      });
+    } finally {
+      setScheduledItemBusy(queueId, false);
+      void refreshScheduledSends();
+    }
+  }, [
+    scheduleToast,
+    showDemoData,
+    setScheduledItemBusy,
+    refreshLocalDrafts,
+    reopenRestoredQueuedDraft,
+    refreshScheduledSends,
+  ]);
+
+  const handleUndoScheduleCanceledToast = useCallback(async () => {
+    if (
+      !scheduleToast ||
+      scheduleToast.kind !== "schedule_canceled" ||
+      scheduleToast.undoing
+    ) {
+      return;
+    }
+    const { queueId, restoredDraftId, id: toastId } = scheduleToast;
+    setScheduleToast((curr) =>
+      curr?.id === toastId ? { ...curr, undoing: true } : curr,
+    );
+    setScheduledItemBusy(queueId, true);
+    try {
+      // Pass null so backend/demo restores the exact original status (queued/missed/failed)
+      // and original send_at without rejecting past times or wiping missed_at/last_error.
+      if (showDemoData) {
+        await demoRestoreCanceledScheduledSend(queueId, null);
+      } else {
+        await hearthApi.restoreCanceledScheduledSend(queueId, null);
+      }
+      // Remove the restored local draft without releasing pinned attachment bytes.
+      await deleteLocalDraft(restoredDraftId).catch(() => {});
+      setDraftStoreRevision((rev) => rev + 1);
+      void refreshLocalDrafts();
+      await refreshScheduledSends();
+      setScheduleToast((curr) => (curr?.id === toastId ? null : curr));
+    } catch (err) {
+      setScheduleToast((curr) => (curr?.id === toastId ? null : curr));
+      setSentNotice({
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setScheduledItemBusy(queueId, false);
+    }
+  }, [
+    scheduleToast,
+    showDemoData,
+    setScheduledItemBusy,
+    refreshLocalDrafts,
+    refreshScheduledSends,
+  ]);
+
+  const handleSendScheduledNow = useCallback(
+    async (item: OutboxItem) => {
+      setScheduledItemBusy(item.id, true);
+      try {
+        if (showDemoData) {
+          await demoSendScheduledNow(item.id);
+          setScheduledSends((prev) => prev.filter((row) => row.id !== item.id));
+          showSentNotice();
+          return;
+        }
+        const res = await hearthApi.sendQueuedNow(item.id);
+        if (res.status === "sent") {
+          setScheduledSends((prev) => prev.filter((row) => row.id !== item.id));
+          showSentNotice();
+          void loadSentThreads(
+            activeFolderRef.current.folder === "sent"
+              ? activeFolderRef.current.accountId
+              : ALL_ACCOUNT_ID,
+          ).catch(() => {});
+        } else if (res.error) {
+          setSentNotice({ message: res.error });
+        }
+      } catch (err) {
+        setSentNotice({
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setScheduledItemBusy(item.id, false);
+        void refreshScheduledSends();
+      }
+    },
+    [showDemoData, setScheduledItemBusy, refreshScheduledSends, loadSentThreads],
   );
 
   const handleSendOutboxItemNow = useCallback(
@@ -3076,6 +3510,10 @@ function MainApp() {
         onClassifyBacklog={handleClassifyBacklog}
         senderRules={shownSenderRules}
         onDeleteSenderRule={handleDeleteSenderRule}
+        backgroundHelperApi={
+          showDemoData ? browserFallbackBackgroundHelperApi : undefined
+        }
+        onBackgroundHelperStatusChange={setBackgroundHelperStatus}
       />
   ) : null;
 
@@ -3104,6 +3542,7 @@ function MainApp() {
         accounts={shownAccounts}
         accountTabSources={shownAccountTabSources}
         openThreadRequest={openThreadRequest}
+        openScheduledRequest={openScheduledRequest}
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
         dense={config.layout.density === "compact"}
@@ -3128,6 +3567,12 @@ function MainApp() {
         onEditOutboxItem={(item) => void handleEditOutboxItem(item)}
         onSendOutboxItemNow={(item) => void handleSendOutboxItemNow(item)}
         onRetryOutboxItem={(item) => void handleRetryOutboxItem(item)}
+        scheduledSends={scheduledSends}
+        busyScheduledIds={busyScheduledIds}
+        helperActive={helperActive}
+        onRescheduleScheduled={handleRescheduleScheduled}
+        onCancelScheduled={handleCancelScheduled}
+        onSendScheduledNow={handleSendScheduledNow}
         drafts={localDrafts}
         draftsCount={localDrafts.length}
         draftPrivacyBadge={draftPrivacyBadge}
@@ -3301,6 +3746,7 @@ function MainApp() {
               onCancelDraftRequest={handleCancelDraftRequest}
               onSend={handleSendMessage}
               sendDelaySeconds={resolveSendingDelaySeconds(config)}
+              helperActive={helperActive}
               onQueueSend={showDemoData ? handleDemoQueueSend : hearthApi.queueSend}
               onQueued={(result) => {
                 collapsedReplies.current.delete(draftKey);
@@ -3372,6 +3818,7 @@ function MainApp() {
         onSend={handleSendMessage}
         onSendWithIdempotency={handleSendMessage}
         sendDelaySeconds={resolveSendingDelaySeconds(config)}
+        helperActive={helperActive}
         onQueueSend={showDemoData ? handleDemoQueueSend : hearthApi.queueSend}
         onQueued={(result) => {
           setComposeOpen(false);
@@ -3443,6 +3890,67 @@ function MainApp() {
           </div>
         );
       })()}
+
+      {scheduleToast && (
+        <div
+          className={`toast triage-toast schedule-toast visible${sendDelayToast || renderedSendDelayToast ? " is-stacked" : ""}`}
+          role="status"
+          aria-live="polite"
+          data-testid={
+            scheduleToast.kind === "scheduled"
+              ? "schedule-toast"
+              : "schedule-canceled-toast"
+          }
+        >
+          <div className="schedule-toast-row">
+            <span className="toast-message">
+              {scheduleToast.kind === "scheduled"
+                ? `Scheduled for ${formatScheduledTimeLabel(scheduleToast.sendAt)}`
+                : "Schedule canceled"}
+            </span>
+            <span className="send-delay-toast-sep" aria-hidden="true">
+              {" · "}
+            </span>
+            <button
+              type="button"
+              className="btn-undo"
+              data-testid={
+                scheduleToast.kind === "scheduled"
+                  ? "schedule-toast-undo"
+                  : "schedule-canceled-toast-undo"
+              }
+              disabled={Boolean(scheduleToast.undoing)}
+              onClick={() =>
+                void (scheduleToast.kind === "scheduled"
+                  ? handleUndoScheduleToast()
+                  : handleUndoScheduleCanceledToast())
+              }
+            >
+              Undo
+            </button>
+          </div>
+          {scheduleToast.kind === "scheduled" && scheduleToast.showFirstTimeNote && (
+            <div
+              className="schedule-toast-note"
+              data-testid="schedule-first-time-note"
+            >
+              {"Scheduled messages send on time even if Hearth is closed. Change this in "}
+              <button
+                type="button"
+                className="schedule-toast-link"
+                data-testid="schedule-first-time-settings-link"
+                onClick={() => {
+                  setScheduleToast(null);
+                  openSettings("sending");
+                }}
+              >
+                Settings → Sending
+              </button>
+              {"."}
+            </div>
+          )}
+        </div>
+      )}
 
       {!sendDelayToast &&
         !renderedSendDelayToast &&

@@ -29,6 +29,12 @@ use crate::events::{
     ResetEncryptedMailCacheResult, StorageLifecycleState, StorageStatus, StorageUnlockErrorReason,
 };
 use crate::fake_provider::FakeMailProvider;
+use crate::send_helper::{
+    MockSendHelperRegistration, OsSendHelperRegistration, SendHelperRegistration,
+};
+use crate::send_lock::{
+    acquire_full_app_running_lock, write_scheduled_send_hint, OsFileLock, ScheduledSendHint,
+};
 use crate::storage;
 
 const MAX_PRE_CANCELLED_DRAFT_IDS: usize = 64;
@@ -86,6 +92,12 @@ pub fn unlock_error_to_status(err: &DbUnlockError) -> StorageStatus {
         DbUnlockError::OpenFailed(detail) => {
             StorageStatus::locked(StorageUnlockErrorReason::WrongKey, Some(detail.clone()))
         }
+        DbUnlockError::NewerSchemaVersion { found, supported } => StorageStatus::locked(
+            StorageUnlockErrorReason::WrongKey,
+            Some(format!(
+                "Database schema version {found} is newer than supported version {supported}."
+            )),
+        ),
     }
 }
 
@@ -231,6 +243,10 @@ pub struct AppState {
     pub gmail_provider: Arc<GmailProvider>,
     pub imap_provider: Arc<ImapProvider>,
     pub outlook_provider: Arc<OutlookProvider>,
+    provider_override: Option<Arc<dyn MailProvider>>,
+    pub send_helper: Arc<dyn SendHelperRegistration>,
+    full_app_lock: Arc<Mutex<Option<OsFileLock>>>,
+    dispatcher_lock: Arc<Mutex<Option<OsFileLock>>>,
     sync_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     op_drain_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     rate_limited_until: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
@@ -307,6 +323,11 @@ impl AppState {
         let outlook_provider = Arc::new(OutlookProvider::new());
 
         let is_ready = initial_storage_status.status == StorageLifecycleState::Ready;
+        let send_helper: Arc<dyn SendHelperRegistration> = if demo_mode || cfg!(test) {
+            Arc::new(MockSendHelperRegistration::default())
+        } else {
+            Arc::new(OsSendHelperRegistration)
+        };
         let state = Self {
             db,
             db_path,
@@ -318,6 +339,10 @@ impl AppState {
             gmail_provider,
             imap_provider,
             outlook_provider,
+            provider_override: None,
+            send_helper,
+            full_app_lock: Arc::new(Mutex::new(None)),
+            dispatcher_lock: Arc::new(Mutex::new(None)),
             sync_locks: Arc::new(Mutex::new(HashMap::new())),
             op_drain_locks: Arc::new(Mutex::new(HashMap::new())),
             rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
@@ -806,6 +831,184 @@ impl AppState {
         Self::with_mode(db, secrets, config_path, true).expect("demo test app state")
     }
 
+    /// Replaces the OS background send helper manager (used in tests for deterministic assertions).
+    pub fn with_send_helper(mut self, send_helper: Arc<dyn SendHelperRegistration>) -> Self {
+        self.send_helper = send_helper;
+        self
+    }
+
+    /// Builds a minimal headless `AppState` for the `--background-send` helper process.
+    ///
+    /// - Wires Gmail, IMAP, and Outlook providers to the encrypted SQLCipher DB (recording all
+    ///   network requests in the local `network_log`, AC 102).
+    /// - Never seeds demo data, never touches OS Login Items / Task Scheduler, never starts sync
+    ///   or AI pipelines.
+    pub fn for_background_helper(
+        db: Database,
+        db_path: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        config_path: PathBuf,
+        provider_override: Option<Arc<dyn MailProvider>>,
+    ) -> hearth_core::Result<Self> {
+        let initial_config = load_or_default_config(&config_path)?;
+        let env_client = env_oauth_client();
+        let gmail_cfg = GmailConfig {
+            client_id: env_client
+                .as_ref()
+                .map(|c| c.client_id.clone())
+                .unwrap_or_default(),
+            client_secret: env_client.and_then(|c| c.client_secret),
+            ..GmailConfig::default()
+        };
+        let gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            gmail_cfg,
+            Arc::clone(&secrets),
+            Arc::new(GmailDbNetworkLogSink::new(db.clone())),
+        ));
+        let imap_provider = Arc::new(ImapProvider::with_dependencies(
+            ImapConfig::default(),
+            db.clone(),
+            Arc::clone(&secrets),
+        ));
+        let fake_provider = Arc::new(FakeMailProvider::new());
+        let outlook_provider = Arc::new(OutlookProvider::new());
+
+        Ok(Self {
+            db,
+            db_path: Some(db_path),
+            secrets,
+            config_path,
+            config: Arc::new(RwLock::new(initial_config)),
+            demo_mode: false,
+            fake_provider,
+            gmail_provider,
+            imap_provider,
+            outlook_provider,
+            provider_override,
+            send_helper: Arc::new(MockSendHelperRegistration::default()),
+            full_app_lock: Arc::new(Mutex::new(None)),
+            dispatcher_lock: Arc::new(Mutex::new(None)),
+            sync_locks: Arc::new(Mutex::new(HashMap::new())),
+            op_drain_locks: Arc::new(Mutex::new(HashMap::new())),
+            rate_limited_until: Arc::new(Mutex::new(HashMap::new())),
+            spam_synced_accounts: Arc::new(Mutex::new(HashSet::new())),
+            sent_backfill_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            v4_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
+            v6_reclassify_lock: Arc::new(tokio::sync::Mutex::new(())),
+            draft_cancels: DraftCancelRegistry::default(),
+            attachment_cancels: DraftCancelRegistry::default(),
+            send_dispatcher_notify: Arc::new(tokio::sync::Notify::new()),
+            allow_quit_with_queued: Arc::new(AtomicBool::new(false)),
+            sync_scheduler_tx: Arc::new(Mutex::new(None)),
+            storage_status: Arc::new(RwLock::new(StorageStatus::ready(true))),
+            runtime_started: Arc::new(AtomicBool::new(false)),
+            recovery_lock: Arc::new(tokio::sync::Mutex::new(())),
+        })
+    }
+
+    /// Directory containing the SQLite database, lock files, and non-secret wake hint.
+    pub fn lock_dir(&self) -> Option<PathBuf> {
+        self.db_path
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+    }
+
+    /// Acquires `send-dispatcher-app.lock` for the full app so headless `--background-send`
+    /// launches immediately yield while Hearth Mail is open (AC 100).
+    pub fn acquire_full_app_lock(&self) {
+        if self.demo_mode {
+            return;
+        }
+        let Some(lock_dir) = self.lock_dir() else {
+            return;
+        };
+        if let Ok(Some(lock)) = acquire_full_app_running_lock(&lock_dir) {
+            let mut guard = self
+                .full_app_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(lock);
+        }
+    }
+
+    /// Stores the active `send-dispatcher.lock` handle so clean quit can drop it deterministically.
+    pub fn set_dispatcher_lock(&self, lock: Option<OsFileLock>) {
+        let mut guard = self
+            .dispatcher_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = lock;
+    }
+
+    /// Releases both `send-dispatcher.lock` and `send-dispatcher-app.lock`.
+    pub fn release_send_locks(&self) {
+        {
+            let mut guard = self
+                .dispatcher_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
+        }
+        {
+            let mut guard = self
+                .full_app_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
+        }
+    }
+
+    /// Updates the non-secret `scheduled-send-hint.json` file alongside the DB.
+    pub fn sync_scheduled_send_hint(&self) {
+        if !self.is_storage_ready() {
+            return;
+        }
+        let Some(lock_dir) = self.lock_dir() else {
+            return;
+        };
+        let has_scheduled = hearth_core::count_active_scheduled_sends(&self.db).unwrap_or(0) > 0;
+        let earliest_due_utc = hearth_core::earliest_upcoming_scheduled_due(&self.db)
+            .ok()
+            .flatten();
+        let _ = write_scheduled_send_hint(
+            &lock_dir,
+            &ScheduledSendHint {
+                has_scheduled,
+                earliest_due_utc,
+            },
+        );
+    }
+
+    /// Returns `true` if a scheduled send is due within `window` from now.
+    pub fn has_scheduled_send_due_within(&self, window: chrono::Duration) -> bool {
+        if !self.is_storage_ready() {
+            return false;
+        }
+        hearth_core::earliest_upcoming_scheduled_due(&self.db)
+            .ok()
+            .flatten()
+            .is_some_and(|due| due <= Utc::now() + window)
+    }
+
+    /// Performs Phase 3 clean-quit handoff: updates the non-secret wake hint, releases both
+    /// single-sender OS locks, and kicks the background helper on Windows when a scheduled
+    /// message is due within 6 minutes (so "schedule for 2 min from now and immediately quit"
+    /// still sends on time without waiting for the 5-minute Task Scheduler tick).
+    pub fn prepare_clean_quit(&self) {
+        self.sync_scheduled_send_hint();
+        let helper_enabled = self
+            .read_config()
+            .map(|c| c.sending.background_send_helper_enabled)
+            .unwrap_or(true);
+        let should_kick = !self.demo_mode
+            && helper_enabled
+            && self.has_scheduled_send_due_within(chrono::Duration::minutes(6));
+        self.release_send_locks();
+        if should_kick {
+            self.send_helper.kick_background_helper();
+        }
+    }
+
     pub fn default_keychain() -> Arc<dyn SecretStore> {
         Arc::new(KeychainSecretStore::default())
     }
@@ -841,7 +1044,14 @@ impl AppState {
         Ok(())
     }
 
+    pub fn has_provider_override(&self) -> bool {
+        self.provider_override.is_some()
+    }
+
     pub fn mail_provider_for(&self, kind: MailProviderKind) -> Arc<dyn MailProvider> {
+        if let Some(ref provider) = self.provider_override {
+            return Arc::clone(provider);
+        }
         if self.demo_mode {
             return Arc::clone(&self.fake_provider) as Arc<dyn MailProvider>;
         }

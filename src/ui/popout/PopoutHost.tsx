@@ -18,8 +18,10 @@ import {
   BROWSER_DEMO_CATEGORIES,
   BROWSER_DEMO_CONFIG,
   BROWSER_DEMO_FETCHED,
+  browserFallbackBackgroundHelperApi,
   browserFallbackCancelDraftRequest,
   browserFallbackGenerateDraft,
+  browserFallbackQueueSend,
   browserFallbackSendMessage,
   createBrowserFallbackInboxApi,
 } from "../../demoFallback";
@@ -133,6 +135,7 @@ export function PopoutHost({
     return profile ? getDraftProfilePrivacyBadge(profile) : null;
   });
   const [configLoaded, setConfigLoaded] = useState(browserDemo);
+  const [helperActive, setHelperActive] = useState<boolean>(true);
   const [zoom, setZoom] = useState(() => readStoredZoomFactor());
   const zoomDeduperRef = useRef(createZoomActionDeduper());
   const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
@@ -603,6 +606,54 @@ export function PopoutHost({
   const effectiveSendDelaySeconds = isDemoFallback
     ? 0
     : resolveSendingDelaySeconds(effectiveConfig);
+  const configHelperEnabled =
+    effectiveConfig?.sending?.background_send_helper_enabled ?? true;
+  useEffect(() => {
+    let active = true;
+    const refreshHelperStatus = () => {
+      if (isDemoFallback || browserDemo) {
+        void browserFallbackBackgroundHelperApi
+          .getStatus()
+          .then((status) => {
+            if (active) {
+              setHelperActive(
+                configHelperEnabled && status.enabled && status.registered && !status.os_disabled,
+              );
+            }
+          })
+          .catch(() => {
+            if (active) setHelperActive(configHelperEnabled);
+          });
+        return;
+      }
+      if (typeof hearthApi.getBackgroundSendHelperStatus !== "function") {
+        setHelperActive(configHelperEnabled);
+        return;
+      }
+      void hearthApi
+        .getBackgroundSendHelperStatus()
+        .then((status) => {
+          if (active) {
+            setHelperActive(
+              configHelperEnabled && status.enabled && status.registered && !status.os_disabled,
+            );
+          }
+        })
+        .catch(() => {
+          if (active) setHelperActive(configHelperEnabled);
+        });
+    };
+    refreshHelperStatus();
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", refreshHelperStatus);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", refreshHelperStatus);
+      }
+    };
+  }, [browserDemo, isDemoFallback, configHelperEnabled]);
   const activeDraftProfile = effectiveConfig
     ? effectiveConfig.drafting.profiles[effectiveConfig.drafting.active]
     : undefined;
@@ -674,7 +725,8 @@ export function PopoutHost({
         onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
         onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
         sendDelaySeconds={effectiveSendDelaySeconds}
-        onQueueSend={isDemoFallback ? undefined : hearthApi.queueSend}
+        helperActive={helperActive}
+        onQueueSend={isDemoFallback ? browserFallbackQueueSend : hearthApi.queueSend}
         onQueued={() => { sent.current = true; close(); }}
         onCheckSent={isDemoFallback ? async (idempotency_key) => ({
           idempotency_key,
@@ -739,7 +791,8 @@ export function PopoutHost({
             onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
             onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
             sendDelaySeconds={effectiveSendDelaySeconds}
-            onQueueSend={isDemoFallback ? undefined : hearthApi.queueSend}
+            helperActive={helperActive}
+            onQueueSend={isDemoFallback ? browserFallbackQueueSend : hearthApi.queueSend}
             onQueued={() => { sent.current = true; close(); }}
             onCollapse={close}
             onDiscard={() => { sent.current = true; close(); }}

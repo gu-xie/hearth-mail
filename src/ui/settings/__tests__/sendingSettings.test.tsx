@@ -42,6 +42,8 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
     expect(resolveSendingDelaySeconds(legacyConfig)).toBe(10);
     expect(stripSecretsFromConfig(legacyConfig).sending).toEqual({
       delay_seconds: 10,
+      background_send_helper_enabled: true,
+      scheduled_send_notice_seen: false,
     });
     expect(validateAppConfig(legacyConfig)).toEqual([]);
   });
@@ -107,12 +109,12 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
 
     expect(onConfigChange).toHaveBeenCalledWith(
       expect.objectContaining({
-        sending: { delay_seconds: 30 },
+        sending: expect.objectContaining({ delay_seconds: 30 }),
       }),
     );
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
-        sending: { delay_seconds: 30 },
+        sending: expect.objectContaining({ delay_seconds: 30 }),
       }),
     );
   });
@@ -141,7 +143,7 @@ describe("SendingSettings and send-delay config defaults (Product Decision #3)",
 
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
-        sending: { delay_seconds: 0 },
+        sending: expect.objectContaining({ delay_seconds: 0 }),
       }),
     );
   });
