@@ -33,7 +33,8 @@ Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React
 
 - **Split inbox.** Gmail's own tabs (Primary, Social, Promotions, Updates, Forums), with Updates split into Receipts, Shipping, Security and Notifications. **Needs Reply** collects threads waiting on you from every category. New mail appears at the top of the list and pushes older mail down.
 - **Keyboard-first.** Single keys for triage, local search (`/` or `Ctrl+F` on Windows), a command palette (`⌘K` / `Ctrl+K`), multi-select, and pop-out windows for threads and compose.
-- **Write and reply.** Rich-text compose with a `/` slash menu (AI, Format and Insert commands), per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing.
+- **Write and reply.** Rich-text compose with a `/` slash menu (AI, Format and Insert commands), per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing, and forwards carry over the original attachments and inline images.
+- **Attachments and inline images.** Add file attachments and inline images in New Message, inline replies, and pop-out compose windows via the paperclip button (`⌘⇧A` / `Ctrl+Shift+A`), drag-and-drop, paste, or the `/` menu. Inline images support resize presets (**Small**, **Medium**, **Large**, **Original**) and drag handles, alt text, automatic HEIC-to-JPEG conversion, EXIF and location metadata stripping, and zero remote image fetches. Messages support up to **25 MB encoded total** and **50 items**, and block executable file types (including inside `.zip` archives).
 - **Dark mode for HTML emails.** In dark mode, light HTML email bodies are darkened automatically (Dark Reader style) while preserving hue and leaving images alone. **Settings → Appearance & Shortcuts** offers **Always**, **Only when needed** (default), and **Off**, and pressing `H` or clicking the header icon toggles **Show original** (with an optional per-sender Remember choice). Everything runs locally: stored messages stay unchanged, forwarding uses the original, and behavior is identical on macOS and Windows.
 - **Sent, Outbox and undo send.** Sent mail and messages waiting to go out share one view. After you press Send, a message waits 10 seconds by default so you can undo it (returning the message to Drafts and reopening the composer). You can set the delay from Off to 5 minutes.
 - **AI sorting and drafting (optional).** Sorting runs on a model on your computer, a server on your network, or a cloud provider you choose. In the editor, AI suggests text as you type (press `Tab` to accept or `Esc` to dismiss), and `⌘J` / `Ctrl+J` (or the selection toolbar: **Shorten**, **Friendlier**, **Fix grammar**, **Custom…**) asks AI to rewrite or shorten. Every AI change is shown inline for review before it is kept. AI never sends mail.
@@ -70,11 +71,11 @@ Setup starts by asking for your mail provider. Hearth Mail connects directly to 
 
 ## Privacy
 
-- **Your mail stays on your device.** Mail, drafts, signatures, contacts and the search index are stored in a local SQLite database: `~/Library/Application Support/Hearth Mail/` on macOS and `%LOCALAPPDATA%\Hearth Mail\` on Windows (`config.toml` stays in `%APPDATA%\Hearth Mail\` on Windows).
-- **Encrypted at rest.** Mail stored on your device is encrypted with SQLCipher using a key kept in macOS Keychain, or Windows Credential Manager on Windows. This is set up automatically with no passphrase to manage.
+- **Your mail stays on your device.** Mail, drafts, signatures, contacts and the search index are stored in an encrypted local SQLite database: `~/Library/Application Support/Hearth Mail/` on macOS and `%LOCALAPPDATA%\Hearth Mail\` on Windows (`config.toml` stays in `%APPDATA%\Hearth Mail\` on Windows). Attachment and inline-image bytes for drafts are stored in the same encrypted local SQLite database—never in plaintext files or IndexedDB—and are cleaned up when references are removed or accounts are deleted.
+- **Encrypted at rest.** Mail, drafts, attachments and inline images stored on your device are encrypted with SQLCipher using a key kept in macOS Keychain, or Windows Credential Manager on Windows. This is set up automatically with no passphrase to manage.
 - **Credentials and keys are stored by the operating system:** OAuth tokens, app passwords, optional AI API keys and the local database encryption key are stored in macOS Keychain, or Windows Credential Manager on Windows.
 - **Hearth runs no mail servers.** Mail syncs between your computer and your provider.
-- **AI is optional and local by default.** If you point Hearth at a cloud AI provider with your own key, the mail text needed for sorting or drafting goes to that provider. Every AI endpoint shows a badge for where it runs ("Stays on this Mac" / "Stays on this PC", "Stays on your network" or "External Cloud"), and the composer always shows where AI requests go. **Local-only mode** blocks cloud AI and update checks.
+- **AI is optional and local by default.** If you point Hearth at a cloud AI provider with your own key, the mail text needed for sorting or drafting goes to that provider. Every AI endpoint shows a badge for where it runs ("Stays on this Mac" / "Stays on this PC", "Stays on your network" or "Sends email text"), and the composer always shows where AI requests go. **Local-only mode** blocks cloud AI and update checks.
 - **No telemetry.** No analytics, tracking or ads.
 - **Manual send only.** A message goes out only when you press Send. AI drafts are never sent on their own.
 - **What left your computer.** Every outbound request is logged locally under **Settings → What Left My Mac** (or **What Left My PC** on Windows). Outbound traffic goes to your mail provider, Google (for sign-in and, if granted, contacts), an AI provider only if you configured one, and GitHub for update and release-notes checks.
@@ -83,7 +84,7 @@ Full details: [Privacy Policy](https://hearthmail.app/privacy.html).
 
 ## Keyboard shortcuts
 
-Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+J`, `Ctrl+,`), plus `Ctrl+F` for search, `F5` to sync, `Menu` or `Shift+F10` for the thread context menu, and `Alt` to toggle the menu bar.
+Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+Shift+A`, `Ctrl+J`, `Ctrl+,`), plus `Ctrl+F` for search, `F5` to sync, `Menu` or `Shift+F10` for the thread context menu, and `Alt` to toggle the menu bar.
 
 | Action | Shortcut |
 |---|---|
@@ -101,6 +102,7 @@ Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `�
 | Command palette | `⌘K` |
 | Go to Inbox / Archived / Starred / Drafts | `G` then `I` / `A` / `S` / `D` |
 | Send | `⌘↵` |
+| Attach files (in compose) | `⌘⇧A` |
 | Ask AI (in compose) | `⌘J` |
 | Zoom in / out / reset | `⌘+` / `⌘-` / `⌘0` (`Ctrl+=` / `Ctrl+-` / `Ctrl+Numpad0` or `Ctrl+Shift+0` on Windows) |
 | Thread context menu (Windows) | `Menu` or `Shift+F10` |

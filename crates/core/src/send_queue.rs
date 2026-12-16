@@ -14,9 +14,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::Database;
+use crate::draft_attachments::{
+    pin_attachments_for_send_in_conn, unpin_and_cleanup_sent_in_conn,
+    unpin_and_restore_draft_in_conn,
+};
 use crate::error::{HearthError, Result};
 use crate::outbox::{mark_pending_intent_unknown_in_conn, query_intent_in_conn, SendIntentStatus};
-use crate::types::{EmailAddress, UserInitiatedSend};
+use crate::types::{EmailAddress, OutgoingAttachment, UserInitiatedSend};
 
 const LAUNCH_RECONCILE_UNKNOWN_ERR: &str =
     "App restarted while sending; checking Sent before retrying.";
@@ -158,6 +162,8 @@ pub struct QueuedSendPayload {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub in_reply_to_message_id: Option<String>,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
     /// HARD RULE #1: Must be `true` from an explicit user Send action.
     pub user_confirmed_send: bool,
 }
@@ -177,6 +183,14 @@ impl QueuedSendPayload {
             self.thread_id.clone(),
             self.user_confirmed_send,
         )
+    }
+
+    /// Converts this queued payload into a validated [`UserInitiatedSend`] with resolved attachments.
+    pub fn to_user_initiated_send_with_attachments(
+        &self,
+        attachments: Vec<OutgoingAttachment>,
+    ) -> Result<UserInitiatedSend> {
+        Ok(self.to_user_initiated_send()?.with_attachments(attachments))
     }
 }
 
@@ -291,6 +305,15 @@ pub fn enqueue_send(db: &Database, input: NewQueuedSend) -> Result<SendQueueRow>
                 now_str,
             ],
         )?;
+        if !input.payload.attachment_ids.is_empty() {
+            pin_attachments_for_send_in_conn(
+                &tx,
+                &id,
+                &account_id,
+                &input.payload.attachment_ids,
+                &now_str,
+            )?;
+        }
         let row = query_row_by_id_in_conn(&tx, &id)?.ok_or_else(|| {
             HearthError::NotFound(format!("send_queue row '{id}' missing after insert"))
         })?;
@@ -511,9 +534,14 @@ pub fn claim_send_by_id(db: &Database, id: &str) -> Result<Option<SendQueueRow>>
     })
 }
 
-/// Atomically cancels a `queued` row by transitioning it to `undone`.
+/// Atomically cancels a `queued` or `failed` row by transitioning it to `undone`,
+/// removing its `send_queue_attachments` pins, and resetting `draft_released = 0` so the
+/// reopened draft owns its attachments again (AC 48, AC 54).
 ///
-/// If the dispatcher already claimed the row (`sending` or later), returns
+/// Preserves `last_error` on the returned [`SendQueueRow`] so failed sends returned to Drafts
+/// surface the provider rejection reason.
+///
+/// If the dispatcher already claimed the row (`sending`, `sent`, `unknown`, `undone`), returns
 /// [`UndoQueuedSendOutcome::AlreadySending`] without modifying the row so Undo racing
 /// the dispatcher never allows a send after Undo succeeds.
 pub fn undo_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome> {
@@ -529,10 +557,11 @@ pub fn undo_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome
              SET status = 'undone',
                  status_detail = NULL,
                  updated_at = ?2
-             WHERE id = ?1 AND status = 'queued'",
+             WHERE id = ?1 AND status IN ('queued', 'failed')",
             params![trimmed, now_str],
         )?;
         if affected == 1 {
+            let _ = unpin_and_restore_draft_in_conn(&tx, trimmed, &now_str)?;
             let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
                 HearthError::NotFound(format!("send_queue row '{trimmed}' missing after undo"))
             })?;
@@ -548,7 +577,14 @@ pub fn undo_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome
     })
 }
 
-/// Marks a `send_queue` row as `sent`.
+/// Atomically reclaims a `queued` or `failed` `send_queue` row back to Drafts for editing
+/// (`status -> 'undone'`, unpinning `send_queue_attachments` and resetting `draft_released = 0`).
+pub fn edit_queued_send(db: &Database, id: &str) -> Result<UndoQueuedSendOutcome> {
+    undo_queued_send(db, id)
+}
+
+/// Marks a `send_queue` row as `sent`, unpins `send_queue_attachments`, and deletes any
+/// released unpinned `draft_attachments` + 0-ref blobs in the same transaction.
 pub fn mark_sent(db: &Database, id: &str) -> Result<SendQueueRow> {
     let trimmed = id.trim();
     let now_str = format_utc_ts(Utc::now());
@@ -568,6 +604,7 @@ pub fn mark_sent(db: &Database, id: &str) -> Result<SendQueueRow> {
                 "send_queue row '{trimmed}' not found"
             )));
         }
+        let _ = unpin_and_cleanup_sent_in_conn(&tx, trimmed)?;
         let row = query_row_by_id_in_conn(&tx, trimmed)?.ok_or_else(|| {
             HearthError::NotFound(format!("send_queue row '{trimmed}' missing after update"))
         })?;
@@ -744,6 +781,7 @@ pub fn reconcile_sending_on_launch(db: &Database) -> Result<LaunchReconcileSumma
                              WHERE id = ?1 AND status = 'sending'",
                             params![row.id, now_str],
                         )?;
+                        let _ = unpin_and_cleanup_sent_in_conn(&tx, &row.id)?;
                         summary.marked_sent.push(row.id);
                     }
                     SendIntentStatus::Pending => {
@@ -962,6 +1000,7 @@ mod tests {
             body_html: Some("<p>Everything is <b>on track</b>.</p>".to_string()),
             thread_id: Some("thr-1".to_string()),
             in_reply_to_message_id: Some("<msg-0@example.com>".to_string()),
+            attachment_ids: vec![],
             user_confirmed_send: confirmed,
         }
     }
@@ -1339,6 +1378,7 @@ mod tests {
             body_html: Some(original_html.to_string()),
             in_reply_to_message_id: None,
             thread_id: None,
+            attachment_ids: vec![],
             user_confirmed_send: true,
         };
 
@@ -1420,5 +1460,102 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(claim_send_by_id(&db, "q-ac20-2").unwrap().is_none());
+    }
+
+    #[test]
+    fn enqueue_rejects_foreign_or_missing_attachments_and_reconcile_sent_cleans_up_pins() {
+        use crate::draft_attachments::{
+            get_draft_attachment, insert_draft_attachment, DraftAttachmentInsert,
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "one@example.com");
+        seed_account(&db, "acc-2", "two@example.com");
+
+        let att_acc1 = insert_draft_attachment(
+            &db,
+            DraftAttachmentInsert {
+                id: Some("att-1".to_string()),
+                draft_id: "draft-1".to_string(),
+                account_id: "acc-1".to_string(),
+                file_name: "spec.txt".to_string(),
+                mime_type: "text/plain".to_string(),
+                bytes: b"hello".to_vec(),
+                is_inline: false,
+                content_id: None,
+                display_width: None,
+                alt_text: None,
+                width: None,
+                height: None,
+                original_bytes: None,
+                original_width: None,
+                original_height: None,
+                use_original_size: false,
+            },
+        )
+        .unwrap();
+
+        // Cross-account attachment ID must be rejected transactionally.
+        let mut cross_payload = sample_payload("acc-2", true);
+        cross_payload.attachment_ids = vec![att_acc1.id.clone()];
+        let err = enqueue_send(
+            &db,
+            NewQueuedSend {
+                id: Some("q-cross".to_string()),
+                idempotency_key: "k-cross".to_string(),
+                account_id: "acc-2".to_string(),
+                draft_id: Some("draft-2".to_string()),
+                kind: SendQueueKind::New,
+                payload: cross_payload,
+                send_at: Utc::now(),
+            },
+        )
+        .expect_err("cross-account attachment must fail enqueue");
+        assert!(matches!(err, HearthError::NotFound(_)));
+        assert!(get_queued_send(&db, "q-cross").unwrap().is_none());
+
+        // Enqueue with acc-1's own attachment, simulate crash after provider send confirmed,
+        // and verify launch reconcile `Sent` unpins and prunes both row and blob.
+        let mut ok_payload = sample_payload("acc-1", true);
+        ok_payload.attachment_ids = vec![att_acc1.id.clone()];
+        enqueue_send(
+            &db,
+            NewQueuedSend {
+                id: Some("q-crash-sent".to_string()),
+                idempotency_key: "k-crash-sent".to_string(),
+                account_id: "acc-1".to_string(),
+                draft_id: Some("draft-1".to_string()),
+                kind: SendQueueKind::New,
+                payload: ok_payload,
+                send_at: Utc::now(),
+            },
+        )
+        .unwrap();
+        claim_send_by_id(&db, "q-crash-sent").unwrap().unwrap();
+        begin_send_intent(
+            &db,
+            NewSendIntent {
+                idempotency_key: "k-crash-sent".to_string(),
+                account_id: "acc-1".to_string(),
+                thread_id: None,
+                to: vec![],
+                cc: vec![],
+                subject: "Sub".to_string(),
+                body_hash: compute_body_hash("Sub", "Body", None),
+            },
+        )
+        .unwrap();
+        mark_send_intent_sent(&db, "k-crash-sent", "p-msg-1").unwrap();
+
+        let summary = reconcile_sending_on_launch(&db).unwrap();
+        assert_eq!(summary.marked_sent, vec!["q-crash-sent"]);
+        assert!(get_draft_attachment(&db, "acc-1", "att-1").unwrap().is_none());
+
+        let remaining_blobs: i64 = db
+            .with_connection(|c| {
+                Ok(c.query_row("SELECT COUNT(*) FROM draft_attachment_blobs", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(remaining_blobs, 0);
     }
 }

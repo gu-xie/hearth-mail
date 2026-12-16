@@ -47,7 +47,8 @@ function getScopeFilters(): ReadonlyArray<{ id: NetworkScopeFilter; label: strin
     { id: "all", label: "All" },
     { id: "on_this_mac", label: onThisDeviceTitle() },
     { id: "on_your_network", label: "Network" },
-    { id: "external_host", label: "Cloud" },
+    { id: "external_host", label: "Sends email text" },
+    { id: "other", label: "Mail & App" },
   ];
 }
 
@@ -149,7 +150,7 @@ export function NetworkLogView({
   );
 
   // Overall distribution bar always shows full traffic breakdown across all entries
-  // so users can immediately see how traffic splits across Mac / LAN / External Cloud.
+  // so users can immediately see how traffic splits across device, LAN, email-text cloud AI, and Mail & App.
   const overallDistribution = useMemo(
     () => summarizeTrafficDistribution(entries),
     [entries],
@@ -205,9 +206,15 @@ export function NetworkLogView({
       },
       {
         id: "cloud",
-        label: "External Cloud",
+        label: "Sends email text",
         count: overallDistribution.externalCloud,
         tone: "cloud",
+      },
+      {
+        id: "other",
+        label: "Mail & App",
+        count: overallDistribution.other,
+        tone: "other",
       },
     ];
     return items.map((item) => ({
@@ -442,7 +449,11 @@ export function NetworkLogView({
         ) : (
           <div className="hearth-dest-grid">
             {destinations.map((dest) => (
-              <article key={dest.key} className="hearth-dest-card">
+              <article
+                key={dest.key}
+                className="hearth-dest-card"
+                data-host={dest.host}
+              >
                 <div className="hearth-dest-card-head">
                   <div className="hearth-dest-host-wrap">
                     <span className="hearth-dest-host hearth-mono">
@@ -454,7 +465,7 @@ export function NetworkLogView({
                       </span>
                     )}
                   </div>
-                  <PrivacyBadge badge={dest.badge} />
+                  {dest.badge && <PrivacyBadge badge={dest.badge} />}
                 </div>
 
                 <div className="hearth-dest-purposes">
@@ -654,7 +665,7 @@ export function NetworkLogView({
                       entry.status_code < 300;
 
                     return (
-                      <tr key={entry.id}>
+                      <tr key={entry.id} data-entry-id={entry.id}>
                         <td
                           className="hearth-tabular hearth-mono hearth-net-time"
                           title={entry.created_at}
@@ -737,7 +748,11 @@ export function NetworkLogView({
                         </td>
                         <td>
                           <div className="hearth-net-scope-cell">
-                            <PrivacyBadge badge={badge} />
+                            {badge ? (
+                              <PrivacyBadge badge={badge} />
+                            ) : (
+                              <span className="hearth-net-scope-empty">—</span>
+                            )}
                           </div>
                         </td>
                       </tr>

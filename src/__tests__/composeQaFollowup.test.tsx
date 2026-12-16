@@ -172,10 +172,17 @@ describe("Compose v1 QA follow-up: deltas 1-6, Windows parity, and verify list (
       );
     });
 
-    // Neither composer renders the Send-later chevron or disabled paperclip
+    // Neither composer renders the deferred Send-later chevron; Phase 2 enables the paperclip button with Windows Ctrl+Shift+A
     expect(container.querySelectorAll(".btn-send-more")).toHaveLength(0);
     expect(container.querySelectorAll('[data-testid="send-later-btn"]')).toHaveLength(0);
-    expect(container.querySelectorAll('[data-testid="composer-attach-btn"]')).toHaveLength(0);
+    const attachBtns = [
+      ...container.querySelectorAll<HTMLButtonElement>('[data-testid="composer-attach-btn"]'),
+    ];
+    expect(attachBtns).toHaveLength(2);
+    for (const btn of attachBtns) {
+      expect(btn.disabled).toBe(false);
+      expect(btn.title).toContain("Ctrl+Shift+A");
+    }
 
     // Windows Ctrl shortcut hints across ReplyDraftCard, ComposeModal, and SlashMenu
     const text = container.textContent ?? "";

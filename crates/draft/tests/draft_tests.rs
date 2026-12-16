@@ -723,7 +723,7 @@ fn leaves_device_strictly_computed_from_endpoint_url() {
     .unwrap();
     assert!(cloud.leaves_device());
     assert!(cloud.privacy_badge().is_cloud);
-    assert_eq!(cloud.privacy_badge().label, "Sends email text to api.openai.com");
+    assert_eq!(cloud.privacy_badge().label, "Sends email text");
 
     // Ensure unused helper constructors compile cleanly.
     let _ = DenyCloudFallbackApprover;
@@ -1458,4 +1458,320 @@ async fn ac24_no_external_cloud_without_opt_in_when_local_ai_offline() {
         }),
         "only local loopback draft attempts may appear in network_log: {entries:?}"
     );
+}
+
+#[tokio::test]
+async fn ghost_request_retries_without_reasoning_effort_and_stop_on_http_400_and_422() {
+    let (base_url, captured) = spawn_mock_server(vec![
+        // 1a) ContinuationGhost rejected with HTTP 400 for reasoning_effort/stop
+        MockHttpResponse::status(
+            "400 Bad Request",
+            r#"{"error":{"message":"unknown parameter: reasoning_effort"}}"#,
+        ),
+        // 1b) Manual-aligned retry succeeds (and includes a trailing paragraph that must be trimmed)
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "content": "for sending the schedule.\n\nLet me know if anything else comes up."
+                }
+            }]
+        })),
+        // 2a) InitialGhost rejected with HTTP 422
+        MockHttpResponse::status(
+            "422 Unprocessable Entity",
+            r#"{"error":{"message":"reasoning_effort=none is unsupported"}}"#,
+        ),
+        // 2b) InitialGhost retry without reasoning_effort succeeds
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "message": {
+                    "content": "Thanks for reaching out — Tuesday morning works for me."
+                }
+            }]
+        })),
+    ])
+    .await;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "lan",
+        &base_url,
+        "qwen2.5:7b",
+        None,
+        Duration::from_secs(5),
+        Arc::new(InMemorySecretStore::new()),
+        sqlite_network_log_sink(db.clone()),
+    )
+    .expect("build provider");
+
+    let cont_resp = provider
+        .draft(DraftRequest {
+            request_id: "req-cont-400".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            subject: Some("Project schedule".to_string()),
+            typed_prefix: Some("Thanks ".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("continuation ghost should succeed on compatibility retry");
+    assert_eq!(cont_resp.body_text, "for sending the schedule.");
+
+    let init_resp = provider
+        .draft(DraftRequest {
+            request_id: "req-init-422".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Reply,
+            thread_context: Some("Can we meet Tuesday morning?".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::InitialGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("initial ghost should succeed on compatibility retry");
+    assert_eq!(
+        init_resp.body_text,
+        "Thanks for reaching out — Tuesday morning works for me."
+    );
+
+    let reqs = captured.lock().expect("capture lock");
+    assert_eq!(reqs.len(), 4);
+
+    // Attempt 1a sent ghost fields; attempt 1b stripped them and bumped max_tokens to 512.
+    let b0: serde_json::Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(b0["reasoning_effort"], "none");
+    assert_eq!(b0["stop"], serde_json::json!(["\n\n"]));
+    assert_eq!(b0["max_tokens"], 60);
+
+    let b1: serde_json::Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert!(b1.get("reasoning_effort").is_none());
+    assert!(b1.get("stop").is_none());
+    assert_eq!(b1["max_tokens"], 512);
+
+    // Attempt 2a sent reasoning_effort; attempt 2b omitted it.
+    let b2: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
+    assert_eq!(b2["reasoning_effort"], "none");
+    assert_eq!(b2["max_tokens"], 240);
+
+    let b3: serde_json::Value = serde_json::from_str(&reqs[3].body).unwrap();
+    assert!(b3.get("reasoning_effort").is_none());
+    assert!(b3.get("stop").is_none());
+    assert_eq!(b3["max_tokens"], 512);
+
+    // Every HTTP attempt (both failed and retried) is logged to network_log (Hard Rule #3).
+    let logs = db.list_network_log(20).expect("network logs");
+    assert_eq!(logs.len(), 4);
+}
+
+#[tokio::test]
+async fn ghost_request_retries_with_manual_token_budget_when_reasoning_model_returns_empty_content() {
+    let (base_url, captured) = spawn_mock_server(vec![
+        // 1a) Reasoning model exhausts 60-token budget on hidden reasoning_content -> empty content
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "Let me analyze the email context carefully..."
+                }
+            }]
+        })),
+        // 1b) Retry with 512 tokens returns <think>...</think> + actual continuation
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "<think>Quick check of tone.</think>\nfor the quick update.\n\nBest regards"
+                }
+            }]
+        })),
+        // 2a & 2b) Both attempts exhaust reasoning budget -> clear reasoning error
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": { "role": "assistant", "content": "<think>Still thinking..." }
+            }]
+        })),
+        MockHttpResponse::ok_json(serde_json::json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": { "role": "assistant", "content": "", "reasoning": "Still thinking..." }
+            }]
+        })),
+    ])
+    .await;
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let provider = OpenAiCompatibleDraftProvider::new(
+        "lan",
+        &base_url,
+        "reasoning-local",
+        None,
+        Duration::from_secs(5),
+        Arc::new(InMemorySecretStore::new()),
+        sqlite_network_log_sink(db),
+    )
+    .expect("build provider");
+
+    let recovered = provider
+        .draft(DraftRequest {
+            request_id: "req-reason-ok".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            subject: Some("Status".to_string()),
+            typed_prefix: Some("Thanks ".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("empty reasoning response should recover on 512-token retry");
+    assert_eq!(recovered.body_text, "for the quick update.");
+
+    let still_empty = provider
+        .draft(DraftRequest {
+            request_id: "req-reason-fail".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            subject: Some("Status".to_string()),
+            typed_prefix: Some("Thanks ".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect_err("persistently empty reasoning output must fail clearly");
+    let err_text = still_empty.to_string();
+    assert!(
+        err_text.contains("empty suggestion") && err_text.contains("reasoning"),
+        "expected clear reasoning error, got: {err_text}"
+    );
+
+    let reqs = captured.lock().expect("capture lock");
+    assert_eq!(reqs.len(), 4);
+    let b0: serde_json::Value = serde_json::from_str(&reqs[0].body).unwrap();
+    let b1: serde_json::Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert_eq!(b0["max_tokens"], 60);
+    assert_eq!(b1["max_tokens"], 512);
+    assert!(b1.get("reasoning_effort").is_none());
+    assert!(b1.get("stop").is_none());
+}
+
+#[tokio::test]
+async fn ghost_router_never_falls_back_to_external_cloud_even_when_cloud_fallback_allowed() {
+    let (local_fail_url, _local_captured) = spawn_mock_server(vec![
+        MockHttpResponse::status("500 Internal Server Error", "{}"),
+        MockHttpResponse::status("500 Internal Server Error", "{}"),
+        MockHttpResponse::status("500 Internal Server Error", "{}"),
+    ])
+    .await;
+
+    let (cloud_loopback_url, cloud_captured) = spawn_mock_server(vec![MockHttpResponse::ok_json(
+        serde_json::json!({
+            "choices": [{ "message": { "content": "Cloud manual draft response." } }]
+        }),
+    )])
+    .await;
+    let parsed_cloud = url::Url::parse(&cloud_loopback_url).expect("parse cloud mock");
+    let cloud_port = parsed_cloud.port().expect("cloud port");
+    let cloud_addr: std::net::SocketAddr = format!("127.0.0.1:{cloud_port}").parse().unwrap();
+    let cloud_host = "api.cloud-fallback.example";
+    let cloud_url = format!("http://{cloud_host}:{cloud_port}/v1");
+
+    let db = Database::open_in_memory().expect("in-memory db");
+    let secrets = Arc::new(InMemorySecretStore::new());
+    secrets
+        .set_secret("hearth.cloud.test", "synthetic-cloud-key")
+        .expect("store secret");
+
+    let cfg = AppConfig {
+        privacy: PrivacyConfig {
+            local_only_mode: false,
+            ask_before_cloud_fallback: false,
+            ..PrivacyConfig::default()
+        },
+        drafting: DraftingConfig {
+            active: "local".to_string(),
+            fallback: vec!["cloud".to_string()],
+            timeout_ms: 2_000,
+            ask_before_cloud_fallback: false,
+            auto_draft_on_reply: true,
+            profiles: BTreeMap::from([
+                (
+                    "local".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(local_fail_url),
+                        model: Some("local-model".to_string()),
+                        keychain_item: None,
+                    },
+                ),
+                (
+                    "cloud".to_string(),
+                    DraftProfile {
+                        kind: DraftProfileKind::OpenaiCompatible,
+                        base_url: Some(cloud_url),
+                        model: Some("gpt-4o-mini".to_string()),
+                        keychain_item: Some("hearth.cloud.test".to_string()),
+                    },
+                ),
+            ]),
+        },
+        ..AppConfig::default()
+    };
+
+    let router = DraftRouter::from_config_with_builder(
+        &cfg,
+        secrets,
+        sqlite_network_log_sink(db),
+        Arc::new(AllowCloudFallbackApprover),
+        || reqwest::Client::builder().resolve(cloud_host, cloud_addr),
+    )
+    .expect("build router");
+
+    // Both ContinuationGhost and InitialGhost MUST refuse cloud fallback.
+    let cont_err = router
+        .draft(DraftRequest {
+            request_id: "req-ghost-cont".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Compose,
+            typed_prefix: Some("Thanks ".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::ContinuationGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect_err("continuation ghost must not fall back to cloud");
+    assert!(matches!(cont_err, HearthError::ApprovalRequired(_)));
+
+    let init_err = router
+        .draft(DraftRequest {
+            request_id: "req-ghost-init".to_string(),
+            account_id: "acc-1".to_string(),
+            reply_mode: DraftReplyMode::Reply,
+            thread_context: Some("Can we sync tomorrow?".to_string()),
+            suggestion_kind: Some(DraftSuggestionKind::InitialGhost),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect_err("initial ghost must not fall back to cloud");
+    assert!(matches!(init_err, HearthError::ApprovalRequired(_)));
+
+    assert!(
+        cloud_captured.lock().expect("cloud capture").is_empty(),
+        "ZERO ghost requests may fall back to an external cloud endpoint"
+    );
+
+    // Manual (Ctrl+J) still uses configured fallback when approved and allowed.
+    let manual_resp = router
+        .draft(DraftRequest {
+            request_id: "req-manual-fb".to_string(),
+            account_id: "acc-1".to_string(),
+            prompt: "Write a short reply".to_string(),
+            suggestion_kind: Some(DraftSuggestionKind::Manual),
+            ..DraftRequest::default()
+        })
+        .await
+        .expect("manual draft may still use approved cloud fallback");
+    assert_eq!(manual_resp.body_text, "Cloud manual draft response.");
+    assert_eq!(cloud_captured.lock().expect("cloud capture").len(), 1);
 }

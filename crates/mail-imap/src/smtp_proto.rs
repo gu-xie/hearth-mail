@@ -16,6 +16,19 @@ use crate::network::{record_command, CommandLogRecord, NetworkLogSink};
 use crate::presets::sanitize_secret_text;
 use crate::tls::{connect_implicit_tls, connect_tcp, upgrade_to_tls, TlsClientConfig};
 
+/// Dot-stuffed SMTP DATA payload size above which the DATA timeout is extended to at least 120s.
+pub const SMTP_LARGE_DATA_TIMEOUT_THRESHOLD_BYTES: usize = 1024 * 1024;
+/// Minimum SMTP DATA write/reply timeout for payloads exceeding [`SMTP_LARGE_DATA_TIMEOUT_THRESHOLD_BYTES`].
+pub const SMTP_LARGE_DATA_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub(crate) fn smtp_data_timeout(base_timeout: Duration, stuffed_len: usize) -> Duration {
+    if stuffed_len > SMTP_LARGE_DATA_TIMEOUT_THRESHOLD_BYTES {
+        base_timeout.max(SMTP_LARGE_DATA_TIMEOUT)
+    } else {
+        base_timeout
+    }
+}
+
 /// Structured SMTP errors separating connect vs auth vs submission failures.
 #[derive(Debug, Clone)]
 pub enum SmtpProtoError {
@@ -515,11 +528,12 @@ impl SmtpSession {
         }
 
         let stuffed = dot_stuff_rfc822(raw_rfc822);
-        write_all_timeout(self.reader.get_mut(), &stuffed, self.timeout)
+        let data_timeout = smtp_data_timeout(self.timeout, stuffed.len());
+        write_all_timeout(self.reader.get_mut(), &stuffed, data_timeout)
             .await
             .map_err(SmtpProtoError::Submission)?;
 
-        let data_done = read_smtp_reply(&mut self.reader, self.timeout)
+        let data_done = read_smtp_reply(&mut self.reader, data_timeout)
             .await
             .map_err(SmtpProtoError::Submission)?;
 
@@ -724,6 +738,22 @@ mod tests {
         assert_eq!(
             stuffed,
             b"Subject: Hi\r\n\r\n..Leading dot\r\nNormal line\r\n.\r\n"
+        );
+    }
+
+    #[test]
+    fn extends_smtp_data_timeout_to_120s_for_payloads_over_1mb() {
+        let base = Duration::from_secs(30);
+        assert_eq!(smtp_data_timeout(base, 512 * 1024), base);
+        assert_eq!(smtp_data_timeout(base, 1024 * 1024), base);
+        assert_eq!(
+            smtp_data_timeout(base, 1024 * 1024 + 1),
+            Duration::from_secs(120)
+        );
+        // Never shrinks an already-larger base timeout.
+        assert_eq!(
+            smtp_data_timeout(Duration::from_secs(180), 2 * 1024 * 1024),
+            Duration::from_secs(180)
         );
     }
 }

@@ -915,6 +915,35 @@ pub struct Operation {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Outgoing attachment or inline image part carried by [`UserInitiatedSend`].
+///
+/// Implements a custom `Debug` that redacts raw `bytes` (logging only `bytes_len`)
+/// so attachment payloads are never written to logs or panic output.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingAttachment {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    #[serde(default)]
+    pub is_inline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
+}
+
+impl std::fmt::Debug for OutgoingAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutgoingAttachment")
+            .field("id", &self.id)
+            .field("filename", &self.filename)
+            .field("mime_type", &self.mime_type)
+            .field("bytes_len", &self.bytes.len())
+            .field("is_inline", &self.is_inline)
+            .field("content_id", &self.content_id)
+            .finish()
+    }
+}
+
 /// Explicit, non-queueable email send payload.
 ///
 /// HARD RULE #1: Can only be constructed when the user explicitly pressed Send in the UI.
@@ -929,6 +958,8 @@ pub struct UserInitiatedSend {
     pub body_html: Option<String>,
     pub in_reply_to_message_id: Option<String>,
     pub thread_id: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
     /// Must be `true` from an explicit UI Send button click.
     user_confirmed_send: bool,
 }
@@ -960,8 +991,15 @@ impl UserInitiatedSend {
             body_html,
             in_reply_to_message_id,
             thread_id,
+            attachments: Vec::new(),
             user_confirmed_send: true,
         })
+    }
+
+    /// Attaches outgoing file attachments and inline images to this confirmed send payload.
+    pub fn with_attachments(mut self, attachments: Vec<OutgoingAttachment>) -> Self {
+        self.attachments = attachments;
+        self
     }
 
     pub fn is_user_confirmed(&self) -> bool {
@@ -1194,7 +1232,7 @@ pub struct PrivacyBadge {
     /// Exact user-facing badge label:
     /// - "Stays on this Mac"
     /// - "Stays on your network"
-    /// - "Sends email text to <host>"
+    /// - "Sends email text"
     pub label: String,
     pub leaves_device: bool,
     pub is_cloud: bool,

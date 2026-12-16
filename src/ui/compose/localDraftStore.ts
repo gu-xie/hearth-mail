@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { DraftTone, UndoQueuedSendResult } from "../../contracts/types";
+import type {
+  DraftAttachmentItem,
+  DraftTone,
+  UndoQueuedSendResult,
+} from "../../contracts/types";
+import {
+  draftAttachmentItemToMeta,
+  isValidDraftAttachmentMeta,
+  rewriteCidImagesToDraftAttrs,
+  sanitizeDraftAttachmentMeta,
+  type DraftAttachmentMeta,
+} from "./attachmentTypes";
 import { extractQuotedForwardFromHtml } from "./composeHtml";
 import {
   DEFAULT_DRAFT_TONE,
@@ -11,6 +22,8 @@ import {
   generateIdempotencyKey,
   persistIdempotencyKey,
 } from "./sendSafety";
+
+export type { DraftAttachmentMeta };
 
 export type DraftOrigin = "ai-drafted" | "ai-assisted" | "hand-written";
 export type DraftSaveStatus = "idle" | "saving" | "saved" | "error";
@@ -40,6 +53,8 @@ export interface ComposeLocalDraft {
   aiLabel?: string;
   conflictSnapshot?: DraftConflictSnapshot;
   mailtoNotice?: string;
+  sendFailureNotice?: string;
+  attachments?: DraftAttachmentMeta[];
 }
 
 /** Persisted reply/reply-all/forward draft record (backward-compatible; no IDB schema bump). */
@@ -63,6 +78,8 @@ export interface ReplyLocalDraft {
   origin?: DraftOrigin;
   aiLabel?: string;
   conflictSnapshot?: DraftConflictSnapshot;
+  sendFailureNotice?: string;
+  attachments?: DraftAttachmentMeta[];
 }
 
 export interface LocalDraftListEntry {
@@ -84,6 +101,10 @@ export interface LocalDraftListEntry {
   replyMode?: ReplyMode;
   hasConflict: boolean;
   conflictSnapshot?: DraftConflictSnapshot;
+  attachments?: DraftAttachmentMeta[];
+  attachmentCount?: number;
+  hasAttachments?: boolean;
+  sendFailureNotice?: string;
 }
 
 export interface DeletedDraftSnapshot {
@@ -1264,6 +1285,18 @@ export function listAllLocalDrafts(
             : undefined;
           const hasConflict =
             Boolean(conflictSnapshot) || activeExternalLeases.has(record.id);
+          const rawAttachments = Array.isArray(val.attachments)
+            ? val.attachments
+                .filter(isValidDraftAttachmentMeta)
+                .map(sanitizeDraftAttachmentMeta)
+            : [];
+          const attachmentCount = rawAttachments.length;
+          const hasAttachments = attachmentCount > 0;
+          const sendFailureNotice =
+            typeof val.sendFailureNotice === "string" &&
+            val.sendFailureNotice.trim().length > 0
+              ? val.sendFailureNotice.trim()
+              : undefined;
 
           return {
             id: record.id,
@@ -1284,6 +1317,10 @@ export function listAllLocalDrafts(
             ...(replyMode !== undefined ? { replyMode } : {}),
             hasConflict,
             ...(conflictSnapshot !== undefined ? { conflictSnapshot } : {}),
+            ...(hasAttachments ? { attachments: rawAttachments } : {}),
+            attachmentCount,
+            hasAttachments,
+            ...(sendFailureNotice !== undefined ? { sendFailureNotice } : {}),
           };
         });
 
@@ -1453,10 +1490,16 @@ function toComposeCopy(
   now: number,
 ): ComposeLocalDraft {
   const cleaned = stripConflictField(draft, now);
+  const copiedAttachments = Array.isArray(cleaned.attachments)
+    ? cleaned.attachments.map(sanitizeDraftAttachmentMeta)
+    : undefined;
   if (isComposeDraftRecord(cleaned)) {
     return {
       ...cleaned,
       accountId: cleaned.accountId || accountId,
+      ...(copiedAttachments && copiedAttachments.length > 0
+        ? { attachments: copiedAttachments }
+        : {}),
     };
   }
   return {
@@ -1472,6 +1515,12 @@ function toComposeCopy(
     updatedAt: cleaned.updatedAt ?? now,
     ...(cleaned.origin !== undefined ? { origin: cleaned.origin } : {}),
     ...(cleaned.aiLabel !== undefined ? { aiLabel: cleaned.aiLabel } : {}),
+    ...(copiedAttachments && copiedAttachments.length > 0
+      ? { attachments: copiedAttachments }
+      : {}),
+    ...(cleaned.sendFailureNotice
+      ? { sendFailureNotice: cleaned.sendFailureNotice }
+      : {}),
   };
 }
 
@@ -1557,6 +1606,129 @@ export async function resolveDraftConflict(
   return result;
 }
 
+function rewriteClonedAttachmentIdsInHtml(
+  html: string | undefined,
+  idMap: Map<string, { id: string; contentId?: string }>,
+): string | undefined {
+  if (!html || !html.trim() || idMap.size === 0) return html;
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    let changed = false;
+    doc.querySelectorAll("img[data-hearth-attachment-id]").forEach((img) => {
+      const oldId = img.getAttribute("data-hearth-attachment-id") ?? "";
+      const mapped = idMap.get(oldId);
+      if (!mapped) return;
+      changed = true;
+      img.setAttribute("data-hearth-attachment-id", mapped.id);
+      if (mapped.contentId) {
+        img.setAttribute("data-hearth-cid", mapped.contentId);
+      }
+    });
+    return changed ? doc.body.innerHTML : html;
+  }
+  let out = html;
+  for (const [oldId, mapped] of idMap.entries()) {
+    const escapedOld = oldId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(
+      new RegExp(`data-hearth-attachment-id="${escapedOld}"`, "g"),
+      `data-hearth-attachment-id="${mapped.id.replace(/"/g, "&quot;")}"`,
+    );
+  }
+  return out;
+}
+
+/**
+ * Remaps attachment IDs (and `data-hearth-attachment-id` / `data-hearth-cid`
+ * references in `bodyHtml`/`quotedForwardHtml`) on a conflict `Keep both` copy
+ * draft to the newly allocated SQLite `DraftAttachmentItem` IDs returned by
+ * `clone_draft_attachments` (AC 48, 49).
+ */
+export async function remapClonedDraftAttachments(
+  copyDraftId: string,
+  originalAttachments: DraftAttachmentMeta[],
+  clonedItems: DraftAttachmentItem[],
+): Promise<boolean> {
+  if (!globalThis.indexedDB || !copyDraftId || clonedItems.length === 0) {
+    return false;
+  }
+  const existing = await readLocalDraft<ComposeLocalDraft | ReplyLocalDraft>(
+    copyDraftId,
+  ).catch(() => undefined);
+  if (!existing) return false;
+
+  const sourceMetas =
+    originalAttachments.length > 0
+      ? originalAttachments
+      : (existing.attachments ?? []);
+  const idMap = new Map<string, { id: string; contentId?: string }>();
+  const usedCloneIndexes = new Set<number>();
+
+  const clonedMetas: DraftAttachmentMeta[] = [];
+
+  for (let i = 0; i < sourceMetas.length; i += 1) {
+    const orig = sourceMetas[i];
+    // Prefer exact contentId match, then filename+size+inline match, then positional match.
+    let matchIdx = clonedItems.findIndex(
+      (item, idx) =>
+        !usedCloneIndexes.has(idx) &&
+        Boolean(orig.contentId) &&
+        item.content_id === orig.contentId,
+    );
+    if (matchIdx < 0) {
+      matchIdx = clonedItems.findIndex(
+        (item, idx) =>
+          !usedCloneIndexes.has(idx) &&
+          item.file_name === orig.filename &&
+          item.is_inline === orig.inline &&
+          item.size === orig.sizeBytes,
+      );
+    }
+    if (matchIdx < 0 && i < clonedItems.length && !usedCloneIndexes.has(i)) {
+      matchIdx = i;
+    }
+    if (matchIdx >= 0) {
+      usedCloneIndexes.add(matchIdx);
+      const cloned = clonedItems[matchIdx];
+      idMap.set(orig.id, {
+        id: cloned.id,
+        contentId: cloned.content_id ?? undefined,
+      });
+      clonedMetas.push(
+        sanitizeDraftAttachmentMeta(
+          draftAttachmentItemToMeta(cloned, orig.forwardSource),
+        ),
+      );
+    }
+  }
+
+  // Include any remaining cloned items that were not matched above.
+  for (let idx = 0; idx < clonedItems.length; idx += 1) {
+    if (!usedCloneIndexes.has(idx)) {
+      clonedMetas.push(
+        sanitizeDraftAttachmentMeta(draftAttachmentItemToMeta(clonedItems[idx])),
+      );
+    }
+  }
+
+  const nextBodyHtml = rewriteClonedAttachmentIdsInHtml(existing.bodyHtml, idMap);
+  const nextQuotedForwardHtml = rewriteClonedAttachmentIdsInHtml(
+    existing.quotedForwardHtml,
+    idMap,
+  );
+
+  const updated: ComposeLocalDraft | ReplyLocalDraft = {
+    ...existing,
+    attachments: clonedMetas,
+    ...(nextBodyHtml !== undefined ? { bodyHtml: nextBodyHtml } : {}),
+    ...(nextQuotedForwardHtml !== undefined
+      ? { quotedForwardHtml: nextQuotedForwardHtml }
+      : {}),
+  };
+
+  await writeLocalDraft(copyDraftId, updated);
+  return true;
+}
+
 function extractReplyThreadIdFromDraftId(draftId?: string | null): string | null {
   if (!draftId) return null;
   try {
@@ -1585,14 +1757,37 @@ export interface RestoredQueuedDraft {
   replyDraft: ReplyLocalDraft;
 }
 
+/** Returns all live (non-lease, non-send) draft IDs currently stored in IndexedDB (for launch orphan sweep). */
+export async function listAllLiveDraftIds(): Promise<string[]> {
+  if (!globalThis.indexedDB) return [];
+  return transaction<string[]>("readonly", (store, done) => {
+    const req = store.getAllKeys();
+    req.onsuccess = () => {
+      const ids: string[] = [];
+      for (const key of req.result) {
+        if (typeof key === "string" && parseDraftKeyParts(key) !== null) {
+          ids.push(key);
+        }
+      }
+      done(ids);
+    };
+  });
+}
+
 /**
  * Restores an undone or edited queued send back into `localDraftStore`, preserving
- * both plain text and rich `body_html` while issuing a brand-new `idempotency_key`
- * so a subsequent Send can never collide with the cancelled queue row.
+ * plain text, rich `body_html`, attachment metadata, and inline image references
+ * (rewriting `cid:` back to `data-hearth-attachment-id` nodes) while issuing a
+ * brand-new `idempotency_key` so a subsequent Send can never collide with the
+ * cancelled queue row.
  */
 export async function restoreQueuedSendToLocalDraft(
   undone: UndoQueuedSendResult,
-  options?: { demo?: boolean; previousIdempotencyKey?: string | null },
+  options?: {
+    demo?: boolean;
+    previousIdempotencyKey?: string | null;
+    sendFailureNotice?: string | null;
+  },
 ): Promise<RestoredQueuedDraft> {
   const demo = Boolean(options?.demo);
   const resolvedThreadId =
@@ -1617,6 +1812,12 @@ export async function restoreQueuedSendToLocalDraft(
   }
   persistIdempotencyKey(targetDraftId, freshKey);
 
+  const restoredAttachments: DraftAttachmentMeta[] = Array.isArray(undone.attachments)
+    ? undone.attachments.map((item) =>
+        sanitizeDraftAttachmentMeta(draftAttachmentItemToMeta(item)),
+      )
+    : [];
+
   const toRaw = formatEmailAddresses(undone.request.to);
   const ccRaw = formatEmailAddresses(undone.request.cc);
   const bccRaw = formatEmailAddresses(undone.request.bcc);
@@ -1632,11 +1833,18 @@ export async function restoreQueuedSendToLocalDraft(
   const bodyText = extractedForward
     ? extractedForward.noteText
     : undone.request.body_text;
-  const bodyHtml = extractedForward ? extractedForward.noteHtml : rawBodyHtml;
+  const rawNoteHtml = extractedForward ? extractedForward.noteHtml : rawBodyHtml;
+  const bodyHtml =
+    rawNoteHtml !== undefined
+      ? rewriteCidImagesToDraftAttrs(rawNoteHtml, restoredAttachments)
+      : undefined;
   const quotedForwardFields = extractedForward
     ? {
         quotedForwardHeader: extractedForward.quotedForward.headerText,
-        quotedForwardHtml: extractedForward.quotedForward.bodyHtml,
+        quotedForwardHtml: rewriteCidImagesToDraftAttrs(
+          extractedForward.quotedForward.bodyHtml,
+          restoredAttachments,
+        ),
       }
     : {};
   const mode: ReplyMode =
@@ -1645,6 +1853,8 @@ export async function restoreQueuedSendToLocalDraft(
       : undone.request.cc.length > 0
         ? "replyAll"
         : "reply";
+  const failureNotice =
+    options?.sendFailureNotice?.trim() || undone.last_error?.trim() || undefined;
 
   const now = Date.now();
   const composeDraft: ComposeLocalDraft = {
@@ -1659,6 +1869,8 @@ export async function restoreQueuedSendToLocalDraft(
     tone: DEFAULT_DRAFT_TONE,
     instruction: "",
     updatedAt: now,
+    ...(restoredAttachments.length > 0 ? { attachments: restoredAttachments } : {}),
+    ...(failureNotice ? { sendFailureNotice: failureNotice } : {}),
   };
 
   const replyDraft: ReplyLocalDraft = {
@@ -1674,6 +1886,8 @@ export async function restoreQueuedSendToLocalDraft(
     accountId: undone.account_id,
     subject: undone.request.subject,
     updatedAt: now,
+    ...(restoredAttachments.length > 0 ? { attachments: restoredAttachments } : {}),
+    ...(failureNotice ? { sendFailureNotice: failureNotice } : {}),
   };
 
   if (globalThis.indexedDB) {

@@ -34,7 +34,7 @@ use crate::batch::{
     build_multipart_batch_request, parse_multipart_batch_response, BatchSubRequest,
     DEFAULT_BATCH_MAX_REQUESTS, GMAIL_BATCH_HARD_LIMIT, METADATA_SYNC_HEADERS,
 };
-use crate::mime::{build_raw_send_payload, gmail_thread_to_fetched, GmailThreadResource};
+use crate::mime::{build_raw_send_rfc822, gmail_thread_to_fetched, GmailThreadResource};
 use crate::network::{
     execute_logged_request, DatabaseNetworkLogSink, HttpResponse, LoggedRequest, NetworkLogSink,
     NoopNetworkLogSink,
@@ -77,6 +77,13 @@ pub use crate::quota::{
 pub use crate::people::{DEFAULT_GOOGLE_PEOPLE_API_BASE_URL, DIFFERENT_ACCOUNT_ERROR_MESSAGE};
 
 pub const DEFAULT_GMAIL_API_BASE_URL: &str = "https://gmail.googleapis.com";
+/// Maximum raw RFC 2822 byte size sent via JSON `messages/send`; larger messages use
+/// `POST /upload/gmail/v1/users/me/messages/send?uploadType=multipart`.
+pub const GMAIL_MULTIPART_UPLOAD_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
+/// Outgoing send payload size above which HTTP timeout is extended to at least 120 seconds.
+pub const GMAIL_LARGE_SEND_TIMEOUT_THRESHOLD_BYTES: usize = 1024 * 1024;
+/// Minimum HTTP timeout applied to large (> 1 MB) Gmail outgoing sends.
+pub const GMAIL_LARGE_SEND_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum number of Sent threads fetched during the one-time 30-day Sent backfill.
 pub const SENT_BACKFILL_MAX_THREADS: usize = 500;
 /// Lookback window in days for the one-time Sent backfill (`q=newer_than:30d`).
@@ -225,6 +232,7 @@ pub struct GmailSentBackfillResult {
 pub struct GmailProvider {
     config: GmailConfig,
     http: std::result::Result<reqwest::Client, String>,
+    send_http: std::result::Result<reqwest::Client, String>,
     secrets: Arc<dyn SecretStore>,
     network_log: Arc<dyn NetworkLogSink>,
     quota: GmailQuotaManager,
@@ -277,10 +285,22 @@ impl GmailProvider {
                     error.without_url()
                 )
             });
+        let send_timeout = config.request_timeout.max(GMAIL_LARGE_SEND_TIMEOUT);
+        let send_http = reqwest::Client::builder()
+            .timeout(send_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| {
+                format!(
+                    "Failed to configure Gmail large-send HTTP client: {}",
+                    error.without_url()
+                )
+            });
         let quota = GmailQuotaManager::with_clock(config.quota, clock);
         Self {
             config,
             http,
+            send_http,
             secrets,
             network_log,
             quota,
@@ -301,6 +321,23 @@ impl GmailProvider {
             provider: self.id().to_string(),
             message: message.clone(),
         })
+    }
+
+    fn http_client_for_request(
+        &self,
+        purpose: NetworkLogPurpose,
+        body_len: usize,
+    ) -> Result<&reqwest::Client> {
+        if purpose == NetworkLogPurpose::MailSend
+            && body_len > GMAIL_LARGE_SEND_TIMEOUT_THRESHOLD_BYTES
+        {
+            self.send_http.as_ref().map_err(|message| HearthError::Provider {
+                provider: self.id().to_string(),
+                message: message.clone(),
+            })
+        } else {
+            self.http_client()
+        }
     }
 
     pub fn config(&self) -> &GmailConfig {
@@ -1928,8 +1965,9 @@ impl GmailProvider {
                     ),
                 })?;
 
+            let body_len = body.as_ref().map_or(0, Vec::len);
             let resp = execute_logged_request(
-                self.http_client()?,
+                self.http_client_for_request(purpose, body_len)?,
                 self.network_log.as_ref(),
                 LoggedRequest {
                     provider_id: self.id(),
@@ -2122,28 +2160,39 @@ impl GmailProvider {
             return Err(HearthError::ExplicitSendConfirmationRequired);
         }
 
-        let raw = build_raw_send_payload_with_idempotency(account, req, idempotency_key)?;
+        let raw_rfc822 = build_raw_send_rfc822(account, req, idempotency_key)?;
         let thread_id = req
             .thread_id
             .as_deref()
             .map(|tid| strip_account_prefix(&account.id, tid))
             .filter(|s| !s.is_empty());
 
-        let payload = match thread_id {
-            Some(tid) => json!({ "raw": raw, "threadId": tid }),
-            None => json!({ "raw": raw }),
-        };
-        let body = serde_json::to_vec(&payload)
-            .map_err(|e| HearthError::Serialization(e.to_string()))?;
+        let (url, content_type, body) =
+            if raw_rfc822.len() > GMAIL_MULTIPART_UPLOAD_THRESHOLD_BYTES {
+                let (ct, multipart_body) =
+                    build_gmail_multipart_upload_body(thread_id, &raw_rfc822)?;
+                let url = self
+                    .endpoint_url("/upload/gmail/v1/users/me/messages/send?uploadType=multipart")?;
+                (url, ct, multipart_body)
+            } else {
+                let raw = base64url_encode_no_pad(&raw_rfc822);
+                let payload = match thread_id {
+                    Some(tid) => json!({ "raw": raw, "threadId": tid }),
+                    None => json!({ "raw": raw }),
+                };
+                let body = serde_json::to_vec(&payload)
+                    .map_err(|e| HearthError::Serialization(e.to_string()))?;
+                let url = self.endpoint_url("/gmail/v1/users/me/messages/send")?;
+                (url, "application/json".to_string(), body)
+            };
 
-        let url = self.endpoint_url("/gmail/v1/users/me/messages/send")?;
         let resp = self
             .authed_request(
                 account,
                 NetworkLogPurpose::MailSend,
                 Method::POST,
                 url.as_str(),
-                Some("application/json"),
+                Some(&content_type),
                 Some(body),
                 quota_cost::MESSAGES_SEND,
                 QuotaPriority::Interactive,
@@ -2371,6 +2420,37 @@ pub fn build_sent_check_query(account_email: &str, idempotency_key: &str) -> Str
     format!("in:sent rfc822msgid:{bare}")
 }
 
+/// Builds a Gmail `uploadType=multipart` (`multipart/related`) payload pairing JSON message
+/// metadata with raw `message/rfc822` bytes (used when raw RFC 2822 exceeds 4 MB).
+pub(crate) fn build_gmail_multipart_upload_body(
+    thread_id: Option<&str>,
+    raw_rfc822: &[u8],
+) -> Result<(String, Vec<u8>)> {
+    let boundary = format!("hearth-gmail-upload-{}", Uuid::new_v4().simple());
+    let metadata = match thread_id {
+        Some(tid) => json!({ "threadId": tid }),
+        None => json!({}),
+    };
+    let meta_bytes = serde_json::to_vec(&metadata)
+        .map_err(|e| HearthError::Serialization(e.to_string()))?;
+
+    let mut body = Vec::with_capacity(meta_bytes.len() + raw_rfc822.len() + 256);
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(b"Content-Type: application/json; charset=UTF-8\r\n\r\n");
+    body.extend_from_slice(&meta_bytes);
+    body.extend_from_slice(b"\r\n");
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(b"Content-Type: message/rfc822\r\n\r\n");
+    body.extend_from_slice(raw_rfc822);
+    if !raw_rfc822.ends_with(b"\r\n") {
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let content_type = format!("multipart/related; boundary=\"{boundary}\"");
+    Ok((content_type, body))
+}
+
 /// Builds a base64url-encoded RFC 2822 payload, embedding `Message-ID` and
 /// `X-Hearth-Idempotency-Key` when an `idempotency_key` is supplied.
 pub fn build_raw_send_payload_with_idempotency(
@@ -2378,32 +2458,8 @@ pub fn build_raw_send_payload_with_idempotency(
     req: &UserInitiatedSend,
     idempotency_key: Option<&str>,
 ) -> Result<String> {
-    let raw = build_raw_send_payload(account, req)?;
-    let Some(key) = idempotency_key.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(raw);
-    };
-
-    let clean_key = key.replace(['\r', '\n'], " ").trim().to_string();
-    let msg_id = deterministic_message_id(&account.email, &clean_key);
-    let extra_headers = format!("Message-ID: {msg_id}\r\nX-Hearth-Idempotency-Key: {clean_key}\r\n");
-
-    let decoded = base64_decode_lenient(&raw)?;
-    let mime_text = String::from_utf8(decoded).map_err(|e| {
-        HearthError::Serialization(format!("invalid UTF-8 in generated MIME payload: {e}"))
-    })?;
-
-    let augmented = if let Some(idx) = mime_text.find("MIME-Version: 1.0\r\n") {
-        let insert_at = idx + "MIME-Version: 1.0\r\n".len();
-        let mut out = String::with_capacity(mime_text.len() + extra_headers.len());
-        out.push_str(&mime_text[..insert_at]);
-        out.push_str(&extra_headers);
-        out.push_str(&mime_text[insert_at..]);
-        out
-    } else {
-        format!("{extra_headers}{mime_text}")
-    };
-
-    Ok(base64url_encode_no_pad(augmented.as_bytes()))
+    let raw_bytes = build_raw_send_rfc822(account, req, idempotency_key)?;
+    Ok(base64url_encode_no_pad(&raw_bytes))
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {

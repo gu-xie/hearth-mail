@@ -4175,3 +4175,152 @@ async fn sent_backfill_returns_err_on_api_failure_for_retry() {
         "expected HTTP 500 error, got: {err}"
     );
 }
+
+#[tokio::test]
+async fn gmail_send_selects_json_under_4mb_and_multipart_upload_over_4mb() {
+    use hearth_core::OutgoingAttachment;
+
+    let server = MockHttpServer::start(|req| {
+        if req.method == "POST"
+            && (req.target == "/gmail/v1/users/me/messages/send"
+                || req.target == "/upload/gmail/v1/users/me/messages/send?uploadType=multipart")
+        {
+            (
+                200,
+                json!({ "id": "sent-msg-phase2", "threadId": "thr-phase2" }).to_string(),
+            )
+        } else {
+            (404, json!({ "error": "not_found" }).to_string())
+        }
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let tokens = OAuthTokens {
+        access_token: "synthetic-send-access".to_string(),
+        refresh_token: None,
+        token_type: "Bearer".to_string(),
+        scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
+        expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+        client_kind: GmailOAuthClientKind::BringYourOwn,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
+
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        Arc::new(hearth_mail_gmail::InMemoryNetworkLogSink::new()),
+    );
+    let account = sample_account(None);
+
+    // 1. Small attachment + inline image (<= 4 MB raw) -> JSON /gmail/v1/users/me/messages/send
+    let small_send = UserInitiatedSend::from_explicit_user_action(
+        account.id.clone(),
+        vec![EmailAddress {
+            name: Some("Sam".to_string()),
+            email: "sam@example.com".to_string(),
+        }],
+        vec![],
+        vec![],
+        "Small attachment + inline".to_string(),
+        "See [image: logo] and report.".to_string(),
+        Some("<p>See <img src=\"cid:img-logo@hearth.local\"> and report.</p>".to_string()),
+        None,
+        Some("acc-gmail-1:thr-phase2".to_string()),
+        true,
+    )
+    .unwrap()
+    .with_attachments(vec![
+        OutgoingAttachment {
+            id: "in-1".to_string(),
+            filename: "logo.png".to_string(),
+            mime_type: "image/png".to_string(),
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+            is_inline: true,
+            content_id: Some("img-logo@hearth.local".to_string()),
+        },
+        OutgoingAttachment {
+            id: "att-1".to_string(),
+            filename: "report.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            bytes: b"%PDF-1.4\nsmall".to_vec(),
+            is_inline: false,
+            content_id: None,
+        },
+    ]);
+
+    let res_small = provider
+        .send_message_with_idempotency(&account, &small_send, Some("idem-small-1"))
+        .await
+        .unwrap();
+    assert_eq!(res_small.provider_message_id, "sent-msg-phase2");
+
+    // 2. Large attachment (3.5 MB raw -> ~4.8 MB base64 RFC 2822 > 4 MB threshold)
+    //    -> multipart upload /upload/gmail/v1/users/me/messages/send?uploadType=multipart
+    let big_bytes = vec![0x5Au8; 3_500_000];
+    let large_send = UserInitiatedSend::from_explicit_user_action(
+        account.id.clone(),
+        vec![EmailAddress {
+            name: Some("Sam".to_string()),
+            email: "sam@example.com".to_string(),
+        }],
+        vec![],
+        vec![],
+        "Large attachment".to_string(),
+        "Attached archive.".to_string(),
+        None,
+        None,
+        Some("acc-gmail-1:thr-phase2".to_string()),
+        true,
+    )
+    .unwrap()
+    .with_attachments(vec![OutgoingAttachment {
+        id: "att-big".to_string(),
+        filename: "archive.bin".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        bytes: big_bytes,
+        is_inline: false,
+        content_id: None,
+    }]);
+
+    let res_large = provider
+        .send_message_with_idempotency(&account, &large_send, Some("idem-large-1"))
+        .await
+        .unwrap();
+    assert_eq!(res_large.provider_message_id, "sent-msg-phase2");
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2);
+
+    // First request: JSON endpoint with base64url raw + threadId
+    assert_eq!(reqs[0].target, "/gmail/v1/users/me/messages/send");
+    assert!(reqs[0]
+        .headers
+        .get("content-type")
+        .is_some_and(|v| v.starts_with("application/json")));
+    let json_body: Value = serde_json::from_str(&reqs[0].body).unwrap();
+    assert_eq!(json_body["threadId"], "thr-phase2");
+    let raw_decoded =
+        String::from_utf8(base64_decode_lenient(json_body["raw"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert!(raw_decoded.contains("Content-Type: multipart/mixed;"));
+    assert!(raw_decoded.contains("Content-Type: multipart/related;"));
+    assert!(raw_decoded.contains("Content-ID: <img-logo@hearth.local>"));
+    assert!(raw_decoded.contains("Content-Disposition: attachment; filename=\"report.pdf\""));
+
+    // Second request: multipart upload endpoint with JSON metadata + message/rfc822 raw bytes
+    assert_eq!(
+        reqs[1].target,
+        "/upload/gmail/v1/users/me/messages/send?uploadType=multipart"
+    );
+    assert!(reqs[1]
+        .headers
+        .get("content-type")
+        .is_some_and(|v| v.starts_with("multipart/related; boundary=\"hearth-gmail-upload-")));
+    assert!(reqs[1].body.contains("Content-Type: application/json; charset=UTF-8\r\n\r\n{\"threadId\":\"thr-phase2\"}"));
+    assert!(reqs[1].body.contains("Content-Type: message/rfc822\r\n\r\n"));
+    assert!(reqs[1].body.contains("Content-Disposition: attachment; filename=\"archive.bin\""));
+}

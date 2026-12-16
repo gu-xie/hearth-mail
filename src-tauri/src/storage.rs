@@ -67,6 +67,7 @@ pub fn delete_account(db: &Database, account_id: &str) -> Result<()> {
             "DELETE FROM sender_rules WHERE account_id = ?1",
             params![account_id],
         )?;
+        hearth_core::delete_account_draft_attachments_in_conn(&tx, account_id)?;
         let affected = tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
         if affected == 0 {
             return Err(HearthError::NotFound(format!(

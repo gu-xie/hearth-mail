@@ -39,7 +39,7 @@
   box-shadow: var(--specular-top);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item, .attachment-card-main, .attachment-icon-btn, .attachment-lightbox-close, .attachment-fallback-link, .hearth-filter-btn, .hearth-netlog-refresh, .hearth-net-raw-summary, .popout-undo-btn, .popout-alert-dismiss, .mail-search-pill, .mail-search-clear, .mail-search-close, .move-picker-item, .hearth-settings-tab, .hearth-ai-tab, .hearth-topbar-back, .mail-arrival-controls button):active:not(:disabled) {
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .nav-item, .mini-act, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .draft-btn, .diff-bar-btn, .outbox-btn, .quit-queued-btn, .cmd-trigger, .sync-btn, .settings-launch-btn, .pane-control, .btn-undo, .toast-close, .palette-item, .attachment-card-main, .attachment-icon-btn, .attachment-lightbox-close, .attachment-fallback-link, .hearth-filter-btn, .hearth-netlog-refresh, .hearth-net-raw-summary, .popout-undo-btn, .popout-alert-dismiss, .mail-search-pill, .mail-search-clear, .mail-search-close, .move-picker-item, .hearth-settings-tab, .hearth-ai-tab, .hearth-topbar-back, .mail-arrival-controls button):active:not(:disabled) {
   filter: brightness(0.9);
   transform: none;
 }
@@ -48,7 +48,7 @@
   background: var(--bg-surface-hover);
 }
 
-:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
+:is(.btn-compose, .btn-send-explicit, .btn-triage, .btn-icon, .hearth-btn, .hearth-btn-primary, .hearth-btn-ghost, .draft-btn, .diff-bar-btn, .outbox-btn, .quit-queued-btn, .mini-act, .cmd-trigger, .sync-btn, .pane-control, .btn-undo):disabled:disabled {
   opacity: 1;
   color: var(--fg-disabled);
   background: var(--bg-disabled);
@@ -71,15 +71,22 @@
   color: var(--fg-disabled);
   box-shadow: none;
 }
-.btn-send-explicit.btn-send-explicit .kbd {
+.btn-send-explicit.btn-send-explicit:not(:disabled) .kbd {
   color: var(--send-fg);
 }
 .btn-send-explicit.btn-send-explicit:disabled .kbd {
+  background: var(--kbd-bg);
+  border-color: var(--kbd-border);
   color: var(--fg-disabled);
 }
-.btn-triage.primary .kbd,
-.btn-compose .kbd,
-.hearth-btn-primary .kbd {
+.btn-triage.primary:not(:disabled) .kbd,
+.btn-compose:not(:disabled) .kbd,
+.hearth-btn-primary:not(:disabled) .kbd,
+.hearth-btn.primary:not(:disabled) .kbd,
+.draft-btn-primary:not(:disabled) .kbd,
+.diff-bar-btn.is-primary:not(:disabled) .kbd,
+.outbox-btn-primary:not(:disabled) .kbd,
+.quit-queued-btn-primary:not(:disabled) .kbd {
   color: inherit;
   background: var(--kbd-raised-bg);
   border-color: var(--kbd-raised-border);

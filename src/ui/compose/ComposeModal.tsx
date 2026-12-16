@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
 } from "react";
 import { hearthApi } from "../../contracts/commands";
@@ -44,9 +45,19 @@ import {
   hasRichFormatting,
   htmlToPlainText,
   prepareOutgoingBody,
-  sanitizeOutgoingHtml,
+  sanitizeDraftHtml,
   type QuotedForwardPayload,
 } from "./composeHtml";
+import { AttachmentChipStrip } from "./AttachmentChipStrip";
+import {
+  INLINE_IMAGE_PICKER_ACCEPT,
+  type DraftAttachmentApi,
+  type DraftAttachmentMeta,
+} from "./attachmentTypes";
+import {
+  extractDroppedFilesAndFolders,
+  useDraftAttachments,
+} from "./useDraftAttachments";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
@@ -69,6 +80,7 @@ import {
   type DraftOrigin,
 } from "./localDraftStore";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
+import { classifyGhostError, type GhostErrorSummary } from "./ghostDiagnostics";
 import {
   checkSendIntent,
   classifySendError,
@@ -106,7 +118,11 @@ export interface ComposeModalProps {
   initialBodyHtml?: string;
   initialQuotedForward?: QuotedForwardPayload | null;
   initialNotice?: string | null;
+  initialAttachments?: DraftAttachmentMeta[];
   initialTone?: DraftTone;
+  demoMode?: boolean;
+  attachmentApi?: DraftAttachmentApi;
+  releaseAttachmentsOnDiscard?: boolean;
   privacyBadge?: PrivacyBadge | null;
   autoDraftOnOpen?: boolean;
   autoDraftOnReply?: boolean;
@@ -146,7 +162,11 @@ export function ComposeModal({
   initialBodyHtml,
   initialQuotedForward = null,
   initialNotice = null,
+  initialAttachments,
   initialTone = DEFAULT_DRAFT_TONE,
+  demoMode = false,
+  attachmentApi,
+  releaseAttachmentsOnDiscard = false,
   privacyBadge = null,
   autoDraftOnOpen = true,
   autoDraftOnReply = true,
@@ -188,9 +208,12 @@ export function ComposeModal({
     initialQuotedForward ?? null,
   );
   const [prefillNotice, setPrefillNotice] = useState<string | null>(initialNotice);
+  const [sendFailureNotice, setSendFailureNotice] = useState<string | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [origin, setOrigin] = useState<DraftOrigin>("hand-written");
   const [aiLabel, setAiLabel] = useState<string | undefined>(undefined);
   const [aiOffline, setAiOffline] = useState(false);
+  const [ghostError, setGhostError] = useState<GhostErrorSummary | null>(null);
   const [isDiffActive, setIsDiffActive] = useState(false);
 
   const [isSending, setIsSending] = useState(false);
@@ -225,6 +248,9 @@ export function ComposeModal({
   const bccRef = useRef<HTMLInputElement>(null);
   const pendingFocusFieldRef = useRef<"cc" | "bcc" | null>(null);
   const editorRef = useRef<RichTextEditorHandle>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
   const suppressGhostBodyChangeRef = useRef(false);
   const isDiffActiveRef = useRef(false);
   const originRef = useRef<DraftOrigin>(origin);
@@ -266,12 +292,100 @@ export function ComposeModal({
 
   useEffect(() => {
     setAiOffline(false);
+    setGhostError(null);
   }, [draftingEnabled, privacyBadge]);
+
+  const attachments = useDraftAttachments({
+    accountId,
+    draftId: activeDraftIdRef.current ?? draftId,
+    bodyText: cleanBodyText,
+    bodyHtml: cleanEditorHtml,
+    quotedForwardHtml: quotedForward?.bodyHtml ?? null,
+    demoMode,
+    api: attachmentApi,
+    editorRef,
+  });
+
+  const initialAttachmentsHydratedRef = useRef(false);
+  useEffect(() => {
+    if (
+      !initialAttachmentsHydratedRef.current &&
+      !restoredDraftRef.current &&
+      initialAttachments &&
+      initialAttachments.length > 0
+    ) {
+      initialAttachmentsHydratedRef.current = true;
+      attachments.restoreFromDraftMeta(initialAttachments, accountId);
+    }
+  }, [initialAttachments, accountId, attachments.restoreFromDraftMeta]);
+
+  const handleAttachFiles = useCallback(async () => {
+    const pickedNative = await attachments.pickWithNativePicker(false);
+    if (!pickedNative) {
+      fileInputRef.current?.click();
+    }
+  }, [attachments.pickWithNativePicker]);
+
+  const handleInsertImage = useCallback(async () => {
+    const pickedNative = await attachments.pickWithNativePicker(true);
+    if (!pickedNative) {
+      imageInputRef.current?.click();
+    }
+  }, [attachments.pickWithNativePicker]);
+
+  const hasDraggedFiles = (event: DragEvent<HTMLDivElement>): boolean => {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  };
+
+  const handleDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  }, []);
+
+  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+  }, []);
+
+  const handleDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (
+        !hasDraggedFiles(event) &&
+        !(event.dataTransfer?.files && event.dataTransfer.files.length > 0)
+      ) {
+        return;
+      }
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      const { files, hadFolder } = extractDroppedFilesAndFolders(
+        event.dataTransfer,
+      );
+      void attachments.addFiles(files, { dropOnBody: false, hadFolder });
+    },
+    [attachments.addFiles],
+  );
 
   const persistedBodyHtml = useMemo(
     () =>
       hasRichFormatting(cleanEditorHtml)
-        ? sanitizeOutgoingHtml(cleanEditorHtml)
+        ? sanitizeDraftHtml(cleanEditorHtml)
         : undefined,
     [cleanEditorHtml],
   );
@@ -295,6 +409,10 @@ export function ComposeModal({
       origin,
       ...(aiLabel ? { aiLabel } : {}),
       ...(prefillNotice ? { mailtoNotice: prefillNotice } : {}),
+      ...(sendFailureNotice ? { sendFailureNotice } : {}),
+      ...(attachments.persistedMeta.length > 0
+        ? { attachments: attachments.persistedMeta }
+        : {}),
     }),
     [
       accountId,
@@ -309,6 +427,8 @@ export function ComposeModal({
       origin,
       aiLabel,
       prefillNotice,
+      sendFailureNotice,
+      attachments.persistedMeta,
     ],
   );
 
@@ -349,6 +469,11 @@ export function ComposeModal({
         editorRef.current?.setContentFromPlainText(resolved.plainText);
       }
       setPrefillNotice(draft.mailtoNotice ?? null);
+      setSendFailureNotice(draft.sendFailureNotice ?? null);
+      if (draft.attachments && draft.attachments.length > 0) {
+        initialAttachmentsHydratedRef.current = true;
+        attachments.restoreFromDraftMeta(draft.attachments, draft.accountId);
+      }
     },
     !!(
       initialTo ||
@@ -358,7 +483,8 @@ export function ComposeModal({
       initialBody ||
       initialBodyHtml ||
       initialQuotedForward ||
-      initialNotice
+      initialNotice ||
+      (initialAttachments && initialAttachments.length > 0)
     ),
     { active: isOpen },
   );
@@ -606,11 +732,15 @@ export function ComposeModal({
   const handleGhostError = useCallback((err: unknown) => {
     if (isDraftingOfflineError(err)) {
       setAiOffline(true);
+      setGhostError(null);
+      return;
     }
+    setGhostError(classifyGhostError(err));
   }, []);
 
   const handleGhostSuccess = useCallback(() => {
     setAiOffline(false);
+    setGhostError(null);
   }, []);
 
   const ghost = useGhostAutocomplete({
@@ -734,8 +864,11 @@ export function ComposeModal({
     if (!active && editorRef.current) {
       setCleanBodyText(editorRef.current.getCleanPlainText());
       setCleanEditorHtml(editorRef.current.getCleanHtml());
+      if (typeof editorRef.current.getInlineImageIds === "function") {
+        attachments.syncInlineImageIds(editorRef.current.getInlineImageIds());
+      }
     }
-  }, []);
+  }, [attachments.syncInlineImageIds]);
 
   const handleAiEditAccepted = useCallback(
     (kind: "draft" | "edit", label: string) => {
@@ -771,6 +904,7 @@ export function ComposeModal({
 
   const handleRetryAi = useCallback(() => {
     setAiOffline(false);
+    setGhostError(null);
     setErrorMsg(null);
   }, []);
 
@@ -781,9 +915,32 @@ export function ComposeModal({
         : "",
     [quotedForward],
   );
-  const effectiveValidationBody = quotedForward
-    ? `${bodyText}${quotedForwardPlainTail}`
-    : bodyText;
+  const hasReadyAttachments = useMemo(
+    () => attachments.entries.some((e) => e.status === "ready"),
+    [attachments.entries],
+  );
+  const effectiveValidationBody = useMemo(() => {
+    if (bodyText.trim().length > 0) {
+      return quotedForward ? `${bodyText}${quotedForwardPlainTail}` : bodyText;
+    }
+    if (quotedForward) {
+      return `${bodyText}${quotedForwardPlainTail}`;
+    }
+    if (attachments.activeInlineCount > 0) {
+      return htmlToPlainText(cleanEditorHtml).trim() || "[image]";
+    }
+    if (hasReadyAttachments) {
+      return "[attachment]";
+    }
+    return bodyText;
+  }, [
+    bodyText,
+    quotedForward,
+    quotedForwardPlainTail,
+    attachments.activeInlineCount,
+    cleanEditorHtml,
+    hasReadyAttachments,
+  ]);
 
   if (!isOpen && !present) {
     return null;
@@ -828,10 +985,12 @@ export function ComposeModal({
     setCleanBodyText("");
     setCleanEditorHtml("");
     setQuotedForward(null);
+    setSendFailureNotice(null);
     setOrigin("hand-written");
     setAiLabel(undefined);
     aiAcceptedBaselineLenRef.current = null;
     editorRef.current?.setContentFromPlainText("");
+    attachments.clearLocalState({ releaseRemote: true });
     setSent(true);
     setSendOutcome("sent");
     setErrorMsg(null);
@@ -860,10 +1019,12 @@ export function ComposeModal({
     setCleanBodyText("");
     setCleanEditorHtml("");
     setQuotedForward(null);
+    setSendFailureNotice(null);
     setOrigin("hand-written");
     setAiLabel(undefined);
     aiAcceptedBaselineLenRef.current = null;
     editorRef.current?.setContentFromPlainText("");
+    attachments.clearLocalState({ releaseRemote: false });
     setSent(true);
     setSendOutcome("sent");
     setErrorMsg(null);
@@ -889,8 +1050,12 @@ export function ComposeModal({
       isCheckingSent ||
       !localDraft.ready ||
       !localDraft.owned ||
-      sendBlockedBySafety
+      sendBlockedBySafety ||
+      attachments.sendBlockedByAttachments
     ) {
+      if (attachments.sendBlockedReason) {
+        setErrorMsg(attachments.sendBlockedReason);
+      }
       return;
     }
     const check = validateComposeSend({
@@ -931,7 +1096,7 @@ export function ComposeModal({
       });
 
       if (sendDelaySeconds > 0) {
-        const sendReq = buildSendMessageRequest({
+        const baseReq = buildSendMessageRequest({
           accountId,
           to: check.to,
           cc: check.cc,
@@ -941,6 +1106,12 @@ export function ComposeModal({
           bodyHtml: outgoing.bodyHtml ?? null,
           explicitUserSendAction: true,
         });
+        const sendReq: SendMessageRequest = {
+          ...baseReq,
+          ...(attachments.sendAttachmentIds.length > 0
+            ? { attachment_ids: attachments.sendAttachmentIds }
+            : {}),
+        };
         const queueFn = onQueueSend ?? hearthApi.queueSend;
         const queueResult = await queueFn({
           ...sendReq,
@@ -967,7 +1138,13 @@ export function ComposeModal({
           bodyHtml: outgoing.bodyHtml ?? null,
           explicitUserSendAction: true,
         },
-        (req) => dispatchSend(req, activeKey),
+        (req) =>
+          dispatchSend(
+            attachments.sendAttachmentIds.length > 0
+              ? { ...req, attachment_ids: attachments.sendAttachmentIds }
+              : req,
+            activeKey,
+          ),
       );
       if (draftId && !result) throw new Error("No send confirmation was returned.");
       await completeConfirmedSend(result);
@@ -1078,7 +1255,8 @@ export function ComposeModal({
         bccRaw.trim() ||
         subject.trim() ||
         cleanBodyText.trim() ||
-        quotedForward,
+        quotedForward ||
+        attachments.entries.length > 0,
     );
     const removed = await localDraft.clear();
     if (!removed) {
@@ -1116,10 +1294,14 @@ export function ComposeModal({
     setCleanBodyText("");
     setCleanEditorHtml("");
     setQuotedForward(null);
+    setSendFailureNotice(null);
     setOrigin("hand-written");
     setAiLabel(undefined);
     aiAcceptedBaselineLenRef.current = null;
     editorRef.current?.setContentFromPlainText("");
+    attachments.clearLocalState({
+      releaseRemote: Boolean(releaseAttachmentsOnDiscard),
+    });
     setErrorMsg(null);
     if (discardedSnapshot) {
       onDraftDiscarded?.(discardedSnapshot);
@@ -1156,6 +1338,13 @@ export function ComposeModal({
       return;
     }
 
+    if (mod && event.shiftKey && !event.altKey && lower === "a") {
+      event.preventDefault();
+      event.stopPropagation();
+      void handleAttachFiles();
+      return;
+    }
+
     if (event.key === "Escape") {
       if (event.defaultPrevented || event.nativeEvent.isComposing || ghost.isComposing()) {
         return;
@@ -1181,12 +1370,14 @@ export function ComposeModal({
         isCheckingSent ||
         !localDraft.ready ||
         !localDraft.owned ||
-        sendBlockedBySafety
+        sendBlockedBySafety ||
+        attachments.sendBlockedByAttachments
       ) {
         setErrorMsg(
-          sendBlockedBySafety
-            ? "Check Sent before retrying."
-            : (validation.errors[0] ?? "Fix fields before sending."),
+          attachments.sendBlockedReason ??
+            (sendBlockedBySafety
+              ? "Check Sent before retrying."
+              : (validation.errors[0] ?? "Fix fields before sending.")),
         );
         return;
       }
@@ -1234,7 +1425,49 @@ export function ComposeModal({
         aria-label="New Message"
         tabIndex={-1}
         onKeyDown={handleEditorKeyDown}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
       >
+        {isDragOver && (
+          <div className="drop-overlay" data-testid="composer-drop-overlay">
+            Drop files to attach
+          </div>
+        )}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          tabIndex={-1}
+          aria-hidden="true"
+          className="attach-hidden-input"
+          data-testid="composer-file-input"
+          onChange={(e) => {
+            const picked = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            if (picked.length > 0) {
+              void attachments.addFiles(picked, { dropOnBody: false });
+            }
+          }}
+        />
+        <input
+          ref={imageInputRef}
+          type="file"
+          multiple
+          accept={INLINE_IMAGE_PICKER_ACCEPT}
+          tabIndex={-1}
+          aria-hidden="true"
+          className="attach-hidden-input"
+          data-testid="composer-image-input"
+          onChange={(e) => {
+            const picked = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = "";
+            if (picked.length > 0) {
+              void attachments.addFiles(picked, { forceInline: true });
+            }
+          }}
+        />
         <div className="modal-header">
           <span className="modal-header-title">
             <Icon name="mail" size={14} />
@@ -1288,6 +1521,18 @@ export function ComposeModal({
           >
             <Icon name="warning" size={14} />
             <span>{prefillNotice}</span>
+          </div>
+        )}
+        {sendFailureNotice && (
+          <div
+            className="attach-limit-banner"
+            role="alert"
+            data-testid="compose-send-failure-notice"
+          >
+            <span className="attach-limit-banner-icon" aria-hidden="true">
+              <Icon name="warning" size={14} />
+            </span>
+            <span>{sendFailureNotice}</span>
           </div>
         )}
         {localDraft.error && (
@@ -1349,7 +1594,11 @@ export function ComposeModal({
                     <button
                       type="button"
                       className="btn-send-explicit"
-                      disabled={!validation.valid || isCheckingSent}
+                      disabled={
+                        !validation.valid ||
+                        isCheckingSent ||
+                        attachments.sendBlockedByAttachments
+                      }
                       onClick={() => void handleExplicitSendClick()}
                     >
                       Retry send
@@ -1439,8 +1688,20 @@ export function ComposeModal({
                 value={accountId}
                 onChange={(e) => {
                   const next = e.target.value;
+                  const prevAccountId = accountId;
+                  const prevDraftId =
+                    activeDraftIdRef.current ??
+                    draftId ??
+                    `ephemeral-${prevAccountId || "default"}`;
                   if (!draftId) {
+                    const nextEphemeral = `ephemeral-${next || "default"}`;
                     setAccountId(next);
+                    void attachments.migrateAccount(
+                      prevAccountId,
+                      prevDraftId,
+                      next,
+                      nextEphemeral,
+                    );
                     return;
                   }
                   const nextDraftId = draftIdForAccount(draftId, next);
@@ -1457,6 +1718,12 @@ export function ComposeModal({
                         idempotencyKeyRef.current = migratedKey;
                         setIdempotencyKey(migratedKey);
                         setAccountId(next);
+                        void attachments.migrateAccount(
+                          prevAccountId,
+                          prevDraftId,
+                          next,
+                          nextDraftId,
+                        );
                       }
                     });
                 }}
@@ -1623,6 +1890,76 @@ export function ComposeModal({
               </div>
             )}
 
+            {aiStatus === "ready" && ghostError && (
+              <div
+                className="ai-offline-banner"
+                role="status"
+                data-testid="ghost-unavailable-banner"
+              >
+                <span className="ai-offline-banner-icon" aria-hidden="true">
+                  <Icon name="warning" size={14} />
+                </span>
+                <span className="ai-offline-banner-copy">
+                  Ghost suggestions unavailable ({ghostError.label}): {ghostError.detail}
+                </span>
+                <div className="ai-offline-banner-actions">
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    data-testid="ghost-unavailable-dismiss"
+                    onClick={() => setGhostError(null)}
+                  >
+                    Dismiss
+                  </button>
+                  {onOpenAiSettings && (
+                    <button
+                      type="button"
+                      className="btn-triage"
+                      data-testid="ghost-unavailable-settings"
+                      onClick={() => onOpenAiSettings()}
+                    >
+                      AI settings
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {attachments.overLimitBannerText && (
+              <div
+                className="attach-limit-banner"
+                role="alert"
+                data-testid="attach-limit-banner"
+              >
+                <span className="attach-limit-banner-icon" aria-hidden="true">
+                  <Icon name="warning" size={14} />
+                </span>
+                <span>{attachments.overLimitBannerText}</span>
+              </div>
+            )}
+
+            {attachments.toastMessage && (
+              <div
+                className="attach-toast"
+                role="status"
+                aria-live="polite"
+                data-testid="attach-toast"
+              >
+                <span className="attach-toast-text">
+                  <Icon name="warning" size={14} />
+                  <span>{attachments.toastMessage}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label="Dismiss notice"
+                  onClick={attachments.dismissToast}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+            )}
+
             <RichTextEditor
               ref={editorRef}
               id="compose-body"
@@ -1648,6 +1985,28 @@ export function ComposeModal({
               onRunAiAction={handleRunAiAction}
               onCancelAiAction={handleCancelAiAction}
               onInsertSignature={handleInsertSignature}
+              onAttachFile={() => void handleAttachFiles()}
+              onInsertImage={() => void handleInsertImage()}
+              onPasteFiles={(files) => {
+                void attachments.addFiles(files, { fromPaste: true });
+              }}
+              onPasteRemoteImageBlocked={attachments.notifyRemoteImageBlocked}
+              onDropFilesOnBody={(files, hadFolder, insertPos) => {
+                dragDepthRef.current = 0;
+                setIsDragOver(false);
+                void attachments.addFiles(files, {
+                  dropOnBody: true,
+                  insertPos,
+                  hadFolder,
+                });
+              }}
+              resolveInlineImageUrl={attachments.resolveInlineImageUrl}
+              onInlineImageToAttachment={(attId) =>
+                void attachments.convertInlineToChip(attId)
+              }
+              onInlineImageRemoved={attachments.removeByAttachmentId}
+              onInlineImageRetry={(attId) => void attachments.retryItem(attId)}
+              onInlineImageRequestOriginal={attachments.requestOriginalInlineImage}
               onAiEditAccepted={handleAiEditAccepted}
               onActiveDiffChange={handleActiveDiffChange}
               ghostText={ghost.ghostText}
@@ -1668,6 +2027,11 @@ export function ComposeModal({
                 if (!isDiffActiveRef.current) {
                   setCleanBodyText(plainText);
                   setCleanEditorHtml(html);
+                  if (typeof editorRef.current?.getInlineImageIds === "function") {
+                    attachments.syncInlineImageIds(
+                      editorRef.current.getInlineImageIds(),
+                    );
+                  }
                 }
                 ghost.handleCompositionEnd(plainText, selectionStart, selectionEnd);
               }}
@@ -1677,6 +2041,11 @@ export function ComposeModal({
                 if (!isDiffActiveRef.current) {
                   setCleanBodyText(plainText);
                   setCleanEditorHtml(html);
+                  if (typeof editorRef.current?.getInlineImageIds === "function") {
+                    attachments.syncInlineImageIds(
+                      editorRef.current.getInlineImageIds(),
+                    );
+                  }
                   if (!suppressGhostBodyChangeRef.current) {
                     if (plainText.trim().length === 0) {
                       if (originRef.current !== "hand-written") {
@@ -1699,6 +2068,32 @@ export function ComposeModal({
               }}
             />
 
+            <AttachmentChipStrip
+              chips={attachments.regularChips}
+              inlineCount={attachments.activeInlineCount}
+              totalEncodedBytes={attachments.totalEncodedBytes}
+              showTotalLine={attachments.showTotalLine}
+              isWarningLimit={attachments.isWarningLimit}
+              isOverLimit={attachments.isOverLimit}
+              accountProvider={selectedAccount?.provider ?? "gmail"}
+              disabled={isSending || sent || isDiscarding}
+              liveStatus={attachments.liveStatus}
+              activeLightbox={attachments.activeLightbox}
+              lightboxQuickLookPending={attachments.lightboxQuickLookPending}
+              lightboxQuickLookFeedback={attachments.lightboxQuickLookFeedback}
+              onPreview={(localId, openNative) =>
+                void attachments.openPreview(localId, openNative)
+              }
+              onCloseLightbox={attachments.closeLightbox}
+              onRemove={(localId) => void attachments.removeItem(localId)}
+              onCancel={(localId) => void attachments.cancelItem(localId)}
+              onRetry={(localId) => void attachments.retryItem(localId)}
+              onShowInBody={(localId) =>
+                void attachments.convertChipToInline(localId)
+              }
+              onFocusEditor={() => editorRef.current?.focus()}
+            />
+
             {sent && (
               <div className="ai-draft-status-bar is-sent" role="status">
                 <Icon name="check" size={14} />
@@ -1714,6 +2109,17 @@ export function ComposeModal({
 
             <div className="ai-draft-footer">
               <div className="composer-footer-tools">
+                <button
+                  type="button"
+                  className="btn-icon composer-footer-icon-btn"
+                  data-testid="composer-attach-btn"
+                  aria-label="Attach files"
+                  title={`Attach files (${formatShortcut({ mod: true, shift: true, key: "A" })})`}
+                  disabled={isSending}
+                  onClick={() => void handleAttachFiles()}
+                >
+                  <Icon name="paperclip" size={14} />
+                </button>
                 <button
                   type="button"
                   className="btn-icon composer-footer-icon-btn"
@@ -1759,7 +2165,8 @@ export function ComposeModal({
                       !validation.valid ||
                       isSending ||
                       isCheckingSent ||
-                      sendBlockedBySafety
+                      sendBlockedBySafety ||
+                      attachments.sendBlockedByAttachments
                     }
                     onClick={() => void handleExplicitSendClick()}
                   >

@@ -20,9 +20,9 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: calc(var(--radius-lg) + var(--space-0-5));
-  background: var(--bg-glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
+  background: var(--surface-overlay);
+  backdrop-filter: var(--surface-overlay-backdrop);
+  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
   border: var(--hairline) solid var(--border-strong);
   box-shadow: var(--specular-top), var(--shadow-window);
   will-change: transform, opacity;
