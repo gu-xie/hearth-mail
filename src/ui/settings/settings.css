@@ -660,6 +660,16 @@
   line-height: var(--leading-normal);
 }
 
+.hearth-default-mail-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.hearth-default-mail-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .hearth-switch {
   position: relative;
   width: 34px;

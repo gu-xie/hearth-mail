@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   HEARTH_COMMANDS,
   type AiDiscoveryResult,
@@ -7,6 +7,7 @@ import {
   type DiscoveredAiServer,
 } from "../../../contracts";
 import { AccountsConnectionsSettings, DEFAULT_APP_CONFIG } from "../../settings";
+import { setPlatformOverrideForTest } from "../../shared/platform";
 import {
   AiServerDiscovery,
   EMPTY_GMAIL_CLIENT_STATUS,
@@ -156,11 +157,37 @@ describe("AI server discovery: applying a model", () => {
     expect(profileForMode(config, "network")).toBe("strix");
   });
 
-  it("summarises the scan", () => {
+  afterEach(() => {
+    setPlatformOverrideForTest(null);
+  });
+
+  it("summarises the scan using deviceNoun() on Windows while keeping Mac unchanged", () => {
     expect(describeDiscovery(result)).toBe("Found 2 AI servers on this Mac.");
+    expect(
+      describeDiscovery({ host: "127.0.0.1", badge: macBadge, probed: ["127.0.0.1:11434"], servers: [] }),
+    ).toContain("No AI servers found on this Mac (tried 1 port)");
     expect(
       describeDiscovery({ host: "10.110.30.99", badge: lanBadge, probed: ["10.110.30.99:8081"], servers: [] }),
     ).toContain("No AI servers found on 10.110.30.99 (tried 1 port)");
+
+    setPlatformOverrideForTest("windows");
+    expect(describeDiscovery(result)).toBe("Found 2 AI servers on this PC.");
+    expect(
+      describeDiscovery({ host: "127.0.0.1", badge: macBadge, probed: ["127.0.0.1:11434"], servers: [] }),
+    ).toContain("No AI servers found on this PC (tried 1 port)");
+    expect(describeDiscovery(result)).not.toContain("this Mac");
+
+    const winHtml = renderToStaticMarkup(
+      <AiServerDiscovery
+        config={DEFAULT_APP_CONFIG}
+        onApply={() => {}}
+        api={browserAiDiscoveryApi}
+        initialResult={{ host: "127.0.0.1", badge: macBadge, probed: ["127.0.0.1:11434"], servers: [] }}
+      />,
+    );
+    expect(winHtml).toContain("Scan this PC");
+    expect(winHtml).toContain("No AI servers found on this PC");
+    expect(winHtml).not.toContain("this Mac");
   });
 });
 

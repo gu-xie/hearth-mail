@@ -270,7 +270,8 @@
 }
 
 :root[data-platform="windows"],
-:root[data-platform="windows"][data-theme="dark"] {
+:root[data-platform="windows"][data-theme="dark"],
+[data-platform="windows"] [data-theme="dark"] {
   --bg-sidebar: rgba(20, 22, 26, 0.72);
   --bg-list: rgba(15, 17, 20, 0.86);
   --bg-reader: rgba(19, 21, 25, 0.90);
@@ -278,7 +279,8 @@
   --text-faint: #8a93a2;
 }
 
-:root[data-platform="windows"][data-theme="light"] {
+:root[data-platform="windows"][data-theme="light"],
+[data-platform="windows"] [data-theme="light"] {
   --bg-sidebar: rgba(240, 242, 246, 0.76);
   --bg-list: rgba(250, 251, 252, 0.88);
   --bg-reader: rgba(255, 255, 255, 0.92);

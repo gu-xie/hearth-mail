@@ -28,10 +28,12 @@ import {
   type NetworkLogEntry,
   type OpQueueItem,
   type OpStatusEvent,
+  type QuitRequestedWithInFlightEvent,
   type SenderBundlePref,
   type SenderRule,
   type SyncErrorKind,
   type SyncProgressEvent,
+  type WindowConfig,
 } from "../index";
 
 describe("Hearth Mail Phase 0 contracts", () => {
@@ -559,5 +561,19 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(sources.google_people[0].eligible).toBe(true);
     expect(sources.google_people[0].saved_contacts_granted).toBe(false);
     expect(sources.google_contacts_reconnect_prompt.should_show).toBe(true);
+  });
+
+  it("exposes WindowConfig and quit-requested-with-in-flight event contracts", () => {
+    expect(HEARTH_EVENTS.QUIT_REQUESTED_WITH_IN_FLIGHT).toBe(
+      "hearth://quit-requested-with-in-flight",
+    );
+    const windowCfg: WindowConfig = { keep_running_in_tray: true };
+    const inFlightEv: QuitRequestedWithInFlightEvent = {
+      in_flight_count: 2,
+      message: "2 messages are still sending. Wait for delivery to finish before quitting.",
+    };
+    expect(windowCfg.keep_running_in_tray).toBe(true);
+    expect(inFlightEv.in_flight_count).toBe(2);
+    expect(inFlightEv.message).toContain("2 messages are still sending");
   });
 });

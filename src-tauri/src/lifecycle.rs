@@ -29,17 +29,31 @@ pub fn close_action(label: &str) -> CloseAction {
 /// Decides how to handle `CloseRequested` for `label` on the given platform.
 ///
 /// - macOS: closing `main` hides it for background sync; pop-outs close normally.
-/// - Windows / non-macOS: closing `main` quits the app (phase 1, no tray icon);
-///   pop-outs close normally.
+/// - Windows / non-macOS: closing `main` quits the app unless tray background mode
+///   is enabled via [`close_action_for_platform_with_tray`]; pop-outs close normally.
 pub fn close_action_for_platform(label: &str, is_macos: bool) -> CloseAction {
-    if label == "main" {
-        if is_macos {
-            CloseAction::HideMainWindow
-        } else {
-            CloseAction::QuitApp
-        }
+    close_action_for_platform_with_tray(label, is_macos, false)
+}
+
+/// Decides how to handle `CloseRequested` for `label` on the given platform,
+/// honoring the Windows `keep_running_in_tray` preference.
+///
+/// - Non-`"main"` labels (pop-outs): always `CloseWindow`.
+/// - macOS (`is_macos == true`): always `HideMainWindow` (ignores `keep_running_in_tray`).
+/// - Windows / non-macOS (`is_macos == false`): `HideMainWindow` when `keep_running_in_tray`
+///   is `true`, otherwise `QuitApp`.
+pub fn close_action_for_platform_with_tray(
+    label: &str,
+    is_macos: bool,
+    keep_running_in_tray: bool,
+) -> CloseAction {
+    if label != "main" {
+        return CloseAction::CloseWindow;
+    }
+    if is_macos || keep_running_in_tray {
+        CloseAction::HideMainWindow
     } else {
-        CloseAction::CloseWindow
+        CloseAction::QuitApp
     }
 }
 
@@ -142,6 +156,47 @@ mod tests {
         for label in ["thread-1", "compose-2", "reply-3"] {
             assert_eq!(
                 close_action_for_platform(label, false),
+                CloseAction::CloseWindow
+            );
+        }
+    }
+
+    #[test]
+    fn tray_preference_controls_windows_close_without_changing_macos() {
+        // macOS always hides main and closes pop-outs regardless of keep_running_in_tray.
+        for keep_in_tray in [true, false] {
+            assert_eq!(
+                close_action_for_platform_with_tray("main", true, keep_in_tray),
+                CloseAction::HideMainWindow
+            );
+            for label in ["thread-1", "compose-2", "reply-3"] {
+                assert_eq!(
+                    close_action_for_platform_with_tray(label, true, keep_in_tray),
+                    CloseAction::CloseWindow
+                );
+            }
+        }
+
+        // Windows with tray enabled (default): closing main hides to tray; pop-outs close normally.
+        assert_eq!(
+            close_action_for_platform_with_tray("main", false, true),
+            CloseAction::HideMainWindow
+        );
+        for label in ["thread-1", "compose-2", "reply-3"] {
+            assert_eq!(
+                close_action_for_platform_with_tray(label, false, true),
+                CloseAction::CloseWindow
+            );
+        }
+
+        // Windows with tray disabled: closing main quits app; pop-outs still close normally.
+        assert_eq!(
+            close_action_for_platform_with_tray("main", false, false),
+            CloseAction::QuitApp
+        );
+        for label in ["thread-1", "compose-2", "reply-3"] {
+            assert_eq!(
+                close_action_for_platform_with_tray(label, false, false),
                 CloseAction::CloseWindow
             );
         }

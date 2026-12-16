@@ -11,7 +11,7 @@ import {
   type MacOsContactsPermission,
 } from "../../contracts";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { deviceNoun, staysOnDeviceLabel } from "../shared/platform";
+import { deviceNoun, isWindows, staysOnDeviceLabel } from "../shared/platform";
 
 export interface ContactsSettingsApi {
   listForgottenContacts: () => Promise<ForgottenContact[]>;
@@ -569,6 +569,7 @@ export function ContactsSettings({
   const allBackfillsComplete =
     indexStates.length > 0 && indexStates.every((s) => s.backfill_complete);
 
+  const showMacosContacts = !isWindows();
   const macos = sourcesStatus.macos_contacts;
   const macosPerm = macosPermissionMeta(macos.permission);
   const macosLastSynced = formatIsoTimestamp(macos.last_synced_at);
@@ -578,7 +579,7 @@ export function ContactsSettings({
       : macos.last_error || null;
 
   const activeOptionalCount =
-    (macos.enabled ? 1 : 0) +
+    (showMacosContacts && macos.enabled ? 1 : 0) +
     sourcesStatus.google_people.filter((acct) => acct.enabled).length;
 
   return (
@@ -654,96 +655,98 @@ export function ContactsSettings({
           </div>
         ) : (
           <>
-            <div
-              className="hearth-contacts-source-block"
-              data-contact-source="macos_contacts"
-            >
-              <div className="hearth-toggle-row">
-                <div>
-                  <div className="hearth-toggle-title">macOS Contacts</div>
-                  <div className="hearth-toggle-desc">
-                    Reads names and email addresses only from your Mac&apos;s
-                    Contacts app. macOS prompts for Contacts permission only
-                    when you turn this on. Turning it off deletes all imported
-                    macOS Contacts rows from Hearth.
+            {showMacosContacts && (
+              <div
+                className="hearth-contacts-source-block"
+                data-contact-source="macos_contacts"
+              >
+                <div className="hearth-toggle-row">
+                  <div>
+                    <div className="hearth-toggle-title">macOS Contacts</div>
+                    <div className="hearth-toggle-desc">
+                      Reads names and email addresses only from your Mac&apos;s
+                      Contacts app. macOS prompts for Contacts permission only
+                      when you turn this on. Turning it off deletes all imported
+                      macOS Contacts rows from Hearth.
+                    </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={macos.enabled}
-                  aria-label="Enable macOS Contacts"
-                  disabled={!macos.supported || macosBusy !== null}
-                  className={`hearth-switch ${macos.enabled ? "on" : ""}`}
-                  onClick={() => void handleToggleMacosContacts()}
-                />
-              </div>
-
-              <div className="hearth-contacts-source-status">
-                <div className="hearth-contacts-source-meta hearth-tabular">
-                  <span
-                    className={`hearth-status-dot ${macosPerm.dotClass}`}
-                    aria-hidden="true"
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={macos.enabled}
+                    aria-label="Enable macOS Contacts"
+                    disabled={!macos.supported || macosBusy !== null}
+                    className={`hearth-switch ${macos.enabled ? "on" : ""}`}
+                    onClick={() => void handleToggleMacosContacts()}
                   />
-                  <span>{macosPerm.label}</span>
-                  {macosBusy === "enabling" ? (
-                    <span>· Requesting permission &amp; syncing…</span>
-                  ) : macosBusy === "disabling" ? (
-                    <span>· Removing imported contacts…</span>
-                  ) : macosBusy === "refreshing" ? (
-                    <span>· Refreshing…</span>
-                  ) : macos.enabled ? (
-                    <>
-                      <span>
-                        · {formatCount(macos.synced_count, "address", "addresses")} imported
-                      </span>
-                      {macosLastSynced && (
-                        <span>· Synced {macosLastSynced}</span>
-                      )}
-                    </>
-                  ) : null}
                 </div>
 
-                {macos.enabled && (
-                  <div className="hearth-contacts-source-actions">
-                    <button
-                      type="button"
-                      className="hearth-btn small"
-                      disabled={macosBusy !== null}
-                      aria-label="Refresh macOS Contacts"
-                      onClick={() => void handleRefreshMacosContacts()}
-                    >
-                      {macosBusy === "refreshing" ? "Refreshing…" : "Refresh"}
-                    </button>
+                <div className="hearth-contacts-source-status">
+                  <div className="hearth-contacts-source-meta hearth-tabular">
+                    <span
+                      className={`hearth-status-dot ${macosPerm.dotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span>{macosPerm.label}</span>
+                    {macosBusy === "enabling" ? (
+                      <span>· Requesting permission &amp; syncing…</span>
+                    ) : macosBusy === "disabling" ? (
+                      <span>· Removing imported contacts…</span>
+                    ) : macosBusy === "refreshing" ? (
+                      <span>· Refreshing…</span>
+                    ) : macos.enabled ? (
+                      <>
+                        <span>
+                          · {formatCount(macos.synced_count, "address", "addresses")} imported
+                        </span>
+                        {macosLastSynced && (
+                          <span>· Synced {macosLastSynced}</span>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+
+                  {macos.enabled && (
+                    <div className="hearth-contacts-source-actions">
+                      <button
+                        type="button"
+                        className="hearth-btn small"
+                        disabled={macosBusy !== null}
+                        aria-label="Refresh macOS Contacts"
+                        onClick={() => void handleRefreshMacosContacts()}
+                      >
+                        {macosBusy === "refreshing" ? "Refreshing…" : "Refresh"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {macosErrorBanner && (
+                  <div
+                    role="alert"
+                    className="hearth-alert-banner red hearth-contacts-source-banner"
+                  >
+                    {macosErrorBanner}
+                    {macos.permission === "denied" && (
+                      <span>
+                        {" "}
+                        You can grant access in System Settings → Privacy &amp;
+                        Security → Contacts.
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {macosFeedback && !macosFeedback.error && (
+                  <div
+                    role="status"
+                    className="hearth-alert-banner green hearth-contacts-source-banner"
+                  >
+                    {macosFeedback.text}
                   </div>
                 )}
               </div>
-
-              {macosErrorBanner && (
-                <div
-                  role="alert"
-                  className="hearth-alert-banner red hearth-contacts-source-banner"
-                >
-                  {macosErrorBanner}
-                  {macos.permission === "denied" && (
-                    <span>
-                      {" "}
-                      You can grant access in System Settings → Privacy &amp;
-                      Security → Contacts.
-                    </span>
-                  )}
-                </div>
-              )}
-
-              {macosFeedback && !macosFeedback.error && (
-                <div
-                  role="status"
-                  className="hearth-alert-banner green hearth-contacts-source-banner"
-                >
-                  {macosFeedback.text}
-                </div>
-              )}
-            </div>
+            )}
 
             <div
               className="hearth-contacts-source-block"

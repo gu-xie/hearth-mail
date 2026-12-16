@@ -254,7 +254,7 @@ impl AppState {
     pub fn from_env() -> hearth_core::Result<Self> {
         let demo_mode = is_demo_mode_env();
         let config_path = resolve_config_path();
-        let db_path = resolve_db_path();
+        let db_path = resolve_db_path_for_startup();
         let db = Database::open_file(&db_path)?;
         let secrets: Arc<dyn SecretStore> = if demo_mode {
             Arc::new(InMemorySecretStore::new())
@@ -580,21 +580,72 @@ pub fn resolve_db_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    if let Some(dir) = resolve_app_data_dir() {
-        return dir.join("hearth.db");
-    }
     #[cfg(target_os = "windows")]
     {
+        if let Some(dir) = resolve_local_data_dir() {
+            return dir.join("hearth.db");
+        }
         std::env::temp_dir()
             .join(APP_SUPPORT_DIR_NAME)
             .join("hearth.db")
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if let Some(dir) = resolve_app_data_dir() {
+            return dir.join("hearth.db");
+        }
         PathBuf::from(".")
             .join(APP_SUPPORT_DIR_NAME)
             .join("hearth.db")
     }
+}
+
+/// Resolves the database path for normal app startup, running the one-time Roaming -> Local
+/// migration on Windows when `HEARTH_DB_PATH` is not explicitly overridden.
+///
+/// On macOS and other non-Windows platforms this is identical to `resolve_db_path()`.
+pub fn resolve_db_path_for_startup() -> PathBuf {
+    if let Some(path) = std::env::var_os("HEARTH_DB_PATH") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        resolve_windows_db_path_with_migration(resolve_app_data_dir(), resolve_local_data_dir())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        resolve_db_path()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_db_path_with_migration(
+    roaming_dir: Option<PathBuf>,
+    local_dir: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(local) = local_dir {
+        if let Some(roaming) = roaming_dir {
+            if let Err(err) = crate::data_migration::migrate_roaming_to_local(&roaming, &local) {
+                tracing::warn!(
+                    roaming_dir = %roaming.display(),
+                    local_dir = %local.display(),
+                    error = %err,
+                    "Windows Roaming-to-Local database migration failed; will retry on next launch"
+                );
+                let roaming_db = roaming.join("hearth.db");
+                let local_db = local.join("hearth.db");
+                if roaming_db.exists() && !local_db.exists() {
+                    return roaming_db;
+                }
+            }
+        }
+        return local.join("hearth.db");
+    }
+    std::env::temp_dir()
+        .join(APP_SUPPORT_DIR_NAME)
+        .join("hearth.db")
 }
 
 pub fn resolve_config_path() -> PathBuf {
@@ -612,10 +663,10 @@ pub fn resolve_config_path() -> PathBuf {
     default_config_path().unwrap_or_else(|_| PathBuf::from(CONFIG_FILE_NAME))
 }
 
-/// Resolves Hearth Mail's per-user application data directory:
+/// Resolves Hearth Mail's per-user roaming / configuration directory:
 /// - Windows: `%APPDATA%\Hearth Mail` (preferring non-empty `APPDATA`, falling back to
 ///   `dirs::config_dir()` and `%USERPROFILE%\AppData\Roaming`, NEVER `HOME/Library/Application Support`
-///   and NEVER falling back to `.` when `HOME` is unset).
+///   and NEVER falling back to `.` when `HOME` is unset). Small settings (`config.toml`) live here.
 /// - macOS: `~/Library/Application Support/Hearth Mail` (unchanged).
 /// - Other OSes: OS config dir + `Hearth Mail`.
 pub fn resolve_app_data_dir() -> Option<PathBuf> {
@@ -629,8 +680,28 @@ pub fn resolve_app_data_dir() -> Option<PathBuf> {
     )
 }
 
+/// Resolves Hearth Mail's per-user machine-local application data directory (for `hearth.db`
+/// and machine-local state):
+/// - Windows: `%LOCALAPPDATA%\Hearth Mail` (preferring non-empty `LOCALAPPDATA`, falling back to
+///   `dirs::data_local_dir()` / `FOLDERID_LocalAppData` and `%USERPROFILE%\AppData\Local`,
+///   NEVER Roaming `%APPDATA%`, NEVER `HOME/Library/Application Support`, NEVER `.`).
+/// - macOS: `~/Library/Application Support/Hearth Mail` (byte-for-byte unchanged).
+/// - Other OSes: OS config dir + `Hearth Mail` (unchanged).
+pub fn resolve_local_data_dir() -> Option<PathBuf> {
+    resolve_local_data_dir_for_platform(
+        cfg!(target_os = "windows"),
+        cfg!(target_os = "macos"),
+        std::env::var_os("LOCALAPPDATA"),
+        dirs::data_local_dir(),
+        dirs::config_dir(),
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("HOME"),
+    )
+}
+
 fn non_empty_path(val: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    val.filter(|v| !v.is_empty()).map(PathBuf::from)
+    val.filter(|v| !v.is_empty() && v.to_str().is_none_or(|s| !s.trim().is_empty()))
+        .map(PathBuf::from)
 }
 
 fn resolve_app_data_dir_for_platform(
@@ -653,6 +724,47 @@ fn resolve_app_data_dir_for_platform(
                 profile
                     .join("AppData")
                     .join("Roaming")
+                    .join(APP_SUPPORT_DIR_NAME),
+            );
+        }
+        return None;
+    }
+
+    if is_macos {
+        if let Some(h) = non_empty_path(home) {
+            return Some(
+                h.join("Library")
+                    .join("Application Support")
+                    .join(APP_SUPPORT_DIR_NAME),
+            );
+        }
+        return dirs_config.map(|base| base.join(APP_SUPPORT_DIR_NAME));
+    }
+
+    dirs_config.map(|base| base.join(APP_SUPPORT_DIR_NAME))
+}
+
+fn resolve_local_data_dir_for_platform(
+    is_windows: bool,
+    is_macos: bool,
+    local_appdata: Option<std::ffi::OsString>,
+    dirs_data_local: Option<PathBuf>,
+    dirs_config: Option<PathBuf>,
+    userprofile: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if is_windows {
+        if let Some(base) = non_empty_path(local_appdata) {
+            return Some(base.join(APP_SUPPORT_DIR_NAME));
+        }
+        if let Some(base) = dirs_data_local {
+            return Some(base.join(APP_SUPPORT_DIR_NAME));
+        }
+        if let Some(profile) = non_empty_path(userprofile) {
+            return Some(
+                profile
+                    .join("AppData")
+                    .join("Local")
                     .join(APP_SUPPORT_DIR_NAME),
             );
         }
@@ -868,5 +980,165 @@ mod tests {
                 .join("Application Support")
                 .join(APP_SUPPORT_DIR_NAME)
         );
+    }
+
+    #[test]
+    fn windows_local_data_dir_resolves_to_localappdata_hearth_mail_even_without_home() {
+        let dir = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            Some(OsString::from(r"C:\Users\alex\AppData\Local")),
+            None,
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            None,
+        )
+        .expect("LOCALAPPDATA resolves Windows local data dir");
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\alex\AppData\Local").join(APP_SUPPORT_DIR_NAME)
+        );
+        assert!(!dir.to_string_lossy().contains("Roaming"));
+        assert!(!dir.to_string_lossy().contains("Library"));
+    }
+
+    #[test]
+    fn windows_local_data_dir_falls_back_to_data_local_then_userprofile_never_roaming_or_cwd() {
+        let from_dirs = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            Some(OsString::from("   ")),
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Local")),
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            Some(OsString::from("/Users/should-ignore")),
+        )
+        .expect("dirs::data_local_dir fallback works");
+        assert_eq!(
+            from_dirs,
+            PathBuf::from(r"C:\Users\alex\AppData\Local").join(APP_SUPPORT_DIR_NAME)
+        );
+
+        let from_profile = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            None,
+            None,
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            Some(OsString::from(r"C:\Users\alex")),
+            Some(OsString::from("/Users/should-ignore")),
+        )
+        .expect("USERPROFILE AppData\\Local fallback works");
+        assert_eq!(
+            from_profile,
+            PathBuf::from(r"C:\Users\alex")
+                .join("AppData")
+                .join("Local")
+                .join(APP_SUPPORT_DIR_NAME)
+        );
+
+        // Must never fall back to Roaming config dir, `.`, or HOME/Library.
+        let missing = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            None,
+            None,
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            Some(OsString::from("/Users/should-ignore")),
+        );
+        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn macos_local_data_dir_stays_byte_for_byte_identical_to_app_data_dir() {
+        let home = Some(OsString::from("/Users/alex"));
+        let app_dir = resolve_app_data_dir_for_platform(
+            false,
+            true,
+            Some(OsString::from(r"C:\ignored\Roaming")),
+            Some(PathBuf::from("/Users/alex/Library/Application Support")),
+            None,
+            home.clone(),
+        );
+        let local_dir = resolve_local_data_dir_for_platform(
+            false,
+            true,
+            Some(OsString::from(r"C:\ignored\Local")),
+            Some(PathBuf::from("/Users/alex/Library/Application Support")),
+            Some(PathBuf::from("/Users/alex/Library/Application Support")),
+            None,
+            home,
+        );
+        assert_eq!(local_dir, app_dir);
+        assert_eq!(
+            local_dir.expect("macOS local dir"),
+            PathBuf::from("/Users/alex")
+                .join("Library")
+                .join("Application Support")
+                .join(APP_SUPPORT_DIR_NAME)
+        );
+    }
+
+    #[test]
+    fn windows_startup_db_path_migrates_and_falls_back_to_roaming_on_migration_error() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-state-win-mig-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        std::fs::create_dir_all(&roaming).unwrap();
+
+        // Valid Roaming DB migrates cleanly to Local.
+        let db = Database::open_file(&roaming.join("hearth.db")).unwrap();
+        db.set_metadata("state_mig_key", "ok").unwrap();
+        drop(db);
+
+        let chosen = resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(chosen, local.join("hearth.db"));
+        assert!(chosen.exists());
+        assert!(!roaming.join("hearth.db").exists());
+
+        // Corrupt Roaming DB with no Local DB fails migration safely and falls back to Roaming path
+        // without deleting the source or opening an empty Local DB.
+        let bad_root = std::env::temp_dir().join(format!(
+            "hearth-state-win-mig-bad-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let bad_roaming = bad_root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let bad_local = bad_root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        std::fs::create_dir_all(&bad_roaming).unwrap();
+        std::fs::write(bad_roaming.join("hearth.db"), b"corrupt").unwrap();
+
+        let fallback =
+            resolve_windows_db_path_with_migration(Some(bad_roaming.clone()), Some(bad_local));
+        assert_eq!(fallback, bad_roaming.join("hearth.db"));
+        assert!(bad_roaming.join("hearth.db").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&bad_root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_runtime_db_and_config_paths_stay_in_application_support() {
+        let app_dir = resolve_app_data_dir().expect("macOS app data dir");
+        let local_dir = resolve_local_data_dir().expect("macOS local data dir");
+        assert_eq!(app_dir, local_dir);
+        assert!(app_dir.ends_with(std::path::Path::new(
+            "Library/Application Support/Hearth Mail"
+        )));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_runtime_local_dir_is_distinct_from_roaming_and_uses_hearth_mail() {
+        let roaming = resolve_app_data_dir().expect("Windows roaming dir");
+        let local = resolve_local_data_dir().expect("Windows local dir");
+        assert!(roaming.ends_with(APP_SUPPORT_DIR_NAME));
+        assert!(local.ends_with(APP_SUPPORT_DIR_NAME));
+        assert!(!local.to_string_lossy().contains("Application Support"));
+        assert_ne!(roaming, local);
     }
 }

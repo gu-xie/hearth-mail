@@ -9,9 +9,13 @@ import {
   computeCategoryCounts,
   createInitialInboxState,
   filterInboxThreads,
+  getCategoryShortcutDigit,
   inboxReducer,
+  resolveCategoryByShortcutDigit,
+  resolveVisibleTopLevelCategories,
   type InboxApiAdapter,
 } from "../inboxState";
+import { setPlatformOverrideForTest } from "../../shared/platform";
 import {
   G_CHORD_TIMEOUT_MS,
   resolveInboxShortcut,
@@ -363,7 +367,7 @@ describe("useInboxShortcuts resolver", () => {
     expect(resolveInboxShortcut({ key: " ", target: roleButtonTarget }, ctx)).toBeNull();
   });
 
-  it("maps bare 1-5 to tabs, 6 to Needs Reply, 9 to Spam, 0 to All, and supports Updates sub-label shortcuts (AC 13)", () => {
+  it("maps bare 1-4 to tabs, 5 to Needs Reply, 6 to Forums, 9 to Spam, 0 to All, and supports Updates sub-label shortcuts (AC 13)", () => {
     expect(resolveInboxShortcut({ key: "1" }, ctx)).toEqual({
       type: "switch_category",
       categoryId: "primary",
@@ -382,11 +386,11 @@ describe("useInboxShortcuts resolver", () => {
     });
     expect(resolveInboxShortcut({ key: "5" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "forums",
+      categoryId: "needs-reply",
     });
     expect(resolveInboxShortcut({ key: "6" }, ctx)).toEqual({
       type: "switch_category",
-      categoryId: "needs-reply",
+      categoryId: "forums",
     });
     expect(resolveInboxShortcut({ key: "9" }, ctx)).toEqual({
       type: "switch_category",
@@ -397,16 +401,16 @@ describe("useInboxShortcuts resolver", () => {
       categoryId: "all",
     });
 
-    // When Forums is omitted (hidden because empty), 5 is a no-op and 6 still jumps to Needs Reply
+    // When Forums is omitted (hidden because empty), 1-5 have no gap (5 opens Needs Reply) and 6 is a no-op
     const withoutForums = {
       ...ctx,
       categories: CATEGORIES.filter((c) => c.slug !== "forums"),
     };
-    expect(resolveInboxShortcut({ key: "5" }, withoutForums)).toBeNull();
-    expect(resolveInboxShortcut({ key: "6" }, withoutForums)).toEqual({
+    expect(resolveInboxShortcut({ key: "5" }, withoutForums)).toEqual({
       type: "switch_category",
       categoryId: "needs-reply",
     });
+    expect(resolveInboxShortcut({ key: "6" }, withoutForums)).toBeNull();
 
     // Updates sub-label keyboard navigation ([ / ] and Alt/Option+0..4) works only when Updates is active
     expect(resolveInboxShortcut({ key: "[" }, ctx)).toBeNull();
@@ -440,6 +444,146 @@ describe("useInboxShortcuts resolver", () => {
       type: "switch_updates_sub_category",
       subCategoryId: "notifications",
     });
+  });
+
+  it("keeps category order and shortcuts gap-free without Forums (1-5) and appends Forums as 6 when present (#183)", () => {
+    const primaryThread = makeThread({
+      id: "t-primary-only",
+      category_id: "primary",
+      needs_reply: true,
+      participants: [{ name: "Alex Example", email: "alex@example.com" }],
+    });
+    const forumsThread = makeThread({
+      id: "t-forums-item",
+      category_id: "forums",
+      participants: [{ name: "List Digest", email: "list@example.com" }],
+    });
+
+    // Case 1: no Forums mail -> sidebar order is Primary..Needs Reply, chips read 1-5 with no gap
+    const visibleWithoutForums = resolveVisibleTopLevelCategories(
+      DEFAULT_SPLIT_CATEGORIES,
+      [primaryThread],
+      ALL_ACCOUNT_ID,
+    );
+    expect(visibleWithoutForums.map((c) => c.slug)).toEqual([
+      "primary",
+      "social",
+      "promotions",
+      "updates",
+      "needs-reply",
+    ]);
+    expect(
+      visibleWithoutForums.map((c, idx) => getCategoryShortcutDigit(c, idx)),
+    ).toEqual(["1", "2", "3", "4", "5"]);
+    expect(resolveCategoryByShortcutDigit("5", visibleWithoutForums)).toBe("needs-reply");
+    expect(resolveCategoryByShortcutDigit("6", visibleWithoutForums)).toBeNull();
+
+    // Case 2: with Forums mail -> Forums appears below Needs Reply as 6, and 1-5 are unchanged
+    const visibleWithForums = resolveVisibleTopLevelCategories(
+      DEFAULT_SPLIT_CATEGORIES,
+      [primaryThread, forumsThread],
+      ALL_ACCOUNT_ID,
+    );
+    expect(visibleWithForums.map((c) => c.slug)).toEqual([
+      "primary",
+      "social",
+      "promotions",
+      "updates",
+      "needs-reply",
+      "forums",
+    ]);
+    expect(
+      visibleWithForums.map((c, idx) => getCategoryShortcutDigit(c, idx)),
+    ).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(resolveCategoryByShortcutDigit("5", visibleWithForums)).toBe("needs-reply");
+    expect(resolveCategoryByShortcutDigit("6", visibleWithForums)).toBe("forums");
+
+    // Verify 5 opens Needs Reply and command palette hints match on both macOS and Windows
+    for (const platform of ["macos", "windows"] as const) {
+      setPlatformOverrideForTest(platform);
+      try {
+        expect(
+          resolveInboxShortcut({ key: "5" }, { ...ctx, categories: visibleWithoutForums }),
+        ).toEqual({
+          type: "switch_category",
+          categoryId: "needs-reply",
+        });
+        expect(
+          resolveInboxShortcut({ key: "6" }, { ...ctx, categories: visibleWithoutForums }),
+        ).toBeNull();
+        expect(
+          resolveInboxShortcut({ key: "5" }, { ...ctx, categories: visibleWithForums }),
+        ).toEqual({
+          type: "switch_category",
+          categoryId: "needs-reply",
+        });
+        expect(
+          resolveInboxShortcut({ key: "6" }, { ...ctx, categories: visibleWithForums }),
+        ).toEqual({
+          type: "switch_category",
+          categoryId: "forums",
+        });
+
+        const paletteWithoutForums = buildCommandPaletteItems({
+          selectedThread: null,
+          categories: visibleWithoutForums,
+          accounts: ACCOUNTS,
+          canUndo: false,
+          onArchive: vi.fn(),
+          onReply: vi.fn(),
+          onCompose: vi.fn(),
+          onToggleStar: vi.fn(),
+          onToggleUnread: vi.fn(),
+          onUndo: vi.fn(),
+          onSwitchCategory: vi.fn(),
+          onSwitchAccount: vi.fn(),
+          onOpenSettings: vi.fn(),
+          onToggleTheme: vi.fn(),
+        });
+        expect(
+          paletteWithoutForums
+            .filter((i) => i.id.startsWith("cat-") && i.id !== "cat-all")
+            .map((i) => [i.id, i.hint]),
+        ).toEqual([
+          ["cat-primary", "1"],
+          ["cat-social", "2"],
+          ["cat-promotions", "3"],
+          ["cat-updates", "4"],
+          ["cat-needs-reply", "5"],
+        ]);
+
+        const paletteWithForums = buildCommandPaletteItems({
+          selectedThread: null,
+          categories: visibleWithForums,
+          accounts: ACCOUNTS,
+          canUndo: false,
+          onArchive: vi.fn(),
+          onReply: vi.fn(),
+          onCompose: vi.fn(),
+          onToggleStar: vi.fn(),
+          onToggleUnread: vi.fn(),
+          onUndo: vi.fn(),
+          onSwitchCategory: vi.fn(),
+          onSwitchAccount: vi.fn(),
+          onOpenSettings: vi.fn(),
+          onToggleTheme: vi.fn(),
+        });
+        expect(
+          paletteWithForums
+            .filter((i) => i.id.startsWith("cat-") && i.id !== "cat-all")
+            .map((i) => [i.id, i.hint]),
+        ).toEqual([
+          ["cat-primary", "1"],
+          ["cat-social", "2"],
+          ["cat-promotions", "3"],
+          ["cat-updates", "4"],
+          ["cat-needs-reply", "5"],
+          ["cat-forums", "6"],
+        ]);
+      } finally {
+        setPlatformOverrideForTest(null);
+      }
+    }
   });
 
   it("supports Superhuman-style Ctrl+0 and Ctrl+1..Ctrl+9 account switching", () => {
