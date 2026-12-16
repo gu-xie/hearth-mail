@@ -235,6 +235,12 @@ export interface SplitInboxViewProps {
     accountId?: string | null;
     seq: number;
   } | null;
+  /** External request to open Drafts → Scheduled focused on a specific scheduled send (AC 104). */
+  openScheduledRequest?: {
+    queueId: string;
+    accountId?: string | null;
+    seq: number;
+  } | null;
   /** Active send-queue items (queued, sending, failed, unknown) for Outbox badge & Sent view. */
   outboxItems?: OutboxItem[];
   busyOutboxIds?: ReadonlySet<string>;
@@ -242,6 +248,16 @@ export interface SplitInboxViewProps {
   onEditOutboxItem?: (item: OutboxItem) => void;
   onSendOutboxItemNow?: (item: OutboxItem) => void;
   onRetryOutboxItem?: (item: OutboxItem) => void;
+  /** Scheduled sends (Send Later) shown under Drafts → Scheduled. */
+  scheduledSends?: OutboxItem[];
+  busyScheduledIds?: ReadonlySet<string>;
+  helperActive?: boolean;
+  onRescheduleScheduled?: (item: OutboxItem, newSendAtIso: string) => Promise<void> | void;
+  onCancelScheduled?: (
+    item: OutboxItem,
+    options?: { openEditor?: boolean },
+  ) => Promise<void> | void;
+  onSendScheduledNow?: (item: OutboxItem) => Promise<void> | void;
   /** Local drafts count & entries for Drafts sidebar row and DraftsView. */
   draftsCount?: number;
   drafts?: LocalDraftListEntry[];
@@ -416,12 +432,19 @@ export function SplitInboxView({
   onSetSenderBundleEnabled,
   onSenderRulesChanged,
   openThreadRequest = null,
+  openScheduledRequest = null,
   outboxItems = EMPTY_OUTBOX_ITEMS,
   busyOutboxIds,
   onUndoOutboxItem,
   onEditOutboxItem,
   onSendOutboxItemNow,
   onRetryOutboxItem,
+  scheduledSends = EMPTY_OUTBOX_ITEMS,
+  busyScheduledIds,
+  helperActive = true,
+  onRescheduleScheduled,
+  onCancelScheduled,
+  onSendScheduledNow,
   draftsCount,
   drafts: localDrafts,
   draftPrivacyBadge = null,
@@ -1321,6 +1344,42 @@ export function SplitInboxView({
     },
     [onOpenThread, loadThreadDetails, narrow, setReading, autoMarkThreadRead],
   );
+
+  const lastHandledScheduledSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (
+      !openScheduledRequest ||
+      openScheduledRequest.seq === lastHandledScheduledSeqRef.current
+    ) {
+      return;
+    }
+    lastHandledScheduledSeqRef.current = openScheduledRequest.seq;
+    const target = scheduledSends.find((item) => item.id === openScheduledRequest.queueId);
+    const targetAccountId = target?.account_id ?? openScheduledRequest.accountId ?? null;
+    const nextAccountId =
+      state.accountId !== ALL_ACCOUNT_ID &&
+      (!targetAccountId || state.accountId !== targetAccountId)
+        ? ALL_ACCOUNT_ID
+        : state.accountId;
+    if (state.folder !== "drafts" || nextAccountId !== state.accountId) {
+      dispatch({
+        type: "SET_ACCOUNT_FOLDER",
+        accountId: nextAccountId,
+        folder: "drafts",
+        categories: allCategories,
+      });
+      onFolderChange?.("drafts", nextAccountId);
+    }
+    setSearchOpen(false);
+    setSearchSelection(null);
+  }, [
+    openScheduledRequest,
+    scheduledSends,
+    state.folder,
+    state.accountId,
+    allCategories,
+    onFolderChange,
+  ]);
 
   const lastHandledOpenSeqRef = useRef<number>(0);
   useEffect(() => {
@@ -2677,11 +2736,17 @@ export function SplitInboxView({
     const activeStatuses = new Set(["queued", "sending", "failed", "unknown"]);
     return outboxItems.filter(
       (item) =>
+        !item.scheduled &&
         activeStatuses.has(item.status) &&
         (state.accountId === ALL_ACCOUNT_ID || item.account_id === state.accountId),
     );
   }, [outboxItems, state.accountId]);
   const scopedOutboxCount = scopedOutboxItems.length;
+
+  const scopedScheduledSends = useMemo(() => {
+    if (state.accountId === ALL_ACCOUNT_ID) return scheduledSends;
+    return scheduledSends.filter((item) => item.account_id === state.accountId);
+  }, [scheduledSends, state.accountId]);
 
   const scopedDrafts = useMemo(() => {
     if (!localDrafts) return [];
@@ -2689,11 +2754,11 @@ export function SplitInboxView({
     return localDrafts.filter((entry) => entry.accountId === state.accountId);
   }, [localDrafts, state.accountId]);
   const effectiveDraftsCount =
-    localDrafts !== undefined
+    (localDrafts !== undefined
       ? state.accountId === ALL_ACCOUNT_ID
         ? (draftsCount ?? localDrafts.length)
         : scopedDrafts.length
-      : (draftsCount ?? 0);
+      : (draftsCount ?? 0)) + scopedScheduledSends.length;
 
   const visibleThreadById = useMemo(() => {
     const map = new Map<string, Thread>();
@@ -3095,6 +3160,11 @@ export function SplitInboxView({
         {state.folder === "drafts" ? (
           <DraftsView
             drafts={scopedDrafts}
+            scheduledSends={scopedScheduledSends}
+            busyScheduledIds={busyScheduledIds}
+            helperActive={helperActive}
+            focusScheduledId={openScheduledRequest?.queueId ?? null}
+            focusScheduledSeq={openScheduledRequest?.seq ?? 0}
             accounts={accounts}
             privacyBadge={draftPrivacyBadge}
             aiOffline={draftAiOffline}
@@ -3103,6 +3173,10 @@ export function SplitInboxView({
             onResumeDraft={(entry) => onResumeDraft?.(entry)}
             onDeleteDraft={(entry) => onDeleteDraft?.(entry)}
             onResolveConflict={(entry, choice) => onResolveDraftConflict?.(entry, choice)}
+            onRescheduleScheduled={onRescheduleScheduled}
+            onCancelScheduled={onCancelScheduled}
+            onSendScheduledNow={onSendScheduledNow}
+            onReconnectAccount={onReconnectAccount}
             onUndoDelete={onUndoDeleteDraft}
             canUndoDelete={canUndoDeleteDraft}
             shortcutsEnabled={

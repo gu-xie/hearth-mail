@@ -26,6 +26,11 @@ fn main() {
             .file("src/macos_image.m")
             .flag("-fobjc-arc")
             .compile("hearth_macos_image");
+        println!("cargo:rerun-if-changed=src/macos_send_helper.m");
+        cc::Build::new()
+            .file("src/macos_send_helper.m")
+            .flag("-fobjc-arc")
+            .compile("hearth_macos_send_helper");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=Contacts");
         println!("cargo:rustc-link-lib=framework=CoreServices");
@@ -34,6 +39,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=ImageIO");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=ServiceManagement");
     }
     tauri_build::build();
 }

@@ -945,7 +945,7 @@ pub fn sweep_startup_orphans(db: &Database) -> Result<OrphanSweepSummary> {
                    FROM send_queue_attachments sqa
                    JOIN send_queue sq ON sq.id = sqa.send_queue_id
                    WHERE sqa.attachment_id = draft_attachments.id
-                     AND sq.status IN ('queued', 'sending', 'failed', 'unknown')
+                     AND sq.status IN ('queued', 'sending', 'failed', 'unknown', 'missed')
                )",
             [],
         )?;
@@ -999,7 +999,7 @@ pub fn sweep_orphan_draft_attachments_at(
                      FROM send_queue_attachments sqa
                      JOIN send_queue sq ON sq.id = sqa.send_queue_id
                      WHERE sqa.attachment_id = draft_attachments.id
-                       AND sq.status IN ('queued', 'sending', 'failed', 'unknown')
+                       AND sq.status IN ('queued', 'sending', 'failed', 'unknown', 'missed')
                  )",
             )?;
             let rows = stmt.query_map([], map_record_row)?;
@@ -1298,7 +1298,7 @@ fn is_attachment_actively_pinned_in_conn(conn: &Connection, attachment_id: &str)
             FROM send_queue_attachments sqa
             JOIN send_queue sq ON sq.id = sqa.send_queue_id
             WHERE sqa.attachment_id = ?1
-              AND sq.status IN ('queued', 'sending', 'failed', 'unknown')
+              AND sq.status IN ('queued', 'sending', 'failed', 'unknown', 'missed')
         )",
         params![attachment_id],
         |row| row.get(0),
@@ -1804,6 +1804,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: sample_send_payload("acc-1", vec![att.id.clone(), inline.id.clone()]),
                 send_at: now + Duration::seconds(10),
+                scheduled: false,
             },
         )
         .unwrap();
@@ -1857,6 +1858,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: sample_send_payload("acc-1", vec![att.id.clone(), inline.id.clone()]),
                 send_at: now,
+                scheduled: false,
             },
         )
         .unwrap();
@@ -1889,6 +1891,7 @@ mod tests {
                 kind: SendQueueKind::New,
                 payload: sample_send_payload("acc-1", vec![att.id.clone(), inline.id.clone()]),
                 send_at: now,
+                scheduled: false,
             },
         )
         .unwrap();
@@ -1991,6 +1994,70 @@ mod tests {
         assert!(get_draft_attachment(&db, "acc-1", &drop_me.id)
             .unwrap()
             .is_none());
+        assert_eq!(blob_count(&db, "acc-1"), 1);
+    }
+
+    #[test]
+    fn missed_scheduled_send_preserves_attachment_pins_across_all_sweeps() {
+        use crate::send_queue::{claim_due_send_ex, ClaimDueSendOutcome, SendQueueStatus};
+
+        let db = Database::open_in_memory().unwrap();
+        seed_account(&db, "acc-1", "alex@example.com");
+
+        let att = insert_draft_attachment(
+            &db,
+            sample_insert("acc-1", "draft-missed", "contract.pdf", b"PDF-MISSED-BYTES"),
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        enqueue_send(
+            &db,
+            NewQueuedSend {
+                id: Some("sq-missed".to_string()),
+                idempotency_key: "idem-missed".to_string(),
+                account_id: "acc-1".to_string(),
+                draft_id: Some("draft-missed".to_string()),
+                kind: SendQueueKind::New,
+                payload: sample_send_payload("acc-1", vec![att.id.clone()]),
+                send_at: now - Duration::hours(13),
+                scheduled: true,
+            },
+        )
+        .unwrap();
+
+        // Transition to `missed` (>= 12h late).
+        let outcome = claim_due_send_ex(&db, "sq-missed", now, true).unwrap();
+        assert!(matches!(
+            outcome,
+            ClaimDueSendOutcome::MarkedMissed(ref row) if row.status == SendQueueStatus::Missed
+        ));
+
+        // 1. release_draft_attachments MUST NOT delete the attachment pinned by a `missed` row.
+        release_draft_attachments(&db, "acc-1", "draft-missed").unwrap();
+        assert!(get_draft_attachment(&db, "acc-1", &att.id)
+            .unwrap()
+            .is_some());
+        assert_eq!(blob_count(&db, "acc-1"), 1);
+
+        // 2. Startup orphan sweep MUST preserve the `missed` pin, attachment, and blob.
+        let startup = sweep_startup_orphans(&db).unwrap();
+        assert_eq!(startup.stale_pins_deleted, 0);
+        assert_eq!(startup.attachments_deleted, 0);
+        assert_eq!(startup.blobs_deleted, 0);
+        assert!(get_draft_attachment(&db, "acc-1", &att.id)
+            .unwrap()
+            .is_some());
+
+        // 3. Live-draft orphan sweep with empty live_draft_ids and future cutoff MUST preserve it.
+        let swept = sweep_orphan_draft_attachments_at(&db, &[], now + Duration::hours(24)).unwrap();
+        assert_eq!(swept, 0);
+        assert_eq!(
+            resolve_send_queue_attachments(&db, "sq-missed")
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(blob_count(&db, "acc-1"), 1);
     }
 }

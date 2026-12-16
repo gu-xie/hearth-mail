@@ -604,6 +604,10 @@ export interface OnboardingConfig {
 export interface SendingConfig {
   /** Delay in seconds before sending queued mail (0 = Off, 5, 10, 30, 60, 300). Default: 10. */
   delay_seconds: number;
+  /** Whether the OS background helper sends scheduled messages while Hearth is closed. Default: true. */
+  background_send_helper_enabled?: boolean;
+  /** Set once the user has seen the one-time background-sending notice on their first scheduled send. Default: false. */
+  scheduled_send_notice_seen?: boolean;
 }
 
 export interface WindowConfig {
@@ -901,7 +905,12 @@ export interface SendIntentCheckResult {
 
 export type SendQueueKind = "new" | "reply" | "forward";
 
-export type OutboxItemStatus = "queued" | "sending" | "failed" | "unknown";
+export type OutboxItemStatus =
+  | "queued"
+  | "sending"
+  | "failed"
+  | "unknown"
+  | "missed";
 
 export type OutboxStatusDetail = "waiting_connection" | "waiting_quota";
 
@@ -909,7 +918,14 @@ export interface QueuedSendRequest extends SendMessageRequest {
   idempotency_key?: string | null;
   draft_id?: string | null;
   kind?: SendQueueKind | null;
+  /** True for Send Later scheduled sends; false or omitted for undo-window sends. */
+  scheduled?: boolean;
+  /** RFC 3339 UTC timestamp when a scheduled send should be dispatched. */
+  send_at?: string | null;
 }
+
+/** Alias matching Rust `QueueSendRequest` wire struct naming. */
+export type QueueSendRequest = QueuedSendRequest;
 
 export interface QueueSendResult {
   id?: string | null;
@@ -918,6 +934,7 @@ export interface QueueSendResult {
   delay_seconds: number;
   send_at?: string | null;
   send_result?: SendResult | null;
+  scheduled?: boolean;
 }
 
 export interface OutboxItem {
@@ -931,11 +948,18 @@ export interface OutboxItem {
   bcc: EmailAddress[];
   subject: string;
   thread_id?: string | null;
+  in_reply_to_message_id?: string | null;
   status: OutboxItemStatus;
   status_detail?: OutboxStatusDetail | string | null;
   send_at: string;
+  scheduled?: boolean;
+  missed_at?: string | null;
+  body_text?: string | null;
+  body_html?: string | null;
+  attachments?: DraftAttachmentItem[];
   attempts: number;
   last_error?: string | null;
+  error_code?: string | null;
   attachment_count?: number;
   inline_image_count?: number;
   created_at: string;
@@ -950,6 +974,26 @@ export interface UndoQueuedSendResult {
   request: SendMessageRequest;
   attachments?: DraftAttachmentItem[];
   last_error?: string | null;
+  scheduled?: boolean;
+  send_at?: string | null;
+}
+
+export type BackgroundSendHelperPlatform = "macos" | "windows" | "other";
+
+export type BackgroundSendHelperState =
+  | "registered"
+  | "disabled_by_user"
+  | "disabled_in_os"
+  | "unsupported"
+  | "error";
+
+export interface BackgroundSendHelperStatus {
+  platform: BackgroundSendHelperPlatform;
+  enabled: boolean;
+  state: BackgroundSendHelperState;
+  registered: boolean;
+  os_disabled: boolean;
+  detail?: string | null;
 }
 
 export interface SendQueuedNowResult {

@@ -8,16 +8,19 @@
 //! Privacy invariant: never log email subjects, senders, snippets, or addresses.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 use hearth_core::{
     is_spam_category_ref, Database, NotificationsConfig, NEEDS_REPLY_CATEGORY_ID,
     NEEDS_REPLY_CATEGORY_SLUG,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::events::{NotificationOpenThreadEvent, EVENT_NOTIFICATION_OPEN_THREAD};
+use crate::events::{
+    NotificationOpenScheduledEvent, NotificationOpenThreadEvent,
+    EVENT_NOTIFICATION_OPEN_SCHEDULED, EVENT_NOTIFICATION_OPEN_THREAD,
+};
 use crate::sync_scheduler::should_notify_for_thread;
 
 /// `app_metadata` key recording the UTC timestamp when notification tracking was first initialized.
@@ -435,10 +438,14 @@ mod macos_ffi {
     use std::ffi::c_char;
 
     pub type ClickCallback = extern "C" fn(*const c_char, *const c_char);
+    pub type ScheduledClickCallback = extern "C" fn(*const c_char, *const c_char);
 
     extern "C" {
         pub fn hearth_macos_notifications_is_bundled() -> bool;
         pub fn hearth_macos_notifications_install_delegate(callback: ClickCallback) -> bool;
+        pub fn hearth_macos_notifications_set_scheduled_click_callback(
+            callback: ScheduledClickCallback,
+        );
         pub fn hearth_macos_notifications_request_permission_if_not_determined() -> bool;
         pub fn hearth_macos_notifications_deliver(
             identifier: *const c_char,
@@ -448,6 +455,46 @@ mod macos_ffi {
             thread_id: *const c_char,
             account_id: *const c_char,
         ) -> bool;
+        pub fn hearth_macos_notifications_deliver_scheduled(
+            identifier: *const c_char,
+            title: *const c_char,
+            subtitle: *const c_char,
+            body: *const c_char,
+            queue_id: *const c_char,
+            account_id: *const c_char,
+            quiet: bool,
+            wait_sync: bool,
+        ) -> bool;
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_macos_scheduled_notification_clicked(
+    queue_id: *const std::ffi::c_char,
+    account_id: *const std::ffi::c_char,
+) {
+    let queue_id = if queue_id.is_null() {
+        String::new()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(queue_id) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let account_id = if account_id.is_null() {
+        None
+    } else {
+        let raw = unsafe { std::ffi::CStr::from_ptr(account_id) }
+            .to_string_lossy()
+            .into_owned();
+        if raw.trim().is_empty() {
+            None
+        } else {
+            Some(raw)
+        }
+    };
+
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = dispatch_open_scheduled(app, &queue_id, account_id);
     }
 }
 
@@ -522,6 +569,9 @@ pub fn install_notification_delegate(app: AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
         unsafe {
+            macos_ffi::hearth_macos_notifications_set_scheduled_click_callback(
+                on_macos_scheduled_notification_clicked,
+            );
             macos_ffi::hearth_macos_notifications_install_delegate(on_macos_notification_clicked)
         }
     }
@@ -583,6 +633,10 @@ fn to_c_string_sanitized(value: &str) -> std::ffi::CString {
 
 /// URI prefix used for single-instance Windows notification open-thread activation arguments.
 pub const NOTIFICATION_OPEN_THREAD_ARG_PREFIX: &str = "hearth-notification://open-thread?";
+/// URI prefix used for Windows protocol-activated scheduled-send notification deep links (AC 104).
+pub const NOTIFICATION_OPEN_SCHEDULED_ARG_PREFIX: &str = "hearth-notification://open-scheduled?";
+/// Stable Hearth Mail bundle identifier used for headless Windows toast AppUserModelID resolution.
+pub const HEARTH_BUNDLE_IDENTIFIER: &str = "com.hearthmail.app";
 /// Maximum accepted byte length of a single notification activation argument (2 KiB).
 pub const MAX_NOTIFICATION_ARG_BYTES: usize = 2048;
 /// Maximum accepted character length for a single `thread_id` or `account_id` in activation payloads.
@@ -778,17 +832,442 @@ pub fn dispatch_open_thread(
 }
 
 /// Handles single-instance CLI arguments forwarded on Windows when a notification activation
-/// launches a second instance with a `hearth-notification://open-thread?...` argument.
+/// launches a second instance with a `hearth-notification://open-thread?...` or
+/// `hearth-notification://open-scheduled?...` argument.
 ///
-/// Returns `true` when a valid notification open-thread argument was found and dispatched
-/// (restoring/focusing `"main"` and emitting `EVENT_NOTIFICATION_OPEN_THREAD`), or `false`
+/// Returns `true` when a valid notification argument was found and dispatched, or `false`
 /// when no valid notification argument was present so fallback handlers (e.g. `mailto:`) can run.
 pub fn handle_single_instance_notification_args(app: &AppHandle, args: &[String]) -> bool {
+    if let Some(sched) = extract_single_instance_scheduled_notification_event(args) {
+        let _ = dispatch_open_scheduled(app, &sched.queue_id, sched.account_id);
+        return true;
+    }
     let Some(event) = extract_single_instance_notification_event(args) else {
         return false;
     };
     let _ = dispatch_open_thread(app, &event.thread_id, event.account_id);
     true
+}
+
+// ---------------------------------------------------------------------------
+// Scheduled-send notification deep-link buffer, builders & headless delivery (AC 104)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct PendingScheduledNotificationInner {
+    frontend_ready: bool,
+    pending: Option<NotificationOpenScheduledEvent>,
+}
+
+/// Buffers a scheduled-send notification click that arrives during cold start before the main
+/// webview subscribes to `hearth://notification-open-scheduled`.
+#[derive(Default)]
+pub struct PendingScheduledNotificationState {
+    inner: Mutex<PendingScheduledNotificationInner>,
+}
+
+impl PendingScheduledNotificationState {
+    /// Records a scheduled notification deep-link event.
+    ///
+    /// Returns `Some(event)` if the frontend is already listening (caller should emit live),
+    /// or `None` if buffered for `take_pending`.
+    pub fn enqueue_or_dispatch(
+        &self,
+        event: NotificationOpenScheduledEvent,
+    ) -> Option<NotificationOpenScheduledEvent> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.frontend_ready {
+            Some(event)
+        } else {
+            guard.pending = Some(event);
+            None
+        }
+    }
+
+    /// Marks the frontend ready and drains any buffered cold-start scheduled notification click.
+    pub fn take_pending(&self) -> Option<NotificationOpenScheduledEvent> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.frontend_ready = true;
+        guard.pending.take()
+    }
+}
+
+/// Called once by the main webview after subscribing to `hearth://notification-open-scheduled`
+/// to drain any cold-start scheduled notification deep-link (AC 104).
+#[tauri::command]
+pub fn take_pending_scheduled_notification(
+    state: State<'_, PendingScheduledNotificationState>,
+) -> Option<NotificationOpenScheduledEvent> {
+    state.take_pending()
+}
+
+/// Builds a sanitized [`NotificationOpenScheduledEvent`] payload when `queue_id` is valid.
+pub fn build_open_scheduled_event(
+    queue_id: &str,
+    account_id: Option<String>,
+) -> Option<NotificationOpenScheduledEvent> {
+    let clean_queue_id = sanitize_notification_id(queue_id)?;
+    let clean_account_id = match account_id {
+        Some(raw) => {
+            let cleaned = strip_control_chars_and_trim(&raw);
+            if cleaned.is_empty() {
+                None
+            } else if cleaned.chars().count() > MAX_NOTIFICATION_ID_CHARS {
+                return None;
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
+    Some(NotificationOpenScheduledEvent {
+        queue_id: clean_queue_id,
+        account_id: clean_account_id,
+    })
+}
+
+/// Encodes a sanitized protocol URI for opening a scheduled send item on Windows
+/// (`hearth-notification://open-scheduled?queue_id=...[&account_id=...]`).
+pub fn encode_notification_open_scheduled_arg(
+    queue_id: &str,
+    account_id: Option<&str>,
+) -> Option<String> {
+    let payload = build_open_scheduled_event(queue_id, account_id.map(ToString::to_string))?;
+    let mut encoded = format!(
+        "{NOTIFICATION_OPEN_SCHEDULED_ARG_PREFIX}queue_id={}",
+        percent_encode_component(&payload.queue_id)
+    );
+    if let Some(ref acc) = payload.account_id {
+        encoded.push_str("&account_id=");
+        encoded.push_str(&percent_encode_component(acc));
+    }
+    if encoded.len() > MAX_NOTIFICATION_ARG_BYTES {
+        return None;
+    }
+    Some(encoded)
+}
+
+/// Parses and sanitizes `hearth-notification://open-scheduled?queue_id=...[&account_id=...]`.
+pub fn parse_notification_open_scheduled_arg(raw: &str) -> Option<NotificationOpenScheduledEvent> {
+    if raw.len() > MAX_NOTIFICATION_ARG_BYTES {
+        return None;
+    }
+    let prefix_len = NOTIFICATION_OPEN_SCHEDULED_ARG_PREFIX.len();
+    let prefix = raw.as_bytes().get(..prefix_len)?;
+    if !prefix.eq_ignore_ascii_case(NOTIFICATION_OPEN_SCHEDULED_ARG_PREFIX.as_bytes()) {
+        return None;
+    }
+
+    let query = &raw[prefix_len..];
+    let mut queue_id: Option<String> = None;
+    let mut account_id: Option<String> = None;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_val) = pair.split_once('=')?;
+        let key = percent_decode_utf8(raw_key)?.trim().to_ascii_lowercase();
+        match key.as_str() {
+            "queue_id" => {
+                queue_id = Some(percent_decode_utf8(raw_val)?);
+            }
+            "account_id" => {
+                account_id = Some(percent_decode_utf8(raw_val)?);
+            }
+            _ => {}
+        }
+    }
+
+    let queue_id = queue_id?;
+    build_open_scheduled_event(&queue_id, account_id)
+}
+
+/// Extracts the first valid scheduled notification deep-link event from process CLI arguments
+/// (`args[1..]`), always skipping `args[0]`.
+pub fn extract_single_instance_scheduled_notification_event(
+    args: &[String],
+) -> Option<NotificationOpenScheduledEvent> {
+    args.iter()
+        .skip(1)
+        .find_map(|arg| parse_notification_open_scheduled_arg(arg))
+}
+
+/// Dispatches a scheduled notification click: focuses `"main"`, buffers into
+/// [`PendingScheduledNotificationState`] if the webview hasn't mounted yet, or emits
+/// `EVENT_NOTIFICATION_OPEN_SCHEDULED` immediately when mounted.
+pub fn dispatch_open_scheduled(
+    app: &AppHandle,
+    queue_id: &str,
+    account_id: Option<String>,
+) -> bool {
+    focus_main_window(app);
+    let Some(payload) = build_open_scheduled_event(queue_id, account_id) else {
+        return false;
+    };
+    if let Some(pending_state) = app.try_state::<PendingScheduledNotificationState>() {
+        if let Some(live_payload) = pending_state.enqueue_or_dispatch(payload) {
+            return app
+                .emit_to("main", EVENT_NOTIFICATION_OPEN_SCHEDULED, live_payload)
+                .is_ok();
+        }
+        return true;
+    }
+    app.emit_to("main", EVENT_NOTIFICATION_OPEN_SCHEDULED, payload)
+        .is_ok()
+}
+
+/// Scans startup CLI args (`args[1..]`) for a cold-start `hearth-notification://open-scheduled?...`
+/// deep link and buffers it in [`PendingScheduledNotificationState`].
+pub fn handle_startup_scheduled_notification_args(app: &AppHandle, args: &[String]) -> bool {
+    let Some(event) = extract_single_instance_scheduled_notification_event(args) else {
+        return false;
+    };
+    dispatch_open_scheduled(app, &event.queue_id, event.account_id)
+}
+
+/// Local notification payload for scheduled-send outcomes and background helper status alerts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledNotificationSpec {
+    pub identifier: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub body: String,
+    pub queue_id: Option<String>,
+    pub account_id: Option<String>,
+    pub quiet: bool,
+}
+
+fn display_scheduled_subject(subject: &str) -> String {
+    let trimmed = subject.trim();
+    if trimmed.is_empty() {
+        "(No subject)".to_string()
+    } else {
+        truncate_chars(trimmed, MAX_SUBJECT_CHARS)
+    }
+}
+
+/// Builds the quiet notification shown when the background helper sends a scheduled message.
+pub fn build_scheduled_sent_notification(
+    queue_id: &str,
+    account_id: &str,
+    subject: &str,
+) -> ScheduledNotificationSpec {
+    let subj = display_scheduled_subject(subject);
+    ScheduledNotificationSpec {
+        identifier: format!("hearth-sched-sent-{queue_id}"),
+        title: format!("Sent: {subj}"),
+        subtitle: None,
+        body: "Scheduled message sent.".to_string(),
+        queue_id: None,
+        account_id: Some(account_id.to_string()),
+        quiet: true,
+    }
+}
+
+/// Builds the notification shown when a scheduled message fails to send (AC 71, 104).
+pub fn build_scheduled_failed_notification(
+    queue_id: &str,
+    account_id: &str,
+    subject: &str,
+    reason: &str,
+) -> ScheduledNotificationSpec {
+    let subj = display_scheduled_subject(subject);
+    let clean_reason = truncate_chars(reason.trim(), MAX_SNIPPET_CHARS);
+    ScheduledNotificationSpec {
+        identifier: format!("hearth-sched-failed-{queue_id}"),
+        title: format!("Couldn't send scheduled message: {subj}"),
+        subtitle: None,
+        body: if clean_reason.is_empty() {
+            "Open Hearth to review this scheduled message.".to_string()
+        } else {
+            clean_reason
+        },
+        queue_id: Some(queue_id.to_string()),
+        account_id: Some(account_id.to_string()),
+        quiet: false,
+    }
+}
+
+/// Builds the notification shown when a scheduled message is held (>= 12 hours late) (AC 67, 104).
+pub fn build_scheduled_missed_notification(
+    queue_id: &str,
+    account_id: &str,
+    subject: &str,
+) -> ScheduledNotificationSpec {
+    let subj = display_scheduled_subject(subject);
+    ScheduledNotificationSpec {
+        identifier: format!("hearth-sched-missed-{queue_id}"),
+        title: format!("Scheduled message not sent: {subj}"),
+        subtitle: None,
+        body: "Scheduled time passed. Open Hearth to send, reschedule, or cancel it.".to_string(),
+        queue_id: Some(queue_id.to_string()),
+        account_id: Some(account_id.to_string()),
+        quiet: false,
+    }
+}
+
+/// Builds the notification shown when the helper cannot read the OS credential store (AC 101).
+pub fn build_helper_credential_store_notification() -> ScheduledNotificationSpec {
+    ScheduledNotificationSpec {
+        identifier: "hearth-sched-helper-cred-store".to_string(),
+        title: "Hearth couldn't send a scheduled message in the background.".to_string(),
+        subtitle: None,
+        body: "Open Hearth to send it.".to_string(),
+        queue_id: None,
+        account_id: None,
+        quiet: false,
+    }
+}
+
+/// Builds the one-time notification shown when the OS has disabled the background helper (AC 105).
+pub fn build_helper_os_disabled_notification() -> ScheduledNotificationSpec {
+    ScheduledNotificationSpec {
+        identifier: "hearth-sched-helper-os-disabled".to_string(),
+        title: "Background send helper is off in system settings".to_string(),
+        subtitle: None,
+        body: "Scheduled messages will send the next time you open Hearth.".to_string(),
+        queue_id: None,
+        account_id: None,
+        quiet: false,
+    }
+}
+
+/// Builds a Windows WinRT Toast XML payload with optional `activationType="protocol"` deep-link
+/// so clicking a toast posted by the short-lived `--background-send` helper opens Hearth Mail
+/// directly to Drafts -> Scheduled even hours after the helper has exited (AC 104).
+pub fn build_windows_scheduled_toast_xml(spec: &ScheduledNotificationSpec) -> String {
+    use crate::send_helper::xml_escape;
+
+    let launch_uri = spec
+        .queue_id
+        .as_deref()
+        .and_then(|qid| encode_notification_open_scheduled_arg(qid, spec.account_id.as_deref()));
+    let toast_attrs = match launch_uri {
+        Some(uri) => format!(
+            r#" activationType="protocol" launch="{}""#,
+            xml_escape(&uri)
+        ),
+        None => String::new(),
+    };
+    let title = xml_escape(&spec.title);
+    let body = xml_escape(&spec.body);
+    let subtitle_xml = spec
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("<text>{}</text>", xml_escape(s)))
+        .unwrap_or_default();
+    let audio_xml = if spec.quiet {
+        r#"<audio silent="true"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<toast{toast_attrs}><visual><binding template="ToastGeneric"><text>{title}</text>{subtitle_xml}<text>{body}</text></binding></visual>{audio_xml}</toast>"#
+    )
+}
+
+/// Delivers a scheduled-send or background-helper notification via macOS `UNUserNotificationCenter`
+/// or Windows WinRT XML Toast (works both inside the full app AND from the headless
+/// `--background-send` helper process). Never logs subjects or addresses.
+pub fn deliver_scheduled_notification(spec: &ScheduledNotificationSpec, wait_sync: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let c_id = to_c_string_sanitized(&spec.identifier);
+        let c_title = to_c_string_sanitized(&spec.title);
+        let c_subtitle = to_c_string_sanitized(spec.subtitle.as_deref().unwrap_or_default());
+        let c_body = to_c_string_sanitized(&spec.body);
+        let c_queue = to_c_string_sanitized(spec.queue_id.as_deref().unwrap_or_default());
+        let c_account = to_c_string_sanitized(spec.account_id.as_deref().unwrap_or_default());
+
+        unsafe {
+            macos_ffi::hearth_macos_notifications_deliver_scheduled(
+                c_id.as_ptr(),
+                c_title.as_ptr(),
+                c_subtitle.as_ptr(),
+                c_body.as_ptr(),
+                c_queue.as_ptr(),
+                c_account.as_ptr(),
+                spec.quiet,
+                wait_sync,
+            )
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = wait_sync;
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.display().to_string()));
+        let bundle_id = APP_HANDLE
+            .get()
+            .map(|app| app.config().identifier.as_str())
+            .unwrap_or(HEARTH_BUNDLE_IDENTIFIER);
+        let app_id = resolve_windows_toast_app_id(exe_dir.as_deref(), bundle_id);
+
+        if deliver_windows_protocol_toast(&app_id, spec) {
+            return true;
+        }
+
+        // Fallback to `tauri_winrt_notification::Toast` if direct WinRT XML delivery is unavailable.
+        use tauri_winrt_notification::Toast;
+        let mut toast = Toast::new(&app_id).title(spec.title.as_str());
+        if !spec.body.trim().is_empty() {
+            toast = toast.text1(spec.body.as_str());
+        }
+        if let Some(app) = APP_HANDLE.get() {
+            let app_handle = app.clone();
+            let queue_id = spec.queue_id.clone();
+            let account_id = spec.account_id.clone();
+            toast = toast.on_activated(move |_action| {
+                if let Some(ref qid) = queue_id {
+                    let _ = dispatch_open_scheduled(&app_handle, qid, account_id.clone());
+                } else {
+                    focus_main_window(&app_handle);
+                }
+                Ok(())
+            });
+        }
+        toast.show().is_ok()
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (spec, wait_sync);
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn deliver_windows_protocol_toast(app_id: &str, spec: &ScheduledNotificationSpec) -> bool {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let xml = build_windows_scheduled_toast_xml(spec);
+    let Ok(doc) = XmlDocument::new() else {
+        return false;
+    };
+    if doc.LoadXml(&HSTRING::from(xml)).is_err() {
+        return false;
+    }
+    let Ok(toast) = ToastNotification::CreateToastNotification(&doc) else {
+        return false;
+    };
+    let Ok(notifier) = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
+    else {
+        return false;
+    };
+    notifier.Show(&toast).is_ok()
 }
 
 /// Resolves the Windows AppUserModelID (`app_id`) for WinRT toast delivery.
@@ -1987,5 +2466,76 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduled_notification_arg_round_trip_and_sanitization() {
+        let encoded = encode_notification_open_scheduled_arg("queue-42", Some("acc-work"))
+            .expect("valid scheduled arg");
+        assert!(encoded.starts_with(NOTIFICATION_OPEN_SCHEDULED_ARG_PREFIX));
+
+        let parsed = parse_notification_open_scheduled_arg(&encoded).expect("parsed event");
+        assert_eq!(parsed.queue_id, "queue-42");
+        assert_eq!(parsed.account_id.as_deref(), Some("acc-work"));
+
+        // Argv[0] is always skipped.
+        let extracted = extract_single_instance_scheduled_notification_event(&[
+            encoded.clone(),
+            "--unrelated".to_string(),
+            encoded.clone(),
+        ])
+        .expect("extracted from argv[2]");
+        assert_eq!(extracted.queue_id, "queue-42");
+
+        // Rejects thread URLs and empty queue_id.
+        assert!(parse_notification_open_scheduled_arg(
+            "hearth-notification://open-thread?thread_id=t-1"
+        )
+        .is_none());
+        assert!(parse_notification_open_scheduled_arg(
+            "hearth-notification://open-scheduled?queue_id="
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn pending_scheduled_notification_state_buffers_cold_start_then_emits_live() {
+        let state = PendingScheduledNotificationState::default();
+        let ev1 = NotificationOpenScheduledEvent {
+            queue_id: "q-cold".to_string(),
+            account_id: Some("acc-1".to_string()),
+        };
+        assert!(state.enqueue_or_dispatch(ev1.clone()).is_none());
+        assert_eq!(state.take_pending(), Some(ev1));
+        assert!(state.take_pending().is_none());
+
+        let ev2 = NotificationOpenScheduledEvent {
+            queue_id: "q-live".to_string(),
+            account_id: None,
+        };
+        assert_eq!(state.enqueue_or_dispatch(ev2.clone()), Some(ev2));
+    }
+
+    #[test]
+    fn windows_scheduled_toast_xml_encodes_protocol_launch_and_quiet_audio() {
+        let failed = build_scheduled_failed_notification(
+            "q-123",
+            "acc-work",
+            "Q4 <Budget> & Plan",
+            "Sign in again to send.",
+        );
+        let xml = build_windows_scheduled_toast_xml(&failed);
+        assert!(xml.contains(r#"activationType="protocol""#));
+        assert!(xml.contains(
+            r#"launch="hearth-notification://open-scheduled?queue_id=q-123&amp;account_id=acc-work""#
+        ));
+        assert!(xml.contains("Couldn&apos;t send scheduled message: Q4 &lt;Budget&gt; &amp; Plan"));
+        assert!(!xml.contains(r#"<audio silent="true"/>"#));
+
+        let sent = build_scheduled_sent_notification("q-124", "acc-work", "Weekly note");
+        let sent_xml = build_windows_scheduled_toast_xml(&sent);
+        assert!(sent_xml.contains("Sent: Weekly note"));
+        assert!(sent_xml.contains(r#"<audio silent="true"/>"#));
+        assert!(!sent_xml.contains(r#"activationType="protocol""#));
     }
 }

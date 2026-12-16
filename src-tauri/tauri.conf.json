@@ -51,6 +51,11 @@
       "icons/icon.png"
     ],
     "createUpdaterArtifacts": true,
+    "macOS": {
+      "files": {
+        "Library/LaunchAgents/com.hearthmail.app.sendhelper.plist": "./macos/com.hearthmail.app.sendhelper.plist"
+      }
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

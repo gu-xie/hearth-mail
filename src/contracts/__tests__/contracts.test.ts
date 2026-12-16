@@ -10,6 +10,8 @@ import {
   type AttachmentInfo,
   type AttachmentPreviewResult,
   type AttachmentProgressEvent,
+  type BackgroundSendHelperState,
+  type BackgroundSendHelperStatus,
   type ClassifyBacklogRequest,
   type ClassifyBacklogResult,
   type ContactSourcesStatus,
@@ -31,16 +33,25 @@ import {
   type MacOsContactsSourceStatus,
   type MenuAction,
   type NetworkLogEntry,
+  type NotificationOpenScheduledEvent,
   type OpQueueItem,
   type OpStatusEvent,
+  type OutboxItem,
+  type OutboxItemStatus,
+  type QueuedSendRequest,
+  type QueueSendRequest,
+  type QueueSendResult,
   type QuitRequestedWithInFlightEvent,
   type ResetEncryptedMailCacheResult,
   type SenderBundlePref,
   type SenderRule,
+  type SendingConfig,
+  type SendQueueChangedEvent,
   type StorageStatus,
   type StorageUnlockErrorReason,
   type SyncErrorKind,
   type SyncProgressEvent,
+  type UndoQueuedSendResult,
   type WindowConfig,
 } from "../index";
 
@@ -729,5 +740,140 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(layout.dark_email_sender_prefs?.["newsletter@example.com"]).toBe(
       "original",
     );
+  });
+
+  it("exposes Phase 3 Send Later & background helper commands, events, and wire contracts", () => {
+    expect(HEARTH_COMMANDS.LIST_SCHEDULED_SENDS).toBe("list_scheduled_sends");
+    expect(HEARTH_COMMANDS.RESCHEDULE_QUEUED_SEND).toBe("reschedule_queued_send");
+    expect(HEARTH_COMMANDS.CANCEL_SCHEDULED_SEND).toBe("cancel_scheduled_send");
+    expect(HEARTH_COMMANDS.RESTORE_CANCELED_SCHEDULED_SEND).toBe(
+      "restore_canceled_scheduled_send",
+    );
+    expect(HEARTH_COMMANDS.GET_BACKGROUND_SEND_HELPER_STATUS).toBe(
+      "get_background_send_helper_status",
+    );
+    expect(HEARTH_COMMANDS.SET_BACKGROUND_SEND_HELPER_ENABLED).toBe(
+      "set_background_send_helper_enabled",
+    );
+    expect(HEARTH_COMMANDS.OPEN_BACKGROUND_HELPER_OS_SETTINGS).toBe(
+      "open_background_helper_os_settings",
+    );
+    expect(HEARTH_COMMANDS.TAKE_PENDING_SCHEDULED_NOTIFICATION).toBe(
+      "take_pending_scheduled_notification",
+    );
+
+    expect(HEARTH_EVENTS.NOTIFICATION_OPEN_SCHEDULED).toBe(
+      "hearth://notification-open-scheduled",
+    );
+
+    expect(typeof hearthApi.listScheduledSends).toBe("function");
+    expect(typeof hearthApi.rescheduleQueuedSend).toBe("function");
+    expect(typeof hearthApi.cancelScheduledSend).toBe("function");
+    expect(typeof hearthApi.restoreCanceledScheduledSend).toBe("function");
+    expect(typeof hearthApi.getBackgroundSendHelperStatus).toBe("function");
+    expect(typeof hearthApi.setBackgroundSendHelperEnabled).toBe("function");
+    expect(typeof hearthApi.openBackgroundHelperOsSettings).toBe("function");
+    expect(typeof hearthApi.takePendingScheduledNotification).toBe("function");
+
+    const sendingCfg: SendingConfig = {
+      delay_seconds: 10,
+      background_send_helper_enabled: true,
+      scheduled_send_notice_seen: false,
+    };
+    const statuses: OutboxItemStatus[] = [
+      "queued",
+      "sending",
+      "failed",
+      "unknown",
+      "missed",
+    ];
+    const helperStates: BackgroundSendHelperState[] = [
+      "registered",
+      "disabled_by_user",
+      "disabled_in_os",
+      "unsupported",
+      "error",
+    ];
+    const helperStatus: BackgroundSendHelperStatus = {
+      platform: "macos",
+      enabled: true,
+      state: "registered",
+      registered: true,
+      os_disabled: false,
+      detail: null,
+    };
+    const queueReq: QueueSendRequest = {
+      account_id: "acc-1",
+      to: [{ email: "recipient@example.com" }],
+      cc: [],
+      bcc: [],
+      subject: "Scheduled note",
+      body_text: "See you tomorrow",
+      user_confirmed_send: true,
+      scheduled: true,
+      send_at: "2026-12-16T14:00:00Z",
+    };
+    const queueReqCompat: QueuedSendRequest = queueReq;
+    const queueRes: QueueSendResult = {
+      id: "q-sched-1",
+      idempotency_key: "idem-sched-1",
+      status: "queued",
+      delay_seconds: 0,
+      send_at: "2026-12-16T14:00:00Z",
+      scheduled: true,
+    };
+    const outboxItem: OutboxItem = {
+      id: "q-sched-1",
+      idempotency_key: "idem-sched-1",
+      account_id: "acc-1",
+      kind: "new",
+      to: [{ email: "recipient@example.com" }],
+      cc: [],
+      bcc: [],
+      subject: "Scheduled note",
+      in_reply_to_message_id: null,
+      status: "missed",
+      send_at: "2026-12-16T14:00:00Z",
+      scheduled: true,
+      missed_at: "2026-12-17T02:05:00Z",
+      body_text: "See you tomorrow",
+      body_html: "<p>See you tomorrow</p>",
+      attachments: [],
+      attempts: 0,
+      error_code: null,
+      created_at: "2026-12-15T18:00:00Z",
+      updated_at: "2026-12-17T02:05:00Z",
+    };
+    const undoRes: UndoQueuedSendResult = {
+      id: "q-sched-1",
+      account_id: "acc-1",
+      kind: "new",
+      request: queueReq,
+      scheduled: true,
+      send_at: "2026-12-16T14:00:00Z",
+    };
+    const queueEv: SendQueueChangedEvent = {
+      account_id: "acc-1",
+      queue_id: "q-sched-1",
+      reason: "rescheduled",
+      active_count: 1,
+      send_at: "2026-12-16T15:00:00Z",
+      scheduled: true,
+    };
+    const notifEv: NotificationOpenScheduledEvent = {
+      queue_id: "q-sched-1",
+      account_id: "acc-1",
+    };
+
+    expect(sendingCfg.background_send_helper_enabled).toBe(true);
+    expect(statuses).toContain("missed");
+    expect(helperStates).toHaveLength(5);
+    expect(helperStatus.registered).toBe(true);
+    expect(queueReqCompat.scheduled).toBe(true);
+    expect(queueRes.scheduled).toBe(true);
+    expect(outboxItem.missed_at).toBe("2026-12-17T02:05:00Z");
+    expect(undoRes.send_at).toBe("2026-12-16T14:00:00Z");
+    expect(queueEv.scheduled).toBe(true);
+    expect(notifEv.queue_id).toBe("q-sched-1");
   });
 });

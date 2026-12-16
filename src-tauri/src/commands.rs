@@ -11,26 +11,29 @@ use hearth_classify::{
     ThreadClassificationResult,
 };
 use hearth_core::{
-    begin_send_intent, claim_send_by_id, classify_endpoint_privacy, compute_body_hash,
-    count_in_flight_send_intents, count_sending_sends, edit_queued_send as core_edit_queued_send,
-    enqueue_send, estimate_encoded_message_size, get_send_intent,
-    get_send_queue_attachment_counts, get_send_queue_attachment_counts_batch,
-    imap_password_secret_key, imap_preset_defaults, list_active_outbox,
-    list_draft_attachments_by_ids, list_queued_sends, list_unresolved_send_intents,
-    mark_send_intent_failed, mark_send_intent_sent, mark_send_intent_unknown,
-    normalize_app_password, redact_secret, release_draft_attachments as core_release_draft_attachments,
-    resolve_outgoing_attachments_by_ids, retry_failed, undo_queued_send as core_undo_queued_send,
-    Account, AccountTabSource, AppConfig, BeginSendIntentOutcome, Category, ClassifierProfileKind,
-    ContactIndexState, ContactSearchRequest, ContactSuggestion, DecisionResponse, DraftProvider,
-    DraftRequest, DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus,
-    HearthError, ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset,
-    ImapTlsMode, MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent,
-    OpKind, Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload,
-    SendIntent, SendIntentStatus, SendQueueAttachmentCounts, SendQueueKind, SendQueueRow,
-    SendQueueStatus, SendResult, SenderBundlePref, SenderRule, SenderRuleSource, SyncResult,
-    Thread, ThreadClassificationUpdate, UndoQueuedSendOutcome, UpsertSenderRule,
-    UserInitiatedSend, DEFAULT_CONTACT_BACKFILL_BATCH_SIZE, MAX_ATTACHMENT_COUNT,
-    MAX_ENCODED_MESSAGE_BYTES,
+    begin_send_intent, cancel_scheduled_send as core_cancel_scheduled_send, claim_send_by_id,
+    classify_endpoint_privacy, compute_body_hash, count_in_flight_send_intents,
+    count_sending_sends, edit_queued_send as core_edit_queued_send, enqueue_send,
+    estimate_encoded_message_size, get_send_intent, get_send_queue_attachment_counts,
+    get_send_queue_attachment_counts_batch, imap_password_secret_key, imap_preset_defaults,
+    list_active_outbox, list_draft_attachments_by_ids, list_scheduled_sends as core_list_scheduled_sends,
+    list_undo_window_queued_sends, list_unresolved_send_intents, mark_send_intent_failed,
+    mark_send_intent_sent, mark_send_intent_unknown, normalize_app_password, redact_secret,
+    release_draft_attachments as core_release_draft_attachments,
+    reschedule_queued_send as core_reschedule_queued_send, resolve_outgoing_attachments_by_ids,
+    restore_canceled_scheduled_send as core_restore_canceled_scheduled_send, retry_failed,
+    undo_queued_send as core_undo_queued_send, Account, AccountTabSource, AppConfig,
+    BeginSendIntentOutcome, Category, ClassifierProfileKind, ContactIndexState,
+    ContactSearchRequest, ContactSuggestion, DecisionResponse, DraftProvider, DraftRequest,
+    DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus, HearthError,
+    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode,
+    MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent, OpKind,
+    Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload, SendIntent,
+    SendIntentStatus, SendQueueAttachmentCounts, SendQueueKind, SendQueueRow, SendQueueStatus,
+    SendResult, SenderBundlePref, SenderRule, SenderRuleSource, SyncResult, Thread,
+    ThreadClassificationUpdate, UndoQueuedSendOutcome, UpsertSenderRule, UserInitiatedSend,
+    DEFAULT_CONTACT_BACKFILL_BATCH_SIZE, MAX_ATTACHMENT_COUNT, MAX_ENCODED_MESSAGE_BYTES,
+    SCHEDULED_SEND_MIN_LEAD_SECS,
 };
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailProvider};
 use hearth_mail_imap::ImapProvider;
@@ -49,6 +52,9 @@ use crate::events::{
     EVENT_CONTACT_SOURCES_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS,
     EVENT_PROVIDER_HEALTH, EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED,
     EVENT_STORAGE_STATUS, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
+};
+use crate::send_helper::{
+    BackgroundSendHelperState, BackgroundSendHelperStatus, METADATA_SEND_HELPER_DISABLED_NOTIFIED,
 };
 use crate::state::AppState;
 use crate::storage;
@@ -121,6 +127,10 @@ pub struct QueueSendRequest {
     pub draft_id: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub scheduled: bool,
+    #[serde(default)]
+    pub send_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +141,8 @@ pub struct QueueSendResult {
     pub delay_seconds: u32,
     pub send_at: Option<DateTime<Utc>>,
     pub send_result: Option<SendResult>,
+    #[serde(default)]
+    pub scheduled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,17 +157,31 @@ pub struct OutboxItem {
     pub bcc: Vec<EmailAddress>,
     pub subject: String,
     pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to_message_id: Option<String>,
     pub status: String,
     pub status_detail: Option<String>,
     pub send_at: DateTime<Utc>,
+    #[serde(default)]
+    pub scheduled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_at: Option<DateTime<Utc>>,
     pub attempts: u32,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub attachment_count: usize,
     #[serde(default)]
     pub inline_image_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_html: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<DraftAttachmentItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +195,10 @@ pub struct UndoQueuedSendResult {
     pub attachments: Vec<DraftAttachmentItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub scheduled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,6 +367,11 @@ pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_send_queue_changed(&self, _event: SendQueueChangedEvent) {}
     fn emit_quit_requested_with_queued(&self, _event: QuitRequestedWithQueuedEvent) {}
     fn deliver_notification(&self, _notification: crate::notifications::LocalNotification) {}
+    fn deliver_scheduled_notification(
+        &self,
+        _spec: crate::notifications::ScheduledNotificationSpec,
+    ) {
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -432,6 +467,13 @@ impl HearthEventSink for TauriEventSink {
 
     fn deliver_notification(&self, notification: crate::notifications::LocalNotification) {
         let _ = crate::notifications::deliver_local_notification(&notification);
+    }
+
+    fn deliver_scheduled_notification(
+        &self,
+        spec: crate::notifications::ScheduledNotificationSpec,
+    ) {
+        let _ = crate::notifications::deliver_scheduled_notification(&spec, false);
     }
 }
 
@@ -1253,7 +1295,8 @@ fn is_smtp_permanent_5xx(message: &str) -> bool {
     false
 }
 
-/// Classifies a definitive send failure into `"size_limit"`, `"blocked_type"`, `"auth"`, or `"other"`.
+/// Classifies a definitive send failure into `"missing_attachment"`, `"size_limit"`,
+/// `"blocked_type"`, `"auth"`, or `"other"`.
 pub fn classify_send_failure_code(err: Option<&HearthError>, message: &str) -> &'static str {
     if matches!(
         err,
@@ -1262,6 +1305,9 @@ pub fn classify_send_failure_code(err: Option<&HearthError>, message: &str) -> &
         return "auth";
     }
     let lower = message.to_ascii_lowercase();
+    if lower.contains("attachment is missing") || lower.contains("missing attachment") {
+        return "missing_attachment";
+    }
     if lower.contains("illegal attachment")
         || lower.contains("blocked for security")
         || lower.contains("blocked file type")
@@ -1393,7 +1439,7 @@ pub async fn send_message_with_sink_detailed(
             Err(err) => {
                 return SendExecutionOutcome::Failed {
                     message: format!("An attachment is missing: {err}"),
-                    error_code: Some("other".to_string()),
+                    error_code: Some("missing_attachment".to_string()),
                 };
             }
         };
@@ -1483,7 +1529,10 @@ pub async fn send_message_with_sink_detailed(
     }
 
     let started_at = Utc::now();
-    let send_res = if !state.demo_mode && account.provider == MailProviderKind::Gmail {
+    let send_res = if state.has_provider_override() {
+        let provider = state.mail_provider_for(account.provider);
+        provider.send_message(&account, &confirmed).await
+    } else if !state.demo_mode && account.provider == MailProviderKind::Gmail {
         state
             .gmail_provider
             .send_message_with_idempotency(&account, &confirmed, Some(&key))
@@ -3646,11 +3695,51 @@ fn parse_send_queue_kind(raw: Option<&str>, req: &SendMessageRequest) -> SendQue
     }
 }
 
+/// Validates a user-chosen scheduled send timestamp against AC 59 (>= 1 minute ahead, <= 1 year).
+pub fn validate_scheduled_send_at(
+    send_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    if send_at < now + chrono::Duration::seconds(SCHEDULED_SEND_MIN_LEAD_SECS) {
+        return Err("Pick a time at least 1 minute from now.".to_string());
+    }
+    let max_at = now
+        .checked_add_months(chrono::Months::new(12))
+        .unwrap_or_else(|| now + chrono::Duration::days(366));
+    if send_at > max_at {
+        return Err("Pick a time within 1 year from now.".to_string());
+    }
+    Ok(())
+}
+
 fn send_queue_row_to_outbox_item(
+    state: &AppState,
     row: SendQueueRow,
     counts: SendQueueAttachmentCounts,
+    include_preview: bool,
 ) -> Result<OutboxItem, String> {
     let payload = row.parse_payload().map_err(err_str)?;
+    let error_code = if row.status == SendQueueStatus::Failed {
+        row.last_error
+            .as_deref()
+            .map(|msg| classify_send_failure_code(None, msg).to_string())
+    } else {
+        None
+    };
+    let (body_text, body_html, attachments) = if include_preview {
+        let items: Vec<DraftAttachmentItem> = if payload.attachment_ids.is_empty() {
+            Vec::new()
+        } else {
+            list_draft_attachments_by_ids(&state.db, &row.account_id, &payload.attachment_ids)
+                .map_err(err_str)?
+                .into_iter()
+                .map(DraftAttachmentItem::from)
+                .collect()
+        };
+        (Some(payload.body_text), payload.body_html, items)
+    } else {
+        (None, None, Vec::new())
+    };
     Ok(OutboxItem {
         id: row.id,
         idempotency_key: row.idempotency_key,
@@ -3662,15 +3751,22 @@ fn send_queue_row_to_outbox_item(
         bcc: payload.bcc,
         subject: payload.subject,
         thread_id: payload.thread_id,
+        in_reply_to_message_id: payload.in_reply_to_message_id,
         status: row.status.as_str().to_string(),
         status_detail: row.status_detail.map(|d| d.as_str().to_string()),
         send_at: row.send_at,
+        scheduled: row.scheduled,
+        missed_at: row.missed_at,
         attempts: row.attempts,
         last_error: row.last_error,
+        error_code,
         created_at: row.created_at,
         updated_at: row.updated_at,
         attachment_count: counts.attachment_count,
         inline_image_count: counts.inline_image_count,
+        body_text,
+        body_html,
+        attachments,
     })
 }
 
@@ -3708,6 +3804,12 @@ fn send_queue_row_to_undo_result(
         },
         attachments,
         last_error: row.last_error,
+        scheduled: row.scheduled,
+        send_at: if row.scheduled {
+            Some(row.send_at)
+        } else {
+            None
+        },
     })
 }
 
@@ -3759,26 +3861,41 @@ pub async fn queue_send_with_sink(
         .map(ToString::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    let delay_seconds = state.read_config()?.sending.delay_seconds;
-    if delay_seconds == 0 {
-        let send_result =
-            send_message_with_sink(state, sink, req.message.clone(), Some(key.clone())).await?;
-        if let Some(ref draft_id) = req.draft_id {
-            let _ = core_release_draft_attachments(&state.db, &req.message.account_id, draft_id);
+    let is_scheduled = req.scheduled || req.send_at.is_some();
+    let now = Utc::now();
+    let (delay_seconds, send_at) = if is_scheduled {
+        let chosen = req
+            .send_at
+            .ok_or_else(|| "Pick a time at least 1 minute from now.".to_string())?;
+        validate_scheduled_send_at(chosen, now)?;
+        // AC 65: Scheduled sends NEVER add `delay_seconds` and NEVER short-circuit when delay == 0.
+        (0u32, chosen)
+    } else {
+        let delay_seconds = state.read_config()?.sending.delay_seconds;
+        if delay_seconds == 0 {
+            let send_result =
+                send_message_with_sink(state, sink, req.message.clone(), Some(key.clone())).await?;
+            if let Some(ref draft_id) = req.draft_id {
+                let _ = core_release_draft_attachments(&state.db, &req.message.account_id, draft_id);
+            }
+            state.trigger_account_sync_nonblocking(&req.message.account_id);
+            return Ok(QueueSendResult {
+                id: None,
+                idempotency_key: key,
+                status: SendQueueStatus::Sent.as_str().to_string(),
+                delay_seconds: 0,
+                send_at: None,
+                send_result: Some(send_result),
+                scheduled: false,
+            });
         }
-        state.trigger_account_sync_nonblocking(&req.message.account_id);
-        return Ok(QueueSendResult {
-            id: None,
-            idempotency_key: key,
-            status: SendQueueStatus::Sent.as_str().to_string(),
-            delay_seconds: 0,
-            send_at: None,
-            send_result: Some(send_result),
-        });
-    }
+        (
+            delay_seconds,
+            now + chrono::Duration::seconds(delay_seconds as i64),
+        )
+    };
 
     let kind = parse_send_queue_kind(req.kind.as_deref(), &req.message);
-    let send_at = Utc::now() + chrono::Duration::seconds(delay_seconds as i64);
     let payload = QueuedSendPayload {
         account_id: req.message.account_id.clone(),
         to: req.message.to,
@@ -3803,6 +3920,7 @@ pub async fn queue_send_with_sink(
             kind,
             payload,
             send_at,
+            scheduled: is_scheduled,
         },
     )
     .map_err(err_str)?;
@@ -3813,9 +3931,17 @@ pub async fn queue_send_with_sink(
         Some(&row.account_id),
         Some(&row.id),
         "queued",
-        Some(delay_seconds),
+        row.scheduled,
+        if row.scheduled {
+            None
+        } else {
+            Some(delay_seconds)
+        },
         Some(row.send_at),
     );
+    if row.scheduled {
+        state.sync_scheduled_send_hint();
+    }
     state.wake_send_dispatcher();
 
     Ok(QueueSendResult {
@@ -3825,6 +3951,7 @@ pub async fn queue_send_with_sink(
         delay_seconds,
         send_at: Some(row.send_at),
         send_result: None,
+        scheduled: row.scheduled,
     })
 }
 
@@ -3839,9 +3966,134 @@ pub fn list_outbox_with_state(
     rows.into_iter()
         .map(|row| {
             let counts = counts_map.get(&row.id).copied().unwrap_or_default();
-            send_queue_row_to_outbox_item(row, counts)
+            let include_preview = row.scheduled;
+            send_queue_row_to_outbox_item(state, row, counts, include_preview)
         })
         .collect()
+}
+
+pub fn list_scheduled_sends_with_state(
+    state: &AppState,
+    account_id: Option<String>,
+) -> Result<Vec<OutboxItem>, String> {
+    let rows = core_list_scheduled_sends(&state.db, account_id.as_deref()).map_err(err_str)?;
+    let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let counts_map =
+        get_send_queue_attachment_counts_batch(&state.db, &ids).map_err(err_str)?;
+    rows.into_iter()
+        .map(|row| {
+            let counts = counts_map.get(&row.id).copied().unwrap_or_default();
+            send_queue_row_to_outbox_item(state, row, counts, true)
+        })
+        .collect()
+}
+
+pub fn reschedule_queued_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+    send_at: DateTime<Utc>,
+) -> Result<OutboxItem, String> {
+    validate_scheduled_send_at(send_at, Utc::now())?;
+    let row = core_reschedule_queued_send(&state.db, &id, send_at).map_err(err_str)?;
+    let counts = get_send_queue_attachment_counts(&state.db, &row.id).map_err(err_str)?;
+    crate::send_dispatcher::emit_send_queue_changed_with_schedule(
+        state,
+        sink,
+        Some(&row.account_id),
+        Some(&row.id),
+        "rescheduled",
+        row.scheduled,
+        None,
+        Some(row.send_at),
+    );
+    state.sync_scheduled_send_hint();
+    state.wake_send_dispatcher();
+    send_queue_row_to_outbox_item(state, row, counts, true)
+}
+
+pub fn cancel_scheduled_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+) -> Result<UndoQueuedSendResult, String> {
+    match core_cancel_scheduled_send(&state.db, &id).map_err(err_str)? {
+        UndoQueuedSendOutcome::Undone(row) => {
+            crate::send_dispatcher::emit_send_queue_changed_for_kind(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "canceled",
+                true,
+            );
+            state.sync_scheduled_send_hint();
+            send_queue_row_to_undo_result(state, row)
+        }
+        UndoQueuedSendOutcome::AlreadySending(_) => Err("Already sending".to_string()),
+        UndoQueuedSendOutcome::NotFound => Err(format!("Scheduled send '{id}' not found")),
+    }
+}
+
+pub fn restore_canceled_scheduled_send_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    id: String,
+    send_at: Option<DateTime<Utc>>,
+) -> Result<OutboxItem, String> {
+    if let Some(chosen) = send_at {
+        validate_scheduled_send_at(chosen, Utc::now())?;
+    }
+    let row = core_restore_canceled_scheduled_send(&state.db, &id, send_at).map_err(err_str)?;
+    let counts = get_send_queue_attachment_counts(&state.db, &row.id).map_err(err_str)?;
+    crate::send_dispatcher::emit_send_queue_changed_with_schedule(
+        state,
+        sink,
+        Some(&row.account_id),
+        Some(&row.id),
+        "restored",
+        row.scheduled,
+        None,
+        Some(row.send_at),
+    );
+    state.sync_scheduled_send_hint();
+    state.wake_send_dispatcher();
+    send_queue_row_to_outbox_item(state, row, counts, true)
+}
+
+pub fn get_background_send_helper_status_with_state(
+    state: &AppState,
+) -> Result<BackgroundSendHelperStatus, String> {
+    let enabled = state.read_config()?.sending.background_send_helper_enabled;
+    let status = state.send_helper.query_status(enabled);
+    if status.state == BackgroundSendHelperState::Registered && state.is_storage_ready() {
+        let _ = state
+            .db
+            .set_metadata(METADATA_SEND_HELPER_DISABLED_NOTIFIED, "0");
+    }
+    Ok(status)
+}
+
+pub fn set_background_send_helper_enabled_with_sink(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    enabled: bool,
+) -> Result<BackgroundSendHelperStatus, String> {
+    let mut cfg = state.read_config()?;
+    cfg.sending.background_send_helper_enabled = enabled;
+    let saved = state.update_config(cfg)?;
+    let status = state.send_helper.sync_with_config(enabled);
+    if status.state == BackgroundSendHelperState::Registered && state.is_storage_ready() {
+        let _ = state
+            .db
+            .set_metadata(METADATA_SEND_HELPER_DISABLED_NOTIFIED, "0");
+    }
+    sink.emit_config_updated(ConfigUpdatedEvent { config: saved });
+    Ok(status)
+}
+
+pub fn open_background_helper_os_settings_with_state(state: &AppState) -> Result<(), String> {
+    state.send_helper.open_system_settings()
 }
 
 pub fn undo_queued_send_with_sink(
@@ -3851,13 +4103,17 @@ pub fn undo_queued_send_with_sink(
 ) -> Result<UndoQueuedSendResult, String> {
     match core_undo_queued_send(&state.db, &id).map_err(err_str)? {
         UndoQueuedSendOutcome::Undone(row) => {
-            crate::send_dispatcher::emit_send_queue_changed(
+            crate::send_dispatcher::emit_send_queue_changed_for_kind(
                 state,
                 sink,
                 Some(&row.account_id),
                 Some(&row.id),
                 "undone",
+                row.scheduled,
             );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             send_queue_row_to_undo_result(state, row)
         }
         UndoQueuedSendOutcome::AlreadySending(_) => Err("Already sending".to_string()),
@@ -3872,13 +4128,17 @@ pub fn edit_queued_send_with_sink(
 ) -> Result<UndoQueuedSendResult, String> {
     match core_edit_queued_send(&state.db, &id).map_err(err_str)? {
         UndoQueuedSendOutcome::Undone(row) => {
-            crate::send_dispatcher::emit_send_queue_changed(
+            crate::send_dispatcher::emit_send_queue_changed_for_kind(
                 state,
                 sink,
                 Some(&row.account_id),
                 Some(&row.id),
                 "undone",
+                row.scheduled,
             );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             send_queue_row_to_undo_result(state, row)
         }
         UndoQueuedSendOutcome::AlreadySending(_) => Err("Already sending".to_string()),
@@ -3894,12 +4154,13 @@ pub async fn send_queued_now_with_sink(
     let Some(claimed) = claim_send_by_id(&state.db, &id).map_err(err_str)? else {
         return Err("Already sending".to_string());
     };
-    crate::send_dispatcher::emit_send_queue_changed(
+    crate::send_dispatcher::emit_send_queue_changed_for_kind(
         state,
         sink,
         Some(&claimed.account_id),
         Some(&claimed.id),
         "sending",
+        claimed.scheduled,
     );
     Ok(crate::send_dispatcher::dispatch_claimed_row(state, sink, claimed).await)
 }
@@ -3911,22 +4172,28 @@ pub fn retry_queued_send_with_sink(
 ) -> Result<OutboxItem, String> {
     let row = retry_failed(&state.db, &id, Utc::now()).map_err(err_str)?;
     let counts = get_send_queue_attachment_counts(&state.db, &row.id).map_err(err_str)?;
-    crate::send_dispatcher::emit_send_queue_changed(
+    crate::send_dispatcher::emit_send_queue_changed_for_kind(
         state,
         sink,
         Some(&row.account_id),
         Some(&row.id),
         "retrying",
+        row.scheduled,
     );
+    if row.scheduled {
+        state.sync_scheduled_send_hint();
+    }
     state.wake_send_dispatcher();
-    send_queue_row_to_outbox_item(row, counts)
+    let include_preview = row.scheduled;
+    send_queue_row_to_outbox_item(state, row, counts, include_preview)
 }
 
 pub async fn send_all_queued_now_with_sink(
     state: &AppState,
     sink: &dyn HearthEventSink,
 ) -> Result<SendAllQueuedResult, String> {
-    let rows = list_queued_sends(&state.db).map_err(err_str)?;
+    // AC 68: Quit-prompt "Send now" drains strictly undo-window rows (`scheduled = 0`).
+    let rows = list_undo_window_queued_sends(&state.db).map_err(err_str)?;
     let mut summary = SendAllQueuedResult {
         attempted: 0,
         sent: 0,
@@ -3940,12 +4207,13 @@ pub async fn send_all_queued_now_with_sink(
             continue;
         };
         summary.attempted += 1;
-        crate::send_dispatcher::emit_send_queue_changed(
+        crate::send_dispatcher::emit_send_queue_changed_for_kind(
             state,
             sink,
             Some(&claimed.account_id),
             Some(&claimed.id),
             "sending",
+            claimed.scheduled,
         );
         let res = crate::send_dispatcher::dispatch_claimed_row(state, sink, claimed).await;
         match res.status.as_str() {
@@ -4021,6 +4289,74 @@ pub async fn list_outbox(
 }
 
 #[tauri::command]
+pub async fn list_scheduled_sends(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<Vec<OutboxItem>, String> {
+    state.ensure_storage_ready()?;
+    list_scheduled_sends_with_state(&state, account_id)
+}
+
+#[tauri::command]
+pub async fn reschedule_queued_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    send_at: DateTime<Utc>,
+) -> Result<OutboxItem, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    reschedule_queued_send_with_sink(&state, &sink, id, send_at)
+}
+
+#[tauri::command]
+pub async fn cancel_scheduled_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<UndoQueuedSendResult, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    cancel_scheduled_send_with_sink(&state, &sink, id)
+}
+
+#[tauri::command]
+pub async fn restore_canceled_scheduled_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    send_at: Option<DateTime<Utc>>,
+) -> Result<OutboxItem, String> {
+    state.ensure_storage_ready()?;
+    let sink = TauriEventSink::new(app);
+    restore_canceled_scheduled_send_with_sink(&state, &sink, id, send_at)
+}
+
+#[tauri::command]
+pub async fn get_background_send_helper_status(
+    state: State<'_, AppState>,
+) -> Result<BackgroundSendHelperStatus, String> {
+    get_background_send_helper_status_with_state(&state)
+}
+
+#[tauri::command]
+pub async fn set_background_send_helper_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<BackgroundSendHelperStatus, String> {
+    let sink = TauriEventSink::new(app);
+    set_background_send_helper_enabled_with_sink(&state, &sink, enabled)
+}
+
+#[tauri::command]
+pub async fn open_background_helper_os_settings(
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    open_background_helper_os_settings_with_state(&state)
+}
+
+#[tauri::command]
 pub async fn undo_queued_send(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -4083,6 +4419,7 @@ pub async fn confirm_quit_with_queued(
     let sink = TauriEventSink::new(app.clone());
     let result = confirm_quit_with_queued_with_sink(&state, &sink, choice).await?;
     if result.exiting {
+        state.prepare_clean_quit();
         crate::lifecycle::cleanup_on_quit();
         app.exit(0);
     }
@@ -4152,12 +4489,27 @@ pub async fn save_config(
     state: State<'_, AppState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
-    let prev_notifications_enabled = state
+    let (prev_notifications_enabled, prev_helper_enabled) = state
         .read_config()
-        .map(|cfg| cfg.notifications.enabled)
-        .unwrap_or(false);
+        .map(|cfg| {
+            (
+                cfg.notifications.enabled,
+                cfg.sending.background_send_helper_enabled,
+            )
+        })
+        .unwrap_or((false, true));
     let saved = state.update_config(config)?;
     crate::window_craft::sync_app_theme(&app, saved.layout.theme);
+    if prev_helper_enabled != saved.sending.background_send_helper_enabled {
+        let status = state
+            .send_helper
+            .sync_with_config(saved.sending.background_send_helper_enabled);
+        if status.state == BackgroundSendHelperState::Registered && state.is_storage_ready() {
+            let _ = state
+                .db
+                .set_metadata(METADATA_SEND_HELPER_DISABLED_NOTIFIED, "0");
+        }
+    }
     if state.is_storage_ready() && !prev_notifications_enabled && saved.notifications.enabled {
         let _ = crate::notifications::request_permission_if_needed(
             &state.db,

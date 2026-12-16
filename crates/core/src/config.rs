@@ -339,21 +339,28 @@ pub struct OnboardingConfig {
     pub completed: bool,
 }
 
-/// Outgoing mail send-delay preferences (`[sending]`).
+/// Outgoing mail send-delay and Send Later preferences (`[sending]`).
 ///
-/// Defaults to `10` seconds on fresh installs and legacy configs that omit `[sending]`.
-/// Supported UI presets are `0` (Off), `5`, `10`, `30`, `60`, and `300`.
+/// Defaults to `10` seconds send delay, `background_send_helper_enabled = true`, and
+/// `scheduled_send_notice_seen = false` on fresh installs and legacy configs that omit `[sending]`
+/// or the newer fields. Supported UI send-delay presets are `0` (Off), `5`, `10`, `30`, `60`, and `300`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendingConfig {
     #[serde(default = "default_send_delay_seconds")]
     pub delay_seconds: u32,
+    #[serde(default = "default_true")]
+    pub background_send_helper_enabled: bool,
+    #[serde(default)]
+    pub scheduled_send_notice_seen: bool,
 }
 
 impl Default for SendingConfig {
     fn default() -> Self {
         Self {
             delay_seconds: default_send_delay_seconds(),
+            background_send_helper_enabled: true,
+            scheduled_send_notice_seen: false,
         }
     }
 }
@@ -1341,6 +1348,44 @@ categories = ["important", "needs-reply", "newsletters", "promotions", "cat-secu
         let over_max = parse_config("[sending]\ndelay_seconds = 301\n")
             .expect_err("delay_seconds > 300 must be rejected");
         assert!(over_max.to_string().contains("sending.delay_seconds"));
+
+        // Send Later background helper & notice fields default safely on fresh/legacy configs.
+        assert!(SendingConfig::default().background_send_helper_enabled);
+        assert!(!SendingConfig::default().scheduled_send_notice_seen);
+        assert!(empty.sending.background_send_helper_enabled);
+        assert!(!empty.sending.scheduled_send_notice_seen);
+        assert!(legacy.sending.background_send_helper_enabled);
+        assert!(!legacy.sending.scheduled_send_notice_seen);
+        assert!(empty_section.sending.background_send_helper_enabled);
+        assert!(!empty_section.sending.scheduled_send_notice_seen);
+        assert!(legacy_json.sending.background_send_helper_enabled);
+        assert!(!legacy_json.sending.scheduled_send_notice_seen);
+
+        // Legacy [sending] with only delay_seconds keeps new defaults.
+        let legacy_sending_only = parse_config("[sending]\ndelay_seconds = 30\n")
+            .expect("legacy [sending] with only delay_seconds parses");
+        assert_eq!(legacy_sending_only.sending.delay_seconds, 30);
+        assert!(legacy_sending_only.sending.background_send_helper_enabled);
+        assert!(!legacy_sending_only.sending.scheduled_send_notice_seen);
+
+        // Explicit values parse and round-trip cleanly through TOML and JSON.
+        let explicit = parse_config(
+            "[sending]\ndelay_seconds = 5\nbackground_send_helper_enabled = false\nscheduled_send_notice_seen = true\n",
+        )
+        .expect("explicit Send Later [sending] fields parse");
+        assert_eq!(explicit.sending.delay_seconds, 5);
+        assert!(!explicit.sending.background_send_helper_enabled);
+        assert!(explicit.sending.scheduled_send_notice_seen);
+
+        let serialized = serialize_config(&explicit).expect("serialize explicit sending config");
+        let reparsed = parse_config(&serialized).expect("reparse explicit sending config");
+        assert_eq!(reparsed.sending, explicit.sending);
+
+        let json_roundtrip: SendingConfig = serde_json::from_str(
+            &serde_json::to_string(&explicit.sending).expect("serialize SendingConfig JSON"),
+        )
+        .expect("deserialize SendingConfig JSON");
+        assert_eq!(json_roundtrip, explicit.sending);
     }
 
     #[test]

@@ -262,7 +262,7 @@ describe("Compose v1 Phase 1 Shell (AC 14, 16–27, 30 & Pending AI Review)", ()
     expect(getEditorText(editor)).toContain("Alex Example");
   });
 
-  it("AC 19, 20, 21, 22: single Cmd+Enter queues send immediately, blocks & pulses during active inline diff, and hides deferred Send later & Attach controls in Phase 1", async () => {
+  it("AC 19, 20, 21, 22: single Cmd+Enter queues send immediately, blocks & pulses during active inline diff, and enables Send later & Attach controls", async () => {
     const queuedCalls: QueuedSendRequest[] = [];
     const onQueueSend = vi.fn(async (req: QueuedSendRequest): Promise<QueueSendResult> => {
       queuedCalls.push(req);
@@ -298,9 +298,11 @@ describe("Compose v1 Phase 1 Shell (AC 14, 16–27, 30 & Pending AI Review)", ()
       );
     });
 
-    // AC 22: Send later chevron remains deferred until Phase 3; AC 38: Attach paperclip is enabled in Phase 2
-    expect(container.querySelector('[data-testid="send-later-btn"]')).toBeNull();
-    expect(container.querySelector(".btn-send-more")).toBeNull();
+    // Phase 3 enables Send later chevron; Phase 2 enables Attach paperclip
+    const sendLaterBtn = container.querySelector<HTMLButtonElement>('[data-testid="send-later-btn"]');
+    expect(sendLaterBtn).not.toBeNull();
+    expect(sendLaterBtn?.classList.contains("btn-send-more")).toBe(true);
+    expect(sendLaterBtn?.disabled).toBe(false);
     const attachBtn = container.querySelector<HTMLButtonElement>('[data-testid="composer-attach-btn"]');
     expect(attachBtn).not.toBeNull();
     expect(attachBtn?.disabled).toBe(false);
@@ -332,6 +334,15 @@ describe("Compose v1 Phase 1 Shell (AC 14, 16–27, 30 & Pending AI Review)", ()
     await act(async () => {
       container.querySelector<HTMLButtonElement>(".btn-send-explicit")!.click();
     });
+    expect(onQueueSend).not.toHaveBeenCalled();
+
+    // Clicking Send later chevron or pressing Cmd+Shift+Enter while diff is active MUST NOT open menu
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="send-later-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="send-later-menu"]')).toBeNull();
+    await dispatchKey(editor, { key: "Enter", metaKey: true, shiftKey: true });
+    expect(container.querySelector('[data-testid="send-later-menu"]')).toBeNull();
     expect(onQueueSend).not.toHaveBeenCalled();
 
     // Accept the diff -> single Cmd+Enter sends immediately via send-delay queue (AC 19)

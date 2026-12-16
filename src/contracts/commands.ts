@@ -11,6 +11,7 @@ import type {
   AttachmentInfo,
   AttachmentPreviewResult,
   AttachmentSaveResult,
+  BackgroundSendHelperStatus,
   Category,
   ClassifyBacklogRequest,
   ClassifyBacklogResult,
@@ -76,6 +77,7 @@ import type {
   UpsertSenderRuleRequest,
   WhatsNewState,
 } from "./types";
+import type { NotificationOpenScheduledEvent } from "./events";
 
 export const HEARTH_COMMANDS = {
   OPEN_POPOUT: "open_popout",
@@ -101,6 +103,14 @@ export const HEARTH_COMMANDS = {
   SEND_MESSAGE: "send_message",
   QUEUE_SEND: "queue_send",
   LIST_OUTBOX: "list_outbox",
+  LIST_SCHEDULED_SENDS: "list_scheduled_sends",
+  RESCHEDULE_QUEUED_SEND: "reschedule_queued_send",
+  CANCEL_SCHEDULED_SEND: "cancel_scheduled_send",
+  RESTORE_CANCELED_SCHEDULED_SEND: "restore_canceled_scheduled_send",
+  GET_BACKGROUND_SEND_HELPER_STATUS: "get_background_send_helper_status",
+  SET_BACKGROUND_SEND_HELPER_ENABLED: "set_background_send_helper_enabled",
+  OPEN_BACKGROUND_HELPER_OS_SETTINGS: "open_background_helper_os_settings",
+  TAKE_PENDING_SCHEDULED_NOTIFICATION: "take_pending_scheduled_notification",
   UNDO_QUEUED_SEND: "undo_queued_send",
   EDIT_QUEUED_SEND: "edit_queued_send",
   SEND_QUEUED_NOW: "send_queued_now",
@@ -333,6 +343,41 @@ export const hearthApi = {
 
   listOutbox: (accountId?: string | null): Promise<OutboxItem[]> =>
     invoke(HEARTH_COMMANDS.LIST_OUTBOX, { accountId: accountId ?? null }),
+
+  listScheduledSends: (accountId?: string | null): Promise<OutboxItem[]> =>
+    invoke(HEARTH_COMMANDS.LIST_SCHEDULED_SENDS, {
+      accountId: accountId ?? null,
+    }),
+
+  rescheduleQueuedSend: (id: string, sendAt: string): Promise<OutboxItem> =>
+    invoke(HEARTH_COMMANDS.RESCHEDULE_QUEUED_SEND, { id, sendAt }),
+
+  cancelScheduledSend: (id: string): Promise<UndoQueuedSendResult> =>
+    invoke(HEARTH_COMMANDS.CANCEL_SCHEDULED_SEND, { id }),
+
+  restoreCanceledScheduledSend: (
+    id: string,
+    sendAt?: string | null,
+  ): Promise<OutboxItem> =>
+    invoke(HEARTH_COMMANDS.RESTORE_CANCELED_SCHEDULED_SEND, {
+      id,
+      sendAt: sendAt ?? null,
+    }),
+
+  getBackgroundSendHelperStatus: (): Promise<BackgroundSendHelperStatus> =>
+    invoke(HEARTH_COMMANDS.GET_BACKGROUND_SEND_HELPER_STATUS),
+
+  setBackgroundSendHelperEnabled: (
+    enabled: boolean,
+  ): Promise<BackgroundSendHelperStatus> =>
+    invoke(HEARTH_COMMANDS.SET_BACKGROUND_SEND_HELPER_ENABLED, { enabled }),
+
+  openBackgroundHelperOsSettings: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_BACKGROUND_HELPER_OS_SETTINGS),
+
+  takePendingScheduledNotification:
+    (): Promise<NotificationOpenScheduledEvent | null> =>
+      invoke(HEARTH_COMMANDS.TAKE_PENDING_SCHEDULED_NOTIFICATION),
 
   undoQueuedSend: (id: string): Promise<UndoQueuedSendResult> =>
     invoke(HEARTH_COMMANDS.UNDO_QUEUED_SEND, { id }),

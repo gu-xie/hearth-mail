@@ -28,6 +28,7 @@ export const HEARTH_EVENTS = {
   OAUTH_COMPLETE: "hearth://oauth-complete",
   ACCOUNT_AUTH_CHANGED: "hearth://account-auth-changed",
   NOTIFICATION_OPEN_THREAD: "hearth://notification-open-thread",
+  NOTIFICATION_OPEN_SCHEDULED: "hearth://notification-open-scheduled",
   CONTACT_SOURCES_UPDATED: "hearth://contact-sources-updated",
   ATTACHMENT_PROGRESS: "attachment-progress",
   DRAFT_ATTACHMENT_PROGRESS: "hearth://draft-attachment-progress",
@@ -104,6 +105,11 @@ export interface NotificationOpenThreadEvent {
   account_id?: string | null;
 }
 
+export interface NotificationOpenScheduledEvent {
+  queue_id: string;
+  account_id?: string | null;
+}
+
 export interface AttachmentProgressEvent {
   request_id: string;
   phase: AttachmentDownloadPhase;
@@ -120,13 +126,28 @@ export interface DraftAttachmentProgressEvent {
   total_bytes?: number | null;
 }
 
+export type SendQueueChangeReason =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "unknown"
+  | "undone"
+  | "requeued"
+  | "missed"
+  | "rescheduled"
+  | "canceled"
+  | "restored"
+  | (string & {});
+
 export interface SendQueueChangedEvent {
   account_id?: string | null;
   queue_id?: string | null;
-  reason: string;
+  reason: SendQueueChangeReason;
   active_count: number;
   delay_seconds?: number | null;
   send_at?: string | null;
+  scheduled?: boolean;
   error?: string | null;
   error_code?: string | null;
 }
@@ -157,6 +178,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.OAUTH_COMPLETE]: OAuthCompleteEvent;
   [HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED]: AccountAuthChangedEvent;
   [HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD]: NotificationOpenThreadEvent;
+  [HEARTH_EVENTS.NOTIFICATION_OPEN_SCHEDULED]: NotificationOpenScheduledEvent;
   [HEARTH_EVENTS.CONTACT_SOURCES_UPDATED]: ContactSourcesStatus;
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
   [HEARTH_EVENTS.DRAFT_ATTACHMENT_PROGRESS]: DraftAttachmentProgressEvent;

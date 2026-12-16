@@ -106,6 +106,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   },
   sending: {
     delay_seconds: 10,
+    background_send_helper_enabled: true,
+    scheduled_send_notice_seen: false,
   },
   window: {
     keep_running_in_tray: true,
@@ -131,6 +133,18 @@ export function resolveSendingDelaySeconds(
     return Math.floor(raw);
   }
   return DEFAULT_SEND_DELAY_SECONDS;
+}
+
+export function resolveBackgroundSendHelperEnabled(
+  config: Pick<AppConfig, "sending"> | null | undefined,
+): boolean {
+  return config?.sending?.background_send_helper_enabled ?? true;
+}
+
+export function resolveScheduledSendNoticeSeen(
+  config: Pick<AppConfig, "sending"> | null | undefined,
+): boolean {
+  return config?.sending?.scheduled_send_notice_seen === true;
 }
 
 export function resolveKeepRunningInTray(
@@ -395,8 +409,10 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       completed: config.onboarding?.completed ?? false,
     },
     sending: {
-      // Fresh installs and legacy configs without [sending] default to 10 seconds.
+      // Fresh installs and legacy configs without [sending] default to 10 seconds and background helper enabled.
       delay_seconds: resolveSendingDelaySeconds(config),
+      background_send_helper_enabled: resolveBackgroundSendHelperEnabled(config),
+      scheduled_send_notice_seen: resolveScheduledSendNoticeSeen(config),
     },
     window: {
       // Fresh installs and legacy configs without [window] default to keeping Hearth in tray on close.

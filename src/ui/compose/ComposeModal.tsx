@@ -61,6 +61,7 @@ import {
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
+import { SendLaterMenu } from "./SendLaterMenu";
 import { useSelfAliases } from "./selfAliases";
 import {
   formatSignatureHtml,
@@ -139,6 +140,8 @@ export interface ComposeModalProps {
   ) => Promise<SendResult | void>;
   /** Configured send delay in seconds (0 = immediate send; > 0 = queue via onQueueSend). */
   sendDelaySeconds?: number;
+  /** Whether the OS background send helper is currently active (shown in Send Later menu footer). */
+  helperActive?: boolean;
   onQueueSend?: (req: QueuedSendRequest) => Promise<QueueSendResult>;
   onQueued?: (result: QueueSendResult) => void;
   onCheckSent?: (idempotencyKey: string) => Promise<SendIntentCheckResult>;
@@ -179,6 +182,7 @@ export function ComposeModal({
   onSend,
   onSendWithIdempotency,
   sendDelaySeconds = 0,
+  helperActive = true,
   onQueueSend,
   onQueued,
   onCheckSent = checkSendIntent,
@@ -218,6 +222,7 @@ export function ComposeModal({
 
   const [isSending, setIsSending] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+  const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sendOutcome, setSendOutcome] = useState<SendSafetyOutcome>("idle");
@@ -246,6 +251,7 @@ export function ComposeModal({
   const toRef = useRef<HTMLInputElement>(null);
   const ccRef = useRef<HTMLInputElement>(null);
   const bccRef = useRef<HTMLInputElement>(null);
+  const sendLaterBtnRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusFieldRef = useRef<"cc" | "bcc" | null>(null);
   const editorRef = useRef<RichTextEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -645,6 +651,7 @@ export function ComposeModal({
 
   useEffect(() => {
     if (!isOpen) {
+      setSendLaterOpen(false);
       restoredDraftRef.current = false;
       return;
     }
@@ -955,6 +962,15 @@ export function ComposeModal({
     bodyText: effectiveValidationBody,
   });
 
+  const sendDisabled =
+    !validation.valid ||
+    isSending ||
+    isCheckingSent ||
+    sendBlockedBySafety ||
+    attachments.sendBlockedByAttachments ||
+    !localDraft.ready ||
+    !localDraft.owned;
+
   async function dispatchSend(
     req: SendMessageRequest,
     key: string,
@@ -1174,6 +1190,120 @@ export function ComposeModal({
     }
   }
 
+  function handleOpenSendLater() {
+    if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
+      editorRef.current?.pulseDiffBar();
+      return;
+    }
+    if (sendDisabled) {
+      setErrorMsg(
+        attachments.sendBlockedReason ??
+          (sendBlockedBySafety
+            ? "Check Sent before retrying."
+            : (validation.errors[0] ?? "Fix fields before sending.")),
+      );
+      return;
+    }
+    setSendLaterOpen((prev) => !prev);
+  }
+
+  async function handleScheduleSend(sendAtIso: string) {
+    if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
+      editorRef.current?.pulseDiffBar();
+      return;
+    }
+    if (
+      sendLock.current ||
+      isCheckingSent ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      sendBlockedBySafety ||
+      attachments.sendBlockedByAttachments
+    ) {
+      if (attachments.sendBlockedReason) {
+        setErrorMsg(attachments.sendBlockedReason);
+      }
+      return;
+    }
+    const check = validateComposeSend({
+      accountId,
+      toRaw,
+      ccRaw,
+      bccRaw,
+      subject,
+      bodyText: effectiveValidationBody,
+    });
+    if (!check.valid) {
+      setErrorMsg(check.errors[0]);
+      return;
+    }
+
+    const activeKey =
+      idempotencyKeyRef.current || loadOrCreateIdempotencyKey(activeDraftIdRef.current);
+    idempotencyKeyRef.current = activeKey;
+    setSendLaterOpen(false);
+    setErrorMsg(null);
+    setCheckSentNotice(null);
+    setEditingWhileUnknown(false);
+    ghost.cancelGhost();
+    sendLock.current = true;
+    setIsSending(true);
+    setSendOutcome("sending");
+    setSent(false);
+    try {
+      if (!(await localDraft.beginSend())) {
+        setSendOutcome("idle");
+        return;
+      }
+      const liveHtml = editorRef.current?.getCleanHtml() ?? cleanEditorHtml;
+      const livePlain = editorRef.current?.getCleanPlainText() ?? cleanBodyText;
+      const outgoing = prepareOutgoingBody({
+        editorHtml: liveHtml,
+        plainTextFallback: livePlain,
+        quotedForward,
+      });
+      const baseReq = buildSendMessageRequest({
+        accountId,
+        to: check.to,
+        cc: check.cc,
+        bcc: check.bcc,
+        subject: subject.trim(),
+        bodyText: outgoing.bodyText,
+        bodyHtml: outgoing.bodyHtml ?? null,
+        explicitUserSendAction: true,
+      });
+      const sendReq: SendMessageRequest = {
+        ...baseReq,
+        ...(attachments.sendAttachmentIds.length > 0
+          ? { attachment_ids: attachments.sendAttachmentIds }
+          : {}),
+      };
+      const queueFn = onQueueSend ?? hearthApi.queueSend;
+      const queueResult = await queueFn({
+        ...sendReq,
+        idempotency_key: activeKey,
+        draft_id: activeDraftIdRef.current ?? null,
+        kind: quotedForward ? "forward" : "new",
+        scheduled: true,
+        send_at: sendAtIso,
+      });
+      await completeQueuedSend({
+        ...queueResult,
+        scheduled: queueResult.scheduled ?? true,
+        send_at: queueResult.send_at ?? sendAtIso,
+      });
+    } catch (err) {
+      await localDraft.recoverSend();
+      setSendOutcome("failed");
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not schedule message.",
+      );
+    } finally {
+      sendLock.current = false;
+      setIsSending(false);
+    }
+  }
+
   async function handleCheckSent() {
     if (isSending || isCheckingSent) return;
     const activeKey = idempotencyKeyRef.current;
@@ -1235,6 +1365,7 @@ export function ComposeModal({
   }
 
   escapeActionRef.current = () => {
+    if (sendLaterOpen) return;
     if (ghost.isComposing()) return;
     if (ghost.isActive) ghost.dismissGhost();
     else if (!isSending) handleClose();
@@ -1346,6 +1477,7 @@ export function ComposeModal({
     }
 
     if (event.key === "Escape") {
+      if (sendLaterOpen) return;
       if (event.defaultPrevented || event.nativeEvent.isComposing || ghost.isComposing()) {
         return;
       }
@@ -1358,21 +1490,20 @@ export function ComposeModal({
       return;
     }
 
-    if (mod && event.key === "Enter") {
+    if (mod && event.shiftKey && !event.altKey && event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      handleOpenSendLater();
+      return;
+    }
+
+    if (mod && !event.shiftKey && !event.altKey && event.key === "Enter") {
       event.preventDefault();
       if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
         editorRef.current?.pulseDiffBar();
         return;
       }
-      if (
-        !validation.valid ||
-        isSending ||
-        isCheckingSent ||
-        !localDraft.ready ||
-        !localDraft.owned ||
-        sendBlockedBySafety ||
-        attachments.sendBlockedByAttachments
-      ) {
+      if (sendDisabled) {
         setErrorMsg(
           attachments.sendBlockedReason ??
             (sendBlockedBySafety
@@ -2161,13 +2292,7 @@ export function ComposeModal({
                     type="button"
                     className="btn-send-explicit"
                     title={`Send (${formatShortcut({ mod: true, key: "Enter" })})`}
-                    disabled={
-                      !validation.valid ||
-                      isSending ||
-                      isCheckingSent ||
-                      sendBlockedBySafety ||
-                      attachments.sendBlockedByAttachments
-                    }
+                    disabled={sendDisabled}
                     onClick={() => void handleExplicitSendClick()}
                   >
                     <Icon name="send" size={14} />
@@ -2176,6 +2301,29 @@ export function ComposeModal({
                       {formatCompactShortcut({ mod: true, key: "Enter" })}
                     </KeyboardHint>
                   </button>
+                  <button
+                    ref={sendLaterBtnRef}
+                    type="button"
+                    className="btn-send-more"
+                    data-testid="send-later-btn"
+                    aria-label="Send later"
+                    aria-haspopup="menu"
+                    aria-expanded={sendLaterOpen}
+                    title={`Send later (${formatShortcut({ mod: true, shift: true, key: "Enter" })})`}
+                    disabled={sendDisabled}
+                    onClick={handleOpenSendLater}
+                  >
+                    <Icon name="chevronDown" size={14} />
+                  </button>
+                  <SendLaterMenu
+                    open={sendLaterOpen && !sendDisabled}
+                    mode="schedule"
+                    placement="above"
+                    anchorRef={sendLaterBtnRef}
+                    helperActive={helperActive}
+                    onSelectTime={(sendAtIso) => void handleScheduleSend(sendAtIso)}
+                    onClose={() => setSendLaterOpen(false)}
+                  />
                 </div>
               </div>
             </div>

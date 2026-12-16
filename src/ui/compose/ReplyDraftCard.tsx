@@ -74,6 +74,7 @@ import { useSelfAliases } from "./selfAliases";
 import { PrivacyBadgePill } from "./PrivacyBadgePill";
 import { RecipientAutocompleteInput } from "./RecipientAutocompleteInput";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
+import { SendLaterMenu } from "./SendLaterMenu";
 import {
   formatSignatureHtml,
   formatSignaturePlainText,
@@ -164,6 +165,8 @@ export interface ReplyDraftCardProps {
   onSend?: (req: SendMessageRequest) => Promise<SendResult | void>;
   /** Configured send delay in seconds (0 = immediate send; > 0 = queue via onQueueSend). */
   sendDelaySeconds?: number;
+  /** Whether the OS background send helper is currently active (shown in Send Later menu footer). */
+  helperActive?: boolean;
   onQueueSend?: (req: QueuedSendRequest) => Promise<QueueSendResult>;
   onQueued?: (result: QueueSendResult) => void;
   onCollapse?: (draft: ReplyDraftState) => void;
@@ -209,6 +212,7 @@ export function ReplyDraftCard({
   onForgetContact,
   onSend = hearthApi.sendMessage,
   sendDelaySeconds = 0,
+  helperActive = true,
   onQueueSend,
   onQueued,
   onCollapse,
@@ -302,6 +306,7 @@ export function ReplyDraftCard({
 
   const [isSending, setIsSending] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+  const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sendFailureNotice, setSendFailureNotice] = useState<string | null>(
@@ -329,6 +334,7 @@ export function ReplyDraftCard({
   const sendLock = useRef(false);
   const ccRef = useRef<HTMLInputElement>(null);
   const bccRef = useRef<HTMLInputElement>(null);
+  const sendLaterBtnRef = useRef<HTMLButtonElement | null>(null);
   const pendingFocusFieldRef = useRef<"cc" | "bcc" | null>(null);
   const editorRef = useRef<RichTextEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -739,6 +745,7 @@ export function ReplyDraftCard({
 
   useEffect(() => {
     if (collapsed) {
+      setSendLaterOpen(false);
       startedPendingAiKeyRef.current = null;
     }
   }, [collapsed]);
@@ -1527,6 +1534,129 @@ export function ReplyDraftCard({
     }
   }
 
+  function handleOpenSendLater() {
+    if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
+      editorRef.current?.pulseDiffBar();
+      return;
+    }
+    if (!canSend) {
+      setErrorMsg(
+        attachments.sendBlockedReason ??
+          validationErrors[0] ??
+          "Cannot send right now.",
+      );
+      return;
+    }
+    setSendLaterOpen((prev) => !prev);
+  }
+
+  async function handleScheduleSend(sendAtIso: string) {
+    if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
+      editorRef.current?.pulseDiffBar();
+      return;
+    }
+    if (
+      sendLock.current ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      localDraft.pendingSend ||
+      attachments.sendBlockedByAttachments
+    ) {
+      if (attachments.sendBlockedReason) {
+        setErrorMsg(attachments.sendBlockedReason);
+      }
+      return;
+    }
+    const errors = validation.errors;
+    if (errors.length > 0) {
+      setErrorMsg(errors[0]);
+      return;
+    }
+    const activeKey = idempotencyKeyRef.current || loadOrCreateIdempotencyKey(draftId);
+    idempotencyKeyRef.current = activeKey;
+    setSendLaterOpen(false);
+    setErrorMsg(null);
+    ghost.cancelGhost();
+    handleCancelAiAction();
+    sendLock.current = true;
+    setIsSending(true);
+    setSent(false);
+    try {
+      if (!(await localDraft.beginSend())) return;
+      const liveHtml = editorRef.current?.getCleanHtml() ?? cleanEditorHtml;
+      const livePlain = editorRef.current?.getCleanPlainText() ?? cleanBodyText;
+      const outgoing = prepareOutgoingBody({
+        editorHtml: liveHtml,
+        plainTextFallback: livePlain,
+        quotedForward: mode === "forward" ? quotedForward : null,
+      });
+      const baseReq = buildSendMessageRequest({
+        accountId: selectedAccountId,
+        to: validation.to,
+        cc: validation.cc,
+        bcc: validation.bcc,
+        subject: sendSubject,
+        bodyText: outgoing.bodyText,
+        bodyHtml: outgoing.bodyHtml ?? null,
+        inReplyToMessageId: mode === "forward" ? null : inReplyToMessageId,
+        threadId: mode === "forward" ? null : threadId,
+        explicitUserSendAction: true,
+      });
+      const sendReq: SendMessageRequest = {
+        ...baseReq,
+        ...(attachments.sendAttachmentIds.length > 0
+          ? { attachment_ids: attachments.sendAttachmentIds }
+          : {}),
+      };
+      const queueFn = onQueueSend ?? hearthApi.queueSend;
+      const queueResult = await queueFn({
+        ...sendReq,
+        idempotency_key: activeKey,
+        draft_id: draftId ?? null,
+        kind: mode === "forward" ? "forward" : "reply",
+        scheduled: true,
+        send_at: sendAtIso,
+      });
+      clearIdempotencyKey(draftId);
+      const nextKey = generateIdempotencyKey();
+      idempotencyKeyRef.current = nextKey;
+      setIdempotencyKey(nextKey);
+      setBodyText("");
+      setEditorHtml("");
+      setCleanBodyText("");
+      setCleanEditorHtml("");
+      setQuotedForward(null);
+      setSendFailureNotice(null);
+      setOrigin("hand-written");
+      setAiLabel(undefined);
+      setPendingAiReply(false);
+      aiAcceptedBaselineLenRef.current = null;
+      editorRef.current?.setContentFromPlainText("");
+      attachments.clearLocalState({ releaseRemote: false });
+      setSent(true);
+      const removed = await localDraft.clear();
+      const normalizedResult: QueueSendResult = {
+        ...queueResult,
+        scheduled: queueResult.scheduled ?? true,
+        send_at: queueResult.send_at ?? sendAtIso,
+      };
+      if (onQueued) {
+        onQueued(normalizedResult);
+      } else {
+        onSent?.(undefined);
+      }
+      if (!removed) onStorageError?.();
+    } catch (err) {
+      await localDraft.recoverSend();
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not schedule message.",
+      );
+    } finally {
+      sendLock.current = false;
+      setIsSending(false);
+    }
+  }
+
   function handleCollapseClose() {
     if (isSending) return;
     handleCancelAiAction();
@@ -1652,6 +1782,7 @@ export function ReplyDraftCard({
     }
 
     if (event.key === "Escape") {
+      if (sendLaterOpen) return;
       if (event.defaultPrevented || event.nativeEvent.isComposing || ghost.isComposing()) {
         return;
       }
@@ -1664,7 +1795,14 @@ export function ReplyDraftCard({
       return;
     }
 
-    if (mod && event.key === "Enter") {
+    if (mod && event.shiftKey && !event.altKey && event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      handleOpenSendLater();
+      return;
+    }
+
+    if (mod && !event.shiftKey && !event.altKey && event.key === "Enter") {
       event.preventDefault();
       if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) {
         editorRef.current?.pulseDiffBar();
@@ -2457,6 +2595,29 @@ export function ReplyDraftCard({
                     {formatCompactShortcut({ mod: true, key: "Enter" })}
                   </KeyboardHint>
                 </button>
+                <button
+                  ref={sendLaterBtnRef}
+                  type="button"
+                  className="btn-send-more"
+                  data-testid="send-later-btn"
+                  aria-label="Send later"
+                  aria-haspopup="menu"
+                  aria-expanded={sendLaterOpen}
+                  title={`Send later (${formatShortcut({ mod: true, shift: true, key: "Enter" })})`}
+                  disabled={!canSend}
+                  onClick={handleOpenSendLater}
+                >
+                  <Icon name="chevronDown" size={14} />
+                </button>
+                <SendLaterMenu
+                  open={sendLaterOpen && canSend}
+                  mode="schedule"
+                  placement="above"
+                  anchorRef={sendLaterBtnRef}
+                  helperActive={helperActive}
+                  onSelectTime={(sendAtIso) => void handleScheduleSend(sendAtIso)}
+                  onClose={() => setSendLaterOpen(false)}
+                />
               </div>
             </div>
           </div>
