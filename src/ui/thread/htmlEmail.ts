@@ -1,4 +1,9 @@
 import DOMPurify from "dompurify";
+import {
+  HEARTH_BASE_STYLE_ATTR,
+  detectDarkSupport,
+  type DarkSupportDetection,
+} from "./darkEmail";
 
 /**
  * Safe rendering of HTML email bodies.
@@ -26,6 +31,8 @@ export interface PreparedEmailHtml {
   blockedRemoteImages: number;
   /** Normalized `cid:` Content-IDs referenced by this email that had no inline part match. */
   unresolvedCids: string[];
+  /** Sender dark-mode support detected on the raw HTML before sanitization strips `<meta>`. */
+  darkSupport: DarkSupportDetection;
 }
 
 export interface PrepareEmailHtmlOptions {
@@ -205,6 +212,8 @@ export function prepareEmailHtml(
   rawHtml: string,
   options: PrepareEmailHtmlOptions,
 ): PreparedEmailHtml {
+  // Detect dark-mode declarations on the raw HTML BEFORE DOMPurify strips `<meta>`.
+  const darkSupport = detectDarkSupport(rawHtml);
   const { allowRemoteImages } = options;
   const inlineImageMap = buildNormalizedInlineImageMap(options.inlineImages);
   let blockedRemoteImages = 0;
@@ -348,9 +357,9 @@ export function prepareEmailHtml(
     '<meta name="referrer" content="no-referrer">' +
     // CSP does not cover DNS prefetch of link hostnames, which could signal an open.
     '<meta http-equiv="x-dns-prefetch-control" content="off">' +
-    `<style>${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
+    `<style ${HEARTH_BASE_STYLE_ATTR}="1">${BASE_STYLE}</style>${styles}</head><body>${bodyHtml}</body></html>`;
 
-  return { document, blockedRemoteImages, unresolvedCids };
+  return { document, blockedRemoteImages, unresolvedCids, darkSupport };
 }
 
 /** True when the message has HTML worth rendering instead of plain text. */

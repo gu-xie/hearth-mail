@@ -20,6 +20,7 @@ import {
   type AppConfig,
   type Category,
   type ClassifyBacklogResult,
+  type DarkEmailSenderPref,
   type DraftRequest,
   type DraftResponse,
   type EmailAddress,
@@ -131,6 +132,12 @@ import {
   type ClassifierConnectionTestResult,
   type SettingsTabId,
 } from "./ui/settings";
+import {
+  resolveDarkEmailDimImages,
+  resolveDarkEmailMode,
+  resolveDarkEmailSenderPrefs,
+  setDarkEmailSenderPref,
+} from "./ui/settings/configUtils";
 import {
   AboutDialog,
   MoveToApplicationsPill,
@@ -1807,6 +1814,24 @@ function MainApp() {
     [tauri],
   );
 
+  const darkEmailMode = resolveDarkEmailMode(config);
+  const darkEmailDimImages = resolveDarkEmailDimImages(config);
+  const darkEmailSenderPrefs = useMemo(
+    () => resolveDarkEmailSenderPrefs(config),
+    [config.layout.dark_email_sender_prefs],
+  );
+
+  const handleSetDarkEmailSenderPref = useCallback(
+    (senderEmail: string, pref: DarkEmailSenderPref | null) => {
+      const current = configRef.current;
+      const next = setDarkEmailSenderPref(current, senderEmail, pref);
+      if (next === current) return;
+      setConfig(next);
+      void handleSaveConfig(next).catch(() => setConfig(current));
+    },
+    [handleSaveConfig],
+  );
+
   const handleRerunSetup = useCallback(async (): Promise<"opened" | "accounts"> => {
     if (!configReady) throw new Error("Configuration is not available. Try again after it loads.");
     // An account may have been added or removed since Settings opened. Never open the
@@ -2955,6 +2980,10 @@ function MainApp() {
         fetchedThreadsById={showDemoData ? BROWSER_DEMO_FETCHED : undefined}
         initialTheme={theme}
         dense={config.layout.density === "compact"}
+        darkEmailMode={darkEmailMode}
+        darkEmailDimImages={darkEmailDimImages}
+        darkEmailSenderPrefs={darkEmailSenderPrefs}
+        onSetDarkEmailSenderPref={handleSetDarkEmailSenderPref}
         resolveAiPrivacyBadge={resolveAiPrivacyBadge}
         loadRemoteImagesByDefault={config.privacy.load_remote_images_by_default}
         onFolderChange={handleFolderChange}

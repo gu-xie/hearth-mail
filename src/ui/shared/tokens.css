@@ -176,6 +176,17 @@
   --scrollbar-thumb-hover: rgba(235, 240, 248, 0.26);
   --skeleton-base: rgba(235, 240, 248, 0.06);
   --skeleton-sheen: linear-gradient(90deg, transparent, rgba(235, 240, 248, 0.08), transparent);
+
+  /* Darkened HTML email tokens (solid surfaces, identical on macOS & Windows) */
+  --email-dark-canvas: #17191d;
+  --email-dark-surface: #1f2228;
+  --email-dark-raised: #282c34;
+  --email-dark-text: #e6e9ee;
+  --email-dark-text-muted: #aeb6c2;
+  --email-dark-border: #343941;
+  --email-dark-link: #8ab4ff;
+  --email-logo-chip: #eceef1;
+  --email-image-dim: 0.92;
 }
 
 /* Light Theme: Frosted Glass & Mist Grey */

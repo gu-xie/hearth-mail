@@ -14,6 +14,12 @@ const shapes = {
     </>
   ),
   moon: <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z" />,
+  contrast: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3a9 9 0 0 1 0 18V3Z" fill="currentColor" stroke="none" />
+    </>
+  ),
   inbox: <path d="M3 13l3-8h12l3 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5h5l2 2h4l2-2h5" />,
   archive: (
     <>
