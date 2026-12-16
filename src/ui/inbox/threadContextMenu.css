@@ -9,9 +9,9 @@
   max-width: 288px;
   max-height: calc(100vh - var(--space-4));
   overflow-y: auto;
-  background: var(--bg-glass);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-overlay);
+  backdrop-filter: var(--surface-overlay-backdrop);
+  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--specular-top), var(--shadow-popover);

@@ -380,8 +380,8 @@
   justify-content: center;
   padding: var(--space-6);
   background: var(--overlay-scrim);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(var(--surface-overlay-blur));
+  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
   animation: attachment-fade-in var(--dur-mid) var(--ease-out) both;
 }
 
