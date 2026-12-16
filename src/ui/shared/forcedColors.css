@@ -582,10 +582,7 @@
 
   /* Hide sliding backdrop indicators that sit behind active items */
   :root .command-palette .palette-indicator,
-  :root .mail-search-indicator,
-  :root .liquid-selection-highlight,
-  :root .liquid-selection-base,
-  :root .liquid-selection-flow {
+  :root .mail-search-indicator {
     display: none !important;
   }
 
@@ -870,7 +867,8 @@
   }
 
   :root .thread-selection-marker {
-    display: none !important;
+    background-color: Highlight !important;
+    forced-color-adjust: none;
   }
 
   :root .cat-nav-dot,

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { isWindows } from "../shared/platform";
+import { noteNavigation } from "./navigationMotion";
 import {
   resolveAccountByShortcutDigit,
   resolveCategoryByShortcutDigit,
@@ -734,11 +735,13 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
         case "move_selection":
           if (draftsViewActive) break;
           event.preventDefault();
+          noteNavigation(action.delta, event.repeat);
           onMoveSelection(action.delta);
           break;
         case "extend_selection":
           if (draftsViewActive) break;
           event.preventDefault();
+          noteNavigation(action.delta, event.repeat);
           onExtendSelection?.(action.delta);
           break;
         case "toggle_select":

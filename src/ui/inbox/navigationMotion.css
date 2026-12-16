@@ -1,81 +1,5 @@
-/* Shared liquid selection highlight layer (transform & opacity only, always animated). */
-.thread-list .virtual-spacer {
-  isolation: isolate;
-}
-
-.thread-list .virtual-window {
-  z-index: 1;
-}
-
 .thread-list .thread-row.selected::before {
   content: none;
-}
-
-.liquid-selection-highlight {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 100px;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-  transform-origin: 0 0;
-  will-change: transform, opacity;
-  contain: layout style paint;
-  opacity: 0;
-  transition: none;
-  animation: none;
-}
-
-.liquid-selection-base {
-  position: absolute;
-  inset: 0;
-  background: var(--bg-surface-active);
-  pointer-events: none;
-  transition: none;
-  animation: none;
-}
-
-/*
- * Symmetrically oversized accent-to-black liquid flow layer (top: -25%, height: 150%)
- * so transform-only sweep (`scaleY(±1) translate3d(0, pct%, 0)`) keeps full coverage
- * and anchors the vivid account-accent leading edge visibly inside `overflow: hidden`
- * while trailing cleanly toward black, flipping symmetrically for up vs down motion.
- */
-.liquid-selection-flow {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -25%;
-  height: 150%;
-  pointer-events: none;
-  transform-origin: 50% 50%;
-  will-change: transform, opacity;
-  opacity: 0;
-  transition: none;
-  animation: none;
-  background: linear-gradient(
-    to bottom,
-    var(--liquid-trail-edge) 0%,
-    var(--liquid-trail-body) 30%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 42%, var(--liquid-trail-mid)) 54%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 78%, var(--liquid-trail-lead)) 76%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 90%, transparent) 90%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 92%, transparent) 100%
-  );
-}
-
-[data-theme="light"] .liquid-selection-flow {
-  background: linear-gradient(
-    to bottom,
-    var(--liquid-trail-edge) 0%,
-    var(--liquid-trail-body) 30%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 44%, var(--liquid-trail-mid)) 54%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 70%, var(--liquid-trail-lead)) 76%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 78%, transparent) 90%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 82%, transparent) 100%
-  );
 }
 
 .thread-selection-marker {
@@ -87,9 +11,8 @@
   background: var(--accent);
   box-shadow: var(--shadow-active-dot);
   pointer-events: none;
+  visibility: hidden;
   transform-origin: 0 0;
-  will-change: transform, opacity;
-  opacity: 0;
+  will-change: transform;
   transition: none;
-  animation: none;
 }

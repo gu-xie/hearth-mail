@@ -364,19 +364,3 @@
     0 1px 2px 0 rgba(60, 64, 67, 0.3),
     0 1px 3px 1px rgba(60, 64, 67, 0.15);
 }
-
-/* Liquid selection highlight accent-to-black trailing tokens */
-:root,
-[data-theme="dark"] {
-  --liquid-trail-edge: rgba(0, 0, 0, 0.84);
-  --liquid-trail-body: rgba(0, 0, 0, 0.70);
-  --liquid-trail-mid: rgba(0, 0, 0, 0.82);
-  --liquid-trail-lead: rgba(0, 0, 0, 0.28);
-}
-
-[data-theme="light"] {
-  --liquid-trail-edge: rgba(0, 0, 0, 0.30);
-  --liquid-trail-body: rgba(0, 0, 0, 0.42);
-  --liquid-trail-mid: rgba(0, 0, 0, 0.40);
-  --liquid-trail-lead: rgba(0, 0, 0, 0.14);
-}

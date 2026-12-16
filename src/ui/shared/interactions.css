@@ -118,10 +118,8 @@
   pointer-events: auto;
   transform: translateX(0);
 }
-.thread-row.thread-row.selected .row-actions-hover {
-  background: transparent;
-}
-.thread-row.thread-row.multi-selected:not(.selected) .row-actions-hover {
+.thread-row.thread-row.selected .row-actions-hover,
+.thread-row.thread-row.multi-selected .row-actions-hover {
   background: linear-gradient(to right, transparent, var(--bg-surface-active) 25%);
 }
 
