@@ -52,7 +52,7 @@ SQLite opens with `PRAGMA foreign_keys = ON` (and `PRAGMA journal_mode = WAL` fo
 
 ### Tables
 - `accounts(id, provider, email, display_name, avatar_url, sync_cursor, last_sync_at, space_id, created_at, updated_at)`
-- `spaces(id, name, color_preset, sort_order, created_at)` — migration 14 (`0014_spaces.sql`); `accounts.space_id` references `spaces(id) ON DELETE SET NULL`. `color_preset` CHECK allows: `cobalt`, `emerald`, `amber`, `rose`, `violet`, `teal`.
+- `spaces(id, name, color_preset, sort_order, created_at)` — migration 15 (`0015_spaces.sql`); `accounts.space_id` references `spaces(id) ON DELETE SET NULL`. `color_preset` CHECK allows: `cobalt`, `emerald`, `amber`, `rose`, `violet`, `teal`.
 - `categories(id, slug, name, description, sort_order, is_system, color, icon)`
   - Seeded default split inbox categories shared across all classifier providers:
     1. `important` ("Important")
@@ -273,6 +273,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `classify_thread` | `(req: ClassifyThreadRequest) -> DecisionResponse` | `hearthApi.classifyThread(req)` |
 | `check_classifier_health` | `(profile_id: Option<String>) -> ProviderHealth` | `hearthApi.checkClassifierHealth(profileId)` |
 | `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
+| `summarize_thread` | `(thread_id: String, force_refresh?: bool) -> ThreadSummaryResponse` (`src-tauri/src/thread_summary.rs`; local-first TL;DR, key points, action items, and review-only quick replies routed through `DraftRouter` with session cache and `network_log` audit) | `hearthApi.summarizeThread(threadId, forceRefresh?)` |
 | `get_config` | `() -> AppConfig` | `hearthApi.getConfig()` |
 | `save_config` | `(config: AppConfig) -> AppConfig` | `hearthApi.saveConfig(config)` |
 | `get_privacy_badge` | `(url: String) -> PrivacyBadge` | `hearthApi.getPrivacyBadge(url)` |
@@ -304,7 +305,7 @@ Computed strictly from the provider URL (never user-chosen):
 
 `UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
 
-`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `account_id`, `space_id`, `category_id`, and `has_attachments` filters. Results are ordered by last message time and thread ID, both descending. Search includes archived mail and excludes trashed mail; results reflect only messages already synced to the local store. Text and sender filters are case-insensitive substring matches.
+`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `recipient`, `subject`, `account_id`, `space_id`, `category_id`, `sub_category_id`, `needs_reply`, `folder`, `is_unread`, `is_starred`, `after` (`YYYY-MM-DD` or RFC3339 inclusive lower bound), `before_date` (`YYYY-MM-DD` or RFC3339 exclusive upper bound), and `has_attachments` filters. Results are ordered by indexed last message time and thread ID, both descending. Search includes archived mail (unless `folder` restricts it) and excludes trashed mail; results reflect only messages already synced to the local store. `text` queries run against the local FTS5 index (HTML-stripped visible body text, subject, snippet, sender, and recipients) supporting multi-term AND, prefix matching, `"quoted phrases"`, `-negation`, and diacritic folding.
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |

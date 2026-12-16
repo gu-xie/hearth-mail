@@ -91,6 +91,18 @@ pub struct ListThreadsRequest {
     pub before: Option<(String, String)>,
     pub text: Option<String>,
     pub sender: Option<String>,
+    #[serde(default)]
+    pub recipient: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub is_unread: Option<bool>,
+    #[serde(default)]
+    pub is_starred: Option<bool>,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub before_date: Option<String>,
     pub has_attachments: Option<bool>,
 }
 
@@ -3591,6 +3603,12 @@ pub fn list_threads_with_state(
             before: query.before.as_ref().map(|(time, id)| (time.as_str(), id.as_str())),
             text: query.text.as_deref(),
             sender: query.sender.as_deref(),
+            recipient: query.recipient.as_deref(),
+            subject: query.subject.as_deref(),
+            is_unread: query.is_unread,
+            is_starred: query.is_starred,
+            after: query.after.as_deref(),
+            before_date: query.before_date.as_deref(),
             has_attachments: query.has_attachments.unwrap_or(false),
         })
         .map_err(err_str)
@@ -10582,17 +10600,9 @@ mod tests {
         let scoped = list_threads_with_state(
             &state,
             ListThreadsRequest {
-                account_id: None,
                 space_id: Some(created.id.clone()),
-                category_id: None,
-                sub_category_id: None,
-                needs_reply: None,
-                folder: None,
                 limit: Some(50),
-                before: None,
-                text: None,
-                sender: None,
-                has_attachments: None,
+                ..Default::default()
             },
         )
         .unwrap();
