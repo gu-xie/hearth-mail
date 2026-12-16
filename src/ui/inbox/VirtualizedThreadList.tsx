@@ -4,7 +4,11 @@ import { isWindows } from "../shared/platform";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
-import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
+import {
+  LIQUID_BASE_HEIGHT_PX,
+  createLiquidSelectionController,
+  type LiquidSelectionController,
+} from "./liquidSelection";
 import { ThreadContextMenu } from "./ThreadContextMenu";
 import { clearTriageMotion } from "./triageMotion";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
@@ -316,8 +320,27 @@ export function VirtualizedThreadList({
   );
   const activeFocusedId = focusedItemId ?? selectedThreadId;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const virtualWindowRef = useRef<HTMLDivElement | null>(null);
+  const highlightRef = useRef<HTMLDivElement | null>(null);
+  const flowRef = useRef<HTMLDivElement | null>(null);
   const markerRef = useRef<HTMLSpanElement | null>(null);
-  const previousSelection = useRef<{ index: number; items: ThreadListItem[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
+  const liquidControllerRef = useRef<LiquidSelectionController | null>(null);
+  const getLiquidController = useCallback((): LiquidSelectionController => {
+    if (!liquidControllerRef.current) {
+      liquidControllerRef.current = createLiquidSelectionController();
+    }
+    return liquidControllerRef.current;
+  }, []);
+  const previousSelection = useRef<{
+    id: string | null;
+    index: number;
+    top: number;
+    height: number;
+    accentColor: string | null;
+    viewKey: string;
+    rowHeight: number;
+    viewportHeight: number;
+  } | null>(null);
   const [context, setContext] = useState<{
     thread: Thread;
     bundle?: NotificationBundle;
@@ -816,35 +839,46 @@ export function VirtualizedThreadList({
     return listItems.findIndex((item) => item.id === activeFocusedId);
   }, [listItems, activeFocusedId]);
 
+  useEffect(
+    () => () => {
+      liquidControllerRef.current?.destroy();
+      liquidControllerRef.current = null;
+      previousSelection.current = null;
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    const controller = getLiquidController();
+    if (isLoading || !hasThreads) {
+      controller.detach();
+      previousSelection.current = null;
+      return;
+    }
+    controller.attach(
+      {
+        highlight: highlightRef.current,
+        flow: flowRef.current,
+        marker: markerRef.current,
+      },
+      {
+        highlightBaseHeight: LIQUID_BASE_HEIGHT_PX,
+        markerBaseHeight: rowHeight,
+      },
+    );
+    return () => {
+      controller.detach();
+      previousSelection.current = null;
+    };
+  }, [getLiquidController, isLoading, hasThreads]);
+
   useLayoutEffect(() => {
     const marker = markerRef.current;
     if (marker) {
       marker.style.height = `${rowHeight}px`;
     }
+    liquidControllerRef.current?.updateBaseHeights(LIQUID_BASE_HEIGHT_PX, rowHeight);
   }, [rowHeight, isLoading, hasThreads]);
-
-  useLayoutEffect(() => {
-    const marker = markerRef.current;
-    const list = containerRef.current;
-    if (!marker || !list) {
-      previousSelection.current = null;
-      return;
-    }
-    const previous = previousSelection.current;
-    const hint = selectedIndex !== previous?.index ? takeNavigationHint() : null;
-    const height = list.clientHeight || viewportHeight;
-    const scrollNeeded = computeScrollTopForIndex({ index: selectedIndex, scrollTop: list.scrollTop, viewportHeight: height, itemHeight: rowHeight }) !== null;
-    const animate = previous && shouldAnimateSelection({
-      previousIndex: previous.index, nextIndex: selectedIndex,
-      sameThreads: previous.items === listItems,
-      sameGeometry: previous.rowHeight === rowHeight && previous.scrollTop === list.scrollTop && previous.viewportHeight === height,
-      scrollNeeded, hint,
-    });
-    marker.style.transition = animate ? "" : "none";
-    marker.style.transform = `translateY(${Math.max(0, selectedIndex) * rowHeight}px)`;
-    marker.style.visibility = selectedIndex < 0 ? "hidden" : "visible";
-    previousSelection.current = { index: selectedIndex, items: listItems, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
-  }, [selectedIndex, listItems, rowHeight, scrollTop, viewportHeight, isLoading]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -884,6 +918,145 @@ export function VirtualizedThreadList({
       }),
     [listItems.length, effectiveScrollTop, viewportHeight, rowHeight],
   );
+
+  useLayoutEffect(() => {
+    const list = containerRef.current;
+    if (isLoading || !hasThreads || !list) {
+      previousSelection.current = null;
+      return;
+    }
+
+    const controller = getLiquidController();
+    const height = list.clientHeight || viewportHeight;
+    const previous = previousSelection.current;
+    const viewSwitched = previous !== null && previous.viewKey !== resolvedViewKey;
+    const densityChanged = previous !== null && previous.rowHeight !== rowHeight;
+    const viewportResized = previous !== null && previous.viewportHeight !== height;
+
+    if (selectedIndex < 0 || selectedIndex >= listItems.length) {
+      const snap = previous === null || viewSwitched || densityChanged;
+      controller.setTarget(null, {
+        snap,
+        viewportTop: list.scrollTop,
+        viewportBottom: list.scrollTop + height,
+      });
+      previousSelection.current = {
+        id: null,
+        index: -1,
+        top: 0,
+        height: 0,
+        accentColor: null,
+        viewKey: resolvedViewKey,
+        rowHeight,
+        viewportHeight: height,
+      };
+      return;
+    }
+
+    const selectedItem = listItems[selectedIndex];
+    const selectedAccountId =
+      selectedItem.kind === "bundle"
+        ? (selectedItem.bundle.threads[0]?.account_id ?? "")
+        : selectedItem.thread.account_id;
+    const selectedAccountColor = selectedAccountId
+      ? (accountLookup.get(selectedAccountId)?.color ?? getAccountColorById(selectedAccountId))
+      : null;
+
+    let targetTop = selectedIndex * rowHeight;
+    let targetHeight = rowHeight;
+    const windowEl = virtualWindowRef.current;
+    if (
+      windowEl &&
+      selectedIndex >= virtualWindow.startIndex &&
+      selectedIndex < virtualWindow.endIndex
+    ) {
+      const rowEl = windowEl.children[selectedIndex - virtualWindow.startIndex] as
+        | HTMLElement
+        | undefined;
+      const matchesSelected =
+        rowEl &&
+        (selectedItem.kind === "bundle"
+          ? rowEl.dataset.bundleId === selectedItem.bundle.id
+          : rowEl.dataset.threadId === selectedItem.thread.id);
+      if (matchesSelected && rowEl.offsetHeight > 0) {
+        targetTop = virtualWindow.offsetTop + rowEl.offsetTop;
+        targetHeight = rowEl.offsetHeight;
+      }
+    }
+
+    const pendingScrollTop =
+      lastScrolledSelection.current !== activeFocusedId
+        ? computeScrollTopForIndex({
+            index: selectedIndex,
+            scrollTop: list.scrollTop,
+            viewportHeight: height,
+            itemHeight: rowHeight,
+          })
+        : null;
+    const targetViewportTop = pendingScrollTop !== null ? pendingScrollTop : list.scrollTop;
+    const targetViewportBottom = targetViewportTop + height;
+
+    const geometryOrSelectionChanged =
+      previous === null ||
+      previous.id !== activeFocusedId ||
+      previous.index !== selectedIndex ||
+      previous.top !== targetTop ||
+      previous.height !== targetHeight ||
+      previous.accentColor !== selectedAccountColor ||
+      viewSwitched ||
+      densityChanged;
+
+    if (!geometryOrSelectionChanged) {
+      controller.updateViewport(targetViewportTop, targetViewportBottom);
+      if (viewportResized) {
+        previousSelection.current = {
+          ...previous,
+          viewportHeight: height,
+        };
+      }
+      return;
+    }
+
+    const snap = previous === null || viewSwitched || densityChanged || (viewportResized && previous.id === activeFocusedId);
+    controller.setTarget(
+      {
+        top: targetTop,
+        height: targetHeight,
+        accentColor: selectedAccountColor,
+      },
+      {
+        snap,
+        viewportTop: targetViewportTop,
+        viewportBottom: targetViewportBottom,
+      },
+    );
+
+    previousSelection.current = {
+      id: activeFocusedId,
+      index: selectedIndex,
+      top: targetTop,
+      height: targetHeight,
+      accentColor: selectedAccountColor,
+      viewKey: resolvedViewKey,
+      rowHeight,
+      viewportHeight: height,
+    };
+  }, [
+    getLiquidController,
+    selectedIndex,
+    activeFocusedId,
+    listItems,
+    rowHeight,
+    scrollTop,
+    viewportHeight,
+    isLoading,
+    hasThreads,
+    resolvedViewKey,
+    accountLookup,
+    virtualWindow.startIndex,
+    virtualWindow.endIndex,
+    virtualWindow.offsetTop,
+  ]);
 
   const visibleItems = useMemo(
     () => listItems.slice(virtualWindow.startIndex, virtualWindow.endIndex),
@@ -1190,8 +1363,12 @@ export function VirtualizedThreadList({
       data-testid="virtualized-thread-list"
       onScroll={(e) => {
         const el = e.currentTarget;
-        if (markerRef.current) markerRef.current.style.transition = "none";
         const nextScrollTop = el.scrollTop;
+        const scrollViewport = el.clientHeight || viewportHeight;
+        liquidControllerRef.current?.updateViewport(
+          nextScrollTop,
+          nextScrollTop + scrollViewport,
+        );
         setScrollTop(nextScrollTop);
         if (nextScrollTop <= 1 && pendingIds.current.size > 0) {
           pendingIds.current.clear();
@@ -1223,8 +1400,22 @@ export function VirtualizedThreadList({
           position: "relative",
         }}
       >
+        <div
+          ref={highlightRef}
+          className="liquid-selection-highlight"
+          data-testid="liquid-selection-highlight"
+          aria-hidden="true"
+        >
+          <div className="liquid-selection-base" />
+          <div
+            ref={flowRef}
+            className="liquid-selection-flow"
+            data-testid="liquid-selection-flow"
+          />
+        </div>
         <span ref={markerRef} className="thread-selection-marker" aria-hidden="true" />
         <div
+          ref={virtualWindowRef}
           className="virtual-window"
           style={{
             position: "absolute",

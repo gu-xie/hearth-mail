@@ -507,17 +507,17 @@
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-3);
   border-bottom: var(--hairline) solid var(--border-hairline);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-snappy);
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: var(--space-1);
 }
-.thread-row:hover {
+.thread-row:not(.selected):hover {
   background: var(--bg-surface-hover);
 }
-.thread-row.selected {
-  background: var(--bg-surface-active);
+.thread-row.selected,
+.thread-row.selected:hover {
+  background: transparent;
 }
 .row-account-bar {
   position: absolute;
@@ -536,6 +536,11 @@
 }
 .thread-row.multi-selected:hover {
   background: var(--bg-surface-active);
+}
+.thread-row.multi-selected.selected,
+.thread-row.multi-selected.selected:hover {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--accent-outline);
 }
 
 .row-select-checkbox {
@@ -1125,6 +1130,10 @@
 .bundle-row {
   background: var(--bg-surface);
 }
+.bundle-row.selected,
+.bundle-row.selected:hover {
+  background: transparent;
+}
 .bundle-row.is-expanded {
   border-bottom-color: var(--border-strong);
 }
@@ -1159,6 +1168,10 @@
   padding-left: var(--space-6);
   background: var(--bg-list);
   box-shadow: inset 2px 0 0 var(--amber-outline);
+}
+.thread-row.bundle-child.selected,
+.thread-row.bundle-child.selected:hover {
+  background: transparent;
 }
 .btn-bundle-toggle {
   border: var(--hairline) solid var(--border-hairline);

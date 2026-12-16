@@ -1,5 +1,68 @@
+/* Shared liquid selection highlight layer (transform & opacity only, always animated). */
+.thread-list .virtual-spacer {
+  isolation: isolate;
+}
+
+.thread-list .virtual-window {
+  z-index: 1;
+}
+
 .thread-list .thread-row.selected::before {
   content: none;
+}
+
+.liquid-selection-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100px;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+  contain: layout style paint;
+  opacity: 0;
+  transition: none;
+  animation: none;
+}
+
+.liquid-selection-base {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-surface-active);
+  pointer-events: none;
+  transition: none;
+  animation: none;
+}
+
+.liquid-selection-flow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  opacity: 0;
+  transition: none;
+  animation: none;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 16%, transparent) 34%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 38%, transparent) 72%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 54%, transparent) 100%
+  );
+}
+
+[data-theme="light"] .liquid-selection-flow {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 12%, transparent) 34%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 28%, transparent) 72%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 42%, transparent) 100%
+  );
 }
 
 .thread-selection-marker {
@@ -11,12 +74,9 @@
   background: var(--accent);
   box-shadow: var(--shadow-active-dot);
   pointer-events: none;
-  visibility: hidden;
-  transition: transform var(--dur-travel, 140ms) var(--ease-out, ease-out);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .thread-selection-marker {
-    transition: none;
-  }
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+  opacity: 0;
+  transition: none;
+  animation: none;
 }
