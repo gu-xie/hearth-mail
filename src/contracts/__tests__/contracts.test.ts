@@ -147,8 +147,8 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(typeof hearthApi.setWhatsNewLastSeenVersion).toBe("function");
     expect(HEARTH_EVENTS.UPDATE_STATUS).toBe("hearth://update-status");
     expect(HEARTH_EVENTS.MENU).toBe("hearth://menu");
-    const menuActions: MenuAction[] = ["settings", "check_updates"];
-    expect(menuActions).toEqual(["settings", "check_updates"]);
+    const menuActions: MenuAction[] = ["settings", "check_updates", "release_notes", "about"];
+    expect(menuActions).toEqual(["settings", "check_updates", "release_notes", "about"]);
   });
 
   it("models Jev-compatible DecisionRequest/DecisionResponse and AppConfig 1:1", () => {

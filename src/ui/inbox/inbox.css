@@ -488,6 +488,9 @@
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
+:root[data-platform="windows"] .cmd-trigger {
+  padding: 0 var(--space-1);
+}
 
 /* Virtualized Thread List */
 .thread-list {
@@ -1306,6 +1309,10 @@
   outline: var(--focus-width) solid var(--focus-color);
   outline-offset: var(--focus-offset);
   box-shadow: var(--focus-ring);
+}
+.toast.send-delay-toast.send-undone-toast {
+  padding: 0 var(--space-4);
+  pointer-events: none;
 }
 .send-delay-toast-sep {
   color: var(--text-muted);

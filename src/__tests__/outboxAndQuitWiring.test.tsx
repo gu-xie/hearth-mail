@@ -396,16 +396,20 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     );
 
     // Click Undo in toast -> restores draft with body_html and a NEW idempotency_key
+    // R1: composer reopens, so show bottom-centre confirmation instead of top "Moved back to drafts"
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="send-delay-toast-undo"]')!
         .click();
     });
     await settleUntil(
-      () => container.querySelector(".sent-notice")?.textContent === "Moved back to drafts",
+      () =>
+        container.querySelector('[data-testid="send-undone-toast"]')?.textContent ===
+        "Send undone · back in Drafts",
     );
     expect(undoSpy).toHaveBeenCalledWith("q-live-1");
     expect(container.querySelector('[data-testid="send-delay-toast"]')).toBeNull();
+    expect(container.querySelector(".sent-notice")).toBeNull();
 
     const drafts = await savedComposeDrafts([BROWSER_DEMO_ACCOUNTS[0].id]);
     expect(drafts).toHaveLength(1);
@@ -730,10 +734,12 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     });
     await settleUntil(
       () =>
-        container.querySelector(".sent-notice")?.textContent === "Moved back to drafts" &&
+        container.querySelector('[data-testid="send-undone-toast"]')?.textContent ===
+          "Send undone · back in Drafts" &&
         isEditorEnabled(container.querySelector<HTMLElement>(".ai-draft-editor")) &&
         Boolean(container.querySelector('[data-quoted-forward="true"]')),
     );
+    expect(container.querySelector(".sent-notice")).toBeNull();
 
     const storedAfterUndo = await readLocalDraft<ReplyLocalDraft>(draftKey);
     expect(storedAfterUndo?.mode).toBe("forward");

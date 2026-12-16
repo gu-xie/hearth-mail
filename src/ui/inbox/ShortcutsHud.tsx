@@ -44,7 +44,7 @@ function getShortcutGroups(): ShortcutGroup[] {
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
         },
         { label: "Switch account", keys: [win ? "Ctrl+0–9" : "⌃0–⌃9"] },
-        { label: "Search local mail", keys: ["/"] },
+        { label: "Search local mail", keys: win ? ["/", "Ctrl+F"] : ["/"] },
       ],
     },
     {
@@ -91,7 +91,12 @@ function getShortcutGroups(): ShortcutGroup[] {
           label: "Command Palette",
           keys: [formatShortcut({ mod: true, key: "K" })],
         },
-        { label: "Sync now", keys: [formatShortcut({ mod: true, key: "R" })] },
+        {
+          label: "Sync now",
+          keys: win
+            ? [formatShortcut({ mod: true, key: "R" }), "F5"]
+            : [formatShortcut({ mod: true, key: "R" })],
+        },
         {
           label: "Settings & Privacy",
           keys: [formatShortcut({ mod: true, key: "," })],

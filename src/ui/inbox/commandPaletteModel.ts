@@ -3,6 +3,7 @@ import {
   formatAccountShortcut,
   formatShortcut,
   formatUpdatesSubShortcut,
+  isWindows,
 } from "../shared/platform";
 import {
   ALL_ACCOUNT_ID,
@@ -126,6 +127,7 @@ export interface BuildPaletteItemsOptions {
   showingOriginalColors?: boolean;
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
+  onResetZoom?: () => void;
 }
 
 export function buildCommandPaletteItems(
@@ -442,9 +444,21 @@ export function buildCommandPaletteItems(
       label: `Sync now (${formatShortcut({ mod: true, key: "R" })})`,
       group: "App",
       hint: formatShortcut({ mod: true, key: "R" }),
-      keywords: "refresh sync fetch mail",
+      keywords: "refresh sync fetch mail f5",
       run: () => opts.onSyncNow?.(),
     },
+    ...(opts.onResetZoom
+      ? [
+          {
+            id: "zoom-reset",
+            label: "Actual Size (Reset Zoom)",
+            group: "App" as const,
+            hint: isWindows() ? "Ctrl+Numpad0" : "⌘0",
+            keywords: "actual size reset zoom 100% default scale",
+            run: opts.onResetZoom,
+          },
+        ]
+      : []),
     {
       id: "open-settings",
       label: "Open Settings (AI, Privacy & Network Log)",

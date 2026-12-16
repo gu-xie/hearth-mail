@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { Icon, type IconName } from "../shared/Icon";
 import { formatShortcut, isWindows } from "../shared/platform";
 
@@ -284,22 +292,54 @@ export function SlashMenu({
     }
   }, [open, query, items, activeIndex]);
 
-  useLayoutEffect(() => {
+  const recomputePosition = useCallback(() => {
     if (!open || !anchorRect) return;
     const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
     const vh = typeof window !== "undefined" ? window.innerHeight : 768;
-    const menuWidth = 300;
-    const measuredHeight = menuRef.current?.offsetHeight || Math.min(420, items.length * 32 + 72);
+    const measuredWidth =
+      menuRef.current && menuRef.current.offsetWidth > 0
+        ? menuRef.current.offsetWidth
+        : 300;
+    const measuredHeight =
+      menuRef.current && menuRef.current.offsetHeight > 0
+        ? menuRef.current.offsetHeight
+        : Math.min(420, items.length * 32 + 72);
 
-    const left = Math.max(8, Math.min(anchorRect.left, vw - menuWidth - 12));
+    const left = Math.max(8, Math.min(anchorRect.left, vw - measuredWidth - 8));
     const belowTop = anchorRect.bottom + 6;
     const overflowsBottom = belowTop + measuredHeight > vh - 8;
     const aboveTop = anchorRect.top - measuredHeight - 6;
     const flipped = overflowsBottom && aboveTop >= 8;
-    const top = flipped ? Math.max(8, aboveTop) : Math.max(8, belowTop);
+    const maxTop = Math.max(8, vh - measuredHeight - 8);
+    const rawTop = flipped ? aboveTop : belowTop;
+    const top = Math.max(8, Math.min(rawTop, maxTop));
 
-    setCoords({ left, top, flipped });
+    setCoords((prev) =>
+      prev.left === left && prev.top === top && prev.flipped === flipped
+        ? prev
+        : { left, top, flipped },
+    );
   }, [open, anchorRect, items.length]);
+
+  useLayoutEffect(() => {
+    recomputePosition();
+  }, [recomputePosition, items]);
+
+  useEffect(() => {
+    if (!open || !anchorRect || typeof window === "undefined") return;
+    window.addEventListener("resize", recomputePosition);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && menuRef.current) {
+      observer = new ResizeObserver(() => {
+        recomputePosition();
+      });
+      observer.observe(menuRef.current);
+    }
+    return () => {
+      window.removeEventListener("resize", recomputePosition);
+      observer?.disconnect();
+    };
+  }, [open, anchorRect, recomputePosition]);
 
   // Close when clicking outside the menu.
   useEffect(() => {
@@ -329,7 +369,7 @@ export function SlashMenu({
     }
   });
 
-  return (
+  const menu = (
     <div
       ref={menuRef}
       className={`slash-menu${coords.flipped ? " is-flipped" : ""}`}
@@ -390,4 +430,6 @@ export function SlashMenu({
       )}
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(menu, document.body) : menu;
 }

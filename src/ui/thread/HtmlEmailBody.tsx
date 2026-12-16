@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hearthApi } from "../../contracts";
 import { Icon } from "../shared/Icon";
-import { isAltGraph } from "../shared/platform";
+import { isAltGraph, isWindows } from "../shared/platform";
 import {
   LARGE_EMAIL_THRESHOLD,
   applyDarkEmail,
@@ -40,6 +40,7 @@ export interface HtmlEmailBodyProps {
 
 const MIN_HEIGHT = 48;
 const LOADING_MIN_HEIGHT = 180;
+const NATIVE_CLIPBOARD_KEYS = new Set(["c", "a", "x", "v", "z"]);
 const NATIVE_CLIPBOARD_FIND_KEYS = new Set(["c", "a", "x", "v", "z", "f"]);
 
 function isIframeEditableTarget(target: EventTarget | null): boolean {
@@ -82,7 +83,8 @@ function shouldForwardIframeKeyDown(event: KeyboardEvent, doc: Document): boolea
   if (isIframeEditableTarget(event.target) || isIframeEditableTarget(doc.activeElement)) {
     return false;
   }
-  if ((event.metaKey || event.ctrlKey) && NATIVE_CLIPBOARD_FIND_KEYS.has(event.key.toLowerCase())) {
+  const nativeKeys = isWindows() ? NATIVE_CLIPBOARD_KEYS : NATIVE_CLIPBOARD_FIND_KEYS;
+  if ((event.metaKey || event.ctrlKey) && nativeKeys.has(event.key.toLowerCase())) {
     return false;
   }
   if (
