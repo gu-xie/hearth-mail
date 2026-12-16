@@ -120,7 +120,7 @@ export interface QuitRequestedWithQueuedEvent {
 
 export type ZoomAction = "in" | "out" | "reset";
 
-export type MenuAction = "settings" | "check_updates";
+export type MenuAction = "settings" | "check_updates" | "release_notes" | "about";
 
 export interface HearthEventPayloads {
   [HEARTH_EVENTS.SYNC_PROGRESS]: SyncProgressEvent;

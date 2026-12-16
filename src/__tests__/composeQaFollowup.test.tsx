@@ -179,10 +179,15 @@ describe("Compose v1 QA follow-up: deltas 1-6, Windows parity, and verify list (
 
     // Windows Ctrl shortcut hints across ReplyDraftCard, ComposeModal, and SlashMenu
     const text = container.textContent ?? "";
-    expect(text).toContain("Ctrl+Enter");
+    expect(text).toContain("Ctrl ↵");
     expect(text).toContain("Ctrl+J");
     expect(text).not.toContain("⌘↵");
     expect(text).not.toContain("⌘J");
+    const sendButtons = [...container.querySelectorAll<HTMLButtonElement>(".btn-send-explicit")];
+    expect(sendButtons.length).toBeGreaterThanOrEqual(2);
+    for (const btn of sendButtons) {
+      expect(btn.title).toContain("Ctrl+Enter");
+    }
 
     const ccToggle = container.querySelector<HTMLButtonElement>('[data-testid="toggle-cc"]');
     const bccToggle = container.querySelector<HTMLButtonElement>('[data-testid="toggle-bcc"]');

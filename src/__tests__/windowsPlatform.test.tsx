@@ -917,7 +917,10 @@ describe("Windows platform support", () => {
       ),
     );
     const modal = document.querySelector(".compose-modal")!;
-    expect(modal.textContent).toContain("Ctrl+Enter");
+    expect(modal.textContent).toContain("Ctrl ↵");
+    expect(modal.querySelector<HTMLButtonElement>(".btn-send-explicit")?.title).toContain(
+      "Ctrl+Enter",
+    );
     expect(modal.textContent).not.toContain("⌘");
 
     await dispatchKey("Enter", { ctrlKey: true }, modal);
@@ -945,9 +948,14 @@ describe("Windows platform support", () => {
     expect(winLayout).toContain("Ctrl+R");
     expect(winLayout).toContain("Ctrl+Enter");
     expect(winLayout).toContain("Ctrl+=");
+    expect(winLayout).toContain("Ctrl++");
     expect(winLayout).toContain("Ctrl+-");
+    expect(winLayout).toContain("Ctrl+Numpad0");
+    expect(winLayout).toContain("Ctrl+Shift+0");
+    expect(winLayout).toContain("F5");
+    expect(winLayout).toContain("Ctrl+F");
     expect(winLayout).toContain("Follows Windows appearance automatically");
-    expect(winLayout).not.toContain("Zoom In / Out / Reset");
+    expect(winLayout).toContain("Zoom In / Out / Reset");
     expect(winLayout).not.toMatch(/[⌘⌥⌃⇧]/);
 
     const winPaletteItems = buildCommandPaletteItems({

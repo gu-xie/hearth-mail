@@ -474,6 +474,9 @@
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
+:root[data-platform="windows"] .cmd-trigger {
+  padding: 0 var(--space-1);
+}
 
 /* Virtualized Thread List */
 .thread-list {

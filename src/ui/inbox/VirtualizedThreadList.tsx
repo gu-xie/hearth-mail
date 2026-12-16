@@ -1,11 +1,13 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { isWindows } from "../shared/platform";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
 import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
 import { clearTriageMotion } from "./triageMotion";
+import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
 import "./navigationMotion.css";
 import "./mailArrivals.css";
 import "./ambientMotion.css";
@@ -78,6 +80,8 @@ export interface VirtualizedThreadListProps {
   onForwardThread?: (thread: Thread) => void;
   onContextMenuOpenChange?: (open: boolean) => void;
   onVisibleThreadsChange?: (visibleThreads: Thread[]) => void;
+  /** Whether keyboard context menu shortcuts (Menu key / Shift+F10 on Windows) are active. */
+  keyboardContextMenuEnabled?: boolean;
 }
 
 /**
@@ -298,6 +302,7 @@ export function VirtualizedThreadList({
   onForwardThread,
   onContextMenuOpenChange,
   onVisibleThreadsChange,
+  keyboardContextMenuEnabled = true,
 }: VirtualizedThreadListProps) {
   const incomingListItems: ThreadListItem[] = useMemo(
     () =>
@@ -909,6 +914,92 @@ export function VirtualizedThreadList({
       lastLoadRequestKeyRef.current = null;
     }
   }, [hasOlderThreads, olderThreadsError]);
+
+  const openContextMenuForFocused = useCallback((): boolean => {
+    if (isLoading || listItems.length === 0) return false;
+    const focused =
+      (activeFocusedId
+        ? listItems.find((item) => item.id === activeFocusedId)
+        : undefined) ?? listItems[0];
+    if (!focused) return false;
+
+    const listEl = containerRef.current;
+    let rowEl: HTMLElement | null = null;
+    if (listEl) {
+      const candidates = listEl.querySelectorAll<HTMLElement>(
+        focused.kind === "bundle" ? "[data-bundle-id]" : "[data-thread-id]",
+      );
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i];
+        if (
+          focused.kind === "bundle"
+            ? candidate.dataset.bundleId === focused.bundle.id
+            : candidate.dataset.threadId === focused.thread.id
+        ) {
+          rowEl = candidate;
+          break;
+        }
+      }
+    }
+    const rowRect = rowEl?.getBoundingClientRect();
+    const listRect = listEl?.getBoundingClientRect();
+    const hasRowRect = Boolean(rowRect && (rowRect.width > 0 || rowRect.height > 0));
+    const x = hasRowRect
+      ? Math.round(rowRect!.left + Math.min(rowRect!.width * 0.5, 160))
+      : Math.round((listRect?.left ?? 0) + 48);
+    const y = hasRowRect
+      ? Math.round(rowRect!.top + rowRect!.height * 0.5)
+      : Math.round((listRect?.top ?? 0) + 48);
+
+    if (focused.kind === "bundle") {
+      const primaryThread = focused.bundle.threads[0];
+      if (!primaryThread) return false;
+      setContext({ thread: primaryThread, bundle: focused.bundle, x, y });
+      return true;
+    }
+    setContext({ thread: focused.thread, x, y });
+    return true;
+  }, [isLoading, listItems, activeFocusedId]);
+
+  useEffect(() => {
+    if (
+      !keyboardContextMenuEnabled ||
+      isLoading ||
+      context ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isWindows() || event.defaultPrevented || event.isComposing) return;
+      const isMenuKey =
+        event.key === "ContextMenu" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey;
+      const isShiftF10 =
+        event.key === "F10" &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey;
+      if (!isMenuKey && !isShiftF10) return;
+      if (
+        isEditableEventTarget(event.target) ||
+        isEditableEventTarget(document.activeElement) ||
+        isModalOrPopoverTarget(event.target) ||
+        isModalOrPopoverTarget(document.activeElement)
+      ) {
+        return;
+      }
+      if (openContextMenuForFocused()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [keyboardContextMenuEnabled, isLoading, context, openContextMenuForFocused]);
 
   const hasMultiSelection = Boolean(selectedThreadIds && selectedThreadIds.size > 0);
   const contextTargetThreads = useMemo(() => {

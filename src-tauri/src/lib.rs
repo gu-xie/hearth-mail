@@ -130,11 +130,22 @@ fn is_smoke_test_requested() -> bool {
 
 const MENU_ID_SETTINGS: &str = "app_settings";
 const MENU_ID_CHECK_UPDATES: &str = "app_check_updates";
+const MENU_ID_ABOUT: &str = "help_about";
+const MENU_ID_RELEASE_NOTES: &str = "help_release_notes";
+const MENU_ID_EXIT: &str = "file_exit";
 const MENU_LABEL_SETTINGS: &str = "Settings\u{2026}";
 const MENU_LABEL_CHECK_UPDATES: &str = "Check for Updates\u{2026}";
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const MENU_LABEL_ABOUT: &str = "About Hearth Mail";
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const MENU_LABEL_RELEASE_NOTES: &str = "Release Notes";
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const MENU_LABEL_EXIT: &str = "Exit";
 const EVENT_MENU: &str = "hearth://menu";
 const MENU_ACTION_SETTINGS: &str = "settings";
 const MENU_ACTION_CHECK_UPDATES: &str = "check_updates";
+const MENU_ACTION_ABOUT: &str = "about";
+const MENU_ACTION_RELEASE_NOTES: &str = "release_notes";
 const SETTINGS_SHORTCUT_DEDUPE_WINDOW: std::time::Duration =
     std::time::Duration::from_millis(500);
 
@@ -207,6 +218,7 @@ enum MenuEventDispatch {
         event: &'static str,
         action: &'static str,
     },
+    ExitApp,
 }
 
 fn resolve_menu_event(menu_id: &str) -> Option<MenuEventDispatch> {
@@ -219,6 +231,15 @@ fn resolve_menu_event(menu_id: &str) -> Option<MenuEventDispatch> {
             event: EVENT_MENU,
             action: MENU_ACTION_CHECK_UPDATES,
         }),
+        MENU_ID_ABOUT => Some(MenuEventDispatch::MainWindow {
+            event: EVENT_MENU,
+            action: MENU_ACTION_ABOUT,
+        }),
+        MENU_ID_RELEASE_NOTES => Some(MenuEventDispatch::MainWindow {
+            event: EVENT_MENU,
+            action: MENU_ACTION_RELEASE_NOTES,
+        }),
+        MENU_ID_EXIT => Some(MenuEventDispatch::ExitApp),
         "view_zoom_in" => Some(MenuEventDispatch::FocusedWindow {
             event: "hearth://zoom",
             action: "in",
@@ -246,25 +267,38 @@ fn resolve_menu_event(menu_id: &str) -> Option<MenuEventDispatch> {
 /// Returns the top-level menu bar titles for the given platform.
 ///
 /// - macOS: App menu (`Hearth Mail`), `Edit`, `View`, `Window`.
-/// - Windows / non-macOS: `Edit`, `View`, `Window` only (no macOS App menu).
+/// - Windows / non-macOS: `File`, `Edit`, `View`, `Window`, `Help`.
 #[cfg_attr(not(test), allow(dead_code))]
 fn top_level_menu_titles_for_platform(is_macos: bool) -> &'static [&'static str] {
     if is_macos {
         &["Hearth Mail", "Edit", "View", "Window"]
     } else {
-        &["Edit", "View", "Window"]
+        &["File", "Edit", "View", "Window", "Help"]
     }
+}
+
+/// Returns the menu item IDs inside the Windows `File` menu.
+#[cfg_attr(not(test), allow(dead_code))]
+fn windows_file_menu_item_ids() -> &'static [&'static str] {
+    &[MENU_ID_SETTINGS, MENU_ID_EXIT]
+}
+
+/// Returns the menu item IDs inside the Windows `Help` menu.
+#[cfg_attr(not(test), allow(dead_code))]
+fn windows_help_menu_item_ids() -> &'static [&'static str] {
+    &[MENU_ID_RELEASE_NOTES, MENU_ID_CHECK_UPDATES, MENU_ID_ABOUT]
 }
 
 /// Returns the menu accelerator for `View -> Actual Size` on the given platform.
 ///
-/// On macOS this stays `CmdOrCtrl+0` (`Cmd+0`). On Windows `Ctrl+0..9` switch accounts,
-/// so `Actual Size` must NOT bind `Ctrl+0`.
+/// - macOS: `CmdOrCtrl+0` (`⌘0`).
+/// - Windows: `Ctrl+Numpad0` (`VK_NUMPAD0`) so `Actual Size` has a native keyboard reset
+///   without intercepting top-row `Ctrl+0` (`VK_0`), which stays bound to All Accounts.
 fn zoom_reset_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
     if is_macos {
         Some("CmdOrCtrl+0")
     } else {
-        None
+        Some("Ctrl+Numpad0")
     }
 }
 
@@ -303,6 +337,16 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::quit(app, None)?)
         .build()?;
 
+    #[cfg(not(target_os = "macos"))]
+    let file_menu = {
+        let exit_item = MenuItemBuilder::with_id(MENU_ID_EXIT, MENU_LABEL_EXIT).build(app)?;
+        SubmenuBuilder::new(app, "File")
+            .item(&settings)
+            .separator()
+            .item(&exit_item)
+            .build()?
+    };
+
     #[cfg(target_os = "macos")]
     let edit_menu = SubmenuBuilder::new(app, "Edit")
         .item(&PredefinedMenuItem::undo(app, None)?)
@@ -316,13 +360,13 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 
     #[cfg(not(target_os = "macos"))]
     let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
         .item(&PredefinedMenuItem::cut(app, None)?)
         .item(&PredefinedMenuItem::copy(app, None)?)
         .item(&PredefinedMenuItem::paste(app, None)?)
         .item(&PredefinedMenuItem::select_all(app, None)?)
-        .separator()
-        .item(&settings)
-        .item(&check_updates)
         .build()?;
 
     let zoom_in = MenuItemBuilder::with_id("view_zoom_in", "Zoom In")
@@ -366,12 +410,33 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     #[cfg(target_os = "macos")]
     window_menu.set_as_windows_menu_for_nsapp()?;
 
+    #[cfg(not(target_os = "macos"))]
+    let help_menu = {
+        let release_notes =
+            MenuItemBuilder::with_id(MENU_ID_RELEASE_NOTES, MENU_LABEL_RELEASE_NOTES).build(app)?;
+        let about = MenuItemBuilder::with_id(MENU_ID_ABOUT, MENU_LABEL_ABOUT).build(app)?;
+        SubmenuBuilder::new(app, "Help")
+            .item(&release_notes)
+            .item(&check_updates)
+            .separator()
+            .item(&about)
+            .build()?
+    };
+
     let mut builder = MenuBuilder::new(app);
     #[cfg(target_os = "macos")]
     {
         builder = builder.item(&app_menu);
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.item(&file_menu);
+    }
     builder = builder.item(&edit_menu).item(&view_menu).item(&window_menu);
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.item(&help_menu);
+    }
     builder.build()
 }
 
@@ -390,6 +455,35 @@ fn evaluate_quit_guard(app_handle: &tauri::AppHandle) -> lifecycle::QuitDecision
         })
         .unwrap_or((0, 0, false));
     lifecycle::quit_guard_for_sends(in_flight, queued, allow_quit_with_queued)
+}
+
+fn request_guarded_exit(app_handle: &tauri::AppHandle) {
+    match evaluate_quit_guard(app_handle) {
+        lifecycle::QuitDecision::AllowQuit => {
+            for (_label, other) in app_handle.webview_windows() {
+                let _ = other.destroy();
+            }
+            app_handle.exit(0);
+        }
+        lifecycle::QuitDecision::WarnPendingSends { .. } => {
+            if let Some(main) = app_handle.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }
+        lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
+            if let Some(main) = app_handle.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+            let _ = app_handle.emit(
+                events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+                events::QuitRequestedWithQueuedEvent { queued_count },
+            );
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -575,6 +669,9 @@ pub fn run() {
                     {
                         let _ = app.emit_to(window.label(), name, action);
                     }
+                }
+                MenuEventDispatch::ExitApp => {
+                    request_guarded_exit(app);
                 }
             }
         })
@@ -897,6 +994,24 @@ mod tests {
             })
         );
         assert_eq!(
+            resolve_menu_event(MENU_ID_ABOUT),
+            Some(MenuEventDispatch::MainWindow {
+                event: "hearth://menu",
+                action: "about",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event(MENU_ID_RELEASE_NOTES),
+            Some(MenuEventDispatch::MainWindow {
+                event: "hearth://menu",
+                action: "release_notes",
+            })
+        );
+        assert_eq!(
+            resolve_menu_event(MENU_ID_EXIT),
+            Some(MenuEventDispatch::ExitApp)
+        );
+        assert_eq!(
             resolve_menu_event("view_zoom_in"),
             Some(MenuEventDispatch::FocusedWindow {
                 event: "hearth://zoom",
@@ -935,21 +1050,40 @@ mod tests {
     }
 
     #[test]
-    fn windows_menu_omits_app_menu_and_avoids_ctrl_zero_zoom_reset_collision() {
+    fn windows_menu_has_file_and_help_and_binds_numpad0_zoom_reset() {
+        // macOS menus and accelerators remain unchanged
         assert_eq!(
             top_level_menu_titles_for_platform(true),
             &["Hearth Mail", "Edit", "View", "Window"]
         );
-        assert_eq!(
-            top_level_menu_titles_for_platform(false),
-            &["Edit", "View", "Window"]
-        );
         assert_eq!(zoom_reset_accelerator_for_platform(true), Some("CmdOrCtrl+0"));
-        assert_eq!(zoom_reset_accelerator_for_platform(false), None);
         assert_eq!(
             sidebar_accelerator_for_platform(true),
             Some("CmdOrCtrl+Alt+S")
         );
+
+        // Windows menus add File (Settings, Exit) and Help (Release Notes, Check for Updates, About)
+        assert_eq!(
+            top_level_menu_titles_for_platform(false),
+            &["File", "Edit", "View", "Window", "Help"]
+        );
+        assert_eq!(
+            windows_file_menu_item_ids(),
+            &[MENU_ID_SETTINGS, MENU_ID_EXIT]
+        );
+        assert_eq!(
+            windows_help_menu_item_ids(),
+            &[MENU_ID_RELEASE_NOTES, MENU_ID_CHECK_UPDATES, MENU_ID_ABOUT]
+        );
+        assert_eq!(MENU_LABEL_EXIT, "Exit");
+        assert_eq!(MENU_LABEL_ABOUT, "About Hearth Mail");
+        assert_eq!(MENU_LABEL_RELEASE_NOTES, "Release Notes");
+        // Windows Actual Size binds Ctrl+Numpad0 (avoiding top-row Ctrl+0 account switch collision)
+        assert_eq!(
+            zoom_reset_accelerator_for_platform(false),
+            Some("Ctrl+Numpad0")
+        );
+        // AltGr guard on Toggle Sidebar stays intact
         assert_eq!(sidebar_accelerator_for_platform(false), None);
     }
 

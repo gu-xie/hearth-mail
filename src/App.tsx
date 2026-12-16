@@ -126,6 +126,7 @@ import {
   type SettingsTabId,
 } from "./ui/settings";
 import {
+  AboutDialog,
   MoveToApplicationsPill,
   UpdatePill,
   UpdateSheet,
@@ -606,6 +607,7 @@ function MainApp() {
   const updater = useUpdater(tauri);
   const installLocation = useInstallLocation(tauri && !isWindows());
   const [updateSheetOpen, setUpdateSheetOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const whatsNew = useWhatsNew({
     enabled: tauri,
     ready: configReady && startupOnboardingChecked,
@@ -1269,6 +1271,33 @@ function MainApp() {
   }, [tauri, refreshInboxData, loadSentThreads, refreshOutbox, showSendDelayToast]);
 
   const checkForUpdatesNow = updater.checkNow;
+  const openWhatsNewForVersion = whatsNew.openForVersion;
+  const knownInstalledVersionRef = useRef<string | null>(null);
+  knownInstalledVersionRef.current =
+    effectiveUpdateStatus?.current_version || whatsNew.installedVersion || null;
+  const openInstalledReleaseNotes = useCallback(() => {
+    const knownVersion = knownInstalledVersionRef.current;
+    if (knownVersion) {
+      openWhatsNewForVersion(knownVersion);
+      return;
+    }
+    if (!tauri) {
+      openSettings("updates");
+      return;
+    }
+    void hearthApi
+      .getWhatsNewState()
+      .then((state) => {
+        if (state.current_version) {
+          openWhatsNewForVersion(state.current_version);
+        } else {
+          openSettings("updates");
+        }
+      })
+      .catch(() => {
+        openSettings("updates");
+      });
+  }, [openWhatsNewForVersion, tauri, openSettings]);
   useEffect(() => {
     if (!tauri) return;
     let active = true;
@@ -1286,8 +1315,14 @@ function MainApp() {
           lastSettingsMenuEventAtRef.current = now;
           openSettings("accounts");
         } else if (action === "check_updates") {
+          setAboutOpen(false);
           openSettings("updates");
           void checkForUpdatesNow();
+        } else if (action === "release_notes") {
+          setAboutOpen(false);
+          openInstalledReleaseNotes();
+        } else if (action === "about") {
+          setAboutOpen(true);
         }
       })
       .then((fn) => {
@@ -1299,7 +1334,7 @@ function MainApp() {
       active = false;
       unlisten?.();
     };
-  }, [tauri, openSettings, checkForUpdatesNow]);
+  }, [tauri, openSettings, checkForUpdatesNow, openInstalledReleaseNotes]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -1409,17 +1444,48 @@ function MainApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const win = isWindows();
-      // On Windows, Ctrl+0..9 are reserved for account switching and must never trigger
-      // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
-      if (win && e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9]$/.test(e.key)) {
-        e.preventDefault();
-        return;
+      if (win && e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Windows Actual Size zoom reset: Ctrl+Numpad0 and Ctrl+Shift+0 work in both Tauri and
+        // browser builds while keeping top-row Ctrl+0..9 bound to account switching.
+        const isWinZoomReset =
+          e.code === "Numpad0" ||
+          (e.shiftKey && (e.code === "Digit0" || e.key === ")" || e.key === "0"));
+        if (isWinZoomReset) {
+          e.preventDefault();
+          setZoomFactor(1);
+          return;
+        }
+        // Windows Zoom In via Ctrl++ (Ctrl+Shift+=) and Ctrl+NumpadAdd (not matched by native Ctrl+=).
+        const isWinZoomInExtra =
+          e.code === "NumpadAdd" ||
+          e.key === "+" ||
+          (e.shiftKey && e.code === "Equal");
+        if (isWinZoomInExtra) {
+          e.preventDefault();
+          setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
+          return;
+        }
+        // Windows Zoom Out via Ctrl+NumpadSubtract (not matched by native Ctrl+-).
+        if (e.code === "NumpadSubtract") {
+          e.preventDefault();
+          setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
+          return;
+        }
+        // On Windows, top-row Ctrl+0..9 are reserved for account switching and must never trigger
+        // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
+        if (!e.shiftKey && /^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          return;
+        }
       }
       if (!tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
         if (e.repeat) return;
         openSettings("accounts");
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        void handleSyncNow(ALL_ACCOUNT_ID);
+      } else if (win && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "F5") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
       } else if (!tauri && isPlatformModOnly(e) && !e.altKey && (e.key === "=" || e.key === "+")) {
@@ -2642,7 +2708,8 @@ function MainApp() {
           !replyTarget &&
           !quitPrompt &&
           !updateSheetOpen &&
-          !whatsNew.sheet
+          !whatsNew.sheet &&
+          !aboutOpen
         }
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
@@ -2698,6 +2765,7 @@ function MainApp() {
           void handleSaveConfig(next).catch(() => setConfig(config));
         }}
         onSyncNow={(accountId) => void handleSyncNow(accountId)}
+        onResetZoom={() => setZoomFactor(1)}
         renderReplySlot={(ctx) => {
           const draftKey = JSON.stringify([showDemoData, ctx.thread.account_id, ctx.thread.id]);
           const collapsed = collapsedReplies.current.get(draftKey);
@@ -3011,6 +3079,21 @@ function MainApp() {
             onClose={whatsNew.close}
           />
         )}
+
+        <AboutDialog
+          open={aboutOpen}
+          version={effectiveUpdateStatus?.current_version || whatsNew.installedVersion}
+          onClose={() => setAboutOpen(false)}
+          onOpenReleaseNotes={() => {
+            setAboutOpen(false);
+            openInstalledReleaseNotes();
+          }}
+          onCheckForUpdates={() => {
+            setAboutOpen(false);
+            openSettings("updates");
+            void checkForUpdatesNow();
+          }}
+        />
 
         <QuitWithQueuedDialog
           open={Boolean(quitPrompt)}

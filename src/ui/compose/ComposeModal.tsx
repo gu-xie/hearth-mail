@@ -1,6 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { formatShortcut } from "../shared/platform";
+import { formatCompactShortcut, formatShortcut } from "../shared/platform";
 import {
   useCallback,
   useEffect,
@@ -1704,6 +1704,7 @@ export function ComposeModal({
                   <button
                     type="button"
                     className="btn-send-explicit"
+                    title={`Send (${formatShortcut({ mod: true, key: "Enter" })})`}
                     disabled={
                       !validation.valid ||
                       isSending ||
@@ -1714,7 +1715,9 @@ export function ComposeModal({
                   >
                     <Icon name="send" size={14} />
                     <span>{isSending ? "Sending..." : "Send"}</span>
-                    <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>
+                    <KeyboardHint className="kbd-compact">
+                      {formatCompactShortcut({ mod: true, key: "Enter" })}
+                    </KeyboardHint>
                   </button>
                 </div>
               </div>

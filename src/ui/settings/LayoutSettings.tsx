@@ -65,7 +65,7 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
     {
       label: "Navigation & Search",
       items: [
-        { action: "Mail Search", keys: ["/"] },
+        { action: "Mail Search", keys: win ? ["/", "Ctrl+F"] : ["/"] },
         { action: paletteLabel, keys: [formatShortcut({ mod: true, key: "K" })] },
         { action: "Next / Previous thread", keys: ["J", "K"] },
         { action: "Open / Focus thread", keys: [enterKeyLabel()] },
@@ -115,10 +115,15 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         },
         {
           action: "Sync Now / Force Refresh",
-          keys: [formatShortcut({ mod: true, key: "R" })],
+          keys: win
+            ? [formatShortcut({ mod: true, key: "R" }), "F5"]
+            : [formatShortcut({ mod: true, key: "R" })],
         },
         win
-          ? { action: "Zoom In / Out", keys: ["Ctrl+=", "Ctrl+-"] }
+          ? {
+              action: "Zoom In / Out / Reset",
+              keys: ["Ctrl+=", "Ctrl++", "Ctrl+-", "Ctrl+Numpad0", "Ctrl+Shift+0"],
+            }
           : { action: "Zoom In / Out / Reset", keys: ["⌘+", "⌘-", "⌘0"] },
       ],
     },
