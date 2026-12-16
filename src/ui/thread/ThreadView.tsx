@@ -64,6 +64,10 @@ export interface ThreadViewProps {
   subCategory?: Category | null;
   isLoading?: boolean;
   isPreview?: boolean;
+  /** True while a rapid-archive burst is coalescing before settling onto the target thread. */
+  burstSettling?: boolean;
+  /** Uses a tighter settle duration when landing right after a rapid-archive burst. */
+  fastEnter?: boolean;
   onRetry?: () => void;
   onArchive?: (thread: Thread) => void;
   onSnooze?: (thread: Thread) => void;
@@ -217,6 +221,8 @@ export function ThreadView({
   subCategory = null,
   isLoading = false,
   isPreview = false,
+  burstSettling = false,
+  fastEnter = false,
   onRetry,
   onArchive,
   onSnooze,
@@ -1013,8 +1019,15 @@ export function ThreadView({
         )}
       </div>
 
-      <div className="reader-scroll">
-        <div className="reader-measure reader-thread-enter" key={threadId}>
+      <div
+        className="reader-scroll"
+        data-burst-settling={burstSettling ? "true" : undefined}
+      >
+        <div
+          className="reader-measure reader-thread-enter"
+          data-fast-enter={fastEnter ? "true" : undefined}
+          key={threadId}
+        >
           {isSpam && (
             <div className="reader-preview-notice" role="status" data-testid="spam-quarantine-banner">
               <span className="reader-preview-copy">

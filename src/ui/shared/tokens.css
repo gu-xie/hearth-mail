@@ -50,6 +50,7 @@
   /* Chrome & structural geometry */
   --topbar-height: 44px;
   --titlebar-inset: 88px;
+  --toast-clearance: 72px;
   --win-caption-btn-width: 46px;
   --win-caption-width: 138px;
   --win-caption-close-hover-bg: #c42b1c;
