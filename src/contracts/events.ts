@@ -10,6 +10,7 @@ import type {
   OpKind,
   OpStatus,
   ProviderHealth,
+  StorageStatus,
   SyncErrorKind,
   UpdateCheckResult,
 } from "./types";
@@ -32,6 +33,7 @@ export const HEARTH_EVENTS = {
   SEND_QUEUE_CHANGED: "hearth://send-queue-changed",
   QUIT_REQUESTED_WITH_QUEUED: "hearth://quit-requested-with-queued",
   MAILTO_OPEN: "hearth://mailto-open",
+  STORAGE_STATUS: "hearth://storage-status",
 } as const;
 
 export interface SyncProgressEvent {
@@ -140,6 +142,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.SEND_QUEUE_CHANGED]: SendQueueChangedEvent;
   [HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED]: QuitRequestedWithQueuedEvent;
   [HEARTH_EVENTS.MAILTO_OPEN]: MailtoPayload;
+  [HEARTH_EVENTS.STORAGE_STATUS]: StorageStatus;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(

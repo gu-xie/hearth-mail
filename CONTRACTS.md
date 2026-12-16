@@ -284,6 +284,9 @@ Computed strictly from the provider URL (never user-chosen):
 | `open_external_url` | `(url: String) -> ()` (opens the default browser; `https` on `accounts.google.com`, `console.cloud.google.com`, `developers.google.com`, `support.google.com` only) | `hearthApi.openExternalUrl(url)` |
 | `discover_ai_servers` | `(host: Option<String>) -> AiDiscoveryResult` (user-initiated only; no host = `127.0.0.1`; accepts `host`, `host:port` or a URL; refuses hosts outside loopback / RFC 1918 / `*.local`; probes 11434 `/api/tags` then `/v1/models`, and 1234, 8080, 8081, 8000 `/v1/models`, or only the given port; each probe is logged as `purpose = classify`, `provider_id = ai-discovery`) | `hearthApi.discoverAiServers(host)` |
 | `get_connections_health` | `() -> ConnectionsHealth` (offline snapshot, no network: per account `token` = `valid` / `refreshable` / `expired` / `missing` / `demo` / `unsupported`, `sync` = `never` / `recent` / `stale` (older than 30 min), `address_unknown` for legacy `"Gmail account"` placeholders, `needs_attention`, `detail`; the Gmail OAuth client status; and the active classifier / drafting profile with privacy badge, Keychain-key presence and local-only blocking) | `hearthApi.getConnectionsHealth()` |
+| `get_storage_status` | `() -> StorageStatus` (`status`: `"ready"` \| `"migrating"` \| `"locked"`, `encrypted`, `show_progress`, `message?`, `unlock_error_reason?`, `detail?`) | `hearthApi.getStorageStatus()` |
+| `reset_encrypted_mail_cache` | `(confirmed: bool) -> ResetEncryptedMailCacheResult` (requires explicit `confirmed === true`; wipes only local mail DB + preview cache, creates fresh encrypted DB, restores accounts from OS credential store, triggers resync) | `hearthApi.resetEncryptedMailCache(true)` |
+| `retry_unlock_storage` | `() -> StorageStatus` (re-attempts unlocking local encrypted DB without touching files) | `hearthApi.retryUnlockStorage()` |
 
 `GmailOAuthClientStatus`: `configured`, `source` (`keychain` \| `env` \| `none`), `client_id_hint?` (masked, e.g. `1234…apps.googleusercontent.com`), `has_client_secret`, `project_id?`.
 
@@ -308,3 +311,4 @@ Computed strictly from the provider URL (never user-chosen):
 | `hearth://update-status` | `UpdateCheckResult`, emitted after every update check (manual or automatic) |
 | `hearth://oauth-complete` | `OAuthCompleteEvent` (`provider`, `status`: `"connected"` \| `"failed"`, `account?`, `error?`) |
 | `attachment-progress` | `AttachmentProgressEvent` (`request_id`, `phase`: `"preparing"` \| `"choose_location"` \| `"downloading"` \| `"saving"` \| `"saved"`) |
+| `hearth://storage-status` | `StorageStatus` (`status`: `"ready"` \| `"migrating"` \| `"locked"`, `encrypted`, `show_progress`, `message?`, `unlock_error_reason?`, `detail?`) |

@@ -113,6 +113,14 @@ export function PrivacyControlsSettings({
           </span>
         </div>
 
+        <p
+          className="hearth-privacy-encryption-line"
+          data-testid="local-encryption-status"
+        >
+          <Icon name="lock" size={14} />
+          <span>Mail stored on this device is encrypted.</span>
+        </p>
+
         <div className="hearth-toggle-row">
           <div>
             <div className="hearth-toggle-title">

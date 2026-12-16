@@ -1060,6 +1060,7 @@ pub fn dismiss_google_contacts_reconnect_banner_with_reader(
 pub async fn get_contact_sources_status(
     state: State<'_, AppState>,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let app_state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         get_contact_sources_status_with_reader(&app_state, &NativeMacOsContactsReader)
@@ -1073,6 +1074,7 @@ pub async fn set_macos_contacts_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let app_state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         set_macos_contacts_enabled_with_reader(&app_state, &NativeMacOsContactsReader, enabled)
@@ -1085,6 +1087,7 @@ pub async fn set_macos_contacts_enabled(
 pub async fn refresh_macos_contacts(
     state: State<'_, AppState>,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let app_state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         refresh_macos_contacts_with_reader(&app_state, &NativeMacOsContactsReader)
@@ -1100,6 +1103,7 @@ pub async fn set_google_people_contacts_enabled(
     account_id: String,
     enabled: bool,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     set_google_people_contacts_enabled_with_deps(
         &state,
@@ -1119,6 +1123,7 @@ pub async fn grant_google_people_contacts_access(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     grant_google_people_contacts_access_with_deps(
         &state,
@@ -1137,6 +1142,7 @@ pub async fn refresh_google_people_contacts(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     refresh_google_people_contacts_with_deps(
         &state,
@@ -1152,6 +1158,7 @@ pub async fn dismiss_google_contacts_reconnect_banner(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ContactSourcesStatus, String> {
+    state.ensure_storage_ready()?;
     let app_state = state.inner().clone();
     let status = tokio::task::spawn_blocking(move || {
         dismiss_google_contacts_reconnect_banner_with_reader(&app_state, &NativeMacOsContactsReader)

@@ -19,6 +19,7 @@ import type {
   SenderRule,
   SendMessageRequest,
   SendResult,
+  StorageStatus,
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   Thread,
@@ -35,6 +36,15 @@ import { DEFAULT_APP_CONFIG } from "./ui/settings";
 
 const NOW_ISO = "2026-12-14T19:00:00Z";
 const NOW_EPOCH = Math.floor(Date.parse(NOW_ISO) / 1000);
+
+export const BROWSER_DEMO_STORAGE_STATUS: StorageStatus = {
+  status: "ready",
+  encrypted: true,
+  show_progress: false,
+  message: null,
+  unlock_error_reason: null,
+  detail: null,
+};
 
 export const BROWSER_DEMO_ACCOUNTS: Account[] = [
   {

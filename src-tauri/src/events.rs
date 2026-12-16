@@ -28,6 +28,8 @@ pub const EVENT_SEND_QUEUE_CHANGED: &str = "hearth://send-queue-changed";
 pub const EVENT_QUIT_REQUESTED_WITH_QUEUED: &str = "hearth://quit-requested-with-queued";
 /// Payload: [`crate::mailto::MailtoPayload`], emitted when a `mailto:` deep link arrives after the main webview is ready.
 pub const EVENT_MAILTO_OPEN: &str = "hearth://mailto-open";
+/// Payload: [`StorageStatus`], emitted when encrypted storage migration or unlock status changes.
+pub const EVENT_STORAGE_STATUS: &str = "hearth://storage-status";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -143,4 +145,81 @@ pub struct SendQueueChangedEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuitRequestedWithQueuedEvent {
     pub queued_count: usize,
+}
+
+/// High-level readiness state of local encrypted mail storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageLifecycleState {
+    Ready,
+    Migrating,
+    Locked,
+}
+
+/// Typed reason why an existing encrypted local mail database could not be unlocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageUnlockErrorReason {
+    KeyMissing,
+    KeyStoreUnavailable,
+    WrongKey,
+}
+
+/// Payload for `get_storage_status` and `hearth://storage-status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageStatus {
+    pub status: StorageLifecycleState,
+    pub encrypted: bool,
+    /// True only once an active migration has run for more than 1 second so fast migrations do not flash UI.
+    pub show_progress: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_error_reason: Option<StorageUnlockErrorReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl StorageStatus {
+    pub const MIGRATION_MESSAGE: &'static str = "Securing your mail on this device\u{2026}";
+
+    pub fn ready(encrypted: bool) -> Self {
+        Self {
+            status: StorageLifecycleState::Ready,
+            encrypted,
+            show_progress: false,
+            message: None,
+            unlock_error_reason: None,
+            detail: None,
+        }
+    }
+
+    pub fn migrating(show_progress: bool) -> Self {
+        Self {
+            status: StorageLifecycleState::Migrating,
+            encrypted: false,
+            show_progress,
+            message: Some(Self::MIGRATION_MESSAGE.to_string()),
+            unlock_error_reason: None,
+            detail: None,
+        }
+    }
+
+    pub fn locked(reason: StorageUnlockErrorReason, detail: Option<String>) -> Self {
+        Self {
+            status: StorageLifecycleState::Locked,
+            encrypted: true,
+            show_progress: false,
+            message: Some("Hearth can't unlock this device's mail cache.".to_string()),
+            unlock_error_reason: Some(reason),
+            detail,
+        }
+    }
+}
+
+/// Result of user-confirmed `reset_encrypted_mail_cache` recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetEncryptedMailCacheResult {
+    pub status: StorageStatus,
+    pub restored_accounts: usize,
 }

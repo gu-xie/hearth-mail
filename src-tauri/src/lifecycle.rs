@@ -113,6 +113,18 @@ pub fn quit_guard_for_sends(
     }
 }
 
+/// Purges ephemeral attachment preview files and in-memory preview caches on app exit so
+/// zero plaintext attachment data remains on disk after Hearth Mail quits.
+pub fn cleanup_on_quit() {
+    cleanup_on_quit_at(&crate::attachments::preview_cache_root());
+}
+
+/// Testable variant of [`cleanup_on_quit`] operating on an explicit preview cache root.
+pub fn cleanup_on_quit_at(preview_cache_root: &std::path::Path) {
+    crate::attachments::clear_memory_preview_cache();
+    let _ = crate::attachments::clear_preview_cache_at(preview_cache_root);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +238,25 @@ mod tests {
         let clean = quit_guard_for_sends(0, 0, false);
         assert!(!clean.should_prevent_quit());
         assert_eq!(clean, QuitDecision::AllowQuit);
+    }
+
+    #[test]
+    fn cleanup_on_quit_removes_all_plaintext_preview_files_from_disk() {
+        let root =
+            std::env::temp_dir().join(format!("hearth-quit-cleanup-{}", uuid::Uuid::new_v4()));
+        let nested = root.join("item-hash");
+        std::fs::create_dir_all(&nested).unwrap();
+        let preview_file = nested.join("statement.pdf");
+        std::fs::write(&preview_file, b"CONFIDENTIAL-PREVIEW-BYTES").unwrap();
+        std::fs::write(root.join("item-hash.meta.json"), b"{\"filename\":\"statement.pdf\"}")
+            .unwrap();
+        assert!(preview_file.exists());
+
+        cleanup_on_quit_at(&root);
+
+        assert!(
+            !root.exists(),
+            "preview cache directory must be completely removed on quit"
+        );
     }
 }

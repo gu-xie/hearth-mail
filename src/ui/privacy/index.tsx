@@ -55,6 +55,17 @@ export {
 } from "./PrivacyBadge.tsx";
 
 export { NetworkLogView, type NetworkLogViewProps } from "./NetworkLogView";
+export {
+  DEFAULT_MIGRATION_DELAY_MS,
+  DEFAULT_MIGRATION_MESSAGE,
+  StorageMigrationOverlay,
+  type StorageMigrationOverlayProps,
+} from "./StorageMigrationOverlay";
+export {
+  StorageRecoveryScreen,
+  type StorageRecoveryScreenProps,
+  type StorageUnlockFailureReason,
+} from "./StorageRecoveryScreen";
 
 export interface PrivacyViewProps {
   badge?: PrivacyBadgeType | null;
