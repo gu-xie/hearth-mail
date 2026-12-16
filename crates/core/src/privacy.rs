@@ -9,7 +9,7 @@ use crate::types::{PrivacyBadge, PrivacyScope};
 /// The badge is never user-editable:
 /// - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> `"Stays on this Mac"` (`leaves_device = false`, `is_cloud = false`)
 /// - RFC1918 / link-local / ULA / `.local` LAN hosts -> `"Stays on your network"` (`leaves_device = true`, `is_cloud = false`)
-/// - Any external host (including `api.typesafe.ai` / `api.jev.ai`) -> `"Sends email text to <host>"` (`leaves_device = true`, `is_cloud = true`)
+/// - Any external host (including `api.typesafe.ai` / `api.jev.ai`) -> `"Sends email text"` (`leaves_device = true`, `is_cloud = true`)
 pub fn classify_endpoint_privacy(base_url: &str) -> Result<PrivacyBadge> {
     let parsed = Url::parse(base_url)
         .map_err(|e| HearthError::InvalidUrl(format!("invalid endpoint URL '{base_url}': {e}")))?;
@@ -42,7 +42,7 @@ pub fn classify_endpoint_privacy(base_url: &str) -> Result<PrivacyBadge> {
 
     Ok(PrivacyBadge {
         scope: PrivacyScope::ExternalHost,
-        label: format!("Sends email text to {host_lower}"),
+        label: "Sends email text".to_string(),
         host: host_lower,
         leaves_device: true,
         is_cloud: true,
@@ -131,35 +131,27 @@ mod tests {
     }
 
     #[test]
-    fn classifies_jev_urls_as_external_cloud_with_exact_host() {
-        for (url, expected_host, expected_label) in [
-            (
-                "https://api.typesafe.ai/v1",
-                "api.typesafe.ai",
-                "Sends email text to api.typesafe.ai",
-            ),
-            (
-                "https://api.jev.ai/v1",
-                "api.jev.ai",
-                "Sends email text to api.jev.ai",
-            ),
+    fn classifies_jev_urls_as_external_cloud_with_generic_label() {
+        for (url, expected_host) in [
+            ("https://api.typesafe.ai/v1", "api.typesafe.ai"),
+            ("https://api.jev.ai/v1", "api.jev.ai"),
         ] {
             let badge = classify_endpoint_privacy(url).expect("valid jev cloud url");
             assert_eq!(badge.scope, PrivacyScope::ExternalHost);
             assert_eq!(badge.host, expected_host);
-            assert_eq!(badge.label, expected_label);
+            assert_eq!(badge.label, "Sends email text");
             assert!(badge.leaves_device);
             assert!(badge.is_cloud);
         }
     }
 
     #[test]
-    fn classifies_external_urls_with_exact_host() {
+    fn classifies_external_urls_with_generic_label() {
         let badge =
             classify_endpoint_privacy("https://api.openai.com/v1").expect("valid cloud url");
         assert_eq!(badge.scope, PrivacyScope::ExternalHost);
         assert_eq!(badge.host, "api.openai.com");
-        assert_eq!(badge.label, "Sends email text to api.openai.com");
+        assert_eq!(badge.label, "Sends email text");
         assert!(badge.leaves_device);
         assert!(badge.is_cloud);
     }

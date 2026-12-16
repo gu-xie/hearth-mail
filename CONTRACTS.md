@@ -236,7 +236,7 @@ completed = false   # set by the first-run wizard (finish or "Skip setup"); the 
 Computed strictly from the provider URL (never user-chosen):
 - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) or `off` -> `scope: "on_this_mac"`, `label: "Stays on this Mac"`, `leaves_device: false`, `is_cloud: false`
 - RFC1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local, IPv6 ULA, or `*.local` -> `scope: "on_your_network"`, `label: "Stays on your network"`, `leaves_device: true`, `is_cloud: false`
-- Any other host -> `scope: "external_host"`, `label: "Sends email text to <host>"`, `leaves_device: true`, `is_cloud: true`
+- Any other host -> `scope: "external_host"`, `label: "Sends email text"`, `leaves_device: true`, `is_cloud: true`
 
 ---
 

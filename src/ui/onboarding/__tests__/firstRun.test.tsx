@@ -514,7 +514,8 @@ describe("first-run wizard: rendering", () => {
     expect(html).toContain("Set up General Intelligence");
     expect(html).toContain("Local / LAN Server");
     expect(html).toContain("Cloud OpenAI-Compatible API");
-    expect(html).toContain("Sends email text to api.openai.com");
+    expect(html).toContain("Sends email text");
+    expect(html).not.toContain("Sends email text to ");
     expect(html).toContain("Off — draft manually");
   });
 

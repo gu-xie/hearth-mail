@@ -279,7 +279,7 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
   return {
     scope: "external_host",
     host: hostLower,
-    label: `Sends email text to ${hostLower}`,
+    label: "Sends email text",
     leaves_device: true,
     is_cloud: true,
   };
@@ -290,9 +290,9 @@ export function classifyHostPrivacy(hostRaw: string): PrivacyBadge {
  * Pure client-side mirror of `classify_endpoint_privacy` in `crates/core/src/privacy.rs`.
  *
  * The badge is NEVER user-selectable:
- * - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> "Stays on this Mac"
+ * - Loopback (`127.0.0.1`, `::1`, `localhost`, `*.localhost`) -> "Stays on this Mac" ("Stays on this PC" on Windows)
  * - RFC1918 / link-local / ULA / `*.local` -> "Stays on your network"
- * - Any external host (including `api.typesafe.ai` / `api.jev.ai`) -> "Sends email text to <host>"
+ * - Any external host (including `api.typesafe.ai` / `api.jev.ai`) -> "Sends email text"
  */
 export function classifyEndpointPrivacy(baseUrl: string): PrivacyBadge {
   let parsed: URL;
@@ -369,33 +369,98 @@ export function getClassifierProfileEffectiveUrl(
   return profile.base_url?.trim() || null;
 }
 
+const NON_EMAIL_TEXT_EXTERNAL_PROVIDERS = new Set([
+  "hearth-updater",
+  "updater",
+  "google_people",
+  "google-people",
+  "oauth",
+  "gmail",
+  "imap",
+  "outlook",
+]);
+
 /**
- * Computes the `PrivacyBadge` for a `NetworkLogEntry` based strictly on its `host`.
- * Handles `host` with or without `:port` and IPv6 literals.
+ * Normalizes a `NetworkLogEntry.host` value (with or without `:port` or IPv6 brackets)
+ * to its bare lowercase host string.
  */
-export function classifyNetworkEntryPrivacy(
-  entry: Pick<NetworkLogEntry, "host">,
-): PrivacyBadge {
-  const raw = entry.host.trim();
+export function extractNetworkEntryHost(hostRaw: string): string {
+  const raw = hostRaw.trim();
   if (!raw || raw === "local-rules") {
-    return offlinePrivacyBadge();
+    return raw || "local-rules";
   }
 
   // Strip port if present while preserving bracketed IPv6 like `[fd00::1]:8081`
   const bracketedMatch = /^\[([^\]]+)\](?::\d+)?$/.exec(raw);
   if (bracketedMatch) {
-    return classifyHostPrivacy(bracketedMatch[1]);
+    return bracketedMatch[1].toLowerCase();
   }
 
   // Bare IPv6 without brackets (more than one colon)
   const colonCount = (raw.match(/:/g) ?? []).length;
   if (colonCount > 1) {
-    return classifyHostPrivacy(raw);
+    return raw.toLowerCase();
   }
 
   // host:port or plain hostname/IPv4
-  const hostOnly = raw.split(":")[0];
-  return classifyHostPrivacy(hostOnly);
+  return raw.split(":")[0].toLowerCase();
+}
+
+/**
+ * Returns true when a `network_log` entry should carry a privacy badge
+ * ("Stays on this Mac" / "Stays on this PC", "Stays on your network", or
+ * amber "Sends email text").
+ *
+ * Derived strictly from the caller tag (`purpose` and `provider_id`), never
+ * from the hostname:
+ * - AI callers (`classify`, `draft`) always carry a badge.
+ * - Mail provider traffic (`mail_sync`, `mail_mutation`, `mail_send`) and
+ *   `oauth` carry no badge.
+ * - `external_approved` suppresses the badge only for known non-email-text
+ *   callers (`hearth-updater`, `google_people`, `oauth`, mail providers);
+ *   unidentified callers keep the safe default badge ("Sends email text" on
+ *   external hosts).
+ */
+export function networkEntryUsesPrivacyBadge(
+  entry: Pick<NetworkLogEntry, "purpose" | "provider_id">,
+): boolean {
+  if (entry.purpose === "classify" || entry.purpose === "draft") {
+    return true;
+  }
+  if (
+    entry.purpose === "oauth" ||
+    entry.purpose === "mail_sync" ||
+    entry.purpose === "mail_mutation" ||
+    entry.purpose === "mail_send"
+  ) {
+    return false;
+  }
+  if (entry.purpose === "external_approved") {
+    const provider = entry.provider_id.trim().toLowerCase();
+    return !NON_EMAIL_TEXT_EXTERNAL_PROVIDERS.has(provider);
+  }
+  return true;
+}
+
+/**
+ * Computes the `PrivacyBadge` for a `NetworkLogEntry` from its caller tag
+ * (`purpose` + `provider_id`) and `host`, returning `null` for non-AI traffic
+ * that does not send email text to an AI provider (mail providers, OAuth,
+ * app updater, Google Contacts).
+ */
+export function classifyNetworkEntryPrivacy(
+  entry: Pick<NetworkLogEntry, "host" | "purpose" | "provider_id">,
+): PrivacyBadge | null {
+  if (!networkEntryUsesPrivacyBadge(entry)) {
+    return null;
+  }
+
+  const host = extractNetworkEntryHost(entry.host);
+  if (!host || host === "local-rules") {
+    return offlinePrivacyBadge();
+  }
+
+  return classifyHostPrivacy(host);
 }
 
 export function privacyScopeShortLabel(scope: PrivacyScope): string {
@@ -405,6 +470,6 @@ export function privacyScopeShortLabel(scope: PrivacyScope): string {
     case "on_your_network":
       return "LAN";
     case "external_host":
-      return "Cloud";
+      return "Sends email text";
   }
 }

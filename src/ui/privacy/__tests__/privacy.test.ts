@@ -120,7 +120,7 @@ describe("URL privacy badge computation", () => {
     }
   });
 
-  it("classifies Jev cloud endpoints as external cloud with exact host and amber badge", () => {
+  it("classifies Jev cloud endpoints as external cloud with generic amber badge", () => {
     for (const [url, expectedHost] of [
       ["https://api.typesafe.ai/v1", "api.typesafe.ai"],
       ["https://api.jev.ai/v1", "api.jev.ai"],
@@ -128,18 +128,18 @@ describe("URL privacy badge computation", () => {
       const badge = classifyEndpointPrivacy(url);
       expect(badge.scope).toBe("external_host");
       expect(badge.host).toBe(expectedHost);
-      expect(badge.label).toBe(`Sends email text to ${expectedHost}`);
+      expect(badge.label).toBe("Sends email text");
       expect(badge.leaves_device).toBe(true);
       expect(badge.is_cloud).toBe(true);
       expect(badgeClassForScope(badge.scope, badge.host)).toBe("badge-cloud");
     }
   });
 
-  it("classifies third-party external cloud endpoints with exact host", () => {
+  it("classifies third-party external cloud endpoints with generic label and exact host metadata", () => {
     const badge = classifyEndpointPrivacy("https://api.openai.com/v1");
     expect(badge.scope).toBe("external_host");
     expect(badge.host).toBe("api.openai.com");
-    expect(badge.label).toBe("Sends email text to api.openai.com");
+    expect(badge.label).toBe("Sends email text");
     expect(badge.leaves_device).toBe(true);
     expect(badge.is_cloud).toBe(true);
     expect(badgeClassForScope(badge.scope, badge.host)).toBe("badge-cloud");
@@ -156,18 +156,18 @@ describe("URL privacy badge computation", () => {
     );
     expect(
       getClassifierProfilePrivacyBadge({ kind: "jev", model: "jev-latest" })?.label,
-    ).toBe("Sends email text to api.typesafe.ai");
+    ).toBe("Sends email text");
     expect(
       getClassifierProfilePrivacyBadge({
         kind: "jev",
         base_url: "https://api.jev.ai",
         model: "jev-latest",
       })?.label,
-    ).toBe("Sends email text to api.typesafe.ai");
+    ).toBe("Sends email text");
     expect(
       getDraftProfilePrivacyBadge({
         kind: "openai_compatible",
-        base_url: "http://10.110.30.99:8081/v1",
+        base_url: "http://192.168.1.42:8081/v1",
       })?.label,
     ).toBe("Stays on your network");
     expect(
@@ -175,27 +175,33 @@ describe("URL privacy badge computation", () => {
         kind: "openai_compatible",
         base_url: "https://api.openai.com/v1",
       })?.label,
-    ).toBe("Sends email text to api.openai.com");
+    ).toBe("Sends email text");
   });
 });
 
 describe("Network log filtering and summarization", () => {
-  it("classifies network entry hosts accurately", () => {
-    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[0]).scope).toBe(
+  it("classifies network entry badges by caller tag rather than host alone", () => {
+    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[0])?.scope).toBe(
       "on_this_mac",
     );
-    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[1]).scope).toBe(
+    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[1])?.scope).toBe(
       "on_your_network",
     );
-    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[2]).scope).toBe(
+    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[2])?.scope).toBe(
       "external_host",
     );
+    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[2])?.label).toBe(
+      "Sends email text",
+    );
+    // Gmail mail_send carries no privacy badge
+    expect(classifyNetworkEntryPrivacy(SAMPLE_ENTRIES[3])).toBeNull();
   });
 
   it("filters entries by scope, purpose, and search query", () => {
     expect(filterNetworkLog(SAMPLE_ENTRIES, { scope: "on_this_mac" })).toHaveLength(1);
     expect(filterNetworkLog(SAMPLE_ENTRIES, { scope: "on_your_network" })).toHaveLength(1);
-    expect(filterNetworkLog(SAMPLE_ENTRIES, { scope: "external_host" })).toHaveLength(2);
+    expect(filterNetworkLog(SAMPLE_ENTRIES, { scope: "external_host" })).toHaveLength(1);
+    expect(filterNetworkLog(SAMPLE_ENTRIES, { scope: "other" })).toHaveLength(1);
 
     expect(filterNetworkLog(SAMPLE_ENTRIES, { purpose: "mail_send" })).toHaveLength(1);
     expect(filterNetworkLog(SAMPLE_ENTRIES, { purpose: "classify" })).toHaveLength(2);
@@ -214,7 +220,8 @@ describe("Network log filtering and summarization", () => {
       total: 4,
       onThisMac: 1,
       onYourNetwork: 1,
-      externalHost: 2,
+      externalHost: 1,
+      other: 1,
       bytesSent: 5140,
       bytesReceived: 1644,
       errorCount: 1,
@@ -234,13 +241,14 @@ describe("Network log filtering and summarization", () => {
     expect(formatLatencyMs(1250)).toBe("1.25 s");
   });
 
-  it("computes traffic distribution and destination summaries grouping all cloud hosts as External Cloud", () => {
+  it("computes traffic distribution and destination summaries counting only AI/unknown external traffic as Sends email text", () => {
     const dist = summarizeTrafficDistribution(SAMPLE_ENTRIES);
     expect(dist).toEqual({
       total: 4,
       onThisMac: 1,
       onYourNetwork: 1,
-      externalCloud: 2,
+      externalCloud: 1,
+      other: 1,
       bytesSent: 5140,
       bytesReceived: 1644,
       avgLatencyMs: 168,
@@ -262,17 +270,20 @@ describe("Network log filtering and summarization", () => {
     ]);
     expect(groups).toHaveLength(4);
     expect(groups[0].host).toBe("api.jev.ai");
-    expect(groups[0].badge.label).toBe("Sends email text to api.jev.ai");
+    expect(groups[0].badge?.label).toBe("Sends email text");
     expect(groups[0].requestCount).toBe(2);
     expect(groups[0].bytesSent).toBe(1000);
     expect(groups[0].avgLatencyMs).toBe(250);
     expect(groups[0].errorCount).toBe(1);
     expect(groups[0].lastActivityAt).toBe("2026-12-14T10:30:00.000Z");
+
+    const gmailGroup = groups.find((g) => g.host === "gmail.googleapis.com")!;
+    expect(gmailGroup.badge).toBeNull();
   });
 });
 
 describe("Privacy UI SSR smoke tests", () => {
-  it("renders PrivacyBadge green only for On This Mac, blue for LAN, and amber for all cloud hosts including Jev", () => {
+  it("renders PrivacyBadge green only for On This Mac, blue for LAN, and generic amber Sends email text for all cloud hosts including Jev", () => {
     const macHtml = renderToStaticMarkup(
       createElement(PrivacyBadge, {
         badge: classifyEndpointPrivacy("http://127.0.0.1:11434"),
@@ -283,7 +294,7 @@ describe("Privacy UI SSR smoke tests", () => {
 
     const lanHtml = renderToStaticMarkup(
       createElement(PrivacyBadge, {
-        badge: classifyEndpointPrivacy("http://10.110.30.99:8081"),
+        badge: classifyEndpointPrivacy("http://192.168.1.42:8081"),
       }),
     );
     expect(lanHtml).toContain("Stays on your network");
@@ -294,7 +305,8 @@ describe("Privacy UI SSR smoke tests", () => {
         badge: classifyEndpointPrivacy("https://api.typesafe.ai"),
       }),
     );
-    expect(jevHtml).toContain("Sends email text to api.typesafe.ai");
+    expect(jevHtml).toContain("Sends email text");
+    expect(jevHtml).not.toContain("Sends email text to ");
     expect(jevHtml).toContain("badge-cloud");
     expect(jevHtml).not.toContain("badge-mac");
     expect(jevHtml).not.toContain("Default Jev Cloud sorting");
@@ -305,7 +317,8 @@ describe("Privacy UI SSR smoke tests", () => {
         badge: classifyEndpointPrivacy("https://api.openai.com/v1"),
       }),
     );
-    expect(openaiHtml).toContain("Sends email text to api.openai.com");
+    expect(openaiHtml).toContain("Sends email text");
+    expect(openaiHtml).not.toContain("Sends email text to ");
     expect(openaiHtml).toContain("badge-cloud");
     expect(PRIVACY_POLICY_URL).toBe("https://hearthmail.app/privacy.html");
   });
@@ -326,7 +339,8 @@ describe("Privacy UI SSR smoke tests", () => {
     expect(html).toContain("On This Mac");
     expect(html).not.toContain("Jev Cloud");
     expect(html).toContain("Local Network");
-    expect(html).toContain("External Cloud");
+    expect(html).toContain("Sends email text");
+    expect(html).toContain("Mail &amp; App");
     expect(html).toContain("127.0.0.1:11434");
     expect(html).toContain("10.110.30.99:8081");
     expect(html).toContain("api.jev.ai");
@@ -337,8 +351,8 @@ describe("Privacy UI SSR smoke tests", () => {
     expect(html).toContain("User Approved");
     expect(html).toContain("Inspect recent requests");
     expect(html).toContain('<details class="hearth-net-raw-disclosure">');
-    expect(html).toContain("Sends email text to api.jev.ai");
-    expect(html).toContain("Sends email text to gmail.googleapis.com");
+    expect(html).not.toContain("Sends email text to ");
+    expect(html).not.toContain("Sends email text to gmail.googleapis.com");
   });
 
   it("renders throttled/retried badges, archive repair counts, and filters quota/repair entries in What Left My Mac", () => {
