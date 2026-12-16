@@ -105,6 +105,9 @@ export interface BuildPaletteItemsOptions {
   onOpenAllMail?: () => void;
   onOpenSpamFolder?: () => void;
   onOpenMovePicker?: () => void;
+  onOpenSnoozePicker?: () => void;
+  onUnsnooze?: (thread: Thread) => void;
+  onOpenSnoozed?: () => void;
   onReply: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
   onForward?: (thread: Thread) => void;
@@ -232,6 +235,30 @@ export function buildCommandPaletteItems(
       disabled: !selectedThread,
       run: () => opts.onOpenMovePicker?.(),
     },
+    ...(opts.onOpenSnoozePicker
+      ? [
+          {
+            id: "snooze-thread",
+            label: selectedThread?.snoozed_until ? "Change Snooze…" : "Snooze Thread…",
+            group: "Triage" as const,
+            hint: "B",
+            keywords: "snooze later remind defer sleep",
+            disabled: !selectedThread,
+            run: () => opts.onOpenSnoozePicker?.(),
+          },
+        ]
+      : []),
+    ...(selectedThread?.snoozed_until && opts.onUnsnooze
+      ? [
+          {
+            id: "unsnooze-thread",
+            label: "Unsnooze Thread (Return to Inbox)",
+            group: "Triage" as const,
+            keywords: "unsnooze wake inbox",
+            run: () => opts.onUnsnooze?.(selectedThread),
+          },
+        ]
+      : []),
     ...(selectedThread && !isSpamThread(selectedThread) && opts.onToggleNeedsReply
       ? [
           {
@@ -354,6 +381,18 @@ export function buildCommandPaletteItems(
             hint: "G D",
             keywords: "drafts unsent local pending ai replies mailbox folder",
             run: opts.onOpenDrafts,
+          },
+        ]
+      : []),
+    ...(opts.onOpenSnoozed
+      ? [
+          {
+            id: "folder-snoozed",
+            label: "Go to Snoozed",
+            group: "Navigation" as const,
+            hint: "G B",
+            keywords: "snoozed later deferred reminders mailbox folder",
+            run: opts.onOpenSnoozed,
           },
         ]
       : []),

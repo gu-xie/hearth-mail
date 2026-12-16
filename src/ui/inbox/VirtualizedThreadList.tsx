@@ -4,6 +4,7 @@ import { isWindows } from "../shared/platform";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
+import { formatSnoozeIso } from "./snoozeTime";
 import {
   createSelectionBarController,
   takeNavigationHint,
@@ -1800,7 +1801,9 @@ export function VirtualizedThreadList({
                   </div>
                   <div className="row-meta-right">
                     <span className="row-time tabular">
-                      {formatTimestamp(thread.last_message_at)}
+                      {thread.snoozed_until
+                        ? formatSnoozeIso(thread.snoozed_until)
+                        : formatTimestamp(thread.last_message_at)}
                     </span>
                     <div
                       className="row-actions-hover"

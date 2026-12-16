@@ -62,6 +62,7 @@ impl SyncScheduler {
                 let startup_sink = Arc::clone(&sink);
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(250)).await;
+                    wake_due_snoozed_threads(&startup_state, Arc::clone(&startup_sink)).await;
                     drain_ops_for_all(&startup_state, startup_sink).await;
                 });
             }
@@ -69,6 +70,7 @@ impl SyncScheduler {
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep_until(next_tick) => {
+                        wake_due_snoozed_threads(&state, Arc::clone(&sink)).await;
                         run_sync_for_all(&state, Arc::clone(&sink)).await;
                         if !state.demo_mode {
                             reconcile_imap_watchers(
@@ -331,6 +333,41 @@ async fn drain_ops_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
             let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account.id).await;
         }
     }
+}
+
+pub async fn wake_due_snoozed_threads(state: &AppState, sink: Arc<dyn HearthEventSink>) -> usize {
+    if state.ensure_storage_ready().is_err() {
+        return 0;
+    }
+    let due = match state.db.list_due_snoozed_threads(Utc::now()) {
+        Ok(items) => items,
+        Err(_) => return 0,
+    };
+    if due.is_empty() {
+        return 0;
+    }
+
+    let mut woken = 0usize;
+    let mut touched_accounts: HashSet<String> = HashSet::new();
+    for (thread_id, account_id) in due {
+        let req = crate::commands::EnqueueOpRequest {
+            account_id: account_id.clone(),
+            thread_id: thread_id.clone(),
+            message_id: None,
+            kind: hearth_core::OpKind::Unsnooze,
+            payload_json: Some(serde_json::json!({ "mark_unread": true })),
+        };
+        if crate::commands::enqueue_op_with_sink(state, Arc::clone(&sink), req).is_ok() {
+            woken += 1;
+            touched_accounts.insert(account_id);
+        }
+    }
+    if !state.demo_mode {
+        for account_id in touched_accounts {
+            let _ = drain_account_ops_with_sink(state, Arc::clone(&sink), &account_id).await;
+        }
+    }
+    woken
 }
 
 async fn run_sync_for_all(state: &AppState, sink: Arc<dyn HearthEventSink>) {
@@ -731,6 +768,78 @@ mod tests {
             compute_next_scheduler_delay(&state, true, now),
             FOCUSED_SYNC_INTERVAL
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wake_due_snoozed_threads_returns_past_due_threads_to_inbox_and_leaves_future_snoozed() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-snooze-wake-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = hearth_core::Database::open_in_memory().unwrap();
+        let secrets = Arc::new(hearth_core::InMemorySecretStore::new());
+        let state = AppState::with_mode(db, secrets, dir.join("config.toml"), true).unwrap();
+        let sink: Arc<dyn HearthEventSink> = Arc::new(crate::commands::NoopEventSink);
+
+        let now = Utc::now();
+        let past = (now - chrono::Duration::minutes(5)).to_rfc3339();
+        let future = (now + chrono::Duration::hours(6)).to_rfc3339();
+        let now_str = now.to_rfc3339();
+
+        state
+            .db
+            .with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                     VALUES ('acc-1', 'gmail', 'owner@example.com', ?1, ?1)",
+                    rusqlite::params![now_str],
+                )?;
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_unread, is_archived, snoozed_until, last_message_at, created_at, updated_at)
+                     VALUES ('t-due', 'acc-1', 'p-due', 'Due thread', 0, 1, ?1, ?2, ?2, ?2)",
+                    rusqlite::params![past, now_str],
+                )?;
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, is_unread, is_archived, snoozed_until, last_message_at, created_at, updated_at)
+                     VALUES ('t-future', 'acc-1', 'p-future', 'Future thread', 0, 1, ?1, ?2, ?2, ?2)",
+                    rusqlite::params![future, now_str],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let woken = wake_due_snoozed_threads(&state, sink).await;
+        assert_eq!(woken, 1);
+
+        let inbox = state
+            .db
+            .query_threads(hearth_core::db::ThreadQuery {
+                account_id: Some("acc-1"),
+                folder: Some("inbox"),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].id, "t-due");
+        assert!(inbox[0].is_unread);
+        assert!(!inbox[0].is_archived);
+        assert!(inbox[0].snoozed_until.is_none());
+
+        let snoozed = state
+            .db
+            .query_threads(hearth_core::db::ThreadQuery {
+                account_id: Some("acc-1"),
+                folder: Some("snoozed"),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(snoozed.len(), 1);
+        assert_eq!(snoozed[0].id, "t-future");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

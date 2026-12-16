@@ -78,6 +78,7 @@ import type {
   SyncResult,
   Thread,
   UndoQueuedSendResult,
+  UnsubscribeResult,
   UpdateCheckResult,
   UpdateDraftAttachmentRequest,
   UpsertSenderRuleRequest,
@@ -154,6 +155,7 @@ export const HEARTH_COMMANDS = {
   CLEAR_GMAIL_OAUTH_CLIENT: "clear_gmail_oauth_client",
   OPEN_EXTERNAL_URL: "open_external_url",
   OPEN_EMAIL_LINK: "open_email_link",
+  UNSUBSCRIBE_THREAD: "unsubscribe_thread",
   DISCOVER_AI_SERVERS: "discover_ai_servers",
   GET_CONNECTIONS_HEALTH: "get_connections_health",
   LIST_SENDER_RULES: "list_sender_rules",
@@ -886,4 +888,20 @@ export const hearthApi = {
     gmailDraftId: string,
   ): Promise<boolean> =>
     invoke(HEARTH_COMMANDS.DELETE_GMAIL_DRAFT, { accountId, gmailDraftId }),
+
+  /** Executes a user-confirmed List-Unsubscribe action (RFC 8058 POST, browser link, or compose mailto). */
+  unsubscribeThread: (
+    threadId: string,
+    userConfirmed: boolean,
+  ): Promise<UnsubscribeResult> => {
+    if (userConfirmed !== true) {
+      return Promise.reject(
+        new Error("unsubscribeThread requires explicit userConfirmed === true"),
+      );
+    }
+    return invoke(HEARTH_COMMANDS.UNSUBSCRIBE_THREAD, {
+      threadId,
+      userConfirmed: true,
+    });
+  },
 };

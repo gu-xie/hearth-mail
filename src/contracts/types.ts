@@ -806,12 +806,49 @@ export interface ListThreadsRequest {
   category_id?: string | null;
   sub_category_id?: string | null;
   needs_reply?: boolean | null;
-  folder?: "inbox" | "sent" | "archived" | "starred" | "all" | "all_mail" | "spam" | null;
+  folder?:
+    | "inbox"
+    | "snoozed"
+    | "sent"
+    | "archived"
+    | "starred"
+    | "all"
+    | "all_mail"
+    | "spam"
+    | null;
   limit?: number | null;
   before?: [string, string] | null;
   text?: string | null;
   sender?: string | null;
   has_attachments?: boolean | null;
+}
+
+export type UnsubscribeKind = "one_click_https" | "https_link" | "mailto";
+
+export interface UnsubscribeMailto {
+  to: string;
+  subject?: string | null;
+  body?: string | null;
+}
+
+export interface UnsubscribeInfo {
+  kind: UnsubscribeKind;
+  https_url?: string | null;
+  host?: string | null;
+  mailto?: UnsubscribeMailto | null;
+}
+
+export type UnsubscribeOutcomeStatus =
+  | "unsubscribed"
+  | "opened_browser"
+  | "compose_mailto";
+
+export interface UnsubscribeResult {
+  status: UnsubscribeOutcomeStatus;
+  kind: UnsubscribeKind;
+  host?: string | null;
+  mailto?: UnsubscribeMailto | null;
+  http_status?: number | null;
 }
 
 export interface EnqueueOpRequest {

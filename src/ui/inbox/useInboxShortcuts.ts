@@ -39,6 +39,7 @@ export type InboxShortcutAction =
   | { type: "archive" }
   | { type: "trash" }
   | { type: "open_move_picker" }
+  | { type: "open_snooze_picker" }
   | { type: "undo" }
   | { type: "reply" }
   | { type: "reply_all" }
@@ -52,6 +53,7 @@ export type InboxShortcutAction =
   | { type: "sync_now" }
   | { type: "go_inbox" }
   | { type: "go_drafts" }
+  | { type: "go_snoozed" }
   | { type: "go_archived" }
   | { type: "go_starred" }
   | { type: "switch_category"; categoryId: string }
@@ -272,6 +274,9 @@ export function resolveInboxShortcutWithChord(
       if (lower === "d") {
         return { action: { type: "go_drafts" }, nextPendingChord: null, consumed: true };
       }
+      if (lower === "b") {
+        return { action: { type: "go_snoozed" }, nextPendingChord: null, consumed: true };
+      }
       if (lower === "a") {
         return { action: { type: "go_archived" }, nextPendingChord: null, consumed: true };
       }
@@ -478,6 +483,9 @@ export function resolveInboxShortcut(
   if (lower === "v") {
     return { type: "open_move_picker" };
   }
+  if (lower === "b") {
+    return { type: "open_snooze_picker" };
+  }
   if (lower === "z") {
     return { type: "undo" };
   }
@@ -537,6 +545,7 @@ export interface UseInboxShortcutsOptions {
   onArchive: (thread: Thread) => void;
   onTrash?: (thread: Thread) => void;
   onOpenMovePicker?: () => void;
+  onOpenSnoozePicker?: () => void;
   onUndo: () => void;
   onReply: (thread: Thread) => void;
   onReplyAll?: (thread: Thread) => void;
@@ -548,6 +557,7 @@ export interface UseInboxShortcutsOptions {
   onSwitchCategory: (categoryId: string) => void;
   onGoInbox?: () => void;
   onGoDrafts?: () => void;
+  onGoSnoozed?: () => void;
   onGoArchived?: () => void;
   onGoStarred?: () => void;
   onSwitchUpdatesSubCategory?: (subCategoryId: string) => void;
@@ -584,6 +594,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onArchive,
     onTrash,
     onOpenMovePicker,
+    onOpenSnoozePicker,
     onUndo,
     onReply,
     onReplyAll,
@@ -595,6 +606,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onSwitchCategory,
     onGoInbox,
     onGoDrafts,
+    onGoSnoozed,
     onGoArchived,
     onGoStarred,
     onSwitchUpdatesSubCategory,
@@ -788,6 +800,13 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
             onOpenMovePicker?.();
           }
           break;
+        case "open_snooze_picker":
+          if (draftsViewActive) break;
+          if (selectedThread) {
+            event.preventDefault();
+            onOpenSnoozePicker?.();
+          }
+          break;
         case "undo":
           if (draftsViewActive) break;
           event.preventDefault();
@@ -851,6 +870,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onGoDrafts?.();
           break;
+        case "go_snoozed":
+          event.preventDefault();
+          onGoSnoozed?.();
+          break;
         case "go_archived":
           event.preventDefault();
           onGoArchived?.();
@@ -909,6 +932,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onArchive,
     onTrash,
     onOpenMovePicker,
+    onOpenSnoozePicker,
     onUndo,
     onReply,
     onReplyAll,
@@ -920,6 +944,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onSwitchCategory,
     onGoInbox,
     onGoDrafts,
+    onGoSnoozed,
     onGoArchived,
     onGoStarred,
     onSwitchUpdatesSubCategory,
