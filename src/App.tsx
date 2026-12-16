@@ -394,6 +394,7 @@ function MainApp() {
   );
   const [spamThreads, setSpamThreads] = useState<Thread[]>([]);
   const [sentThreads, setSentThreads] = useState<Thread[]>([]);
+  const [snoozedThreads, setSnoozedThreads] = useState<Thread[]>([]);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [busyOutboxIds, setBusyOutboxIds] = useState<Set<string>>(() => new Set());
   const [scheduledSends, setScheduledSends] = useState<OutboxItem[]>([]);
@@ -471,6 +472,7 @@ function MainApp() {
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
   const sentLoadGeneration = useRef(0);
+  const snoozedLoadGeneration = useRef(0);
   const activeFolderRef = useRef<{ folder: AccountFolder; accountId: string }>({
     folder: "inbox",
     accountId: ALL_ACCOUNT_ID,
@@ -533,6 +535,24 @@ function MainApp() {
       });
     }
     return sentOnly;
+  }, []);
+  const loadSnoozedThreads = useCallback(async (accountId?: string | null) => {
+    const generation = ++snoozedLoadGeneration.current;
+    const rows = await hearthApi.listThreads({
+      folder: "snoozed",
+      account_id: accountId && accountId !== ALL_ACCOUNT_ID ? accountId : null,
+      limit: 100,
+    });
+    const snoozedOnly = Array.isArray(rows) ? rows.filter((t) => Boolean(t.snoozed_until)) : [];
+    if (generation === snoozedLoadGeneration.current) {
+      setSnoozedThreads((prev) => {
+        if (!accountId || accountId === ALL_ACCOUNT_ID) {
+          return snoozedOnly;
+        }
+        return [...prev.filter((t) => t.account_id !== accountId), ...snoozedOnly];
+      });
+    }
+    return snoozedOnly;
   }, []);
   const loadSpamThreads = useCallback(async (accountId?: string | null) => {
     const generation = ++spamLoadGeneration.current;
@@ -2436,11 +2456,20 @@ function MainApp() {
   const shownSenderRules = demoInbox ? demoSenderRules : senderRules;
   const shownBundlePrefs = demoInbox ? demoBundlePrefs : senderBundlePrefs;
   const combinedShownThreads = useMemo(() => {
-    if (showDemoData || (spamThreads.length === 0 && sentThreads.length === 0)) {
+    if (
+      showDemoData ||
+      (spamThreads.length === 0 && sentThreads.length === 0 && snoozedThreads.length === 0)
+    ) {
       return shownThreads;
     }
     const seen = new Set(shownThreads.map((t) => t.id));
     const extras: Thread[] = [];
+    for (const t of snoozedThreads) {
+      if (!seen.has(t.id)) {
+        seen.add(t.id);
+        extras.push(t);
+      }
+    }
     for (const t of sentThreads) {
       if (!seen.has(t.id)) {
         seen.add(t.id);
@@ -2454,7 +2483,7 @@ function MainApp() {
       }
     }
     return extras.length > 0 ? [...shownThreads, ...extras] : shownThreads;
-  }, [showDemoData, shownThreads, sentThreads, spamThreads]);
+  }, [showDemoData, shownThreads, snoozedThreads, sentThreads, spamThreads]);
 
   const activeClassifierId = config.classifier.active;
   const activeClassifierKind =
@@ -2486,12 +2515,65 @@ function MainApp() {
         }
       } else if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
+      } else if (folder === "snoozed" && !showDemoData) {
+        void loadSnoozedThreads(accountId).catch(() => {});
       } else if (folder === "sent" && !showDemoData) {
         void loadSentThreads(accountId).catch(() => {});
         void refreshOutbox();
       }
     },
-    [showDemoData, refreshLocalDrafts, refreshScheduledSends, loadSpamThreads, loadSentThreads, refreshOutbox],
+    [showDemoData, refreshLocalDrafts, refreshScheduledSends, loadSpamThreads, loadSnoozedThreads, loadSentThreads, refreshOutbox],
+  );
+
+  const handleUnsubscribeThread = useCallback(
+    async (
+      thread: Thread,
+      info: import("./contracts").UnsubscribeInfo,
+    ): Promise<import("./contracts").UnsubscribeResult> => {
+      if (!tauri || showDemoData) {
+        if (info.kind === "mailto" && info.mailto) {
+          setComposePrefill({
+            to: info.mailto.to,
+            cc: "",
+            bcc: "",
+            subject: info.mailto.subject ?? "Unsubscribe",
+            body: info.mailto.body ?? "Please unsubscribe me from this mailing list.",
+          });
+          setComposeAccountId(thread.account_id);
+          setComposeMountSeq((seq) => seq + 1);
+          setComposeOpen(true);
+          return {
+            status: "compose_mailto",
+            kind: "mailto",
+            host: info.host ?? null,
+            mailto: info.mailto,
+            http_status: null,
+          };
+        }
+        return {
+          status: info.kind === "https_link" ? "opened_browser" : "unsubscribed",
+          kind: info.kind,
+          host: info.host ?? null,
+          mailto: info.mailto ?? null,
+          http_status: info.kind === "one_click_https" ? 200 : null,
+        };
+      }
+      const res = await hearthApi.unsubscribeThread(thread.id, true);
+      if (res.status === "compose_mailto" && res.mailto) {
+        setComposePrefill({
+          to: res.mailto.to,
+          cc: "",
+          bcc: "",
+          subject: res.mailto.subject ?? "Unsubscribe",
+          body: res.mailto.body ?? "Please unsubscribe me from this mailing list.",
+        });
+        setComposeAccountId(thread.account_id);
+        setComposeMountSeq((seq) => seq + 1);
+        setComposeOpen(true);
+      }
+      return res;
+    },
+    [tauri, showDemoData],
   );
 
   const handleSummarizeThread = useCallback(
@@ -3903,6 +3985,7 @@ function MainApp() {
         resolveAiPrivacyBadge={resolveAiPrivacyBadge}
         loadRemoteImagesByDefault={config.privacy.load_remote_images_by_default}
         onFolderChange={handleFolderChange}
+        onUnsubscribeThread={handleUnsubscribeThread}
         onSummarizeThread={handleSummarizeThread}
         onUseQuickReply={handleUseQuickReply}
         isLoadingList={isLoadingList && !demoInbox}

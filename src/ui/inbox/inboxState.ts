@@ -628,6 +628,7 @@ export type InboxTheme = "dark" | "light";
 export type AccountFolder =
   | "inbox"
   | "drafts"
+  | "snoozed"
   | "sent"
   | "archived"
   | "starred"
@@ -959,20 +960,32 @@ export function filterInboxThreads(
       return false;
     }
     switch (folder) {
+      case "snoozed":
+        return Boolean(thread.snoozed_until);
       case "sent":
         return isSentThread(thread);
       case "archived":
-        return thread.is_archived && !isSentOnlyThread(thread);
+        return thread.is_archived && !thread.snoozed_until && !isSentOnlyThread(thread);
       case "starred":
         return thread.is_starred;
       case "all_mail":
         return true;
       case "inbox":
       default:
-        if (thread.is_archived) return false;
+        if (thread.is_archived || thread.snoozed_until) return false;
         return matchesCategory(thread, options.categoryId, cats, options.subCategoryId);
     }
   });
+  if (folder === "snoozed") {
+    return [...filtered].sort((a, b) => {
+      const tsA = a.snoozed_until ? Date.parse(a.snoozed_until) : Number.POSITIVE_INFINITY;
+      const tsB = b.snoozed_until ? Date.parse(b.snoozed_until) : Number.POSITIVE_INFINITY;
+      if (Number.isFinite(tsA) && Number.isFinite(tsB) && tsA !== tsB) {
+        return tsA - tsB;
+      }
+      return (a.snoozed_until ?? "").localeCompare(b.snoozed_until ?? "");
+    });
+  }
   if (folder === "sent") {
     return [...filtered].sort((a, b) => {
       const tsA = Date.parse(a.last_message_at);
@@ -1008,7 +1021,9 @@ export function computeAccountFolderCounts(
     }
     all_mail += 1;
     if (isSentThread(thread)) sent += 1;
-    if (thread.is_archived) {
+    if (thread.snoozed_until) {
+      // Snoozed threads live in their own Snoozed folder, not Inbox or Archived.
+    } else if (thread.is_archived) {
       if (!isSentOnlyThread(thread)) archived += 1;
     } else {
       inbox += 1;
@@ -1035,7 +1050,15 @@ export function computeCategoryCounts(
   const needsReplyCat = visible.find((c) => isNeedsReplyCategory(c));
 
   for (const thread of threads) {
-    if (thread.is_archived || thread.is_trashed || !thread.is_unread || isSpamThread(thread)) continue;
+    if (
+      thread.is_archived ||
+      thread.snoozed_until ||
+      thread.is_trashed ||
+      !thread.is_unread ||
+      isSpamThread(thread)
+    ) {
+      continue;
+    }
     if (!matchesAccountScope(thread.account_id, accountId, scopedAccountIds)) {
       continue;
     }
@@ -1115,7 +1138,14 @@ export function computeAccountUnreadCounts(
 
   let totalUnread = 0;
   for (const thread of threads) {
-    if (thread.is_archived || thread.is_trashed || !thread.is_unread || isSpamThread(thread)) continue;
+    if (
+      thread.is_archived ||
+      thread.snoozed_until ||
+      thread.is_trashed ||
+      !thread.is_unread ||
+      isSpamThread(thread)
+    )
+      continue;
     totalUnread += 1;
     byAccount[thread.account_id] = (byAccount[thread.account_id] ?? 0) + 1;
   }
@@ -1299,10 +1329,10 @@ export function applyOptimisticOpToThread(
         typeof payload?.snoozed_until === "string"
           ? payload.snoozed_until
           : thread.snoozed_until;
-      return { ...thread, snoozed_until: until };
+      return { ...thread, snoozed_until: until, is_archived: true };
     }
     case "unsnooze":
-      return { ...thread, snoozed_until: null };
+      return { ...thread, snoozed_until: null, is_archived: false };
     case "apply_label": {
       const labelId =
         typeof payload?.label_id === "string" ? payload.label_id : null;
@@ -1355,6 +1385,10 @@ export function formatOpToastLabel(
         : `Moved "${shortSubject}"`;
     case "set_needs_reply":
       return categoryName || `Updated "${shortSubject}"`;
+    case "snooze":
+      return `Snoozed "${shortSubject}"`;
+    case "unsnooze":
+      return `Unsnoozed "${shortSubject}"`;
     default:
       return `Updated "${shortSubject}"`;
   }
@@ -1546,7 +1580,7 @@ function fieldsForKind(kind: OpKind): Array<keyof Thread> {
       ];
     case "set_needs_reply":
       return ["needs_reply", "needs_reply_source"];
-    case "snooze": case "unsnooze": return ["snoozed_until"];
+    case "snooze": case "unsnooze": return ["snoozed_until", "is_archived"];
     case "apply_label": case "remove_label": return ["label_ids"];
   }
 }
@@ -1973,6 +2007,8 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const hidesThread =
         (action.kind === "archive" && state.folder === "inbox") ||
         (action.kind === "unarchive" && state.folder === "archived") ||
+        (action.kind === "snooze" && state.folder !== "snoozed") ||
+        (action.kind === "unsnooze" && state.folder === "snoozed") ||
         action.kind === "trash" ||
         (action.kind === "mark_spam" && state.folder !== "spam") ||
         (action.kind === "unmark_spam" && state.folder === "spam") ||
