@@ -83,7 +83,15 @@ pub fn migrate_roaming_to_local(
             cleanup_db_and_sidecars(&staging_db);
             if roaming_db.exists() || has_any_sidecar(&roaming_db) {
                 // Only remove lingering Roaming files after confirming the Local DB is healthy.
-                if check_db_integrity(&local_db).is_ok() {
+                // Once PR #186 encrypts Local `hearth.db` (after `.roaming-migration-v1.done`
+                // was already written for the verified Local DB), unkeyed `check_db_integrity`
+                // cannot open the encrypted file — treat a verified encrypted Local DB with the
+                // completion marker as healthy so lingering plaintext Roaming copies are removed.
+                let local_healthy = matches!(
+                    hearth_core::inspect_db_file(&local_db),
+                    Ok(hearth_core::DbFileState::Encrypted)
+                ) || check_db_integrity(&local_db).is_ok();
+                if local_healthy {
                     cleanup_db_and_sidecars(&roaming_db);
                 } else {
                     tracing::warn!(
@@ -128,6 +136,19 @@ pub fn migrate_roaming_to_local(
     }
 
     // 3. Upgrade / resume: Roaming DB exists and migration is not yet marked complete.
+    // Guard against an already-encrypted Roaming DB (cannot occur in normal #184 -> #186 upgrades
+    // since #184 moves plaintext Roaming -> Local before #186 encrypts Local, but refusing
+    // unkeyed `VACUUM INTO` here ensures an encrypted Roaming DB is never corrupted or deleted).
+    if matches!(
+        hearth_core::inspect_db_file(&roaming_db),
+        Ok(hearth_core::DbFileState::Encrypted)
+    ) {
+        return Err(format!(
+            "Roaming database '{}' is already encrypted; skipping unkeyed Roaming-to-Local migration",
+            roaming_db.display()
+        ));
+    }
+
     std::fs::create_dir_all(local_dir).map_err(|e| {
         format!(
             "failed to create local data directory '{}': {e}",

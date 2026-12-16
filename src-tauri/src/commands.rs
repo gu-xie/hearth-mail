@@ -38,11 +38,12 @@ use hearth_ops::{
 
 use crate::events::{
     AccountAuthChangedEvent, ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent,
-    OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent, SendQueueChangedEvent,
+    OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent,
+    ResetEncryptedMailCacheResult, SendQueueChangedEvent, StorageLifecycleState, StorageStatus,
     SyncProgressEvent, ThreadUpdatedEvent, EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED,
     EVENT_CONTACT_SOURCES_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS,
     EVENT_PROVIDER_HEALTH, EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED,
-    EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
+    EVENT_STORAGE_STATUS, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 use crate::state::AppState;
 use crate::storage;
@@ -2329,6 +2330,7 @@ pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, St
 
 #[tauri::command]
 pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<AccountView>, String> {
+    state.ensure_storage_ready()?;
     list_accounts_with_state(&state)
 }
 
@@ -2414,6 +2416,7 @@ pub fn list_account_tab_sources_with_state(
 pub async fn list_account_tab_sources(
     state: State<'_, AppState>,
 ) -> Result<Vec<AccountTabSourceInfo>, String> {
+    state.ensure_storage_ready()?;
     list_account_tab_sources_with_state(&state)
 }
 
@@ -2425,6 +2428,7 @@ pub async fn start_oauth_login(
     client_kind: Option<GmailOAuthClientKind>,
     account_id: Option<String>,
 ) -> Result<OAuthLoginStart, String> {
+    state.ensure_storage_ready()?;
     match provider {
         MailProviderKind::Outlook => Err(HearthError::Unsupported(
             "Outlook OAuth login is scheduled for Phase 2".to_string(),
@@ -2479,6 +2483,7 @@ pub async fn start_oauth_login(
                 };
                 let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app.clone()));
                 if let Ok(ref account) = outcome {
+                    bg_state.sync_account_recovery_manifest();
                     finalize_gmail_reconnect_with_sink(&bg_state, Arc::clone(&sink), account);
                     if let Some(scheduler) = app.try_state::<SyncScheduler>() {
                         scheduler.try_send(SyncTrigger::DrainOps(account.id.clone()));
@@ -2585,6 +2590,7 @@ pub async fn disconnect_account_with_sink(
         .delete_secret(&imap_password_secret_key(&account_id));
     crate::contact_sources::cleanup_account_contact_sources(state, &account_id);
     storage::delete_account(&state.db, &account_id).map_err(err_str)?;
+    state.sync_account_recovery_manifest();
     let _ = crate::attachments::clear_preview_cache_at(preview_cache_dir);
 
     Ok(DisconnectAccountResult {
@@ -2600,6 +2606,7 @@ pub async fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<DisconnectAccountResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app.clone());
     let preview_dir = crate::attachments::preview_cache_root();
     let result =
@@ -2820,6 +2827,7 @@ pub async fn connect_imap_account_with_sink(
         let _ = state.secrets.delete_secret(&secret_key);
         return Err(redact_secret(&err.to_string(), &raw_pw));
     }
+    state.sync_account_recovery_manifest();
 
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
@@ -2908,6 +2916,7 @@ pub async fn reconnect_imap_account_with_sink(
         .db
         .upsert_imap_account_config(&updated_cfg)
         .map_err(err_str)?;
+    state.sync_account_recovery_manifest();
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
     state.clear_account_rate_limit(&account.id);
     let _ = state
@@ -3024,6 +3033,7 @@ pub async fn switch_account_to_app_password_with_sink(
     // Clean up OAuth tokens for the switched account (leaving hearth.gmail.oauth_client and any
     // other OAuth accounts untouched).
     let _ = state.secrets.delete_secret(&token_secret_key(&account.id));
+    state.sync_account_recovery_manifest();
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
         account_id: account.id.clone(),
@@ -3047,6 +3057,7 @@ pub async fn test_imap_connection(
     state: State<'_, AppState>,
     req: ImapConnectionParams,
 ) -> Result<ImapConnectionTestResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     test_imap_connection_with_sink(&state, &sink, req).await
 }
@@ -3057,6 +3068,7 @@ pub async fn connect_imap_account(
     state: State<'_, AppState>,
     req: ImapConnectionParams,
 ) -> Result<ConnectImapAccountResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app.clone());
     let res = connect_imap_account_with_sink(&state, &sink, req).await?;
     if let Some(scheduler) = app.try_state::<SyncScheduler>() {
@@ -3072,6 +3084,7 @@ pub async fn reconnect_imap_account(
     state: State<'_, AppState>,
     req: ReconnectImapAccountRequest,
 ) -> Result<ReconnectImapAccountResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app.clone());
     let res = reconnect_imap_account_with_sink(&state, &sink, req).await?;
     if res.ok {
@@ -3090,6 +3103,7 @@ pub async fn switch_account_to_app_password(
     state: State<'_, AppState>,
     req: SwitchAccountToAppPasswordRequest,
 ) -> Result<SwitchAccountToAppPasswordResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app.clone());
     let res = switch_account_to_app_password_with_sink(&state, &sink, req).await?;
     if res.ok {
@@ -3106,6 +3120,7 @@ pub async fn switch_account_to_app_password(
 pub async fn list_imap_account_configs(
     state: State<'_, AppState>,
 ) -> Result<Vec<ImapAccountConfig>, String> {
+    state.ensure_storage_ready()?;
     state.db.list_imap_account_configs().map_err(err_str)
 }
 
@@ -3115,6 +3130,7 @@ pub async fn trigger_sync(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<SyncResult, String> {
+    state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     trigger_sync_with_sink(&state, sink, account_id).await
 }
@@ -3286,12 +3302,14 @@ pub async fn check_account_connection(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<AccountConnectionCheck, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     check_account_connection_with_sink(&state, &sink, account_id).await
 }
 
 #[tauri::command]
 pub async fn list_categories(state: State<'_, AppState>) -> Result<Vec<Category>, String> {
+    state.ensure_storage_ready()?;
     state.db.list_categories().map_err(err_str)
 }
 
@@ -3321,6 +3339,7 @@ pub async fn list_threads(
     state: State<'_, AppState>,
     query: ListThreadsRequest,
 ) -> Result<Vec<Thread>, String> {
+    state.ensure_storage_ready()?;
     list_threads_with_state(&state, query)
 }
 
@@ -3329,6 +3348,7 @@ pub async fn get_thread(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<FetchedThread, String> {
+    state.ensure_storage_ready()?;
     get_thread_with_state(&state, thread_id).await
 }
 
@@ -3338,6 +3358,7 @@ pub async fn enqueue_op(
     state: State<'_, AppState>,
     req: EnqueueOpRequest,
 ) -> Result<Operation, String> {
+    state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     let op = enqueue_op_with_sink(&state, Arc::clone(&sink), req)?;
 
@@ -3358,6 +3379,7 @@ pub async fn undo_op(
     state: State<'_, AppState>,
     op_id: String,
 ) -> Result<Operation, String> {
+    state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     let op = undo_op_with_sink(&state, Arc::clone(&sink), op_id)?;
 
@@ -3387,6 +3409,7 @@ pub async fn list_unresolved_ops(
     state: State<'_, AppState>,
     account_id: Option<String>,
 ) -> Result<Vec<OpQueueItem>, String> {
+    state.ensure_storage_ready()?;
     list_unresolved_ops_with_state(&state, account_id)
 }
 
@@ -3409,6 +3432,7 @@ pub async fn retry_failed_ops(
     account_id: Option<String>,
     op_ids: Option<Vec<String>>,
 ) -> Result<usize, String> {
+    state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     let (count, affected_accounts) =
         retry_failed_ops_with_sink(&state, Arc::clone(&sink), account_id, op_ids)?;
@@ -3428,6 +3452,7 @@ pub async fn revert_move_category_sender_rule(
     state: State<'_, AppState>,
     op_id: String,
 ) -> Result<(), String> {
+    state.ensure_storage_ready()?;
     let sink: Arc<dyn HearthEventSink> = Arc::new(TauriEventSink::new(app));
     let _ = revert_move_category_sender_rule_with_sink(&state, sink, op_id)?;
     Ok(())
@@ -3440,6 +3465,7 @@ pub async fn send_message(
     req: SendMessageRequest,
     idempotency_key: Option<String>,
 ) -> Result<SendResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     send_message_with_sink(&state, &sink, req, idempotency_key).await
 }
@@ -3449,6 +3475,7 @@ pub async fn check_send_intent(
     state: State<'_, AppState>,
     idempotency_key: String,
 ) -> Result<SendIntentCheckResult, String> {
+    state.ensure_storage_ready()?;
     check_send_intent_with_state(&state, idempotency_key).await
 }
 
@@ -3456,6 +3483,7 @@ pub async fn check_send_intent(
 pub async fn list_pending_send_intents(
     state: State<'_, AppState>,
 ) -> Result<Vec<SendIntent>, String> {
+    state.ensure_storage_ready()?;
     list_unresolved_send_intents(&state.db).map_err(err_str)
 }
 
@@ -3755,6 +3783,7 @@ pub async fn queue_send(
     state: State<'_, AppState>,
     req: QueueSendRequest,
 ) -> Result<QueueSendResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     queue_send_with_sink(&state, &sink, req).await
 }
@@ -3764,6 +3793,7 @@ pub async fn list_outbox(
     state: State<'_, AppState>,
     account_id: Option<String>,
 ) -> Result<Vec<OutboxItem>, String> {
+    state.ensure_storage_ready()?;
     list_outbox_with_state(&state, account_id)
 }
 
@@ -3773,6 +3803,7 @@ pub async fn undo_queued_send(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<UndoQueuedSendResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     undo_queued_send_with_sink(&state, &sink, id)
 }
@@ -3783,6 +3814,7 @@ pub async fn edit_queued_send(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<UndoQueuedSendResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     edit_queued_send_with_sink(&state, &sink, id)
 }
@@ -3793,6 +3825,7 @@ pub async fn send_queued_now(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<SendQueuedNowResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     send_queued_now_with_sink(&state, &sink, id).await
 }
@@ -3803,6 +3836,7 @@ pub async fn retry_queued_send(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<OutboxItem, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     retry_queued_send_with_sink(&state, &sink, id)
 }
@@ -3812,6 +3846,7 @@ pub async fn send_all_queued_now(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SendAllQueuedResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     send_all_queued_now_with_sink(&state, &sink).await
 }
@@ -3825,6 +3860,7 @@ pub async fn confirm_quit_with_queued(
     let sink = TauriEventSink::new(app.clone());
     let result = confirm_quit_with_queued_with_sink(&state, &sink, choice).await?;
     if result.exiting {
+        crate::lifecycle::cleanup_on_quit();
         app.exit(0);
     }
     Ok(result)
@@ -3836,6 +3872,7 @@ pub async fn classify_thread(
     state: State<'_, AppState>,
     req: ClassifyThreadRequest,
 ) -> Result<DecisionResponse, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     classify_thread_with_sink(&state, &sink, req).await
 }
@@ -3846,6 +3883,7 @@ pub async fn classify_backlog(
     state: State<'_, AppState>,
     req: ClassifyBacklogRequest,
 ) -> Result<ClassifyBacklogResult, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     classify_backlog_with_sink(&state, &sink, req, false).await
 }
@@ -3856,6 +3894,7 @@ pub async fn check_classifier_health(
     state: State<'_, AppState>,
     profile_id: Option<String>,
 ) -> Result<ProviderHealth, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     check_classifier_health_with_sink(&state, &sink, profile_id).await
 }
@@ -3866,6 +3905,7 @@ pub async fn generate_draft(
     state: State<'_, AppState>,
     req: DraftRequest,
 ) -> Result<DraftResponse, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     generate_draft_with_sink(&state, &sink, req).await
 }
@@ -3895,7 +3935,7 @@ pub async fn save_config(
         .unwrap_or(false);
     let saved = state.update_config(config)?;
     crate::window_craft::sync_app_theme(&app, saved.layout.theme);
-    if !prev_notifications_enabled && saved.notifications.enabled {
+    if state.is_storage_ready() && !prev_notifications_enabled && saved.notifications.enabled {
         let _ = crate::notifications::request_permission_if_needed(
             &state.db,
             true,
@@ -3919,10 +3959,18 @@ pub async fn list_network_log(
     state: State<'_, AppState>,
     limit: Option<u32>,
 ) -> Result<Vec<NetworkLogEntry>, String> {
+    state.ensure_storage_ready()?;
     state
         .db
         .list_network_log(limit.unwrap_or(100))
         .map_err(err_str)
+}
+
+fn guard_provider_secret_key(item_key: &str) -> Result<(), String> {
+    if crate::state::is_protected_internal_secret_key(item_key) {
+        return Err("Access to internal encryption keys is not permitted.".to_string());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -3931,6 +3979,7 @@ pub async fn set_provider_secret(
     item_key: String,
     value: String,
 ) -> Result<(), String> {
+    guard_provider_secret_key(&item_key)?;
     state.secrets.set_secret(&item_key, &value).map_err(err_str)
 }
 
@@ -3939,6 +3988,7 @@ pub async fn has_provider_secret(
     state: State<'_, AppState>,
     item_key: String,
 ) -> Result<bool, String> {
+    guard_provider_secret_key(&item_key)?;
     state.secrets.has_secret(&item_key).map_err(err_str)
 }
 
@@ -3947,7 +3997,55 @@ pub async fn delete_provider_secret(
     state: State<'_, AppState>,
     item_key: String,
 ) -> Result<(), String> {
+    guard_provider_secret_key(&item_key)?;
     state.secrets.delete_secret(&item_key).map_err(err_str)
+}
+
+/// Returns the current local encrypted storage status (`ready`, `migrating`, or `locked`).
+#[tauri::command]
+pub async fn get_storage_status(state: State<'_, AppState>) -> Result<StorageStatus, String> {
+    Ok(state.storage_status())
+}
+
+/// Explicitly wipes ONLY the local mail database + attachment preview cache (requiring
+/// `confirmed == true`), generates a fresh encryption key, recreates the encrypted DB,
+/// restores recorded accounts from Keychain/Credential Manager without deleting OAuth/IMAP
+/// credentials, activates the live DB handle, and triggers resync.
+#[tauri::command]
+pub async fn reset_encrypted_mail_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    confirmed: bool,
+) -> Result<ResetEncryptedMailCacheResult, String> {
+    let result = state
+        .reset_encrypted_mail_cache_at(confirmed, &crate::attachments::preview_cache_root())
+        .await?;
+    crate::start_unlocked_runtime(&app, state.inner().clone());
+    let _ = app.emit(EVENT_STORAGE_STATUS, result.status.clone());
+    if result.restored_accounts > 0 {
+        if let Some(scheduler) = app.try_state::<SyncScheduler>() {
+            scheduler.try_send(SyncTrigger::RefreshImapWatchers);
+            scheduler.try_send(SyncTrigger::All);
+        }
+    }
+    Ok(result)
+}
+
+/// Re-attempts unlocking the existing encrypted database without modifying the file or
+/// generating a new key (useful if the OS credential store was temporarily locked).
+#[tauri::command]
+pub async fn retry_unlock_storage(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StorageStatus, String> {
+    let status = state
+        .retry_unlock_at(&crate::attachments::preview_cache_root())
+        .await;
+    if status.status == StorageLifecycleState::Ready {
+        crate::start_unlocked_runtime(&app, state.inner().clone());
+    }
+    let _ = app.emit(EVENT_STORAGE_STATUS, status.clone());
+    Ok(status)
 }
 
 pub fn list_sender_rules_with_state(
@@ -4044,6 +4142,7 @@ pub async fn list_sender_rules(
     source: Option<String>,
     account_id: Option<String>,
 ) -> Result<Vec<SenderRule>, String> {
+    state.ensure_storage_ready()?;
     list_sender_rules_with_state(&state, source, account_id)
 }
 
@@ -4053,6 +4152,7 @@ pub async fn upsert_sender_rule(
     state: State<'_, AppState>,
     req: UpsertSenderRule,
 ) -> Result<SenderRule, String> {
+    state.ensure_storage_ready()?;
     let sink = TauriEventSink::new(app);
     upsert_sender_rule_with_sink(&state, &sink, req)
 }
@@ -4062,6 +4162,7 @@ pub async fn delete_sender_rule(
     state: State<'_, AppState>,
     rule_id: String,
 ) -> Result<(), String> {
+    state.ensure_storage_ready()?;
     delete_sender_rule_with_state(&state, rule_id)
 }
 
@@ -4069,6 +4170,7 @@ pub async fn delete_sender_rule(
 pub async fn list_sender_bundle_prefs(
     state: State<'_, AppState>,
 ) -> Result<Vec<SenderBundlePref>, String> {
+    state.ensure_storage_ready()?;
     list_sender_bundle_prefs_with_state(&state)
 }
 
@@ -4079,6 +4181,7 @@ pub async fn set_sender_bundle_enabled(
     enabled: bool,
     display_name: Option<String>,
 ) -> Result<SenderBundlePref, String> {
+    state.ensure_storage_ready()?;
     set_sender_bundle_enabled_with_state(&state, sender_key, enabled, display_name)
 }
 
@@ -4327,6 +4430,7 @@ pub async fn search_contacts(
     state: State<'_, AppState>,
     req: ContactSearchRequest,
 ) -> Result<Vec<ContactSuggestion>, String> {
+    state.ensure_storage_ready()?;
     search_contacts_with_state(&state, req)
 }
 
@@ -4335,6 +4439,7 @@ pub async fn forget_contact(
     state: State<'_, AppState>,
     email: String,
 ) -> Result<bool, String> {
+    state.ensure_storage_ready()?;
     forget_contact_with_state(&state, email)
 }
 
@@ -4343,6 +4448,7 @@ pub async fn restore_contact(
     state: State<'_, AppState>,
     email: String,
 ) -> Result<bool, String> {
+    state.ensure_storage_ready()?;
     restore_contact_with_state(&state, email)
 }
 
@@ -4350,6 +4456,7 @@ pub async fn restore_contact(
 pub async fn list_forgotten_contacts(
     state: State<'_, AppState>,
 ) -> Result<Vec<ForgottenContact>, String> {
+    state.ensure_storage_ready()?;
     list_forgotten_contacts_with_state(&state)
 }
 
@@ -4357,6 +4464,7 @@ pub async fn list_forgotten_contacts(
 pub async fn get_contact_index_status(
     state: State<'_, AppState>,
 ) -> Result<Vec<ContactIndexState>, String> {
+    state.ensure_storage_ready()?;
     get_contact_index_status_with_state(&state)
 }
 
@@ -4365,6 +4473,7 @@ pub async fn set_contact_self_aliases(
     state: State<'_, AppState>,
     aliases: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    state.ensure_storage_ready()?;
     set_contact_self_aliases_with_state(&state, aliases)
 }
 
@@ -9577,5 +9686,16 @@ mod tests {
         assert_eq!(undo_ev.error, None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_secret_guard_rejects_db_encryption_key_and_recovery_manifest() {
+        assert!(guard_provider_secret_key(hearth_core::DB_ENCRYPTION_KEY_SECRET_KEY).is_err());
+        assert!(guard_provider_secret_key("hearth.db.backup").is_err());
+        assert!(
+            guard_provider_secret_key(crate::state::ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY).is_err()
+        );
+        assert!(guard_provider_secret_key("hearth.jev").is_ok());
+        assert!(guard_provider_secret_key("hearth.openai").is_ok());
     }
 }

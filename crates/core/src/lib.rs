@@ -2,6 +2,7 @@ pub mod ai_http;
 pub mod config;
 pub mod contact_index;
 pub mod db;
+pub mod db_crypto;
 pub mod error;
 pub mod outbox;
 pub mod privacy;
@@ -44,6 +45,15 @@ pub use db::{
     set_account_tab_source_conn, upsert_sender_rule_conn, Database, METADATA_NEEDS_V4_RECLASSIFY,
     METADATA_NEEDS_V6_RECLASSIFY, METADATA_SENT_BACKFILL_DONE_PREFIX, METADATA_SNIPPET_CLEANUP_V1,
     METADATA_SNIPPET_CLEANUP_V2,
+};
+pub use db_crypto::{
+    inspect_db_file, needs_encryption_migration, open_or_migrate_encrypted_db,
+    open_or_migrate_encrypted_db_with_fault_hook, open_or_migrate_encrypted_db_with_secrets,
+    reset_encrypted_database, reset_encrypted_database_with_secrets, sqlcipher_version,
+    staging_path, DbFileState, DbKey, DbKeyStore, DbOpenStatus, DbUnlockError,
+    EncryptedDbOpenResult, InMemoryDbKeyStore, KeyLookup, MigrationFaultPoint, MigrationPhase,
+    MigrationProgress, SecretStoreDbKeyStore, DB_ENCRYPTION_KEY_SECRET_KEY,
+    SQLITE_PLAINTEXT_HEADER,
 };
 pub use error::{HearthError, ProviderErrorKind, Result};
 pub use outbox::{

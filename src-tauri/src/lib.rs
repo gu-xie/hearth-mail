@@ -122,6 +122,9 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "take_pending_mailto_links",
     "get_default_mail_app_status",
     "set_default_mail_app",
+    "get_storage_status",
+    "reset_encrypted_mail_cache",
+    "retry_unlock_storage",
     "set_window_menu_visible",
     "toggle_window_menu",
 ];
@@ -450,6 +453,9 @@ fn evaluate_quit_guard(app_handle: &tauri::AppHandle) -> lifecycle::QuitDecision
     let (in_flight, queued, allow_quit_with_queued) = app_handle
         .try_state::<AppState>()
         .map(|s| {
+            if !s.is_storage_ready() {
+                return (0, 0, false);
+            }
             let intents_in_flight = hearth_core::count_in_flight_send_intents(&s.db).unwrap_or(0);
             let queue_sending = hearth_core::count_sending_sends(&s.db).unwrap_or(0);
             let queue_queued = hearth_core::count_queued_sends(&s.db).unwrap_or(0);
@@ -463,14 +469,101 @@ fn evaluate_quit_guard(app_handle: &tauri::AppHandle) -> lifecycle::QuitDecision
     lifecycle::quit_guard_for_sends(in_flight, queued, allow_quit_with_queued)
 }
 
+struct QuitCleanupGuard;
+
+impl Drop for QuitCleanupGuard {
+    fn drop(&mut self) {
+        lifecycle::cleanup_on_quit();
+    }
+}
+
+/// Starts DB-dependent background workers (`SyncScheduler`, `SendDispatcher`, crash recovery,
+/// reclassify, backfills) exactly once once local mail storage is unlocked and ready.
+pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppState) {
+    if !state.is_storage_ready() || !state.try_mark_runtime_started() {
+        return;
+    }
+
+    // HEA-25: any send still marked pending after a prior crash has an
+    // unknown delivery outcome until verified in Sent.
+    let _ = hearth_core::recover_stale_pending_send_intents(
+        &state.db,
+        chrono::Duration::seconds(0),
+    );
+    // #121: any queued mutation left in `in_flight` after a prior crash or force-quit
+    // must return to `pending` so the scheduler drains it on startup.
+    let _ = hearth_ops::OpEngine::new(state.db.clone()).recover_in_flight_ops();
+    state.sync_account_recovery_manifest();
+
+    let sink: Arc<dyn commands::HearthEventSink> =
+        Arc::new(commands::TauriEventSink::new(app_handle.clone()));
+    let _ = notifications::install_notification_delegate(app_handle.clone());
+    let initial_notifications_enabled = state
+        .read_config()
+        .map(|cfg| cfg.notifications.enabled)
+        .unwrap_or(false);
+    let _ = notifications::request_permission_if_needed(
+        &state.db,
+        initial_notifications_enabled,
+        state.demo_mode,
+    );
+    if !state.demo_mode
+        && (state.db.needs_v6_reclassify().unwrap_or(false)
+            || state.db.needs_v4_reclassify().unwrap_or(false))
+    {
+        let reclass_state = state.clone();
+        let reclass_sink = Arc::clone(&sink);
+        tauri::async_runtime::spawn(async move {
+            if reclass_state.db.needs_v6_reclassify().unwrap_or(false) {
+                let _ = commands::run_v6_reclassify_if_needed(
+                    &reclass_state,
+                    reclass_sink.as_ref(),
+                )
+                .await;
+            }
+            if reclass_state.db.needs_v4_reclassify().unwrap_or(false) {
+                let _ = commands::run_v4_reclassify_if_needed(
+                    &reclass_state,
+                    reclass_sink.as_ref(),
+                )
+                .await;
+            }
+        });
+    }
+    let scheduler = sync_scheduler::SyncScheduler::spawn(state.clone(), Arc::clone(&sink));
+    state.set_sync_scheduler_sender(scheduler.sender());
+    app_handle.manage(scheduler);
+    send_dispatcher::install_system_wake_observer(Arc::clone(&state.send_dispatcher_notify));
+    let dispatcher = send_dispatcher::SendDispatcher::spawn(state.clone(), Arc::clone(&sink));
+    app_handle.manage(dispatcher);
+    {
+        let backfill_state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            // Wait briefly so first paint completes without SQLite contention.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            commands::run_contact_backfill_background(&backfill_state).await;
+        });
+    }
+    if !state.demo_mode {
+        let sent_backfill_state = state.clone();
+        let sent_backfill_sink = Arc::clone(&sink);
+        tauri::async_runtime::spawn(async move {
+            // Start after initial Inbox sync gets going so Sent backfill never blocks Inbox.
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            commands::run_sent_backfill_background(&sent_backfill_state, sent_backfill_sink).await;
+        });
+    }
+}
+
 /// Evaluates the quit guard for an explicit quit request (e.g. Windows File -> Exit or tray Quit).
 ///
-/// - `AllowQuit`: destroys pop-out windows and exits the application cleanly.
+/// - `AllowQuit`: destroys pop-out windows, purges ephemeral preview files, and exits cleanly.
 /// - `WarnPendingSends`: restores/focuses `main` and emits `hearth://quit-requested-with-in-flight`.
 /// - `PromptQueuedSends`: restores/focuses `main` and emits `hearth://quit-requested-with-queued`.
 pub(crate) fn request_quit_with_guard(app_handle: &tauri::AppHandle) {
     match evaluate_quit_guard(app_handle) {
         lifecycle::QuitDecision::AllowQuit => {
+            lifecycle::cleanup_on_quit();
             for (label, window) in app_handle.webview_windows() {
                 if label != "main" {
                     let _ = window.destroy();
@@ -503,27 +596,24 @@ pub(crate) fn request_quit_with_guard(app_handle: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _quit_cleanup_guard = QuitCleanupGuard;
+
     if is_smoke_test_requested() {
         let rt = tokio::runtime::Runtime::new().expect("failed to start tokio runtime for smoke test");
         let code = rt.block_on(async {
             let db_path = state::resolve_db_path();
             let cfg_path = state::resolve_config_path();
-            let db = match hearth_core::Database::open_file(&db_path) {
-                Ok(db) => db,
-                Err(err) => {
-                    eprintln!("smoke test failed opening database: {err}");
-                    return 1;
-                }
-            };
-            let secrets = std::sync::Arc::new(hearth_core::InMemorySecretStore::new());
-            let app_state = match AppState::with_mode(db, secrets, cfg_path, true) {
+            let secrets: Arc<dyn hearth_core::SecretStore> =
+                Arc::new(hearth_core::InMemorySecretStore::new());
+            let app_state = match AppState::from_paths_and_secrets(db_path, secrets, cfg_path, true)
+            {
                 Ok(s) => s,
                 Err(err) => {
                     eprintln!("smoke test failed initializing AppState: {err}");
                     return 1;
                 }
             };
-            match smoke::run_smoke_test(app_state).await {
+            let exit_code = match smoke::run_smoke_test(app_state).await {
                 Ok(report) => {
                     println!(
                         "{}",
@@ -536,7 +626,9 @@ pub fn run() {
                     eprintln!("smoke test failed: {err}");
                     1
                 }
-            }
+            };
+            lifecycle::cleanup_on_quit();
+            exit_code
         });
         std::process::exit(code);
     }
@@ -576,81 +668,39 @@ pub fn run() {
                 window_craft::apply_main_window_startup_craft(&main_window, initial_theme);
             }
 
-            // HEA-25: any send still marked pending after a prior crash has an
-            // unknown delivery outcome until verified in Sent.
-            let _ = hearth_core::recover_stale_pending_send_intents(
-                &scheduler_state.db,
-                chrono::Duration::seconds(0),
-            );
-            // #121: any queued mutation left in `in_flight` after a prior crash or force-quit
-            // must return to `pending` so the scheduler drains it on startup.
-            let _ = hearth_ops::OpEngine::new(scheduler_state.db.clone()).recover_in_flight_ops();
+            if scheduler_state.is_storage_ready() {
+                start_unlocked_runtime(app.handle(), scheduler_state.clone());
+            } else if scheduler_state.is_storage_migrating() {
+                let mig_state = scheduler_state.clone();
+                let mig_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+                    let timer_state = mig_state.clone();
+                    let timer_app = mig_app.clone();
+                    let timer_handle = tauri::async_runtime::spawn(async move {
+                        tokio::select! {
+                            _ = &mut done_rx => {}
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                                if let Some(visible) = timer_state.mark_migration_progress_visible() {
+                                    let _ = timer_app.emit(events::EVENT_STORAGE_STATUS, visible);
+                                }
+                            }
+                        }
+                    });
 
-            let sink: Arc<dyn commands::HearthEventSink> =
-                Arc::new(commands::TauriEventSink::new(app.handle().clone()));
-            let _ = notifications::install_notification_delegate(app.handle().clone());
-            let initial_notifications_enabled = scheduler_state
-                .read_config()
-                .map(|cfg| cfg.notifications.enabled)
-                .unwrap_or(false);
-            let _ = notifications::request_permission_if_needed(
-                &scheduler_state.db,
-                initial_notifications_enabled,
-                scheduler_state.demo_mode,
-            );
-            if !scheduler_state.demo_mode
-                && (scheduler_state.db.needs_v6_reclassify().unwrap_or(false)
-                    || scheduler_state.db.needs_v4_reclassify().unwrap_or(false))
-            {
-                let reclass_state = scheduler_state.clone();
-                let reclass_sink = Arc::clone(&sink);
-                tauri::async_runtime::spawn(async move {
-                    if reclass_state.db.needs_v6_reclassify().unwrap_or(false) {
-                        let _ = commands::run_v6_reclassify_if_needed(
-                            &reclass_state,
-                            reclass_sink.as_ref(),
-                        )
+                    let final_status = mig_state
+                        .complete_pending_migration_at(&attachments::preview_cache_root(), None)
                         .await;
+                    let _ = done_tx.send(());
+                    let _ = timer_handle.await;
+
+                    if final_status.status == events::StorageLifecycleState::Ready {
+                        start_unlocked_runtime(&mig_app, mig_state.clone());
                     }
-                    if reclass_state.db.needs_v4_reclassify().unwrap_or(false) {
-                        let _ = commands::run_v4_reclassify_if_needed(
-                            &reclass_state,
-                            reclass_sink.as_ref(),
-                        )
-                        .await;
-                    }
+                    let _ = mig_app.emit(events::EVENT_STORAGE_STATUS, final_status);
                 });
             }
-            let scheduler =
-                sync_scheduler::SyncScheduler::spawn(scheduler_state.clone(), Arc::clone(&sink));
-            scheduler_state.set_sync_scheduler_sender(scheduler.sender());
-            app.manage(scheduler);
-            send_dispatcher::install_system_wake_observer(Arc::clone(
-                &scheduler_state.send_dispatcher_notify,
-            ));
-            let dispatcher = send_dispatcher::SendDispatcher::spawn(
-                scheduler_state.clone(),
-                Arc::clone(&sink),
-            );
-            app.manage(dispatcher);
-            {
-                let backfill_state = scheduler_state.clone();
-                tauri::async_runtime::spawn(async move {
-                    // Wait briefly so first paint completes without SQLite contention.
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    commands::run_contact_backfill_background(&backfill_state).await;
-                });
-            }
-            if !scheduler_state.demo_mode {
-                let sent_backfill_state = scheduler_state.clone();
-                let sent_backfill_sink = Arc::clone(&sink);
-                tauri::async_runtime::spawn(async move {
-                    // Start after initial Inbox sync gets going so Sent backfill never blocks Inbox.
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    commands::run_sent_backfill_background(&sent_backfill_state, sent_backfill_sink)
-                        .await;
-                });
-            }
+
             updater::spawn_auto_checker(app.handle().clone());
             mailto::setup_deep_link_handler(app);
             default_mail::ensure_registered_on_startup();
@@ -720,6 +770,7 @@ pub fn run() {
                         // quits the app while honoring the pending/queued send interlock.
                         match evaluate_quit_guard(window.app_handle()) {
                             lifecycle::QuitDecision::AllowQuit => {
+                                lifecycle::cleanup_on_quit();
                                 let app_handle = window.app_handle();
                                 for (label, other) in app_handle.webview_windows() {
                                     if label != window.label() {
@@ -860,6 +911,9 @@ pub fn run() {
             mailto::take_pending_mailto_links,
             default_mail::get_default_mail_app_status,
             default_mail::set_default_mail_app,
+            commands::get_storage_status,
+            commands::reset_encrypted_mail_cache,
+            commands::retry_unlock_storage,
             window_menu::set_window_menu_visible,
             window_menu::toggle_window_menu,
         ])
@@ -881,10 +935,12 @@ pub fn run() {
                     }
                 }
             }
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            if let tauri::RunEvent::ExitRequested { ref api, code, .. } = event {
                 if code.is_none() {
                     match evaluate_quit_guard(app_handle) {
-                        lifecycle::QuitDecision::AllowQuit => {}
+                        lifecycle::QuitDecision::AllowQuit => {
+                            lifecycle::cleanup_on_quit();
+                        }
                         lifecycle::QuitDecision::WarnPendingSends {
                             in_flight_count,
                             message,
@@ -909,6 +965,9 @@ pub fn run() {
                         }
                     }
                 }
+            }
+            if let tauri::RunEvent::Exit = event {
+                lifecycle::cleanup_on_quit();
             }
         });
 }
@@ -1012,6 +1071,7 @@ mod tests {
             events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
             events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
             events::EVENT_MAILTO_OPEN,
+            events::EVENT_STORAGE_STATUS,
             EVENT_MENU,
         ];
         for e in events {

@@ -415,6 +415,8 @@ impl Database {
         Self::init(conn, false)
     }
 
+    /// Opens an unencrypted SQLite file database (used by tests and plaintext fallback).
+    /// Production callers should open databases via [`crate::open_or_migrate_encrypted_db`].
     pub fn open_file(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -423,10 +425,67 @@ impl Database {
         Self::init(conn, true)
     }
 
+    /// Opens (or creates) a SQLCipher-encrypted SQLite database keyed with `key`.
+    ///
+    /// Applies `PRAGMA key = "x'<64-hex>'"` as the very first statement, immediately sets
+    /// `PRAGMA temp_store = MEMORY`, and verifies the key unlocks the database before
+    /// executing any write pragma or schema migration so an existing encrypted file is never
+    /// modified on a wrong key.
+    pub fn open_encrypted_with_key(
+        path: &Path,
+        key: &crate::db_crypto::DbKey,
+    ) -> std::result::Result<Self, crate::db_crypto::DbUnlockError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    crate::db_crypto::DbUnlockError::OpenFailed(format!(
+                        "failed creating database directory: {e}"
+                    ))
+                })?;
+            }
+        }
+        let conn = Connection::open(path).map_err(|e| {
+            crate::db_crypto::DbUnlockError::OpenFailed(format!("failed opening database: {e}"))
+        })?;
+        crate::db_crypto::apply_sqlcipher_key(&conn, key)
+            .map_err(crate::db_crypto::DbUnlockError::OpenFailed)?;
+        crate::db_crypto::verify_key_unlocks(&conn)?;
+        Self::init(conn, true).map_err(|e| crate::db_crypto::DbUnlockError::OpenFailed(e.to_string()))
+    }
+
+    /// Atomically swaps the inner SQLite connection of `self` with `next`'s connection.
+    ///
+    /// Because [`Database`] is an `Arc<Mutex<Connection>>` shared across cloned handles
+    /// (`AppState`, mail providers, sync scheduler, send dispatcher), replacing the connection
+    /// in place lets all holders switch seamlessly after deferred migration or recovery reset.
+    pub fn replace_connection(&self, next: Database) -> Result<()> {
+        if Arc::ptr_eq(&self.conn, &next.conn) {
+            return Ok(());
+        }
+        let placeholder = Connection::open_in_memory()?;
+        let replacement = {
+            let mut next_guard = next
+                .conn
+                .lock()
+                .map_err(|_| HearthError::Config("replacement database lock poisoned".to_string()))?;
+            std::mem::replace(&mut *next_guard, placeholder)
+        };
+        let mut self_guard = self
+            .conn
+            .lock()
+            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
+        *self_guard = replacement;
+        Ok(())
+    }
+
     fn init(conn: Connection, enable_wal: bool) -> Result<Self> {
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         if enable_wal {
             conn.pragma_update(None, "journal_mode", "WAL")?;
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+            conn.pragma_update(None, "cache_size", -32_000i64)?;
+            conn.pragma_update(None, "wal_autocheckpoint", 4000i64)?;
         }
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),

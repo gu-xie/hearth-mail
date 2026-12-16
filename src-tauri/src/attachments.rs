@@ -23,6 +23,7 @@ pub async fn open_attachment_in_provider(
     thread_id: String,
     message_id: String,
 ) -> Result<(), String> {
+    state.ensure_storage_ready()?;
     if state.demo_mode {
         return Err("Attachments are unavailable in demo mode.".into());
     }
@@ -62,7 +63,7 @@ mod tests {
 }
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -77,6 +78,9 @@ const MAX_INLINE_TEXT_BYTES: usize = 512 * 1024;
 const MAX_INLINE_CID_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOTAL_INLINE_CID_BYTES: usize = 25 * 1024 * 1024;
 const MAX_INLINE_CID_REQUESTS: usize = 64;
+const MAX_MEMORY_PREVIEW_CACHE_ENTRIES: usize = 32;
+const MAX_MEMORY_PREVIEW_CACHE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MEMORY_PREVIEW_CACHE_ENTRY_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,18 +111,83 @@ pub struct AttachmentPreviewResult {
     pub text_content: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct PreviewCacheMeta {
-    filename: String,
-    mime_type: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedPreview {
-    path: PathBuf,
     filename: String,
     mime_type: String,
     bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct MemoryPreviewCache {
+    entries: HashMap<String, CachedPreview>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl MemoryPreviewCache {
+    fn get(&mut self, key: &str) -> Option<CachedPreview> {
+        let hit = self.entries.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.to_string());
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: String, item: CachedPreview) {
+        if item.bytes.len() > MAX_MEMORY_PREVIEW_CACHE_ENTRY_BYTES {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        }
+        while (self.entries.len() >= MAX_MEMORY_PREVIEW_CACHE_ENTRIES
+            || self.total_bytes.saturating_add(item.bytes.len())
+                > MAX_MEMORY_PREVIEW_CACHE_TOTAL_BYTES)
+            && !self.order.is_empty()
+        {
+            if let Some(oldest) = self.order.pop_front() {
+                if let Some(removed) = self.entries.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+                }
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(item.bytes.len());
+        self.order.push_back(key.clone());
+        self.entries.insert(key, item);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+static MEMORY_PREVIEW_CACHE: OnceLock<Mutex<MemoryPreviewCache>> = OnceLock::new();
+
+fn memory_preview_cache() -> &'static Mutex<MemoryPreviewCache> {
+    MEMORY_PREVIEW_CACHE.get_or_init(|| Mutex::new(MemoryPreviewCache::default()))
+}
+
+pub fn clear_memory_preview_cache() {
+    if let Ok(mut cache) = memory_preview_cache().lock() {
+        cache.clear();
+    }
+}
+
+fn read_memory_preview_cache(key: &str) -> Option<CachedPreview> {
+    memory_preview_cache().lock().ok()?.get(key)
+}
+
+fn write_memory_preview_cache(key: String, item: CachedPreview) {
+    if let Ok(mut cache) = memory_preview_cache().lock() {
+        cache.insert(key, item);
+    }
 }
 
 const BASE64_STANDARD_ALPHABET: &[u8; 64] =
@@ -228,10 +297,13 @@ pub(crate) fn preview_cache_root() -> PathBuf {
     std::env::temp_dir().join("hearth-mail-previews")
 }
 
+/// Clears both the in-memory preview cache and any on-disk ephemeral / legacy preview files.
 pub fn clear_preview_cache() -> Result<(), String> {
+    clear_memory_preview_cache();
     clear_preview_cache_at(&preview_cache_root())
 }
 
+/// Removes all ephemeral and legacy plaintext attachment preview files under `root`.
 pub fn clear_preview_cache_at(root: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(root) {
         Ok(()) => Ok(()),
@@ -326,11 +398,12 @@ fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn write_preview_cache_at(
+/// Materializes an ephemeral private temp file strictly for handing off to native OS
+/// Quick Look (`qlmanage` / Windows ShellExec). Purged on app quit and on next startup.
+fn write_ephemeral_native_preview_at(
     root: &Path,
     key: &str,
     filename: &str,
-    mime_type: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, String> {
     ensure_private_dir(root)?;
@@ -340,40 +413,7 @@ fn write_preview_cache_at(
     let safe_name = safe_filename(filename);
     let payload_path = item_dir.join(&safe_name);
     write_private_file_atomic(&payload_path, bytes)?;
-
-    let meta = PreviewCacheMeta {
-        filename: safe_name,
-        mime_type: mime_type.to_string(),
-    };
-    let meta_bytes =
-        serde_json::to_vec(&meta).map_err(|e| format!("Could not serialize preview metadata: {e}"))?;
-    let meta_path = root.join(format!("{key}.meta.json"));
-    write_private_file_atomic(&meta_path, &meta_bytes)?;
-
     Ok(payload_path)
-}
-
-fn read_preview_cache_at(root: &Path, key: &str) -> Option<CachedPreview> {
-    let meta_path = root.join(format!("{key}.meta.json"));
-    let meta_info = std::fs::symlink_metadata(&meta_path).ok()?;
-    if !meta_info.file_type().is_file() {
-        return None;
-    }
-    let meta_raw = std::fs::read(&meta_path).ok()?;
-    let meta: PreviewCacheMeta = serde_json::from_slice(&meta_raw).ok()?;
-    let safe_name = safe_filename(&meta.filename);
-    let payload_path = root.join(key).join(&safe_name);
-    let payload_info = std::fs::symlink_metadata(&payload_path).ok()?;
-    if !payload_info.file_type().is_file() {
-        return None;
-    }
-    let bytes = std::fs::read(&payload_path).ok()?;
-    Some(CachedPreview {
-        path: payload_path,
-        filename: safe_name,
-        mime_type: meta.mime_type,
-        bytes,
-    })
 }
 
 fn open_native_quick_look(path: &Path) -> Result<(), String> {
@@ -409,10 +449,11 @@ fn open_native_quick_look(path: &Path) -> Result<(), String> {
 }
 
 fn build_preview_result<F>(
+    cache_root: &Path,
+    cache_key: &str,
     filename: String,
     mime_type: String,
     bytes: &[u8],
-    cached_path: &Path,
     open_native: bool,
     launch_native: F,
 ) -> Result<AttachmentPreviewResult, String>
@@ -448,7 +489,9 @@ where
             text_content: Some(String::from_utf8_lossy(bytes).into_owned()),
         }),
         None => {
-            launch_native(cached_path)?;
+            let ephemeral_path =
+                write_ephemeral_native_preview_at(cache_root, cache_key, &filename, bytes)?;
+            launch_native(&ephemeral_path)?;
             Ok(AttachmentPreviewResult {
                 mode: AttachmentPreviewMode::NativeQuickLook,
                 inline_kind: None,
@@ -672,6 +715,7 @@ async fn download_provider_attachment(
 
 #[tauri::command]
 pub async fn list_message_attachments(state: State<'_, AppState>, thread_id: String, message_id: String) -> Result<Vec<AttachmentInfo>, String> {
+    state.ensure_storage_ready()?;
     let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
     list_provider_attachments(&state, &account, &provider_id).await
 }
@@ -685,6 +729,7 @@ pub async fn resolve_message_inline_images(
     message_id: String,
     content_ids: Vec<String>,
 ) -> Result<HashMap<String, String>, String> {
+    state.ensure_storage_ready()?;
     let mut normalized: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for raw in content_ids {
@@ -820,6 +865,7 @@ fn write_attachment_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), Str
 
 #[tauri::command]
 pub async fn save_message_attachment(app: AppHandle, state: State<'_, AppState>, thread_id: String, message_id: String, part_id: String, request_id: String) -> Result<String, String> {
+    state.ensure_storage_ready()?;
     let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
     let mut cancelled = register_download(&request_id)?;
     let result = async {
@@ -862,6 +908,7 @@ pub async fn preview_message_attachment(
     request_id: String,
     open_native: Option<bool>,
 ) -> Result<AttachmentPreviewResult, String> {
+    state.ensure_storage_ready()?;
     let (account, provider_id) = attachment_context(&state, &thread_id, &message_id)?;
     let mut cancelled = register_download(&request_id)?;
     let force_native = open_native.unwrap_or(false);
@@ -870,7 +917,7 @@ pub async fn preview_message_attachment(
         let cache_root = preview_cache_root();
         let cache_key = preview_cache_key(&account.id, &thread_id, &message_id, &part_id);
 
-        let cached = if let Some(hit) = read_preview_cache_at(&cache_root, &cache_key) {
+        let cached = if let Some(hit) = read_memory_preview_cache(&cache_key) {
             hit
         } else {
             progress(&app, &request_id, "preparing");
@@ -894,14 +941,13 @@ pub async fn preview_message_attachment(
                 return Err("Preview cancelled.".into());
             }
 
-            let path =
-                write_preview_cache_at(&cache_root, &cache_key, &filename, &mime_type, &bytes)?;
-            CachedPreview {
-                path,
+            let entry = CachedPreview {
                 filename,
                 mime_type,
                 bytes,
-            }
+            };
+            write_memory_preview_cache(cache_key.clone(), entry.clone());
+            entry
         };
 
         if cancelled.try_recv().is_ok() {
@@ -909,10 +955,11 @@ pub async fn preview_message_attachment(
         }
 
         build_preview_result(
+            &cache_root,
+            &cache_key,
             cached.filename,
             cached.mime_type,
             &cached.bytes,
-            &cached.path,
             force_native,
             open_native_quick_look,
         )
@@ -1196,59 +1243,48 @@ mod extra_tests {
     }
 
     #[test]
-    fn preview_cache_writes_private_permissions_and_returns_instant_hits() {
-        let root = std::env::temp_dir().join(format!("hearth-preview-cache-{}", uuid::Uuid::new_v4()));
+    fn memory_preview_cache_returns_instant_hits_and_clears_completely() {
+        let mut cache = MemoryPreviewCache::default();
         let key_a = preview_cache_key("acc-1", "thr-1", "msg-1", "1.2");
         let key_b = preview_cache_key("acc-1", "thr-1", "msg-1", "1.3");
         assert_ne!(key_a, key_b);
         assert_eq!(key_a.len(), 64);
 
-        assert!(read_preview_cache_at(&root, &key_a).is_none());
+        assert!(cache.get(&key_a).is_none());
 
-        let payload = b"%PDF-1.7 sample";
-        let cached_path = write_preview_cache_at(
-            &root,
-            &key_a,
-            "../../evil/quarterly.pdf",
-            "application/pdf",
-            payload,
-        )
-        .expect("write preview cache");
-        assert_eq!(cached_path.file_name().unwrap(), "quarterly.pdf");
-        assert!(cached_path.starts_with(&root));
+        let payload = b"%PDF-1.7 sample".to_vec();
+        cache.insert(
+            key_a.clone(),
+            CachedPreview {
+                filename: "quarterly.pdf".into(),
+                mime_type: "application/pdf".into(),
+                bytes: payload.clone(),
+            },
+        );
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let file_mode = std::fs::metadata(&cached_path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(file_mode, 0o600);
-            let dir_mode = std::fs::metadata(cached_path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(dir_mode, 0o700);
-        }
-
-        let hit = read_preview_cache_at(&root, &key_a).expect("cache hit");
+        let hit = cache.get(&key_a).expect("memory cache hit");
         assert_eq!(hit.filename, "quarterly.pdf");
         assert_eq!(hit.mime_type, "application/pdf");
         assert_eq!(hit.bytes, payload);
-        assert_eq!(hit.path, cached_path);
 
-        let _ = std::fs::remove_dir_all(&root);
+        cache.clear();
+        assert!(cache.get(&key_a).is_none());
+        assert_eq!(cache.total_bytes, 0);
     }
 
     #[test]
-    fn build_preview_result_routes_inline_and_native_quick_look() {
-        let path = PathBuf::from("/tmp/hearth-test/sample.pdf");
+    fn inline_previews_never_write_to_disk_and_native_quick_look_files_purge_on_quit() {
+        let root =
+            std::env::temp_dir().join(format!("hearth-preview-cache-{}", uuid::Uuid::new_v4()));
+        let key = preview_cache_key("acc-1", "thr-1", "msg-1", "1.2");
 
-        // Inline image
+        // Inline image: returns base64 from memory and creates NO files or directories on disk.
         let img = build_preview_result(
+            &root,
+            &key,
             "shot.png".into(),
             "image/png".into(),
             b"png-bytes",
-            &path,
             false,
             |_| panic!("should not launch native"),
         )
@@ -1258,13 +1294,15 @@ mod extra_tests {
         assert_eq!(img.data_base64.as_deref(), Some("cG5nLWJ5dGVz"));
         assert_eq!(img.text_content, None);
         assert_eq!(img.size_bytes, 9);
+        assert!(!root.exists(), "inline preview must not write anything to disk");
 
-        // Inline text
+        // Inline text: returns text from memory and creates NO files on disk.
         let txt = build_preview_result(
+            &root,
+            &key,
             "notes.txt".into(),
             "text/plain".into(),
             b"hello world",
-            &path,
             false,
             |_| panic!("should not launch native"),
         )
@@ -1273,14 +1311,16 @@ mod extra_tests {
         assert_eq!(txt.inline_kind, Some(AttachmentInlineKind::Text));
         assert_eq!(txt.data_base64, None);
         assert_eq!(txt.text_content.as_deref(), Some("hello world"));
+        assert!(!root.exists(), "inline text preview must not write anything to disk");
 
-        // Forced native Quick Look on an otherwise-inlineable PDF
+        // Forced native Quick Look on an otherwise-inlineable PDF writes an ephemeral private file.
         let mut launched_path = None;
         let native = build_preview_result(
-            "report.pdf".into(),
+            &root,
+            &key,
+            "../../evil/report.pdf".into(),
             "application/pdf".into(),
-            b"%PDF-1.7",
-            &path,
+            b"%PDF-1.7-SYNTHETIC-SECRET",
             true,
             |p| {
                 launched_path = Some(p.to_path_buf());
@@ -1292,15 +1332,32 @@ mod extra_tests {
         assert_eq!(native.inline_kind, None);
         assert_eq!(native.data_base64, None);
         assert_eq!(native.text_content, None);
-        assert_eq!(launched_path.as_deref(), Some(path.as_path()));
+        let materialized = launched_path.expect("native Quick Look path");
+        assert_eq!(materialized.file_name().unwrap(), "report.pdf");
+        assert!(materialized.starts_with(&root));
+        assert!(materialized.exists());
 
-        // SVG always routes to native Quick Look even with open_native = false
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&materialized).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let dir_mode = std::fs::metadata(materialized.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        // SVG always routes to native Quick Look even with open_native = false.
         let mut svg_launched = false;
         let svg = build_preview_result(
+            &root,
+            &key,
             "diagram.svg".into(),
             "image/svg+xml".into(),
             b"<svg><script>alert(1)</script></svg>",
-            &path,
             false,
             |_| {
                 svg_launched = true;
@@ -1311,6 +1368,41 @@ mod extra_tests {
         assert!(svg_launched);
         assert_eq!(svg.mode, AttachmentPreviewMode::NativeQuickLook);
         assert_eq!(svg.inline_kind, None);
+
+        // Purging on quit removes all ephemeral Quick Look files completely.
+        crate::lifecycle::cleanup_on_quit_at(&root);
+        assert!(
+            !root.exists(),
+            "no plaintext attachment or preview may remain on disk after quit"
+        );
+    }
+
+    #[test]
+    fn legacy_plaintext_preview_cache_is_cleaned_up_on_migration() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-legacy-preview-cache-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let key = preview_cache_key("acc-1", "thr-legacy", "msg-legacy", "1.1");
+        let item_dir = root.join(&key);
+        std::fs::create_dir_all(&item_dir).unwrap();
+        std::fs::write(
+            item_dir.join("legacy-invoice.pdf"),
+            b"SYNTHETIC-LEGACY-PLAINTEXT-ATTACHMENT",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("{key}.meta.json")),
+            br#"{"filename":"legacy-invoice.pdf","mime_type":"application/pdf"}"#,
+        )
+        .unwrap();
+        assert!(item_dir.join("legacy-invoice.pdf").exists());
+
+        clear_preview_cache_at(&root).expect("cleanup legacy plaintext preview cache");
+        assert!(
+            !root.exists(),
+            "legacy plaintext preview cache files must be deleted during migration"
+        );
     }
 
     #[test]
