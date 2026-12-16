@@ -17,6 +17,9 @@ import {
   type DarkEmailSenderPref,
   type DecisionRequest,
   type DecisionResponse,
+  type DraftAttachmentErrorCode,
+  type DraftAttachmentItem,
+  type DraftAttachmentProgressEvent,
   type DraftReplyMode,
   type DraftRequest,
   type DraftSuggestionKind,
@@ -623,6 +626,84 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(windowCfg.keep_running_in_tray).toBe(true);
     expect(inFlightEv.in_flight_count).toBe(2);
     expect(inFlightEv.message).toContain("2 messages are still sending");
+  });
+
+  it("exposes all 17 draft attachment commands and progress event contracts", () => {
+    expect(HEARTH_COMMANDS.PICK_DRAFT_ATTACHMENTS).toBe("pick_draft_attachments");
+    expect(HEARTH_COMMANDS.ADD_DRAFT_ATTACHMENT_FROM_PATH).toBe("add_draft_attachment_from_path");
+    expect(HEARTH_COMMANDS.ADD_DRAFT_ATTACHMENT_FROM_BYTES).toBe("add_draft_attachment_from_bytes");
+    expect(HEARTH_COMMANDS.CANCEL_DRAFT_ATTACHMENT).toBe("cancel_draft_attachment");
+    expect(HEARTH_COMMANDS.IMPORT_MESSAGE_ATTACHMENT_TO_DRAFT).toBe("import_message_attachment_to_draft");
+    expect(HEARTH_COMMANDS.IMPORT_MESSAGE_INLINE_IMAGE_TO_DRAFT).toBe("import_message_inline_image_to_draft");
+    expect(HEARTH_COMMANDS.LIST_DRAFT_ATTACHMENTS).toBe("list_draft_attachments");
+    expect(HEARTH_COMMANDS.GET_DRAFT_ATTACHMENT_DATA_URL).toBe("get_draft_attachment_data_url");
+    expect(HEARTH_COMMANDS.GET_DRAFT_ATTACHMENT_DATA_URLS_BATCH).toBe("get_draft_attachment_data_urls_batch");
+    expect(HEARTH_COMMANDS.PREVIEW_DRAFT_ATTACHMENT).toBe("preview_draft_attachment");
+    expect(HEARTH_COMMANDS.UPDATE_DRAFT_ATTACHMENT).toBe("update_draft_attachment");
+    expect(HEARTH_COMMANDS.REMOVE_DRAFT_ATTACHMENT).toBe("remove_draft_attachment");
+    expect(HEARTH_COMMANDS.RELEASE_DRAFT_ATTACHMENTS).toBe("release_draft_attachments");
+    expect(HEARTH_COMMANDS.RECONCILE_DRAFT_ATTACHMENTS).toBe("reconcile_draft_attachments");
+    expect(HEARTH_COMMANDS.SWEEP_ORPHAN_DRAFT_ATTACHMENTS).toBe("sweep_orphan_draft_attachments");
+    expect(HEARTH_COMMANDS.CLONE_DRAFT_ATTACHMENTS).toBe("clone_draft_attachments");
+    expect(HEARTH_COMMANDS.MIGRATE_DRAFT_ATTACHMENTS_ACCOUNT).toBe("migrate_draft_attachments_account");
+    expect(HEARTH_EVENTS.DRAFT_ATTACHMENT_PROGRESS).toBe("hearth://draft-attachment-progress");
+
+    expect(typeof hearthApi.pickDraftAttachments).toBe("function");
+    expect(typeof hearthApi.addDraftAttachmentFromPath).toBe("function");
+    expect(typeof hearthApi.addDraftAttachmentFromBytes).toBe("function");
+    expect(typeof hearthApi.cancelDraftAttachment).toBe("function");
+    expect(typeof hearthApi.importMessageAttachmentToDraft).toBe("function");
+    expect(typeof hearthApi.importMessageInlineImageToDraft).toBe("function");
+    expect(typeof hearthApi.listDraftAttachments).toBe("function");
+    expect(typeof hearthApi.getDraftAttachmentDataUrl).toBe("function");
+    expect(typeof hearthApi.getDraftAttachmentDataUrlsBatch).toBe("function");
+    expect(typeof hearthApi.previewDraftAttachment).toBe("function");
+    expect(typeof hearthApi.updateDraftAttachment).toBe("function");
+    expect(typeof hearthApi.removeDraftAttachment).toBe("function");
+    expect(typeof hearthApi.releaseDraftAttachments).toBe("function");
+    expect(typeof hearthApi.reconcileDraftAttachments).toBe("function");
+    expect(typeof hearthApi.sweepOrphanDraftAttachments).toBe("function");
+    expect(typeof hearthApi.cloneDraftAttachments).toBe("function");
+    expect(typeof hearthApi.migrateDraftAttachmentsAccount).toBe("function");
+
+    const codes: DraftAttachmentErrorCode[] = [
+      "blocked_type",
+      "folder_not_supported",
+      "unreadable_file",
+      "download_failed",
+      "storage_write_failed",
+      "too_many_items",
+      "over_limit",
+      "cancelled",
+    ];
+    expect(codes).toHaveLength(8);
+
+    const item: DraftAttachmentItem = {
+      id: "att-1",
+      draft_id: "draft-1",
+      account_id: "acc-1",
+      file_name: "deck.pdf",
+      mime_type: "application/pdf",
+      size: 4096,
+      encoded_size: 5900,
+      sha256: "a".repeat(64),
+      is_inline: false,
+      use_original_size: false,
+      is_image: false,
+      created_at: "2026-12-15T20:00:00Z",
+    };
+    const progressEv: DraftAttachmentProgressEvent = {
+      request_id: "req-1",
+      draft_id: "draft-1",
+      file_name: "deck.pdf",
+      is_inline: false,
+      phase: "copying",
+      percent: 62,
+      bytes_processed: 2540,
+      total_bytes: 4096,
+    };
+    expect(item.encoded_size).toBe(5900);
+    expect(progressEv.percent).toBe(62);
   });
 
   it("exposes DarkEmailMode, DarkEmailSenderPref, and optional LayoutConfig dark-email fields", () => {

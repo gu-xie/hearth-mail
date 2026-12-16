@@ -387,6 +387,11 @@ pub const MIGRATIONS: &[Migration] = &[
         CREATE INDEX IF NOT EXISTS idx_send_queue_account_status
             ON send_queue (account_id, status, send_at ASC);",
     },
+    Migration {
+        version: 11,
+        name: "0011_draft_attachments",
+        sql: include_str!("../migrations/0011_draft_attachments.sql"),
+    },
 ];
 
 /// Thread-safe SQLite database handle for Hearth Mail.
@@ -545,6 +550,7 @@ impl Database {
                     || migration.version == 7
                     || migration.version == 8
                     || migration.version == 10
+                    || migration.version == 11
                 {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
@@ -3236,7 +3242,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3249,6 +3255,8 @@ mod tests {
             "contact_addresses",
             "contact_events",
             "contact_index_state",
+            "draft_attachment_blobs",
+            "draft_attachments",
             "imap_accounts",
             "labels",
             "message_labels",
@@ -3258,6 +3266,7 @@ mod tests {
             "schema_migrations",
             "send_intents",
             "send_queue",
+            "send_queue_attachments",
             "sender_bundle_prefs",
             "sender_rules",
             "thread_labels",
@@ -3276,7 +3285,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3731,7 +3740,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -4039,7 +4048,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4309,7 +4318,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4801,7 +4810,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
 
         let allowlist_count: i64 = db
@@ -4940,7 +4949,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -5010,7 +5019,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -5365,7 +5374,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -5430,7 +5439,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

@@ -3,6 +3,9 @@ import type {
   Account,
   AccountConnectionCheck,
   AccountTabSourceInfo,
+  AddDraftAttachmentFromBytesRequest,
+  AddDraftAttachmentFromPathRequest,
+  AddDraftAttachmentResult,
   AiDiscoveryResult,
   AppConfig,
   AttachmentInfo,
@@ -22,6 +25,7 @@ import type {
   DecisionResponse,
   DefaultMailAppStatus,
   DisconnectAccountResult,
+  DraftAttachmentItem,
   DraftRequest,
   DraftResponse,
   EnqueueOpRequest,
@@ -32,6 +36,8 @@ import type {
   ImapAccountConfig,
   ImapConnectionParams,
   ImapConnectionTestResult,
+  ImportMessageAttachmentRequest,
+  ImportMessageInlineImageRequest,
   InstallLocationStatus,
   ListThreadsRequest,
   MailProviderKind,
@@ -66,6 +72,7 @@ import type {
   Thread,
   UndoQueuedSendResult,
   UpdateCheckResult,
+  UpdateDraftAttachmentRequest,
   UpsertSenderRuleRequest,
   WhatsNewState,
 } from "./types";
@@ -167,6 +174,23 @@ export const HEARTH_COMMANDS = {
   RETRY_UNLOCK_STORAGE: "retry_unlock_storage",
   TOGGLE_WINDOW_MENU: "toggle_window_menu",
   SET_WINDOW_MENU_VISIBLE: "set_window_menu_visible",
+  PICK_DRAFT_ATTACHMENTS: "pick_draft_attachments",
+  ADD_DRAFT_ATTACHMENT_FROM_PATH: "add_draft_attachment_from_path",
+  ADD_DRAFT_ATTACHMENT_FROM_BYTES: "add_draft_attachment_from_bytes",
+  CANCEL_DRAFT_ATTACHMENT: "cancel_draft_attachment",
+  IMPORT_MESSAGE_ATTACHMENT_TO_DRAFT: "import_message_attachment_to_draft",
+  IMPORT_MESSAGE_INLINE_IMAGE_TO_DRAFT: "import_message_inline_image_to_draft",
+  LIST_DRAFT_ATTACHMENTS: "list_draft_attachments",
+  GET_DRAFT_ATTACHMENT_DATA_URL: "get_draft_attachment_data_url",
+  GET_DRAFT_ATTACHMENT_DATA_URLS_BATCH: "get_draft_attachment_data_urls_batch",
+  PREVIEW_DRAFT_ATTACHMENT: "preview_draft_attachment",
+  UPDATE_DRAFT_ATTACHMENT: "update_draft_attachment",
+  REMOVE_DRAFT_ATTACHMENT: "remove_draft_attachment",
+  RELEASE_DRAFT_ATTACHMENTS: "release_draft_attachments",
+  RECONCILE_DRAFT_ATTACHMENTS: "reconcile_draft_attachments",
+  SWEEP_ORPHAN_DRAFT_ATTACHMENTS: "sweep_orphan_draft_attachments",
+  CLONE_DRAFT_ATTACHMENTS: "clone_draft_attachments",
+  MIGRATE_DRAFT_ATTACHMENTS_ACCOUNT: "migrate_draft_attachments_account",
 } as const;
 
 export const hearthApi = {
@@ -635,4 +659,133 @@ export const hearthApi = {
   /** Explicitly shows or hides the native window menu bar on Windows (no-op returning false on macOS). */
   setWindowMenuVisible: (visible: boolean): Promise<boolean> =>
     invoke(HEARTH_COMMANDS.SET_WINDOW_MENU_VISIBLE, { visible }),
+
+  pickDraftAttachments: (imagesOnly?: boolean): Promise<string[]> =>
+    invoke(HEARTH_COMMANDS.PICK_DRAFT_ATTACHMENTS, {
+      imagesOnly: imagesOnly ?? false,
+    }),
+
+  addDraftAttachmentFromPath: (
+    req: AddDraftAttachmentFromPathRequest,
+  ): Promise<AddDraftAttachmentResult> =>
+    invoke(HEARTH_COMMANDS.ADD_DRAFT_ATTACHMENT_FROM_PATH, { req }),
+
+  addDraftAttachmentFromBytes: (
+    req: AddDraftAttachmentFromBytesRequest,
+  ): Promise<AddDraftAttachmentResult> =>
+    invoke(HEARTH_COMMANDS.ADD_DRAFT_ATTACHMENT_FROM_BYTES, { req }),
+
+  cancelDraftAttachment: (requestId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.CANCEL_DRAFT_ATTACHMENT, { requestId }),
+
+  importMessageAttachmentToDraft: (
+    req: ImportMessageAttachmentRequest,
+  ): Promise<AddDraftAttachmentResult> =>
+    invoke(HEARTH_COMMANDS.IMPORT_MESSAGE_ATTACHMENT_TO_DRAFT, { req }),
+
+  importMessageInlineImageToDraft: (
+    req: ImportMessageInlineImageRequest,
+  ): Promise<AddDraftAttachmentResult> =>
+    invoke(HEARTH_COMMANDS.IMPORT_MESSAGE_INLINE_IMAGE_TO_DRAFT, { req }),
+
+  listDraftAttachments: (
+    accountId: string,
+    draftId: string,
+  ): Promise<DraftAttachmentItem[]> =>
+    invoke(HEARTH_COMMANDS.LIST_DRAFT_ATTACHMENTS, { accountId, draftId }),
+
+  getDraftAttachmentDataUrl: (
+    accountId: string,
+    attachmentId: string,
+  ): Promise<string> =>
+    invoke(HEARTH_COMMANDS.GET_DRAFT_ATTACHMENT_DATA_URL, {
+      accountId,
+      attachmentId,
+    }),
+
+  getDraftAttachmentDataUrlsBatch: (
+    accountId: string,
+    attachmentIds: string[],
+  ): Promise<Record<string, string>> =>
+    invoke(HEARTH_COMMANDS.GET_DRAFT_ATTACHMENT_DATA_URLS_BATCH, {
+      accountId,
+      attachmentIds,
+    }),
+
+  previewDraftAttachment: (
+    accountId: string,
+    attachmentId: string,
+    openNative?: boolean,
+  ): Promise<AttachmentPreviewResult> =>
+    invoke(HEARTH_COMMANDS.PREVIEW_DRAFT_ATTACHMENT, {
+      accountId,
+      attachmentId,
+      openNative: openNative ?? false,
+    }),
+
+  updateDraftAttachment: (
+    req: UpdateDraftAttachmentRequest,
+  ): Promise<DraftAttachmentItem> =>
+    invoke(HEARTH_COMMANDS.UPDATE_DRAFT_ATTACHMENT, { req }),
+
+  removeDraftAttachment: (
+    accountId: string,
+    draftId: string,
+    attachmentId: string,
+  ): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.REMOVE_DRAFT_ATTACHMENT, {
+      accountId,
+      draftId,
+      attachmentId,
+    }),
+
+  releaseDraftAttachments: (
+    accountId: string,
+    draftId: string,
+  ): Promise<number> =>
+    invoke(HEARTH_COMMANDS.RELEASE_DRAFT_ATTACHMENTS, { accountId, draftId }),
+
+  reconcileDraftAttachments: (
+    accountId: string,
+    draftId: string,
+    activeAttachmentIds: string[],
+  ): Promise<number> =>
+    invoke(HEARTH_COMMANDS.RECONCILE_DRAFT_ATTACHMENTS, {
+      accountId,
+      draftId,
+      activeAttachmentIds,
+    }),
+
+  sweepOrphanDraftAttachments: (
+    liveDraftIds: string[],
+    graceSeconds?: number | null,
+  ): Promise<number> =>
+    invoke(HEARTH_COMMANDS.SWEEP_ORPHAN_DRAFT_ATTACHMENTS, {
+      liveDraftIds,
+      graceSeconds: graceSeconds ?? null,
+    }),
+
+  cloneDraftAttachments: (
+    accountId: string,
+    sourceDraftId: string,
+    targetDraftId: string,
+  ): Promise<DraftAttachmentItem[]> =>
+    invoke(HEARTH_COMMANDS.CLONE_DRAFT_ATTACHMENTS, {
+      accountId,
+      sourceDraftId,
+      targetDraftId,
+    }),
+
+  migrateDraftAttachmentsAccount: (
+    sourceAccountId: string,
+    sourceDraftId: string,
+    targetAccountId: string,
+    targetDraftId: string,
+  ): Promise<DraftAttachmentItem[]> =>
+    invoke(HEARTH_COMMANDS.MIGRATE_DRAFT_ATTACHMENTS_ACCOUNT, {
+      sourceAccountId,
+      sourceDraftId,
+      targetAccountId,
+      targetDraftId,
+    }),
 };

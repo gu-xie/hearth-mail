@@ -1,16 +1,23 @@
 import type {
   Account,
   AccountTabSource,
+  AddDraftAttachmentFromBytesRequest,
+  AddDraftAttachmentFromPathRequest,
+  AddDraftAttachmentResult,
   AppConfig,
   AttachmentInfo,
+  AttachmentPreviewResult,
   AttachmentSaveResult,
   ConnectImapAccountResult,
+  DraftAttachmentItem,
   DraftRequest,
   DraftResponse,
   FetchedThread,
   ImapAccountConfig,
   ImapConnectionParams,
   ImapConnectionTestResult,
+  ImportMessageAttachmentRequest,
+  ImportMessageInlineImageRequest,
   NetworkLogEntry,
   Operation,
   ReconnectImapAccountRequest,
@@ -23,8 +30,22 @@ import type {
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   Thread,
+  UpdateDraftAttachmentRequest,
   UpsertSenderRuleRequest,
 } from "./contracts/types";
+import {
+  MAX_ATTACHMENT_COUNT,
+  defaultAltTextFromFilename,
+  estimatePartEncodedBytes,
+  extractBasename,
+  inferMimeTypeFromFilename,
+  isBlockedFilename,
+  isInlineEligibleImage,
+  isPreviewableInLightbox,
+  isRasterImageFile,
+  isUnsupportedInlineImage,
+  type DraftAttachmentApi,
+} from "./ui/compose/attachmentTypes";
 import {
   DEFAULT_SENDER_BUNDLE_PREFS,
   DEFAULT_SPLIT_CATEGORIES,
@@ -1319,3 +1340,704 @@ export async function browserFallbackSwitchAccountToAppPassword(
 export async function browserFallbackListImapAccountConfigs(): Promise<ImapAccountConfig[]> {
   return [];
 }
+
+// ---------------------------------------------------------------------------
+// Browser Demo / Vitest Fallback for Compose Phase 2 Draft Attachments (17 cmds)
+// ---------------------------------------------------------------------------
+
+interface DemoDraftBlobRecord {
+  sha256: string;
+  base64: string;
+  size: number;
+  refCount: number;
+}
+
+interface DemoDraftAttachmentRecord {
+  item: DraftAttachmentItem;
+  originalSha256?: string | null;
+  createdAtMs: number;
+}
+
+const demoDraftBlobs = new Map<string, DemoDraftBlobRecord>();
+const demoDraftAttachments = new Map<string, DemoDraftAttachmentRecord>();
+const demoCancelledRequests = new Set<string>();
+let demoDraftAttSeq = 0;
+
+function demoBlobKey(accountId: string, sha256: string): string {
+  return `${accountId}\0${sha256}`;
+}
+
+function demoSimpleHashHex(input: string): string {
+  // Deterministic 64-hex pseudo-SHA-256 for browser demo/tests (real app uses Rust SHA-256).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+    h3 = Math.imul(h3 ^ (c * 31), 0xc2b2ae35) >>> 0;
+    h4 = Math.imul(h4 ^ (c ^ 0x55), 0x27d4eb2d) >>> 0;
+  }
+  const part = (n: number) => n.toString(16).padStart(8, "0");
+  return `${part(h1)}${part(h2)}${part(h3)}${part(h4)}${part(h1 ^ h3)}${part(h2 ^ h4)}${part(h1 + h2 >>> 0)}${part(h3 + h4 >>> 0)}`;
+}
+
+function demoBase64ByteLength(b64: string): number {
+  const cleaned = b64.replace(/\s+/g, "");
+  if (!cleaned) return 0;
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+}
+
+function demoUpsertBlob(
+  accountId: string,
+  base64: string,
+  size: number,
+): string {
+  const sha = demoSimpleHashHex(`${size}:${base64.slice(0, 256)}:${base64.slice(-128)}:${base64.length}`);
+  const key = demoBlobKey(accountId, sha);
+  const existing = demoDraftBlobs.get(key);
+  if (existing) {
+    existing.refCount += 1;
+  } else {
+    demoDraftBlobs.set(key, { sha256: sha, base64, size, refCount: 1 });
+  }
+  return sha;
+}
+
+function demoReleaseBlob(accountId: string, sha256?: string | null): void {
+  if (!sha256) return;
+  const key = demoBlobKey(accountId, sha256);
+  const existing = demoDraftBlobs.get(key);
+  if (!existing) return;
+  existing.refCount -= 1;
+  if (existing.refCount <= 0) {
+    demoDraftBlobs.delete(key);
+  }
+}
+
+function demoExtractPngDimensions(base64: string): { width: number; height: number } | null {
+  try {
+    const raw = atob(base64.slice(0, 64));
+    if (
+      raw.length >= 24 &&
+      raw.charCodeAt(0) === 0x89 &&
+      raw.charCodeAt(1) === 0x50 &&
+      raw.charCodeAt(2) === 0x4e &&
+      raw.charCodeAt(3) === 0x47
+    ) {
+      const width =
+        ((raw.charCodeAt(16) << 24) |
+          (raw.charCodeAt(17) << 16) |
+          (raw.charCodeAt(18) << 8) |
+          raw.charCodeAt(19)) >>>
+        0;
+      const height =
+        ((raw.charCodeAt(20) << 24) |
+          (raw.charCodeAt(21) << 16) |
+          (raw.charCodeAt(22) << 8) |
+          raw.charCodeAt(23)) >>>
+        0;
+      if (width > 0 && height > 0) return { width, height };
+    }
+  } catch {
+    // Ignore non-PNG / malformed base64 in demo fallback.
+  }
+  return null;
+}
+
+function demoBuildAttachmentRecord(params: {
+  accountId: string;
+  draftId: string;
+  fileName: string;
+  mimeType?: string | null;
+  dataBase64: string;
+  requestedInline: boolean;
+  displayWidth?: number | null;
+  altText?: string | null;
+}): AddDraftAttachmentResult {
+  let fileName = params.fileName.trim() || "attachment.bin";
+  if (isBlockedFilename(fileName)) {
+    return {
+      ok: false,
+      item: null,
+      preview_data_url: null,
+      converted_to_attachment: false,
+      error_code: "blocked_type",
+      error_message: "Blocked file type",
+      file_name: fileName,
+      source_path: null,
+      size: demoBase64ByteLength(params.dataBase64),
+      encoded_size: estimatePartEncodedBytes(demoBase64ByteLength(params.dataBase64)),
+    };
+  }
+
+  let existingCount = 0;
+  for (const rec of demoDraftAttachments.values()) {
+    if (
+      rec.item.account_id === params.accountId &&
+      rec.item.draft_id === params.draftId
+    ) {
+      existingCount += 1;
+    }
+  }
+  if (existingCount >= MAX_ATTACHMENT_COUNT) {
+    return {
+      ok: false,
+      item: null,
+      preview_data_url: null,
+      converted_to_attachment: false,
+      error_code: "too_many_items",
+      error_message: "You can attach up to 50 files and images.",
+      file_name: fileName,
+      source_path: null,
+      size: demoBase64ByteLength(params.dataBase64),
+      encoded_size: estimatePartEncodedBytes(demoBase64ByteLength(params.dataBase64)),
+    };
+  }
+
+  let mimeType =
+    params.mimeType?.split(";")[0].trim().toLowerCase() ||
+    inferMimeTypeFromFilename(fileName);
+  let convertedToAttachment = false;
+  let isInline = params.requestedInline;
+
+  if (params.requestedInline) {
+    if (isUnsupportedInlineImage(fileName, mimeType) || !isInlineEligibleImage(fileName, mimeType)) {
+      isInline = false;
+      convertedToAttachment = true;
+    } else if (mimeType === "image/heic" || mimeType === "image/heif" || /\.(heic|heif)$/i.test(fileName)) {
+      mimeType = "image/jpeg";
+      fileName = fileName.replace(/\.(heic|heif)$/i, ".jpg");
+    }
+  }
+
+  const size = demoBase64ByteLength(params.dataBase64);
+  const sha256 = demoUpsertBlob(params.accountId, params.dataBase64, size);
+  const isImage = isRasterImageFile(fileName, mimeType);
+  const id = `demo-att-${++demoDraftAttSeq}`;
+  const contentId = isInline ? `img-${id}@hearth.local` : null;
+
+  let width: number | null = null;
+  let height: number | null = null;
+  let originalWidth: number | null = null;
+  let originalHeight: number | null = null;
+  let originalSize: number | null = null;
+  let originalSha256: string | null = null;
+
+  if (isImage) {
+    const parsedDims = demoExtractPngDimensions(params.dataBase64);
+    const natW = parsedDims?.width ?? 640;
+    const natH = parsedDims?.height ?? 400;
+    if (isInline && natW > 2000) {
+      originalWidth = natW;
+      originalHeight = natH;
+      originalSize = size;
+      originalSha256 = demoUpsertBlob(params.accountId, params.dataBase64, size);
+      width = 2000;
+      height = Math.max(1, Math.round((2000 * natH) / natW));
+    } else {
+      width = natW;
+      height = natH;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const item: DraftAttachmentItem = {
+    id,
+    draft_id: params.draftId,
+    account_id: params.accountId,
+    file_name: fileName,
+    mime_type: mimeType,
+    size,
+    encoded_size: estimatePartEncodedBytes(size),
+    sha256,
+    is_inline: isInline,
+    content_id: contentId,
+    display_width: params.displayWidth ?? width,
+    alt_text: isInline
+      ? (params.altText?.trim() || defaultAltTextFromFilename(fileName))
+      : null,
+    width,
+    height,
+    original_width: originalWidth,
+    original_height: originalHeight,
+    original_size: originalSize,
+    use_original_size: false,
+    is_image: isImage,
+    created_at: nowIso,
+  };
+
+  demoDraftAttachments.set(id, {
+    item,
+    originalSha256,
+    createdAtMs: Date.now(),
+  });
+
+  const previewDataUrl =
+    isImage && mimeType !== "image/svg+xml"
+      ? `data:${mimeType};base64,${params.dataBase64}`
+      : null;
+
+  return {
+    ok: true,
+    item,
+    preview_data_url: previewDataUrl,
+    converted_to_attachment: convertedToAttachment,
+    error_code: null,
+    error_message: null,
+    file_name: fileName,
+    source_path: null,
+    size,
+    encoded_size: item.encoded_size,
+  };
+}
+
+/** Resets in-memory demo draft attachment state (useful in Vitest suites). */
+export function resetDemoDraftAttachments(): void {
+  demoDraftBlobs.clear();
+  demoDraftAttachments.clear();
+  demoCancelledRequests.clear();
+  demoDraftAttSeq = 0;
+}
+
+/** Returns current in-memory demo blob count (useful for dedup & cleanup tests). */
+export function getDemoDraftAttachmentStats(): {
+  attachmentCount: number;
+  blobCount: number;
+} {
+  return {
+    attachmentCount: demoDraftAttachments.size,
+    blobCount: demoDraftBlobs.size,
+  };
+}
+
+const DEMO_FALLBACK_TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+export const browserFallbackDraftAttachmentApi: DraftAttachmentApi = {
+  pickDraftAttachments: async () => [],
+
+  addDraftAttachmentFromPath: async (
+    req: AddDraftAttachmentFromPathRequest,
+  ): Promise<AddDraftAttachmentResult> => {
+    if (demoCancelledRequests.delete(req.request_id)) {
+      return {
+        ok: false,
+        item: null,
+        preview_data_url: null,
+        converted_to_attachment: false,
+        error_code: "cancelled",
+        error_message: "Cancelled",
+        file_name: extractBasename(req.path),
+        source_path: req.path,
+        size: null,
+        encoded_size: null,
+      };
+    }
+    const fileName = extractBasename(req.path) || "file.bin";
+    const mimeType = inferMimeTypeFromFilename(fileName);
+    const dataBase64 = mimeType.startsWith("image/")
+      ? DEMO_FALLBACK_TINY_PNG_BASE64
+      : btoa(`Demo file content for ${fileName}`);
+    const res = demoBuildAttachmentRecord({
+      accountId: req.account_id,
+      draftId: req.draft_id,
+      fileName,
+      mimeType,
+      dataBase64,
+      requestedInline: req.requested_inline,
+      displayWidth: req.display_width,
+    });
+    return { ...res, source_path: req.path };
+  },
+
+  addDraftAttachmentFromBytes: async (
+    req: AddDraftAttachmentFromBytesRequest,
+  ): Promise<AddDraftAttachmentResult> => {
+    if (demoCancelledRequests.delete(req.request_id)) {
+      return {
+        ok: false,
+        item: null,
+        preview_data_url: null,
+        converted_to_attachment: false,
+        error_code: "cancelled",
+        error_message: "Cancelled",
+        file_name: req.file_name,
+        source_path: null,
+        size: null,
+        encoded_size: null,
+      };
+    }
+    return demoBuildAttachmentRecord({
+      accountId: req.account_id,
+      draftId: req.draft_id,
+      fileName: req.file_name,
+      mimeType: req.mime_type,
+      dataBase64: req.data_base64,
+      requestedInline: req.requested_inline,
+      displayWidth: req.display_width,
+      altText: req.alt_text,
+    });
+  },
+
+  cancelDraftAttachment: async (requestId: string): Promise<void> => {
+    demoCancelledRequests.add(requestId);
+  },
+
+  importMessageAttachmentToDraft: async (
+    req: ImportMessageAttachmentRequest,
+  ): Promise<AddDraftAttachmentResult> => {
+    if (demoCancelledRequests.delete(req.request_id)) {
+      return {
+        ok: false,
+        item: null,
+        preview_data_url: null,
+        converted_to_attachment: false,
+        error_code: "cancelled",
+        error_message: "Cancelled",
+        file_name: req.file_name,
+        source_path: null,
+        size: null,
+        encoded_size: null,
+      };
+    }
+    const mimeType = req.mime_type ?? inferMimeTypeFromFilename(req.file_name);
+    const dataBase64 = mimeType.startsWith("image/")
+      ? DEMO_FALLBACK_TINY_PNG_BASE64
+      : btoa(`Forwarded attachment ${req.file_name} (${req.part_id})`);
+    return demoBuildAttachmentRecord({
+      accountId: req.account_id,
+      draftId: req.draft_id,
+      fileName: req.file_name,
+      mimeType,
+      dataBase64,
+      requestedInline: false,
+    });
+  },
+
+  importMessageInlineImageToDraft: async (
+    req: ImportMessageInlineImageRequest,
+  ): Promise<AddDraftAttachmentResult> => {
+    if (demoCancelledRequests.delete(req.request_id)) {
+      return {
+        ok: false,
+        item: null,
+        preview_data_url: null,
+        converted_to_attachment: false,
+        error_code: "cancelled",
+        error_message: "Cancelled",
+        file_name: `${req.original_content_id}.png`,
+        source_path: null,
+        size: null,
+        encoded_size: null,
+      };
+    }
+    return demoBuildAttachmentRecord({
+      accountId: req.account_id,
+      draftId: req.draft_id,
+      fileName: `${req.original_content_id.replace(/[^a-zA-Z0-9._-]/g, "_")}.png`,
+      mimeType: "image/png",
+      dataBase64: DEMO_FALLBACK_TINY_PNG_BASE64,
+      requestedInline: true,
+      altText: req.alt_text,
+    });
+  },
+
+  listDraftAttachments: async (
+    accountId: string,
+    draftId: string,
+  ): Promise<DraftAttachmentItem[]> => {
+    const items: DraftAttachmentItem[] = [];
+    for (const rec of demoDraftAttachments.values()) {
+      if (rec.item.account_id === accountId && rec.item.draft_id === draftId) {
+        items.push({ ...rec.item });
+      }
+    }
+    return items;
+  },
+
+  getDraftAttachmentDataUrl: async (
+    accountId: string,
+    attachmentId: string,
+  ): Promise<string> => {
+    const rec = demoDraftAttachments.get(attachmentId);
+    if (!rec || rec.item.account_id !== accountId) {
+      throw new Error("Draft attachment not found");
+    }
+    if (!rec.item.is_image || rec.item.mime_type === "image/svg+xml") {
+      throw new Error("Attachment is not a safe raster image");
+    }
+    const sha =
+      rec.item.use_original_size && rec.originalSha256
+        ? rec.originalSha256
+        : rec.item.sha256;
+    const blob = demoDraftBlobs.get(demoBlobKey(accountId, sha));
+    if (!blob) {
+      throw new Error("Attachment bytes not found");
+    }
+    return `data:${rec.item.mime_type};base64,${blob.base64}`;
+  },
+
+  getDraftAttachmentDataUrlsBatch: async (
+    accountId: string,
+    attachmentIds: string[],
+  ): Promise<Record<string, string>> => {
+    const out: Record<string, string> = {};
+    for (const id of attachmentIds) {
+      try {
+        out[id] = await browserFallbackDraftAttachmentApi.getDraftAttachmentDataUrl(
+          accountId,
+          id,
+        );
+      } catch {
+        // Skip non-image or missing attachments.
+      }
+    }
+    return out;
+  },
+
+  previewDraftAttachment: async (
+    accountId: string,
+    attachmentId: string,
+    openNative = false,
+  ): Promise<AttachmentPreviewResult> => {
+    const rec = demoDraftAttachments.get(attachmentId);
+    if (!rec || rec.item.account_id !== accountId) {
+      throw new Error("Draft attachment not found");
+    }
+    const sha =
+      rec.item.use_original_size && rec.originalSha256
+        ? rec.originalSha256
+        : rec.item.sha256;
+    const blob = demoDraftBlobs.get(demoBlobKey(accountId, sha));
+    const base64 = blob?.base64 ?? "";
+    const previewable = isPreviewableInLightbox(
+      rec.item.file_name,
+      rec.item.mime_type,
+    );
+    if (openNative || !previewable) {
+      return {
+        mode: "native_quick_look",
+        inline_kind: null,
+        filename: rec.item.file_name,
+        mime_type: rec.item.mime_type,
+        size_bytes: rec.item.size,
+      };
+    }
+    const isPdf =
+      rec.item.mime_type === "application/pdf" ||
+      rec.item.file_name.toLowerCase().endsWith(".pdf");
+    return {
+      mode: "inline",
+      inline_kind: isPdf ? "pdf" : "image",
+      filename: rec.item.file_name,
+      mime_type: rec.item.mime_type,
+      size_bytes: rec.item.size,
+      data_base64: base64,
+    };
+  },
+
+  updateDraftAttachment: async (
+    req: UpdateDraftAttachmentRequest,
+  ): Promise<DraftAttachmentItem> => {
+    const rec = demoDraftAttachments.get(req.attachment_id);
+    if (
+      !rec ||
+      rec.item.account_id !== req.account_id ||
+      rec.item.draft_id !== req.draft_id
+    ) {
+      throw new Error("Draft attachment not found");
+    }
+    const next = { ...rec.item };
+    if (typeof req.is_inline === "boolean") {
+      next.is_inline = req.is_inline;
+      if (req.is_inline && !next.content_id) {
+        next.content_id = `img-${next.id}@hearth.local`;
+      }
+      if (req.is_inline && !next.alt_text) {
+        next.alt_text = defaultAltTextFromFilename(next.file_name);
+      }
+    }
+    if (req.display_width !== undefined) {
+      next.display_width = req.display_width;
+    }
+    if (req.alt_text !== undefined) {
+      next.alt_text = req.alt_text;
+    }
+    if (typeof req.use_original_size === "boolean") {
+      next.use_original_size = req.use_original_size;
+      if (req.use_original_size && next.original_size != null) {
+        next.size = next.original_size;
+        next.encoded_size = estimatePartEncodedBytes(next.original_size);
+        if (next.original_width) next.width = next.original_width;
+        if (next.original_height) next.height = next.original_height;
+      }
+    }
+    rec.item = next;
+    return { ...next };
+  },
+
+  removeDraftAttachment: async (
+    accountId: string,
+    draftId: string,
+    attachmentId: string,
+  ): Promise<boolean> => {
+    const rec = demoDraftAttachments.get(attachmentId);
+    if (
+      !rec ||
+      rec.item.account_id !== accountId ||
+      rec.item.draft_id !== draftId
+    ) {
+      return false;
+    }
+    demoDraftAttachments.delete(attachmentId);
+    demoReleaseBlob(accountId, rec.item.sha256);
+    if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
+      demoReleaseBlob(accountId, rec.originalSha256);
+    }
+    return true;
+  },
+
+  releaseDraftAttachments: async (
+    accountId: string,
+    draftId: string,
+  ): Promise<number> => {
+    let removed = 0;
+    for (const [id, rec] of [...demoDraftAttachments.entries()]) {
+      if (rec.item.account_id === accountId && rec.item.draft_id === draftId) {
+        demoDraftAttachments.delete(id);
+        demoReleaseBlob(accountId, rec.item.sha256);
+        if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
+          demoReleaseBlob(accountId, rec.originalSha256);
+        }
+        removed += 1;
+      }
+    }
+    return removed;
+  },
+
+  reconcileDraftAttachments: async (
+    accountId: string,
+    draftId: string,
+    activeAttachmentIds: string[],
+  ): Promise<number> => {
+    const keep = new Set(activeAttachmentIds);
+    let removed = 0;
+    for (const [id, rec] of [...demoDraftAttachments.entries()]) {
+      if (
+        rec.item.account_id === accountId &&
+        rec.item.draft_id === draftId &&
+        !keep.has(id)
+      ) {
+        demoDraftAttachments.delete(id);
+        demoReleaseBlob(accountId, rec.item.sha256);
+        if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
+          demoReleaseBlob(accountId, rec.originalSha256);
+        }
+        removed += 1;
+      }
+    }
+    return removed;
+  },
+
+  sweepOrphanDraftAttachments: async (
+    liveDraftIds: string[],
+    graceSeconds = 60,
+  ): Promise<number> => {
+    const live = new Set(liveDraftIds);
+    const cutoff = Date.now() - Math.max(0, graceSeconds ?? 60) * 1000;
+    let removed = 0;
+    for (const [id, rec] of [...demoDraftAttachments.entries()]) {
+      if (!live.has(rec.item.draft_id) && rec.createdAtMs <= cutoff) {
+        demoDraftAttachments.delete(id);
+        demoReleaseBlob(rec.item.account_id, rec.item.sha256);
+        if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
+          demoReleaseBlob(rec.item.account_id, rec.originalSha256);
+        }
+        removed += 1;
+      }
+    }
+    return removed;
+  },
+
+  cloneDraftAttachments: async (
+    accountId: string,
+    sourceDraftId: string,
+    targetDraftId: string,
+  ): Promise<DraftAttachmentItem[]> => {
+    const cloned: DraftAttachmentItem[] = [];
+    for (const rec of [...demoDraftAttachments.values()]) {
+      if (
+        rec.item.account_id === accountId &&
+        rec.item.draft_id === sourceDraftId
+      ) {
+        const newId = `demo-att-${++demoDraftAttSeq}`;
+        const blob = demoDraftBlobs.get(demoBlobKey(accountId, rec.item.sha256));
+        if (blob) blob.refCount += 1;
+        if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
+          const origBlob = demoDraftBlobs.get(
+            demoBlobKey(accountId, rec.originalSha256),
+          );
+          if (origBlob) origBlob.refCount += 1;
+        }
+        const copyItem: DraftAttachmentItem = {
+          ...rec.item,
+          id: newId,
+          draft_id: targetDraftId,
+          created_at: new Date().toISOString(),
+        };
+        demoDraftAttachments.set(newId, {
+          item: copyItem,
+          originalSha256: rec.originalSha256,
+          createdAtMs: Date.now(),
+        });
+        cloned.push(copyItem);
+      }
+    }
+    return cloned;
+  },
+
+  migrateDraftAttachmentsAccount: async (
+    sourceAccountId: string,
+    sourceDraftId: string,
+    targetAccountId: string,
+    targetDraftId: string,
+  ): Promise<DraftAttachmentItem[]> => {
+    const migrated: DraftAttachmentItem[] = [];
+    for (const rec of demoDraftAttachments.values()) {
+      if (
+        rec.item.account_id === sourceAccountId &&
+        rec.item.draft_id === sourceDraftId
+      ) {
+        if (sourceAccountId !== targetAccountId) {
+          const srcBlob = demoDraftBlobs.get(
+            demoBlobKey(sourceAccountId, rec.item.sha256),
+          );
+          if (srcBlob) {
+            demoUpsertBlob(targetAccountId, srcBlob.base64, srcBlob.size);
+            demoReleaseBlob(sourceAccountId, rec.item.sha256);
+          }
+          if (rec.originalSha256 && rec.originalSha256 !== rec.item.sha256) {
+            const origBlob = demoDraftBlobs.get(
+              demoBlobKey(sourceAccountId, rec.originalSha256),
+            );
+            if (origBlob) {
+              demoUpsertBlob(targetAccountId, origBlob.base64, origBlob.size);
+              demoReleaseBlob(sourceAccountId, rec.originalSha256);
+            }
+          }
+        }
+        rec.item = {
+          ...rec.item,
+          account_id: targetAccountId,
+          draft_id: targetDraftId,
+        };
+        migrated.push({ ...rec.item });
+      }
+    }
+    return migrated;
+  },
+};

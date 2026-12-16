@@ -3,7 +3,9 @@ pub mod config;
 pub mod contact_index;
 pub mod db;
 pub mod db_crypto;
+pub mod draft_attachments;
 pub mod error;
+pub mod mime_builder;
 pub mod outbox;
 pub mod privacy;
 pub mod secrets;
@@ -55,7 +57,27 @@ pub use db_crypto::{
     MigrationProgress, SecretStoreDbKeyStore, DB_ENCRYPTION_KEY_SECRET_KEY,
     SQLITE_PLAINTEXT_HEADER,
 };
+pub use draft_attachments::{
+    clone_draft_attachments, count_draft_attachments, delete_account_draft_attachments,
+    delete_account_draft_attachments_in_conn, generate_inline_content_id, get_draft_attachment,
+    get_draft_attachment_bytes, get_draft_attachment_bytes_batch,
+    get_send_queue_attachment_counts, get_send_queue_attachment_counts_batch,
+    insert_draft_attachment, list_draft_attachments, list_draft_attachments_by_ids,
+    migrate_draft_attachments_account, reconcile_draft_attachments, release_draft_attachments,
+    remove_draft_attachment, resolve_outgoing_attachments_by_ids, resolve_send_queue_attachments,
+    sweep_orphan_draft_attachments, sweep_orphan_draft_attachments_at, sweep_startup_orphans,
+    update_draft_attachment, DraftAttachmentBytes, DraftAttachmentInsert, DraftAttachmentRecord,
+    DraftAttachmentUpdate, OrphanSweepSummary, SendQueueAttachmentCounts,
+};
 pub use error::{HearthError, ProviderErrorKind, Result};
+pub use mime_builder::{
+    base64_decode_lenient, base64_encode_mime_wrapped, base64_encode_standard,
+    base64url_encode_no_pad, build_rfc822_message, encode_rfc2047_b_words, encode_rfc5987_value,
+    encoded_part_size, estimate_encoded_message_size, format_mime_filename_params,
+    normalize_bare_content_id, sha256_bytes, sha256_hex, OutboundMimeOptions,
+    MAX_ATTACHMENT_COUNT, MAX_ENCODED_MESSAGE_BYTES, MESSAGE_HEADER_OVERHEAD_BYTES,
+    PART_HEADER_OVERHEAD_BYTES, SIZE_DISPLAY_THRESHOLD_BYTES, SIZE_WARNING_THRESHOLD_BYTES,
+};
 pub use outbox::{
     begin_send_intent, compute_body_hash, count_in_flight_send_intents, get_send_intent,
     list_unresolved_send_intents, mark_send_intent_failed, mark_send_intent_sent,
@@ -69,11 +91,12 @@ pub use secrets::{
 };
 pub use send_queue::{
     claim_due_send, claim_send_by_id, count_active_outbox, count_queued_sends, count_sending_sends,
-    enqueue_send, get_queued_send, get_queued_send_by_idempotency_key, list_active_outbox,
-    list_due_queued, list_due_queued_one_per_account, list_queued_sends, list_unknown_sends,
-    mark_failed, mark_sent, mark_unknown, reconcile_sending_on_launch, requeue_with_backoff,
-    retry_failed, undo_queued_send, LaunchReconcileSummary, NewQueuedSend, QueuedSendPayload,
-    SendQueueKind, SendQueueRow, SendQueueStatus, SendQueueStatusDetail, UndoQueuedSendOutcome,
+    edit_queued_send, enqueue_send, get_queued_send, get_queued_send_by_idempotency_key,
+    list_active_outbox, list_due_queued, list_due_queued_one_per_account, list_queued_sends,
+    list_unknown_sends, mark_failed, mark_sent, mark_unknown, reconcile_sending_on_launch,
+    requeue_with_backoff, retry_failed, undo_queued_send, LaunchReconcileSummary, NewQueuedSend,
+    QueuedSendPayload, SendQueueKind, SendQueueRow, SendQueueStatus, SendQueueStatusDetail,
+    UndoQueuedSendOutcome,
 };
 pub use snippet::{
     build_snippet, decode_html_entities, extract_visible_text_from_html, sanitize_snippet_text,
@@ -91,7 +114,8 @@ pub use types::{
     ImapConnectionParams, ImapConnectionTestResult, ImapDiscoveredFolders, ImapPreset,
     ImapPresetDefaults, ImapTestStep, ImapTestStepResult, ImapTlsMode, Label, LabelKind,
     LabelScore, MailProviderKind, Message, NetworkLogEntry, NetworkLogPurpose, OpKind, OpStatus,
-    Operation, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult, SenderBundlePref,
+    Operation, OutgoingAttachment, PrivacyBadge, PrivacyScope, ProviderHealth, SendResult,
+    SenderBundlePref,
     SenderRule, SenderRuleSource, SiblingThreadSnapshot, SyncResult, Thread,
     ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome, UserInitiatedSend,
     CLASSIFICATION_SOURCE_BULK_GUARD, CLASSIFICATION_SOURCE_FALLBACK,

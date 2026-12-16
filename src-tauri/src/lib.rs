@@ -1,4 +1,5 @@
 pub mod ai_discovery;
+pub mod attachment_validation;
 pub mod attachments;
 pub mod commands;
 pub mod connections_health;
@@ -6,8 +7,10 @@ pub mod contact_sources;
 #[cfg(any(target_os = "windows", test))]
 pub mod data_migration;
 pub mod default_mail;
+pub mod draft_attachments;
 pub mod events;
 pub mod fake_provider;
+pub mod image_processing;
 pub mod lifecycle;
 pub mod macos_install;
 pub mod mailto;
@@ -54,6 +57,23 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "save_message_attachment",
     "preview_message_attachment",
     "cancel_attachment_download",
+    "pick_draft_attachments",
+    "add_draft_attachment_from_path",
+    "add_draft_attachment_from_bytes",
+    "cancel_draft_attachment",
+    "import_message_attachment_to_draft",
+    "import_message_inline_image_to_draft",
+    "list_draft_attachments",
+    "get_draft_attachment_data_url",
+    "get_draft_attachment_data_urls_batch",
+    "preview_draft_attachment",
+    "update_draft_attachment",
+    "remove_draft_attachment",
+    "release_draft_attachments",
+    "reconcile_draft_attachments",
+    "sweep_orphan_draft_attachments",
+    "clone_draft_attachments",
+    "migrate_draft_attachments_account",
     "enqueue_op",
     "undo_op",
     "list_unresolved_ops",
@@ -589,6 +609,8 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     // #121: any queued mutation left in `in_flight` after a prior crash or force-quit
     // must return to `pending` so the scheduler drains it on startup.
     let _ = hearth_ops::OpEngine::new(state.db.clone()).recover_in_flight_ops();
+    // Phase 2 (AC 49): prune stale send_queue_attachments pins, released unpinned rows, and 0-ref blobs.
+    let _ = hearth_core::sweep_startup_orphans(&state.db);
     state.sync_account_recovery_manifest();
 
     let sink: Arc<dyn commands::HearthEventSink> =
@@ -957,6 +979,23 @@ pub fn run() {
             attachments::save_message_attachment,
             attachments::preview_message_attachment,
             attachments::cancel_attachment_download,
+            draft_attachments::pick_draft_attachments,
+            draft_attachments::add_draft_attachment_from_path,
+            draft_attachments::add_draft_attachment_from_bytes,
+            draft_attachments::cancel_draft_attachment,
+            draft_attachments::import_message_attachment_to_draft,
+            draft_attachments::import_message_inline_image_to_draft,
+            draft_attachments::list_draft_attachments,
+            draft_attachments::get_draft_attachment_data_url,
+            draft_attachments::get_draft_attachment_data_urls_batch,
+            draft_attachments::preview_draft_attachment,
+            draft_attachments::update_draft_attachment,
+            draft_attachments::remove_draft_attachment,
+            draft_attachments::release_draft_attachments,
+            draft_attachments::reconcile_draft_attachments,
+            draft_attachments::sweep_orphan_draft_attachments,
+            draft_attachments::clone_draft_attachments,
+            draft_attachments::migrate_draft_attachments_account,
             commands::enqueue_op,
             commands::undo_op,
             commands::list_unresolved_ops,
@@ -1114,6 +1153,7 @@ mod tests {
             in_reply_to_message_id: None,
             thread_id: None,
             user_confirmed_send: false,
+            attachment_ids: vec![],
         };
         assert!(matches!(
             validate_send_request(req),
@@ -1186,6 +1226,7 @@ mod tests {
             events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
             events::EVENT_MAILTO_OPEN,
             events::EVENT_STORAGE_STATUS,
+            events::EVENT_DRAFT_ATTACHMENT_PROGRESS,
             EVENT_MENU,
         ];
         for e in events {

@@ -1833,3 +1833,93 @@ async fn imap_sent_backfill_selects_sent_filters_30d_caps_at_500_and_runs_with_e
         .unwrap_err();
     assert!(matches!(err, HearthError::AuthRequired { .. }), "{err:?}");
 }
+
+/// Phase 2 AC 41 & AC 92: End-to-end SMTP delivery of attachments + inline CID images preserves
+/// exact MIME structure, non-ASCII filenames, inline Content-IDs, and raw bytes over TLS SMTP.
+#[tokio::test]
+async fn smtp_send_delivers_attachments_and_inline_images_intact() {
+    use hearth_core::OutgoingAttachment;
+
+    let srv = spawn_fake_mail_server(FakeServerOptions::generic(
+        "alex@example.test",
+        "synthetic-smtp-pass",
+    ))
+    .await;
+
+    let (account, _db, _secrets, _logs, provider) = setup_account_and_provider(
+        "acc-imap-att",
+        "alex@example.test",
+        ImapPreset::Fastmail,
+        srv.imap_port,
+        ImapTlsMode::Tls,
+        srv.smtp_port,
+        ImapTlsMode::StartTls,
+        "synthetic-smtp-pass",
+        srv.tls_client.clone(),
+    );
+
+    let png_bytes = b"\x89PNG\r\n\x1a\ninline-smtp-image-payload".to_vec();
+    let doc_bytes = b"%PDF-1.4\n.dot-line-in-payload\nend".to_vec();
+
+    let req = UserInitiatedSend::from_explicit_user_action(
+        account.id.clone(),
+        vec![EmailAddress {
+            name: Some("Sam".to_string()),
+            email: "sam@example.test".to_string(),
+        }],
+        vec![],
+        vec![],
+        "SMTP Phase 2 Attachments".to_string(),
+        "Inline [image: chart] and report attached.".to_string(),
+        Some("<p>Inline <img src=\"cid:img-chart@hearth.local\" alt=\"chart\"> and report attached.</p>".to_string()),
+        None,
+        None,
+        true,
+    )
+    .unwrap()
+    .with_attachments(vec![
+        OutgoingAttachment {
+            id: "att-inline".to_string(),
+            filename: "chart.png".to_string(),
+            mime_type: "image/png".to_string(),
+            bytes: png_bytes.clone(),
+            is_inline: true,
+            content_id: Some("img-chart@hearth.local".to_string()),
+        },
+        OutgoingAttachment {
+            id: "att-pdf".to_string(),
+            filename: "résumé.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            bytes: doc_bytes.clone(),
+            is_inline: false,
+            content_id: None,
+        },
+    ]);
+
+    provider
+        .send_message_with_idempotency(&account, &req, Some("idem-smtp-att-1"))
+        .await
+        .unwrap();
+
+    let sent_raw = {
+        let guard = srv.state.smtp_sent_messages.lock().unwrap();
+        assert_eq!(guard.len(), 1);
+        guard[0].clone()
+    };
+    let parsed = crate::mime::parse_raw_mime_message(&sent_raw);
+    assert_eq!(parsed.subject, "SMTP Phase 2 Attachments");
+    assert_eq!(parsed.inline_cid_parts.len(), 1);
+    assert_eq!(
+        parsed.inline_cid_parts[0].info.content_id.as_deref(),
+        Some("img-chart@hearth.local")
+    );
+    assert_eq!(parsed.inline_cid_parts[0].bytes, png_bytes);
+
+    let pdf = parsed
+        .attachments
+        .iter()
+        .find(|a| a.info.filename == "résumé.pdf")
+        .expect("SMTP message must contain non-ASCII PDF attachment");
+    assert_eq!(pdf.info.mime_type.as_deref(), Some("application/pdf"));
+    assert_eq!(pdf.bytes, doc_bytes);
+}

@@ -23,7 +23,8 @@ export type SlashCommandId =
   | "codeBlock"
   | "link"
   | "signature"
-  | "attach";
+  | "attach"
+  | "insertImage";
 
 export type SlashCommandGroup = "AI" | "Format" | "Insert";
 
@@ -72,6 +73,7 @@ export function getSlashMenuItems(options: {
   const quoteKey = formatShortcut({ mod: true, shift: true, key: "9" });
   const codeBlockKey = isWindows() ? "Ctrl+Alt+C" : "⌥⌘C";
   const linkKey = formatShortcut({ mod: true, key: "K" });
+  const attachKey = formatShortcut({ mod: true, shift: true, key: "A" });
   const allItems: SlashMenuItem[] = [
     {
       id: "draft",
@@ -207,11 +209,25 @@ export function getSlashMenuItems(options: {
       id: "attach",
       group: "Insert",
       label: "Attach file",
-      hint: "",
+      hint: attachKey,
       icon: "paperclip",
       disabled: attachmentsDisabled,
-      title: attachmentsDisabled ? "Attachments — coming soon" : "Attach file",
+      title: attachmentsDisabled
+        ? "Attachments — coming soon"
+        : `Attach file (${attachKey})`,
       keywords: ["attach", "file", "attachment", "paperclip"],
+    },
+    {
+      id: "insertImage",
+      group: "Insert",
+      label: "Insert image…",
+      hint: "",
+      icon: "image",
+      disabled: attachmentsDisabled,
+      title: attachmentsDisabled
+        ? "Attachments — coming soon"
+        : "Insert image inline",
+      keywords: ["image", "photo", "picture", "inline", "img", "insert"],
     },
   ];
 

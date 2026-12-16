@@ -4,7 +4,8 @@ import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { closeHistory } from "@tiptap/pm/history";
 import type { AiPromptScope, AiRewriteAction } from "./aiStatus";
-import { sanitizeOutgoingHtml } from "./composeHtml";
+import { sanitizeDraftHtml, sanitizeOutgoingHtml } from "./composeHtml";
+import { INLINE_IMAGE_NODE_NAME } from "./inlineImageExtension";
 import { formatShortcut } from "../shared/platform";
 
 export interface InlineDiffSession {
@@ -72,6 +73,38 @@ export const DiffInsMark = Mark.create({
     return ["ins", { class: "diff-ins", "data-diff-ins": "true" }, 0];
   },
 });
+
+function isInlineImageNode(node: PMNode): boolean {
+  return node.type.name === INLINE_IMAGE_NODE_NAME;
+}
+
+function isStandaloneInlineImageBlock(node: PMNode): boolean {
+  let hasImage = false;
+  let hasText = false;
+  node.descendants((child) => {
+    if (isInlineImageNode(child)) {
+      hasImage = true;
+    } else if (child.isText && (child.text ?? "").trim().length > 0) {
+      hasText = true;
+    }
+    return true;
+  });
+  return hasImage && !hasText;
+}
+
+function buildWholeDiffOriginalHtml(originalHtml: string): string {
+  if (!originalHtml || !originalHtml.trim()) return "";
+  const draftClean = sanitizeDraftHtml(originalHtml);
+  const source = draftClean || sanitizeOutgoingHtml(originalHtml);
+  if (!source) return "";
+  const parsed = new DOMParser().parseFromString(source, "text/html");
+  for (const img of Array.from(parsed.body.querySelectorAll("img"))) {
+    const alt = (img.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
+    const text = parsed.createTextNode(alt ? `[image: ${alt}]` : "[image]");
+    img.parentNode?.replaceChild(text, img);
+  }
+  return sanitizeOutgoingHtml(parsed.body.innerHTML);
+}
 
 export const InlineDiffExtension = Extension.create({
   name: "hearthInlineDiff",
@@ -163,7 +196,7 @@ export const InlineDiffExtension = Extension.create({
                 );
               }
             } else if (pluginState.kind === "whole") {
-              const cleanOriginalHtml = sanitizeOutgoingHtml(
+              const cleanOriginalHtml = buildWholeDiffOriginalHtml(
                 pluginState.originalHtml,
               );
               decos.push(
@@ -189,12 +222,14 @@ export const InlineDiffExtension = Extension.create({
                 let pos = 0;
                 for (let i = 0; i < state.doc.childCount; i++) {
                   const child = state.doc.child(i);
-                  decos.push(
-                    Decoration.node(pos, pos + child.nodeSize, {
-                      class: "diff-block-ins",
-                      "data-diff-block-ins": "true",
-                    }),
-                  );
+                  if (!isStandaloneInlineImageBlock(child)) {
+                    decos.push(
+                      Decoration.node(pos, pos + child.nodeSize, {
+                        class: "diff-block-ins",
+                        "data-diff-block-ins": "true",
+                      }),
+                    );
+                  }
                   pos += child.nodeSize;
                 }
               } else if (pluginState.phase === "streaming") {
@@ -365,10 +400,222 @@ export function getCurrentParagraphRange(
   return { fromPos, toPos, text };
 }
 
+interface PreservedInlineImageAnchor {
+  node: PMNode;
+  paragraphIndex: number;
+  totalParagraphs: number;
+  isStandaloneParagraph: boolean;
+  offsetRatio: number;
+}
+
+function cloneUnmarkedInlineImage(node: PMNode): PMNode {
+  return node.type.create(node.attrs, null, []);
+}
+
+function extractPreservedInlineImages(
+  fragment: Fragment,
+): PreservedInlineImageAnchor[] {
+  const anchors: PreservedInlineImageAnchor[] = [];
+  const totalParagraphs = fragment.childCount;
+
+  for (let i = 0; i < totalParagraphs; i++) {
+    const block = fragment.child(i);
+    let blockTextLen = 0;
+    block.descendants((child) => {
+      if (child.isText) {
+        blockTextLen += (child.text ?? "").length;
+      }
+      return true;
+    });
+    const standalone = isStandaloneInlineImageBlock(block);
+    let seenTextLen = 0;
+
+    block.descendants((child) => {
+      if (child.isText) {
+        seenTextLen += (child.text ?? "").length;
+      } else if (isInlineImageNode(child)) {
+        const offsetRatio =
+          blockTextLen > 0 ? seenTextLen / blockTextLen : 0;
+        anchors.push({
+          node: cloneUnmarkedInlineImage(child),
+          paragraphIndex: i,
+          totalParagraphs,
+          isStandaloneParagraph: standalone,
+          offsetRatio,
+        });
+      }
+      return true;
+    });
+  }
+
+  return anchors;
+}
+
+function insertInlineNodeIntoParagraphAtRatio(
+  paragraph: PMNode,
+  imageNode: PMNode,
+  offsetRatio: number,
+  editor: Editor,
+): PMNode {
+  const { schema } = editor.state;
+  const children: PMNode[] = [];
+  let totalText = 0;
+  paragraph.forEach((child) => {
+    children.push(child);
+    if (child.isText) totalText += (child.text ?? "").length;
+  });
+
+  if (children.length === 0 || offsetRatio <= 0.1) {
+    return paragraph.type.create(paragraph.attrs, [imageNode, ...children]);
+  }
+  if (offsetRatio >= 0.9 || totalText === 0) {
+    return paragraph.type.create(paragraph.attrs, [...children, imageNode]);
+  }
+
+  const targetChar = Math.round(offsetRatio * totalText);
+  let consumed = 0;
+  const nextChildren: PMNode[] = [];
+  let inserted = false;
+
+  for (const child of children) {
+    if (!inserted && child.isText && child.text) {
+      const len = child.text.length;
+      if (consumed + len >= targetChar) {
+        const splitAt = Math.max(0, Math.min(len, targetChar - consumed));
+        const before = child.text.slice(0, splitAt);
+        const after = child.text.slice(splitAt);
+        if (before) nextChildren.push(schema.text(before, child.marks));
+        nextChildren.push(imageNode);
+        if (after) nextChildren.push(schema.text(after, child.marks));
+        inserted = true;
+        consumed += len;
+        continue;
+      }
+      consumed += len;
+    }
+    nextChildren.push(child);
+  }
+  if (!inserted) {
+    nextChildren.push(imageNode);
+  }
+  return paragraph.type.create(paragraph.attrs, nextChildren);
+}
+
+function mergePreservedImagesIntoBlocks(
+  editor: Editor,
+  baseBlocks: PMNode[],
+  anchors: PreservedInlineImageAnchor[],
+): Fragment {
+  if (anchors.length === 0) {
+    return Fragment.fromArray(baseBlocks);
+  }
+  const paragraphType = editor.state.schema.nodes.paragraph;
+  const mutableBlocks =
+    baseBlocks.length > 0
+      ? [...baseBlocks]
+      : paragraphType
+        ? [paragraphType.create()]
+        : [];
+  const blockCount = mutableBlocks.length;
+
+  // 1. Re-insert non-standalone inline images into proportional text paragraphs (untouched, no diffIns mark).
+  const inlineAnchors = anchors.filter((a) => !a.isStandaloneParagraph);
+  for (const anchor of inlineAnchors) {
+    if (mutableBlocks.length === 0) break;
+    const ratio =
+      anchor.totalParagraphs > 1
+        ? anchor.paragraphIndex / (anchor.totalParagraphs - 1)
+        : 0;
+    const targetIdx = Math.max(
+      0,
+      Math.min(Math.round(ratio * Math.max(0, blockCount - 1)), blockCount - 1),
+    );
+    const targetBlock = mutableBlocks[targetIdx];
+    if (targetBlock && targetBlock.isTextblock) {
+      mutableBlocks[targetIdx] = insertInlineNodeIntoParagraphAtRatio(
+        targetBlock,
+        anchor.node,
+        anchor.offsetRatio,
+        editor,
+      );
+    }
+  }
+
+  // 2. Re-insert standalone inline image paragraphs at proportional block slots (preserving exact order).
+  const standaloneAnchors = anchors.filter((a) => a.isStandaloneParagraph);
+  if (standaloneAnchors.length === 0 || !paragraphType) {
+    return Fragment.fromArray(mutableBlocks);
+  }
+
+  const slotBuckets = new Map<number, PMNode[]>();
+  for (const anchor of standaloneAnchors) {
+    const ratio =
+      anchor.totalParagraphs > 1
+        ? anchor.paragraphIndex / (anchor.totalParagraphs - 1)
+        : 0;
+    const slot = Math.max(0, Math.min(Math.round(ratio * blockCount), blockCount));
+    const bucket = slotBuckets.get(slot) ?? [];
+    bucket.push(paragraphType.create(null, [anchor.node]));
+    slotBuckets.set(slot, bucket);
+  }
+
+  const merged: PMNode[] = [];
+  for (let slot = 0; slot <= blockCount; slot++) {
+    const bucket = slotBuckets.get(slot);
+    if (bucket) {
+      for (const imgPara of bucket) {
+        merged.push(imgPara);
+      }
+    }
+    if (slot < blockCount) {
+      merged.push(mutableBlocks[slot]);
+    }
+  }
+
+  return Fragment.fromArray(merged);
+}
+
+function collectRangeInlineImages(
+  doc: PMNode,
+  fromPos: number,
+  toPos: number,
+): { leading: PMNode[]; trailing: PMNode[]; hasImages: boolean } {
+  const leading: PMNode[] = [];
+  const trailing: PMNode[] = [];
+  let seenText = false;
+  let hasImages = false;
+
+  doc.nodesBetween(fromPos, toPos, (node, pos) => {
+    if (isInlineImageNode(node)) {
+      if (pos >= fromPos && pos + node.nodeSize <= toPos) {
+        hasImages = true;
+        const clean = cloneUnmarkedInlineImage(node);
+        if (!seenText) {
+          leading.push(clean);
+        } else {
+          trailing.push(clean);
+        }
+      }
+      return false;
+    }
+    if (node.isText && node.text) {
+      const sliceStart = Math.max(0, fromPos - pos);
+      const sliceEnd = Math.min(node.text.length, toPos - pos);
+      if (sliceEnd > sliceStart && node.text.slice(sliceStart, sliceEnd).trim().length > 0) {
+        seenText = true;
+      }
+    }
+    return true;
+  });
+
+  return { leading, trailing, hasImages };
+}
+
 /**
  * Applies a streaming or review `InlineDiffSession` into the TipTap editor document and
  * decoration plugin state. Always restores from `session.originalHtml` first when transitioning
  * so positions stay deterministic across streaming -> review and retry transitions.
+ * Preserves every `hearthInlineImage` node untouched (AC 95).
  */
 export function applyInlineDiffToEditor(
   editor: Editor,
@@ -379,6 +626,7 @@ export function applyInlineDiffToEditor(
 
   // Start from a clean base restored from originalHtml so fromPos/toPos are always exact.
   const baseFrag = parseHtmlToFragment(editor, session.originalHtml || "<p></p>");
+  const preservedWholeImages = extractPreservedInlineImages(baseFrag);
   let tr = editor.state.tr
     .replaceWith(0, editor.state.doc.content.size, baseFrag)
     .setMeta("addToHistory", false)
@@ -391,10 +639,16 @@ export function applyInlineDiffToEditor(
       Math.min(session.fromPos ?? 1, Math.max(1, docSize)),
     );
     const toPos = Math.max(fromPos, Math.min(session.toPos ?? fromPos, docSize));
+    const rangeImages = collectRangeInlineImages(tr.doc, fromPos, toPos);
 
     if (session.phase === "streaming") {
-      // Remove original range from editable content; `.diff-del` widget renders it non-editably.
-      tr = tr.delete(fromPos, toPos);
+      // Remove original text from editable content while keeping any inline images untouched.
+      if (rangeImages.hasImages) {
+        const kept = [...rangeImages.leading, ...rangeImages.trailing];
+        tr = tr.replaceWith(fromPos, toPos, Fragment.fromArray(kept));
+      } else {
+        tr = tr.delete(fromPos, toPos);
+      }
       const caretPos = Math.min(fromPos, tr.doc.content.size);
       tr = tr.setSelection(TextSelection.create(tr.doc, caretPos, caretPos));
       tr = tr.setMeta(INLINE_DIFF_PLUGIN_KEY, {
@@ -411,14 +665,36 @@ export function applyInlineDiffToEditor(
       let insEndPos = fromPos;
       if (replacementText.includes("\n\n")) {
         const blockFrag = plainTextToDiffBlocks(editor, replacementText, true);
+        const blocks: PMNode[] = [];
+        blockFrag.forEach((b) => blocks.push(b));
+        if (rangeImages.hasImages && blocks.length > 0) {
+          if (rangeImages.leading.length > 0) {
+            const first = blocks[0];
+            const firstChildren: PMNode[] = [...rangeImages.leading];
+            first.forEach((c) => firstChildren.push(c));
+            blocks[0] = first.type.create(first.attrs, firstChildren);
+          }
+          if (rangeImages.trailing.length > 0) {
+            const lastIdx = blocks.length - 1;
+            const last = blocks[lastIdx];
+            const lastChildren: PMNode[] = [];
+            last.forEach((c) => lastChildren.push(c));
+            lastChildren.push(...rangeImages.trailing);
+            blocks[lastIdx] = last.type.create(last.attrs, lastChildren);
+          }
+        }
+        const finalFrag = Fragment.fromArray(blocks);
         const beforeSize = tr.doc.content.size;
-        tr = tr.replaceRange(fromPos, toPos, new Slice(blockFrag, 1, 1));
+        tr = tr.replaceRange(fromPos, toPos, new Slice(finalFrag, 1, 1));
         const delta = tr.doc.content.size - beforeSize;
         insEndPos = Math.max(fromPos, Math.min(toPos + delta, tr.doc.content.size));
       } else {
         const inlineNodes = plainTextToInlineNodes(editor, replacementText, true);
-        if (inlineNodes.length > 0) {
-          const frag = Fragment.fromArray(inlineNodes);
+        const combinedNodes = rangeImages.hasImages
+          ? [...rangeImages.leading, ...inlineNodes, ...rangeImages.trailing]
+          : inlineNodes;
+        if (combinedNodes.length > 0) {
+          const frag = Fragment.fromArray(combinedNodes);
           tr = tr.replaceWith(fromPos, toPos, frag);
           insEndPos = Math.min(fromPos + frag.size, tr.doc.content.size);
         } else {
@@ -442,7 +718,18 @@ export function applyInlineDiffToEditor(
     }
   } else if (session.kind === "whole") {
     if (session.phase === "streaming") {
-      const emptyFrag = plainTextToDiffBlocks(editor, "", false);
+      const paragraphType = schema.nodes.paragraph;
+      const streamingBlocks: PMNode[] = [];
+      if (paragraphType) {
+        streamingBlocks.push(paragraphType.create());
+        for (const anchor of preservedWholeImages) {
+          streamingBlocks.push(paragraphType.create(null, [anchor.node]));
+        }
+      }
+      const emptyFrag =
+        streamingBlocks.length > 0
+          ? Fragment.fromArray(streamingBlocks)
+          : plainTextToDiffBlocks(editor, "", false);
       tr = tr.replaceWith(0, tr.doc.content.size, emptyFrag);
       tr = tr.setSelection(
         TextSelection.create(tr.doc, Math.min(1, tr.doc.content.size)),
@@ -457,7 +744,14 @@ export function applyInlineDiffToEditor(
         streamingPos: Math.min(1, tr.doc.content.size),
       } satisfies InlineDiffPluginState);
     } else {
-      const newBlocks = plainTextToDiffBlocks(editor, session.suggestedText, true);
+      const rawBlocksFrag = plainTextToDiffBlocks(editor, session.suggestedText, true);
+      const rawBlocks: PMNode[] = [];
+      rawBlocksFrag.forEach((b) => rawBlocks.push(b));
+      const newBlocks = mergePreservedImagesIntoBlocks(
+        editor,
+        rawBlocks,
+        preservedWholeImages,
+      );
       tr = tr.replaceWith(0, tr.doc.content.size, newBlocks);
       const endPos = Math.max(1, tr.doc.content.size - 1);
       tr = tr.setSelection(TextSelection.near(tr.doc.resolve(endPos), -1));

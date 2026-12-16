@@ -657,6 +657,8 @@ export function PopoutHost({
       {errorBanner}
       <ComposeModal
         closeRef={closeRef}
+        demoMode={isDemoFallback}
+        releaseAttachmentsOnDiscard
         onDiscard={() => { sent.current = true; }}
         privacyBadge={effectivePrivacyBadge}
         autoDraftOnOpen={autoDraftOnOpen}
@@ -712,6 +714,8 @@ export function PopoutHost({
         thread && account ? (
           <ReplyDraftCard
             closeRef={closeRef}
+            demoMode={isDemoFallback}
+            releaseAttachmentsOnDiscard
             privacyBadge={effectivePrivacyBadge}
             autoDraftOnOpen={autoDraftOnOpen}
             autoDraftOnReply={autoDraftOnReply}
