@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use hearth_core::{
     offline_privacy_badge, AppConfig, DraftProfileKind, DraftProvider, DraftRequest, DraftResponse,
-    HealthStatus, HearthError, PrivacyBadge, ProviderHealth, Result, SecretStore,
+    DraftSuggestionKind, HealthStatus, HearthError, PrivacyBadge, ProviderHealth, Result,
+    SecretStore,
 };
 
 use crate::network_log::NetworkLogSink;
@@ -283,6 +284,10 @@ impl DraftProvider for DraftRouter {
             ))
         })?;
         let active_is_cloud = active_entry.badge.is_cloud;
+        let is_ghost_request = matches!(
+            OpenAiCompatibleDraftProvider::effective_suggestion_kind(&req),
+            DraftSuggestionKind::InitialGhost | DraftSuggestionKind::ContinuationGhost
+        );
 
         let chain = self.ordered_chain();
         let mut last_error: Option<HearthError> = None;
@@ -297,6 +302,15 @@ impl DraftProvider for DraftRouter {
             if self.local_only_mode && entry.badge.is_cloud {
                 last_error = Some(HearthError::ApprovalRequired(format!(
                     "cloud drafting profile '{profile_id}' is blocked by privacy.local_only_mode"
+                )));
+                continue;
+            }
+
+            // Automatic ghost-text suggestions never silently fall back to an external cloud host.
+            if idx > 0 && entry.badge.is_cloud && is_ghost_request {
+                last_error = Some(HearthError::ApprovalRequired(format!(
+                    "automatic ghost-text suggestions do not fall back to external cloud profile '{profile_id}' ({})",
+                    entry.badge.label
                 )));
                 continue;
             }

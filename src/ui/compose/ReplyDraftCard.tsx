@@ -80,6 +80,7 @@ import {
 } from "./localDraftStore";
 import { splitForwardBody } from "./ghostAutocomplete";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
+import { classifyGhostError, type GhostErrorSummary } from "./ghostDiagnostics";
 import {
   clearIdempotencyKey,
   generateIdempotencyKey,
@@ -268,6 +269,7 @@ export function ReplyDraftCard({
     aiLabel?: string;
   } | null>(null);
   const [aiOffline, setAiOffline] = useState(false);
+  const [ghostError, setGhostError] = useState<GhostErrorSummary | null>(null);
   const [isDiffActive, setIsDiffActive] = useState(false);
 
   const [isSending, setIsSending] = useState(false);
@@ -346,6 +348,7 @@ export function ReplyDraftCard({
 
   useEffect(() => {
     setAiOffline(false);
+    setGhostError(null);
   }, [draftingEnabled, privacyBadge]);
 
   const autoDraftEnabled = autoDraftOnOpen && autoDraftOnReply && draftingEnabled;
@@ -816,11 +819,15 @@ export function ReplyDraftCard({
   const handleGhostError = useCallback((err: unknown) => {
     if (isDraftingOfflineError(err)) {
       setAiOffline(true);
+      setGhostError(null);
+      return;
     }
+    setGhostError(classifyGhostError(err));
   }, []);
 
   const handleGhostSuccess = useCallback(() => {
     setAiOffline(false);
+    setGhostError(null);
   }, []);
 
   const ghost = useGhostAutocomplete({
@@ -991,6 +998,7 @@ export function ReplyDraftCard({
 
   const handleRetryAi = useCallback(() => {
     setAiOffline(false);
+    setGhostError(null);
     setErrorMsg(null);
     ghost.resetInitialTracking();
   }, [ghost]);
@@ -1794,6 +1802,41 @@ export function ReplyDraftCard({
                 >
                   AI settings
                 </button>
+              </div>
+            </div>
+          )}
+
+          {aiStatus === "ready" && ghostError && (
+            <div
+              className="ai-offline-banner"
+              role="status"
+              data-testid="ghost-unavailable-banner"
+            >
+              <span className="ai-offline-banner-icon" aria-hidden="true">
+                <Icon name="warning" size={14} />
+              </span>
+              <span className="ai-offline-banner-copy">
+                Ghost suggestions unavailable ({ghostError.label}): {ghostError.detail}
+              </span>
+              <div className="ai-offline-banner-actions">
+                <button
+                  type="button"
+                  className="btn-triage"
+                  data-testid="ghost-unavailable-dismiss"
+                  onClick={() => setGhostError(null)}
+                >
+                  Dismiss
+                </button>
+                {onOpenAiSettings && (
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    data-testid="ghost-unavailable-settings"
+                    onClick={() => onOpenAiSettings()}
+                  >
+                    AI settings
+                  </button>
+                )}
               </div>
             </div>
           )}
