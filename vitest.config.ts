@@ -12,10 +12,7 @@ export default defineConfig({
         url: "http://localhost/",
       },
     },
-    poolOptions: {
-      threads: { execArgv: nodeFlags },
-      forks: { execArgv: nodeFlags },
-    },
+    execArgv: nodeFlags,
     include: [
       "src/**/*.test.ts",
       "src/**/*.test.tsx",
