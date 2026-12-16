@@ -498,6 +498,9 @@ kbd, .kbd {
   background: var(--mk-list);
   box-shadow: var(--shadow-window);
 }
+.hero-shot picture {
+  display: block;
+}
 .hero-shot img {
   display: block;
   width: 100%;
