@@ -379,7 +379,16 @@ pub fn upsert_fetched_threads_with_new_messages(
                     is_starred = CASE WHEN ?25 = 1 THEN threads.is_starred ELSE excluded.is_starred END,
                     is_archived = CASE WHEN ?25 = 1 OR ?26 = 1 THEN threads.is_archived ELSE excluded.is_archived END,
                     is_trashed = CASE WHEN ?25 = 1 THEN threads.is_trashed ELSE excluded.is_trashed END,
-                    snoozed_until = CASE WHEN ?25 = 1 THEN threads.snoozed_until ELSE excluded.snoozed_until END,
+                    snoozed_until = CASE
+                        WHEN ?25 = 1 THEN threads.snoozed_until
+                        WHEN excluded.snoozed_until IS NOT NULL THEN excluded.snoozed_until
+                        WHEN threads.snoozed_until IS NOT NULL
+                             AND excluded.is_archived = 1
+                             AND excluded.is_trashed = 0
+                             AND excluded.message_count <= threads.message_count
+                        THEN threads.snoozed_until
+                        ELSE NULL
+                    END,
                     last_message_at = excluded.last_message_at,
                     message_count = excluded.message_count,
                     ai_confidence = COALESCE(threads.ai_confidence, excluded.ai_confidence),

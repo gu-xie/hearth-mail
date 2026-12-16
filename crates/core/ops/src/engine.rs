@@ -2056,14 +2056,38 @@ fn apply_optimistic_mutation(
         OpKind::Snooze => {
             let snoozed_until = extract_snoozed_until(payload)?;
             conn.execute(
-                "UPDATE threads SET snoozed_until = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE threads SET snoozed_until = ?1, is_archived = 1, updated_at = ?2 WHERE id = ?3",
                 params![snoozed_until, now_str, thread_id],
+            )?;
+            conn.execute(
+                "DELETE FROM thread_labels
+                 WHERE thread_id = ?1
+                   AND label_id IN (
+                       SELECT id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'
+                   )",
+                params![thread_id, account_id],
             )?;
         }
         OpKind::Unsnooze => {
+            let mark_unread = payload
+                .get("mark_unread")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if mark_unread {
+                conn.execute(
+                    "UPDATE threads SET snoozed_until = NULL, is_archived = 0, is_unread = 1, updated_at = ?1 WHERE id = ?2",
+                    params![now_str, thread_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE threads SET snoozed_until = NULL, is_archived = 0, updated_at = ?1 WHERE id = ?2",
+                    params![now_str, thread_id],
+                )?;
+            }
             conn.execute(
-                "UPDATE threads SET snoozed_until = NULL, updated_at = ?1 WHERE id = ?2",
-                params![now_str, thread_id],
+                "INSERT OR IGNORE INTO thread_labels (thread_id, label_id)
+                 SELECT ?1, id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'",
+                params![thread_id, account_id],
             )?;
         }
         OpKind::MarkSpam => {
@@ -2235,9 +2259,41 @@ fn revert_thread_from_snapshot(
         }
         OpKind::Snooze | OpKind::Unsnooze => {
             conn.execute(
-                "UPDATE threads SET snoozed_until = ?1, updated_at = ?2 WHERE id = ?3",
-                params![previous.snoozed_until, now_str, op.thread_id],
+                "UPDATE threads SET snoozed_until = ?1, is_archived = ?2, is_unread = ?3, updated_at = ?4 WHERE id = ?5",
+                params![
+                    previous.snoozed_until,
+                    if previous.is_archived { 1 } else { 0 },
+                    if previous.is_unread { 1 } else { 0 },
+                    now_str,
+                    op.thread_id
+                ],
             )?;
+            if previous.is_archived {
+                conn.execute(
+                    "DELETE FROM thread_labels
+                     WHERE thread_id = ?1
+                       AND label_id IN (
+                           SELECT id FROM labels WHERE account_id = ?2 AND provider_label_id = 'INBOX'
+                       )",
+                    params![op.thread_id, op.account_id],
+                )?;
+            } else {
+                let inbox_label_id: Option<String> = conn
+                    .query_row(
+                        "SELECT id FROM labels WHERE account_id = ?1 AND provider_label_id = 'INBOX'",
+                        params![op.account_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(lid) = inbox_label_id {
+                    if previous.label_ids.iter().any(|id| id == &lid) {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO thread_labels (thread_id, label_id) VALUES (?1, ?2)",
+                            params![op.thread_id, lid],
+                        )?;
+                    }
+                }
+            }
         }
         OpKind::ApplyLabel | OpKind::RemoveLabel => {
             let payload = payload_to_object(op.payload_json.clone())?;

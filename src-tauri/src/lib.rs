@@ -29,6 +29,7 @@ pub mod storage;
 pub mod sync_scheduler;
 pub mod thread_summary;
 pub mod tray;
+pub mod unsubscribe;
 pub mod updater;
 pub mod window_craft;
 pub mod window_menu;
@@ -145,6 +146,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "clear_gmail_oauth_client",
     "open_external_url",
     "open_email_link",
+    "unsubscribe_thread",
     "discover_ai_servers",
     "get_connections_health",
     "search_contacts",
@@ -1146,6 +1148,7 @@ pub fn run() {
             onboarding::clear_gmail_oauth_client,
             onboarding::open_external_url,
             onboarding::open_email_link,
+            unsubscribe::unsubscribe_thread,
             ai_discovery::discover_ai_servers,
             connections_health::get_connections_health,
             commands::search_contacts,

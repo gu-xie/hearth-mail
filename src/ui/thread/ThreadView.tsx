@@ -43,7 +43,14 @@ import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
 import { ThreadSummaryCard } from "./ThreadSummaryCard";
 import type { ReplyMode } from "../compose/helpers";
-import type { QuickReplySuggestion, ThreadSummaryResponse } from "../../contracts";
+import { formatSnoozeIso } from "../inbox/snoozeTime";
+import { resolveThreadUnsubscribeInfo } from "./unsubscribe";
+import type {
+  QuickReplySuggestion,
+  ThreadSummaryResponse,
+  UnsubscribeInfo,
+  UnsubscribeResult,
+} from "../../contracts";
 
 export const ThreadMessageActionContext = createContext<
   ((thread: Thread, message: Message, mode: ReplyMode) => void) | undefined
@@ -69,6 +76,13 @@ export interface ThreadViewProps {
   fastEnter?: boolean;
   onRetry?: () => void;
   onArchive?: (thread: Thread) => void;
+  onSnooze?: (thread: Thread) => void;
+  onUnsnooze?: (thread: Thread) => void;
+  onUnsubscribe?: (
+    thread: Thread,
+    info: UnsubscribeInfo,
+    alsoArchive: boolean,
+  ) => Promise<UnsubscribeResult | null | void> | void;
   onTrash?: (thread: Thread) => void;
   onMarkSpam?: (thread: Thread) => void;
   onUnmarkSpam?: (thread: Thread) => void;
@@ -228,6 +242,9 @@ export function ThreadView({
   fastEnter = false,
   onRetry,
   onArchive,
+  onSnooze,
+  onUnsnooze,
+  onUnsubscribe,
   onTrash,
   onMarkSpam,
   onUnmarkSpam,
@@ -276,6 +293,25 @@ export function ThreadView({
   const [darkStatusByMsgId, setDarkStatusByMsgId] = useState<
     Record<string, DarkEmailResult>
   >({});
+  const [unsubConfirmOpen, setUnsubConfirmOpen] = useState(false);
+  const [unsubAlsoArchive, setUnsubAlsoArchive] = useState(true);
+  const [unsubBusy, setUnsubBusy] = useState(false);
+  const [unsubStatus, setUnsubStatus] = useState<string | null>(null);
+  const [unsubError, setUnsubError] = useState<string | null>(null);
+
+  const unsubscribeInfo = useMemo(
+    () => resolveThreadUnsubscribeInfo(messages),
+    [messages],
+  );
+
+  useEffect(() => {
+    setUnsubConfirmOpen(false);
+    setUnsubAlsoArchive(true);
+    setUnsubBusy(false);
+    setUnsubStatus(null);
+    setUnsubError(null);
+  }, [threadId]);
+
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryData, setSummaryData] = useState<ThreadSummaryResponse | null>(null);
@@ -935,6 +971,21 @@ export function ThreadView({
             </span>
             <KeyboardHint>E</KeyboardHint>
           </button>
+          {onSnooze && !isSpam && (
+            <button
+              type="button"
+              className="btn-triage toolbar-btn"
+              onClick={() => onSnooze(activeThread)}
+              title={activeThread.snoozed_until ? "Change Snooze (B)" : "Snooze (B)"}
+              aria-label={activeThread.snoozed_until ? "Change Snooze" : "Snooze"}
+            >
+              <Icon name="clock" />
+              <span className="toolbar-btn-label">
+                {activeThread.snoozed_until ? "Snoozed" : "Snooze"}
+              </span>
+              <KeyboardHint>B</KeyboardHint>
+            </button>
+          )}
           {isSpam && onUnmarkSpam && (
             <button
               type="button"
@@ -1059,6 +1110,34 @@ export function ThreadView({
               )}
             </div>
           )}
+          {activeThread.snoozed_until && (
+            <div className="reader-snooze-banner" role="status" data-testid="reader-snooze-banner">
+              <span className="reader-snooze-copy">
+                <Icon name="clock" size={14} />
+                <span>Snoozed until {formatSnoozeIso(activeThread.snoozed_until)}</span>
+              </span>
+              <div className="reader-snooze-actions">
+                {onSnooze && (
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    onClick={() => onSnooze(activeThread)}
+                  >
+                    Change
+                  </button>
+                )}
+                {onUnsnooze && (
+                  <button
+                    type="button"
+                    className="btn-triage primary"
+                    onClick={() => onUnsnooze(activeThread)}
+                  >
+                    Unsnooze
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {isPreview && (
             <div className="reader-preview-notice" role="status">
               <span className="reader-preview-copy">
@@ -1102,6 +1181,20 @@ export function ThreadView({
                   Needs Reply
                 </span>
               )}
+              {unsubscribeInfo && onUnsubscribe && !isSpamThread && (
+                <button
+                  type="button"
+                  className="thread-unsub-trigger"
+                  data-testid="thread-unsubscribe-btn"
+                  disabled={unsubBusy || unsubStatus !== null}
+                  onClick={() => {
+                    setUnsubError(null);
+                    setUnsubConfirmOpen((prev) => !prev);
+                  }}
+                >
+                  {unsubStatus ?? "Unsubscribe"}
+                </button>
+              )}
               {onSummarizeThread && !isSpamThread && (
                 <button
                   type="button"
@@ -1126,6 +1219,78 @@ export function ThreadView({
                 </button>
               )}
             </div>
+
+            {unsubConfirmOpen && unsubscribeInfo && onUnsubscribe && (
+              <div
+                className="thread-unsub-confirm"
+                role="region"
+                aria-label="Confirm unsubscribe"
+                data-testid="thread-unsubscribe-confirm"
+              >
+                <div className="thread-unsub-confirm-copy">
+                  {unsubscribeInfo.kind === "one_click_https"
+                    ? `Send a one-click unsubscribe request to ${unsubscribeInfo.host ?? "this sender"}?`
+                    : unsubscribeInfo.kind === "https_link"
+                      ? `Open ${unsubscribeInfo.host ?? "this sender's"} unsubscribe page in your browser?`
+                      : `Open a pre-filled unsubscribe draft to ${unsubscribeInfo.mailto?.to ?? "this sender"}?`}
+                </div>
+                <div className="thread-unsub-confirm-controls">
+                  <label className="thread-unsub-archive-check">
+                    <input
+                      type="checkbox"
+                      checked={unsubAlsoArchive}
+                      onChange={(e) => setUnsubAlsoArchive(e.target.checked)}
+                    />
+                    <span>Also archive</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    disabled={unsubBusy}
+                    onClick={() => setUnsubConfirmOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-triage primary"
+                    disabled={unsubBusy}
+                    data-testid="thread-unsubscribe-confirm-btn"
+                    onClick={() => {
+                      setUnsubBusy(true);
+                      setUnsubError(null);
+                      void Promise.resolve(
+                        onUnsubscribe(activeThread, unsubscribeInfo, unsubAlsoArchive),
+                      )
+                        .then((res) => {
+                          setUnsubBusy(false);
+                          setUnsubConfirmOpen(false);
+                          if (res && res.status === "opened_browser") {
+                            setUnsubStatus("Opened unsubscribe page");
+                          } else if (res && res.status === "compose_mailto") {
+                            setUnsubStatus("Unsubscribe draft opened");
+                          } else {
+                            setUnsubStatus("Unsubscribed");
+                          }
+                        })
+                        .catch((err) => {
+                          setUnsubBusy(false);
+                          setUnsubError(
+                            err instanceof Error ? err.message : String(err),
+                          );
+                        });
+                    }}
+                  >
+                    {unsubBusy ? "Unsubscribing…" : "Confirm"}
+                  </button>
+                </div>
+                {unsubError && (
+                  <p className="thread-unsub-error" role="alert">
+                    {unsubError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {summaryOpen && onSummarizeThread && (
               <ThreadSummaryCard
