@@ -2,6 +2,7 @@ import { PopoutHost } from "./ui/popout/PopoutHost";
 import { openPopout, parsePopoutRoute } from "./ui/popout/popout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useWindowMetrics } from "./windowMetrics";
+import { useWindowsMenuBar } from "./ui/shared/useWindowsMenuBar";
 import {
   applyPlatformAttribute,
   formatShortcut,
@@ -1334,6 +1335,7 @@ function MainApp() {
   }, [theme, config.layout.theme, configReady]);
 
   useWindowMetrics(tauri, zoomFactor);
+  useWindowsMenuBar(tauri);
 
   // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
   useEffect(() => {
@@ -2664,6 +2666,7 @@ function MainApp() {
           !updateSheetOpen &&
           !whatsNew.sheet
         }
+        showWindowControls={view === "inbox"}
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         activeClassifierId={activeClassifierId}

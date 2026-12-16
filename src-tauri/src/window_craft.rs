@@ -118,11 +118,40 @@ pub fn apply_window_theme<R: Runtime>(window: &WebviewWindow<R>, mode: ThemeMode
     }
 }
 
+/// Whether the main window should use OS-drawn native window decorations.
+///
+/// - **Windows**: `false` — Hearth Mail renders custom Fluent caption buttons inside
+///   the 44px topbar while Tauri/tao preserve native resize grips, Aero Snap,
+///   maximize/minimize animations, and DWM shadows (`set_shadow(true)`).
+/// - **macOS / other**: `true` — macOS uses `titleBarStyle: Overlay` with native
+///   traffic lights and hidden title.
+pub fn main_window_uses_decorations(is_windows: bool) -> bool {
+    !is_windows
+}
+
+/// Whether the main window should explicitly enable Tauri's undecorated DWM shadow
+/// (preserving the subtle 1px border, Win 11 rounded corners, and DWM resize insets).
+pub fn main_window_uses_undecorated_shadow(is_windows: bool) -> bool {
+    is_windows
+}
+
+/// Whether detached pop-out windows keep OS-drawn native window decorations.
+///
+/// Both macOS (Overlay titlebar) and Windows (native frame with dynamic window title)
+/// keep decorations enabled on pop-out windows.
+pub fn popout_window_uses_decorations(_is_windows: bool) -> bool {
+    true
+}
+
 /// Configures the main window during app `setup()` before revealing it, preventing
 /// any appearance mismatch or white flash on startup.
 pub fn apply_main_window_startup_craft<R: Runtime>(window: &WebviewWindow<R>, mode: ThemeMode) {
     #[cfg(target_os = "windows")]
-    let _ = window.set_decorations(true);
+    {
+        let _ = window.set_decorations(main_window_uses_decorations(true));
+        let _ = window.set_shadow(main_window_uses_undecorated_shadow(true));
+        crate::window_menu::apply_startup_menu_visibility(window);
+    }
 
     apply_window_theme(window, mode);
 
@@ -168,7 +197,7 @@ pub fn configure_popout_builder<'a, R: Runtime>(
     #[cfg(target_os = "windows")]
     {
         builder
-            .decorations(true)
+            .decorations(popout_window_uses_decorations(true))
             .transparent(true)
             .visible(false)
             .background_color(fallback_canvas_color(mode, None))
@@ -188,6 +217,7 @@ pub fn apply_popout_window_post_build_craft<R: Runtime>(
 ) {
     #[cfg(target_os = "windows")]
     {
+        crate::window_menu::apply_startup_menu_visibility(window);
         apply_window_theme(window, mode);
         let _ = window.show();
         let _ = window.set_focus();
@@ -310,6 +340,89 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.windows.conf.json"))
                 .expect("valid tauri.windows.conf.json");
         assert_eq!(win["bundle"]["targets"], serde_json::json!(["nsis"]));
+    }
+
+    #[test]
+    fn windows_main_window_is_borderless_with_shadow_while_macos_and_popouts_keep_decorations() {
+        assert!(!main_window_uses_decorations(true));
+        assert!(main_window_uses_undecorated_shadow(true));
+        assert!(popout_window_uses_decorations(true));
+
+        assert!(main_window_uses_decorations(false));
+        assert!(!main_window_uses_undecorated_shadow(false));
+        assert!(popout_window_uses_decorations(false));
+    }
+
+    #[test]
+    fn main_and_popout_capabilities_declare_required_window_permissions() {
+        let default_cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json"))
+                .expect("valid capabilities/default.json");
+        let perms: Vec<&str> = default_cap["permissions"]
+            .as_array()
+            .expect("permissions array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for required in [
+            "core:default",
+            "core:window:allow-start-dragging",
+            "core:window:allow-minimize",
+            "core:window:allow-maximize",
+            "core:window:allow-unmaximize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-is-maximized",
+            "core:window:allow-close",
+        ] {
+            assert!(
+                perms.contains(&required),
+                "capabilities/default.json missing required permission: {required}"
+            );
+        }
+        // Main window custom Close button must use `close()` (emitting `CloseRequested`
+        // for tray hide-on-close / quit guard) and must never bypass it via `destroy()`.
+        assert!(
+            !perms.contains(&"core:window:allow-destroy"),
+            "capabilities/default.json must not grant core:window:allow-destroy"
+        );
+
+        let popout_cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/popout.json"))
+                .expect("valid capabilities/popout.json");
+        assert_eq!(
+            popout_cap["windows"],
+            serde_json::json!(["thread-*", "compose-*", "reply-*"])
+        );
+    }
+
+    #[test]
+    fn custom_close_routes_through_windows_tray_and_quit_guard_policy() {
+        use crate::lifecycle::{
+            close_action_for_platform_with_tray, quit_guard_for_sends, CloseAction, QuitDecision,
+        };
+
+        // Windows with tray enabled: custom Close -> CloseRequested -> HideMainWindow
+        assert_eq!(
+            close_action_for_platform_with_tray("main", false, true),
+            CloseAction::HideMainWindow
+        );
+        // Windows with tray disabled: custom Close -> CloseRequested -> QuitApp (guarded)
+        assert_eq!(
+            close_action_for_platform_with_tray("main", false, false),
+            CloseAction::QuitApp
+        );
+        assert!(quit_guard_for_sends(1, 0, false).should_prevent_quit());
+        assert_eq!(
+            quit_guard_for_sends(0, 2, false),
+            QuitDecision::PromptQueuedSends { queued_count: 2 }
+        );
+        assert_eq!(quit_guard_for_sends(0, 0, false), QuitDecision::AllowQuit);
+
+        // macOS unchanged regardless of tray preference
+        assert_eq!(
+            close_action_for_platform_with_tray("main", true, false),
+            CloseAction::HideMainWindow
+        );
     }
 
     #[cfg(target_os = "macos")]
