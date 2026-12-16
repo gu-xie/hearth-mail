@@ -1232,7 +1232,7 @@ pub struct PrivacyBadge {
     /// Exact user-facing badge label:
     /// - "Stays on this Mac"
     /// - "Stays on your network"
-    /// - "Sends email text to <host>"
+    /// - "Sends email text"
     pub label: String,
     pub leaves_device: bool,
     pub is_cloud: bool,

@@ -723,7 +723,7 @@ fn leaves_device_strictly_computed_from_endpoint_url() {
     .unwrap();
     assert!(cloud.leaves_device());
     assert!(cloud.privacy_badge().is_cloud);
-    assert_eq!(cloud.privacy_badge().label, "Sends email text to api.openai.com");
+    assert_eq!(cloud.privacy_badge().label, "Sends email text");
 
     // Ensure unused helper constructors compile cleanly.
     let _ = DenyCloudFallbackApprover;

@@ -4,9 +4,12 @@ import type {
   PrivacyBadge,
   PrivacyScope,
 } from "../../contracts";
-import { classifyNetworkEntryPrivacy } from "./privacyBadge";
+import {
+  classifyNetworkEntryPrivacy,
+  extractNetworkEntryHost,
+} from "./privacyBadge";
 
-export type NetworkScopeFilter = "all" | PrivacyScope;
+export type NetworkScopeFilter = "all" | PrivacyScope | "other";
 export type NetworkPurposeFilter = "all" | NetworkLogPurpose;
 export type NetworkEventFilter = "all" | "throttled" | "repair" | "errors";
 
@@ -39,6 +42,7 @@ export interface NetworkLogSummary {
   onThisMac: number;
   onYourNetwork: number;
   externalHost: number;
+  other: number;
   bytesSent: number;
   bytesReceived: number;
   errorCount: number;
@@ -50,6 +54,7 @@ export interface NetworkTrafficDistribution {
   onThisMac: number;
   onYourNetwork: number;
   externalCloud: number;
+  other: number;
   bytesSent: number;
   bytesReceived: number;
   avgLatencyMs: number;
@@ -60,7 +65,7 @@ export interface NetworkTrafficDistribution {
 export interface DestinationSummary {
   key: string;
   host: string;
-  badge: PrivacyBadge;
+  badge: PrivacyBadge | null;
   purposes: NetworkLogPurpose[];
   providers: string[];
   requestCount: number;
@@ -146,7 +151,11 @@ export function filterNetworkLog(
     }
     if (scope !== "all") {
       const badge = classifyNetworkEntryPrivacy(entry);
-      if (badge.scope !== scope) {
+      if (scope === "other") {
+        if (badge !== null) {
+          return false;
+        }
+      } else if (badge?.scope !== scope) {
         return false;
       }
     }
@@ -180,6 +189,7 @@ export function summarizeNetworkLog(
     onThisMac: 0,
     onYourNetwork: 0,
     externalHost: 0,
+    other: 0,
     bytesSent: 0,
     bytesReceived: 0,
     errorCount: 0,
@@ -188,7 +198,8 @@ export function summarizeNetworkLog(
 
   for (const entry of entries) {
     const badge = classifyNetworkEntryPrivacy(entry);
-    if (badge.scope === "on_this_mac") summary.onThisMac += 1;
+    if (!badge) summary.other += 1;
+    else if (badge.scope === "on_this_mac") summary.onThisMac += 1;
     else if (badge.scope === "on_your_network") summary.onYourNetwork += 1;
     else summary.externalHost += 1;
 
@@ -221,7 +232,7 @@ export function groupNetworkLogByDestination(
     string,
     {
       host: string;
-      badge: PrivacyBadge;
+      badge: PrivacyBadge | null;
       purposeSet: Set<NetworkLogPurpose>;
       providerSet: Set<string>;
       requestCount: number;
@@ -240,9 +251,12 @@ export function groupNetworkLogByDestination(
 
   for (const entry of entries) {
     const badge = classifyNetworkEntryPrivacy(entry);
-    const displayHost = entry.host.trim() || badge.host;
-    const normalizedKeyHost = badge.host.toLowerCase();
-    const key = `${badge.scope}::${normalizedKeyHost}`;
+    const normalizedKeyHost = (
+      badge?.host ?? extractNetworkEntryHost(entry.host)
+    ).toLowerCase();
+    const displayHost = entry.host.trim() || normalizedKeyHost;
+    const scopeKey = badge?.scope ?? "other";
+    const key = `${scopeKey}::${normalizedKeyHost}`;
     const entryMs = Date.parse(entry.created_at);
     const safeMs = Number.isFinite(entryMs) ? entryMs : 0;
 
@@ -326,7 +340,8 @@ export function groupNetworkLogByDestination(
 
 /**
  * Summarizes dashboard KPIs and segmented traffic distribution across:
- * On This Mac (green), Local Network (blue), and External Cloud (amber).
+ * On This Mac/PC (green), Local Network (blue), Sends email text (amber),
+ * and Mail & App (neutral — mail providers, OAuth, updater, contacts).
  */
 export function summarizeTrafficDistribution(
   entries: readonly NetworkLogEntry[],
@@ -335,6 +350,7 @@ export function summarizeTrafficDistribution(
   let onThisMac = 0;
   let onYourNetwork = 0;
   let externalCloud = 0;
+  let other = 0;
   let bytesSent = 0;
   let bytesReceived = 0;
   let totalDurationMs = 0;
@@ -342,9 +358,14 @@ export function summarizeTrafficDistribution(
 
   for (const entry of entries) {
     const badge = classifyNetworkEntryPrivacy(entry);
-    destinations.add(`${badge.scope}::${badge.host.toLowerCase()}`);
+    const normalizedHost = (
+      badge?.host ?? extractNetworkEntryHost(entry.host)
+    ).toLowerCase();
+    destinations.add(normalizedHost);
 
-    if (badge.scope === "on_this_mac") {
+    if (!badge) {
+      other += 1;
+    } else if (badge.scope === "on_this_mac") {
       onThisMac += 1;
     } else if (badge.scope === "on_your_network") {
       onYourNetwork += 1;
@@ -365,6 +386,7 @@ export function summarizeTrafficDistribution(
     onThisMac,
     onYourNetwork,
     externalCloud,
+    other,
     bytesSent,
     bytesReceived,
     avgLatencyMs:
