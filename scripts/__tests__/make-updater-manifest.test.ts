@@ -191,8 +191,21 @@ describe("make-updater-manifest", () => {
     // No version-bump race: bump-version.mjs runs once (in macOS job), Windows checks out commit_sha.
     expect(workflow.match(/scripts\/bump-version\.mjs/g)).toHaveLength(2); // shouldSkipRelease + bump
     expect(workflow).toContain("ref: ${{ needs.release-macos.outputs.commit_sha }}");
-    expect(workflow).toContain("environment: windows-signing");
-    expect(workflow).toContain("id-token: write");
+    const macSection = workflow.slice(
+      workflow.indexOf("  release-macos:"),
+      workflow.indexOf("  release-windows:"),
+    );
+    expect(macSection).toContain(
+      "    environment:\n      name: Mac app\n      url: https://github.com/gu-xie/hearth-mail/releases/latest",
+    );
+    const winSection = workflow.slice(
+      workflow.indexOf("  release-windows:"),
+      workflow.indexOf("  publish-release:"),
+    );
+    expect(winSection).toContain(
+      "    environment:\n      name: Windows app\n      url: https://github.com/gu-xie/hearth-mail/releases/latest",
+    );
+    expect(winSection).toContain("id-token: write");
 
     // Azure OIDC login & Artifact Signing exact IDs
     expect(workflow).toContain("uses: azure/login@v2");
@@ -206,7 +219,6 @@ describe("make-updater-manifest", () => {
 
     // Strict Windows signing order:
     // build app -> sign app .exe -> bundle NSIS (--no-binary-patching) -> sign NSIS -> verify BOTH -> updater .sig
-    const winSection = workflow.slice(workflow.indexOf("  release-windows:"));
     const buildIdx = winSection.indexOf("cargo tauri build --ci --no-bundle --no-sign");
     const signAppIdx = winSection.indexOf(
       "files: ${{ github.workspace }}\\target\\release\\hearth-mail.exe",
