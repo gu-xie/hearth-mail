@@ -6,9 +6,18 @@ import { useWindowsMenuBar } from "./ui/shared/useWindowsMenuBar";
 import {
   applyPlatformAttribute,
   formatShortcut,
-  isPlatformModOnly,
   isWindows,
 } from "./ui/shared/platform";
+import {
+  createZoomActionDeduper,
+  isWindowsTopRowAccountDigit,
+  readStoredZoomFactor,
+  resolveZoomShortcut,
+  stepZoomFactor,
+  writeStoredZoomFactor,
+  type ZoomAction,
+  type ZoomEventSource,
+} from "./ui/shared/zoom";
 import { KeyboardHint } from "./ui/shared/KeyboardHint";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -187,29 +196,7 @@ function watchAppearance(update: () => void) {
   return () => systemLight?.removeEventListener("change", update);
 }
 
-const ZOOM_STORAGE_KEY = "hearth.zoomFactor";
-const ZOOM_MIN = 0.75;
-const ZOOM_MAX = 1.5;
-const ZOOM_STEP = 0.1;
 const SETTINGS_SHORTCUT_DEDUPE_MS = 500;
-
-function clampZoomFactor(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
-  return Math.round(clamped * 100) / 100;
-}
-
-function readStoredZoomFactor(): number {
-  if (typeof window === "undefined") return 1;
-  try {
-    const raw = window.localStorage.getItem(ZOOM_STORAGE_KEY);
-    if (!raw) return 1;
-    const parsed = Number.parseFloat(raw);
-    return clampZoomFactor(parsed);
-  } catch {
-    return 1;
-  }
-}
 
 type ReplyTarget = {
   thread: Thread;
@@ -582,6 +569,11 @@ function MainApp() {
   const [zoomFactor, setZoomFactor] = useState<number>(() =>
     readStoredZoomFactor(),
   );
+  const zoomDeduperRef = useRef(createZoomActionDeduper());
+  const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
+    if (!zoomDeduperRef.current.shouldApply(source, action)) return;
+    setZoomFactor((prev) => stepZoomFactor(prev, action));
+  }, []);
   const [composeDraftId, setComposeDraftId] = useState("");
   const [composeMountSeq, setComposeMountSeq] = useState(0);
   const [composeOpen, setComposeOpen] = useState(false);
@@ -1624,12 +1616,9 @@ function MainApp() {
     );
 
     register(
-      getCurrentWindow().listen<"in" | "out" | "reset">(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
+      getCurrentWindow().listen<ZoomAction>(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
         if (!active) return;
-        setZoomFactor((prev) => {
-          if (action === "reset") return 1;
-          return clampZoomFactor(prev + (action === "in" ? ZOOM_STEP : -ZOOM_STEP));
-        });
+        applyZoomAction(action, "menu");
       }),
     );
 
@@ -1639,7 +1628,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast]);
+  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast, applyZoomAction]);
 
   const checkForUpdatesNow = updater.checkNow;
   const openWhatsNewForVersion = whatsNew.openForVersion;
@@ -1726,11 +1715,7 @@ function MainApp() {
   // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
   useEffect(() => {
     if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(ZOOM_STORAGE_KEY, String(zoomFactor));
-    } catch {
-      // Ignore storage quota / privacy mode errors
-    }
+    writeStoredZoomFactor(zoomFactor);
     if (tauri) {
       void hearthApi.setZoom(zoomFactor).catch(() => {});
     } else if (typeof document !== "undefined") {
@@ -1791,15 +1776,16 @@ function MainApp() {
     [showDemoData, accounts, refreshInboxData],
   );
 
-  // Global Cmd+, opens Settings and Cmd+R triggers sync. Inside Tauri, the native menu still
-  // advertises CmdOrCtrl+, (emitting hearth://menu), and the capture-phase listener below acts as
-  // a fallback when the keydown lands in the webview instead of activating the native menu item.
-  // Both paths dedupe against each other within SETTINGS_SHORTCUT_DEDUPE_MS so one keypress mounts
-  // Settings once, while keeping preventDefault() in capture phase so useInboxShortcuts cannot
-  // open a second time. Zoom shortcuts remain native-menu-owned in Tauri. Ctrl+0 stays All Accounts.
+  // Global Cmd+, opens Settings, Cmd+R triggers sync, and zoom chords step zoom.
+  // Inside Tauri, the native menu still advertises CmdOrCtrl+, (emitting hearth://menu), and on
+  // macOS advertises CmdOrCtrl+= / - / 0 (emitting hearth://zoom). Capture-phase keydown listeners
+  // handle zoom chords directly in the webview (required on Windows where WebView2 owns focus and
+  // Win32 menu accelerators are not bound for zoom) and dedupe bidirectionally against native menu
+  // events so one keypress acts once. Top-row Ctrl+0..9 stay bound to account switching.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const handleTauriSettingsShortcut = (e: KeyboardEvent) => {
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
         if (e.repeat) return;
@@ -1811,44 +1797,22 @@ function MainApp() {
         }
         lastSettingsFallbackAtRef.current = now;
         openSettings("accounts");
+        return;
+      }
+      const zoomAction = resolveZoomShortcut(e);
+      if (zoomAction) {
+        e.preventDefault();
+        applyZoomAction(zoomAction, "keydown");
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const win = isWindows();
-      if (win && e.ctrlKey && !e.metaKey && !e.altKey) {
-        // Windows Actual Size zoom reset: Ctrl+Numpad0 and Ctrl+Shift+0 work in both Tauri and
-        // browser builds while keeping top-row Ctrl+0..9 bound to account switching.
-        const isWinZoomReset =
-          e.code === "Numpad0" ||
-          (e.shiftKey && (e.code === "Digit0" || e.key === ")" || e.key === "0"));
-        if (isWinZoomReset) {
-          e.preventDefault();
-          setZoomFactor(1);
-          return;
-        }
-        // Windows Zoom In via Ctrl++ (Ctrl+Shift+=) and Ctrl+NumpadAdd (not matched by native Ctrl+=).
-        const isWinZoomInExtra =
-          e.code === "NumpadAdd" ||
-          e.key === "+" ||
-          (e.shiftKey && e.code === "Equal");
-        if (isWinZoomInExtra) {
-          e.preventDefault();
-          setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
-          return;
-        }
-        // Windows Zoom Out via Ctrl+NumpadSubtract (not matched by native Ctrl+-).
-        if (e.code === "NumpadSubtract") {
-          e.preventDefault();
-          setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
-          return;
-        }
-        // On Windows, top-row Ctrl+0..9 are reserved for account switching and must never trigger
-        // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
-        if (!e.shiftKey && /^[0-9]$/.test(e.key)) {
-          e.preventDefault();
-          return;
-        }
+      // On Windows, top-row Ctrl+0..9 are reserved for account switching and must never trigger
+      // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
+      if (isWindowsTopRowAccountDigit(e)) {
+        e.preventDefault();
+        return;
       }
       if (!tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
@@ -1860,28 +1824,15 @@ function MainApp() {
       } else if (win && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "F5") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
-      } else if (!tauri && isPlatformModOnly(e) && !e.altKey && (e.key === "=" || e.key === "+")) {
-        e.preventDefault();
-        setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
-      } else if (!tauri && isPlatformModOnly(e) && !e.altKey && e.key === "-") {
-        e.preventDefault();
-        setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
-      } else if (!tauri && !win && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "0") {
-        e.preventDefault();
-        setZoomFactor(1);
       }
     };
-    if (tauri) {
-      window.addEventListener("keydown", handleTauriSettingsShortcut, true);
-    }
+    window.addEventListener("keydown", onCaptureKeyDown, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      if (tauri) {
-        window.removeEventListener("keydown", handleTauriSettingsShortcut, true);
-      }
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [tauri, handleSyncNow, openSettings]);
+  }, [tauri, handleSyncNow, openSettings, applyZoomAction]);
 
   const activeDraftProfile = config.drafting.profiles[config.drafting.active];
   const draftPrivacyBadge = useMemo(() => {

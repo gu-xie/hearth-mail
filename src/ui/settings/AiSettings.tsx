@@ -7,6 +7,7 @@ import {
 import {
   AiDraftingSettings,
   type DraftConnectionTestResult,
+  type GhostTextTestResult,
 } from "./AiDraftingSettings";
 
 export type AiSubtabId = "classifier" | "general";
@@ -25,6 +26,9 @@ export interface AiSettingsProps {
   onTestDraftingConnection?: (
     profileId: string,
   ) => Promise<DraftConnectionTestResult>;
+  onTestDraftingGhostText?: (
+    profileId: string,
+  ) => Promise<GhostTextTestResult>;
 }
 
 const AI_SUBTABS: ReadonlyArray<{
@@ -59,6 +63,7 @@ export function AiSettings({
   onSubtabChange,
   onTestClassifierConnection,
   onTestDraftingConnection,
+  onTestDraftingGhostText,
 }: AiSettingsProps) {
   const [internalSubtab, setInternalSubtab] =
     useState<AiSubtabId>(initialSubtab);
@@ -164,6 +169,7 @@ export function AiSettings({
             config={config}
             onChange={onChange}
             onTestConnection={onTestDraftingConnection}
+            onTestGhostText={onTestDraftingGhostText}
             embedded
           />
         )}
