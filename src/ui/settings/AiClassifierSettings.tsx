@@ -30,6 +30,7 @@ import {
   safeClassifyEndpointPrivacy,
 } from "../privacy/privacyBadge";
 import { FallbackChainEditor } from "./FallbackChainEditor";
+import { ClassifierTestLab } from "./ClassifierTestLab";
 import { KeychainSecretControl } from "./KeychainSecretControl";
 import {
   deviceNoun,
@@ -1352,6 +1353,11 @@ export function AiClassifierSettings({
             },
           })
         }
+      />
+
+      <ClassifierTestLab
+        config={config}
+        onOpenNetworkLog={effectiveOpenNetworkLog}
       />
 
       <div className="hearth-section-card">

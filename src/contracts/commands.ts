@@ -32,6 +32,7 @@ import type {
   DraftResponse,
   DraftSyncState,
   EnqueueOpRequest,
+  ExportedSettingsProfile,
   FetchedThread,
   ForgottenContact,
   GmailOAuthClientKind,
@@ -41,6 +42,7 @@ import type {
   ImapConnectionTestResult,
   ImportMessageAttachmentRequest,
   ImportMessageInlineImageRequest,
+  ImportSettingsProfileResult,
   InstallLocationStatus,
   ListThreadsRequest,
   MailProviderKind,
@@ -76,6 +78,8 @@ import type {
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   SyncResult,
+  TestClassifySampleRequest,
+  TestClassifySampleResult,
   Thread,
   ThreadSummaryResponse,
   UndoQueuedSendResult,
@@ -130,11 +134,14 @@ export const HEARTH_COMMANDS = {
   CLASSIFY_THREAD: "classify_thread",
   CLASSIFY_BACKLOG: "classify_backlog",
   CHECK_CLASSIFIER_HEALTH: "check_classifier_health",
+  TEST_CLASSIFY_SAMPLE: "test_classify_sample",
   GENERATE_DRAFT: "generate_draft",
   CANCEL_DRAFT_REQUEST: "cancel_draft_request",
   SUMMARIZE_THREAD: "summarize_thread",
   GET_CONFIG: "get_config",
   SAVE_CONFIG: "save_config",
+  EXPORT_SETTINGS_PROFILE: "export_settings_profile",
+  IMPORT_SETTINGS_PROFILE: "import_settings_profile",
   GET_PRIVACY_BADGE: "get_privacy_badge",
   LIST_NETWORK_LOG: "list_network_log",
   SET_PROVIDER_SECRET: "set_provider_secret",
@@ -913,4 +920,20 @@ export const hearthApi = {
       userConfirmed: true,
     });
   },
+
+  /** Exports portable settings as hearth-profile.toml without secrets (zero network calls). */
+  exportSettingsProfile: (): Promise<ExportedSettingsProfile> =>
+    invoke(HEARTH_COMMANDS.EXPORT_SETTINGS_PROFILE),
+
+  /** Imports portable settings from hearth-profile.toml, rejecting any secret fields (zero network calls). */
+  importSettingsProfile: (
+    tomlContent: string,
+  ): Promise<ImportSettingsProfileResult> =>
+    invoke(HEARTH_COMMANDS.IMPORT_SETTINGS_PROFILE, { tomlContent }),
+
+  /** Runs an ephemeral synthetic/pasted sample through one or two classifier profiles (never mutates inbox threads). */
+  testClassifySample: (
+    req: TestClassifySampleRequest,
+  ): Promise<TestClassifySampleResult> =>
+    invoke(HEARTH_COMMANDS.TEST_CLASSIFY_SAMPLE, { req }),
 };

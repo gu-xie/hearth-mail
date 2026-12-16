@@ -1421,3 +1421,60 @@ export interface PullGmailDraftsResult {
   error_code?: string | null;
   error_message?: string | null;
 }
+
+/** Summary of portable settings sections exported or imported (never includes secrets). */
+export interface ProfilePortabilitySummary {
+  profile_format_version: number;
+  classifier_profiles: number;
+  drafting_profiles: number;
+  active_classifier: string;
+  active_drafting: string;
+  keychain_items_referenced: string[];
+}
+
+export interface ExportedSettingsProfile {
+  filename: string;
+  toml: string;
+  summary: ProfilePortabilitySummary;
+}
+
+export interface ImportSettingsProfileResult {
+  config: AppConfig;
+  summary: ProfilePortabilitySummary;
+}
+
+/** Request payload for the ephemeral Settings -> AI Classification test area. */
+export interface TestClassifySampleRequest {
+  from_address: string;
+  subject: string;
+  body_excerpt: string;
+  profile_id?: string | null;
+  compare_profile_id?: string | null;
+}
+
+export interface ClassifierLabProfileResult {
+  profile_id: string;
+  kind: ClassifierProfileKind;
+  model: string;
+  category: string | null;
+  sub_category?: string | null;
+  raw_label?: string | null;
+  confidence: number;
+  latency_ms: number;
+  source: string;
+  privacy_badge: PrivacyBadge;
+  leaves_device: boolean;
+  below_min_confidence: boolean;
+  scores: LabelScore[];
+  error?: string | null;
+}
+
+export interface TestClassifySampleResult {
+  primary: ClassifierLabProfileResult;
+  secondary?: ClassifierLabProfileResult | null;
+  agreed?: boolean | null;
+  latency_delta_ms?: number | null;
+  needs_reply: boolean;
+  min_confidence: number;
+  network_entries_logged: number;
+}

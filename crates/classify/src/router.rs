@@ -1097,6 +1097,43 @@ impl ClassifierRouter {
         }))
     }
 
+    /// Executes a single explicitly-selected profile (no silent fallback) on `req`,
+    /// enforcing `local_only_mode`, cloud API key presence, and `timeout_ms`.
+    /// Used by the Settings Classifier Test Area and side-by-side comparison.
+    pub async fn classify_single_profile(
+        &self,
+        profile_id: &str,
+        req: DecisionRequest,
+    ) -> ClassifyResult<ClassificationOutcome> {
+        let profile = self.get_profile(profile_id)?;
+        let timeout = Duration::from_millis(self.config.classifier.timeout_ms.max(1));
+
+        if self.config.privacy.local_only_mode && profile.badge.is_cloud {
+            return Err(ClassifyError::LocalOnlyModeBlocked {
+                profile_id: profile_id.to_string(),
+                host: profile.badge.host.clone(),
+            });
+        }
+
+        if self.profile_missing_cloud_key(profile) {
+            return Err(ClassifyError::CloudApiKeyRequired {
+                profile_id: profile_id.to_string(),
+                host: profile.badge.host.clone(),
+            });
+        }
+
+        let resp = self
+            .execute_provider(profile_id, &profile.provider, req, timeout, false)
+            .await?;
+
+        Ok(self.build_outcome(
+            resp,
+            profile.badge.clone(),
+            false,
+            vec![profile_id.to_string()],
+        ))
+    }
+
     /// Executes both `compare.primary` and `compare.secondary` on the same `DecisionRequest`,
     /// returning a `CompareReport` and recording structured comparison telemetry locally.
     pub async fn compare(&self, req: DecisionRequest) -> ClassifyResult<CompareReport> {

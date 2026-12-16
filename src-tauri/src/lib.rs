@@ -2,6 +2,7 @@ pub mod ai_discovery;
 pub mod attachment_validation;
 pub mod attachments;
 pub mod background_send;
+pub mod classifier_lab;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
@@ -19,6 +20,7 @@ pub mod mailto;
 pub mod notifications;
 pub mod onboarding;
 pub mod popout;
+pub mod profile_portability;
 pub mod repair;
 pub mod send_dispatcher;
 pub mod send_helper;
@@ -114,6 +116,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "classify_thread",
     "classify_backlog",
     "check_classifier_health",
+    "test_classify_sample",
     "list_sender_rules",
     "upsert_sender_rule",
     "delete_sender_rule",
@@ -124,6 +127,8 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "summarize_thread",
     "get_config",
     "save_config",
+    "export_settings_profile",
+    "import_settings_profile",
     "get_privacy_badge",
     "list_network_log",
     "set_provider_secret",
@@ -1116,6 +1121,7 @@ pub fn run() {
             commands::classify_thread,
             commands::classify_backlog,
             commands::check_classifier_health,
+            classifier_lab::test_classify_sample,
             commands::list_sender_rules,
             commands::upsert_sender_rule,
             commands::delete_sender_rule,
@@ -1126,6 +1132,8 @@ pub fn run() {
             thread_summary::summarize_thread,
             commands::get_config,
             commands::save_config,
+            profile_portability::export_settings_profile,
+            profile_portability::import_settings_profile,
             commands::get_privacy_badge,
             commands::list_network_log,
             commands::set_provider_secret,
