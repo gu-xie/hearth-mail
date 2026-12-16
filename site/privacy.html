@@ -132,8 +132,9 @@
           stored in SQLite or <code>config.toml</code>.
         </li>
         <li>
-          <strong>Local configuration file:</strong> Non-secret preferences (layout, privacy
-          toggles, AI profile URLs and credential store item references) are stored in
+          <strong>Local configuration file:</strong> Non-secret preferences (layout, dark-mode email
+          settings and per-sender display choices, privacy toggles, AI profile URLs and credential
+          store item references) are stored in
           <code>~/Library/Application Support/Hearth Mail/config.toml</code> on macOS, or
           <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows (small settings stay in
           Roaming AppData).
@@ -305,7 +306,9 @@
         <li>
           <strong>Remote images in HTML emails:</strong> You can disable automatic loading of
           remote images in <strong>Settings &rarr; Privacy</strong> so remote images load only when
-          you explicitly click <strong>Load images</strong> on a message.
+          you explicitly click <strong>Load images</strong> on a message. Dark-mode adaptation for
+          HTML email bodies runs strictly locally inside the app with zero network requests, never
+          fetches or samples remote images, and leaves your stored email HTML unchanged.
         </li>
       </ul>
 
