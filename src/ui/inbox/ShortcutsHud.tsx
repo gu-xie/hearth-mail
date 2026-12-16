@@ -97,6 +97,7 @@ function getShortcutGroups(): ShortcutGroup[] {
           keys: [formatShortcut({ mod: true, key: "," })],
         },
         { label: "Toggle light / dark", keys: ["L"] },
+        { label: "Show original colors", keys: ["H"] },
         {
           label: "Toggle sidebar",
           keys: [formatShortcut({ mod: true, alt: true, key: "S" })],

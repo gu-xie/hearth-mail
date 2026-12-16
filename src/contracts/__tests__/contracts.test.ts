@@ -13,6 +13,8 @@ import {
   type ClassifyBacklogRequest,
   type ClassifyBacklogResult,
   type ContactSourcesStatus,
+  type DarkEmailMode,
+  type DarkEmailSenderPref,
   type DecisionRequest,
   type DecisionResponse,
   type DraftReplyMode,
@@ -575,5 +577,30 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(windowCfg.keep_running_in_tray).toBe(true);
     expect(inFlightEv.in_flight_count).toBe(2);
     expect(inFlightEv.message).toContain("2 messages are still sending");
+  });
+
+  it("exposes DarkEmailMode, DarkEmailSenderPref, and optional LayoutConfig dark-email fields", () => {
+    const modes: DarkEmailMode[] = ["always", "needed", "off"];
+    const prefs: DarkEmailSenderPref[] = ["original", "dark"];
+    expect(modes).toEqual(["always", "needed", "off"]);
+    expect(prefs).toEqual(["original", "dark"]);
+
+    const layout: AppConfig["layout"] = {
+      split_inbox: true,
+      shortcut_map: "hearth",
+      density: "comfortable",
+      theme: "dark",
+      dark_email_mode: "needed",
+      dark_email_dim_images: false,
+      dark_email_sender_prefs: {
+        "newsletter@example.com": "original",
+        "alerts@example.com": "dark",
+      },
+    };
+    expect(layout.dark_email_mode).toBe("needed");
+    expect(layout.dark_email_dim_images).toBe(false);
+    expect(layout.dark_email_sender_prefs?.["newsletter@example.com"]).toBe(
+      "original",
+    );
   });
 });

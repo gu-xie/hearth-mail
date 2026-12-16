@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hearthApi } from "../../contracts";
 import { Icon } from "../shared/Icon";
+import { isAltGraph } from "../shared/platform";
+import {
+  LARGE_EMAIL_THRESHOLD,
+  applyDarkEmail,
+  applyDarkEmailAsync,
+  setOriginalView,
+  type DarkEmailMode,
+  type DarkEmailResult,
+} from "./darkEmail";
 import { extractCidReferences, normalizeCid, prepareEmailHtml } from "./htmlEmail";
 
 export interface HtmlEmailBodyProps {
@@ -17,6 +26,16 @@ export interface HtmlEmailBodyProps {
   loadRemoteImagesByDefault?: boolean;
   /** Opens a clicked link outside the app; defaults to the system browser via the backend. */
   openLink?: (url: string) => void;
+  /** Resolved UI theme (`"dark" | "light"`). When omitted, observes `document.documentElement[data-theme]`. */
+  theme?: "dark" | "light";
+  /** Dark-mode email body darkening setting (`"always" | "needed" | "off"`, default `"needed"`). */
+  darkEmailMode?: DarkEmailMode;
+  /** Slightly dim images (`brightness(0.92)`) in darkened emails (default `false`). */
+  darkEmailDimImages?: boolean;
+  /** Per-message/per-sender override: `true` shows the sender's original colors in place without reloading. */
+  darkEmailShowOriginal?: boolean;
+  /** Reports the dark-email adaptation result whenever it changes. */
+  onDarkEmailStatusChange?: (status: DarkEmailResult) => void;
 }
 
 const MIN_HEIGHT = 48;
@@ -57,6 +76,9 @@ function shouldForwardIframeKeyDown(event: KeyboardEvent, doc: Document): boolea
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
     return false;
   }
+  if (isAltGraph(event)) {
+    return false;
+  }
   if (isIframeEditableTarget(event.target) || isIframeEditableTarget(doc.activeElement)) {
     return false;
   }
@@ -73,6 +95,56 @@ function shouldForwardIframeKeyDown(event: KeyboardEvent, doc: Document): boolea
     return false;
   }
   return true;
+}
+
+function readDocumentTheme(): "dark" | "light" {
+  if (typeof document === "undefined") return "dark";
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function useObservedTheme(explicitTheme?: "dark" | "light"): "dark" | "light" {
+  const [docTheme, setDocTheme] = useState<"dark" | "light">(readDocumentTheme);
+
+  useEffect(() => {
+    if (explicitTheme !== undefined) return;
+    setDocTheme(readDocumentTheme());
+    if (typeof document === "undefined" || typeof MutationObserver !== "function") {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      setDocTheme(readDocumentTheme());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, [explicitTheme]);
+
+  return explicitTheme ?? docTheme;
+}
+
+function darkResultsEqual(a: DarkEmailResult | null, b: DarkEmailResult | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.state === b.state &&
+    a.canvas === b.canvas &&
+    a.canToggle === b.canToggle &&
+    a.authoredDark === b.authoredDark
+  );
+}
+
+function syncCanvasDataAttr(
+  canvasEl: HTMLDivElement | null,
+  canvas: DarkEmailResult["canvas"],
+): void {
+  if (!canvasEl) return;
+  if (canvas === "dark" || canvas === "sender-dark") {
+    canvasEl.setAttribute("data-canvas", canvas);
+  } else {
+    canvasEl.removeAttribute("data-canvas");
+  }
 }
 
 /** Measures an email document's content height so the frame expands fully and shrinks cleanly. */
@@ -169,9 +241,16 @@ export function HtmlEmailBody({
   resolveInlineImages,
   loadRemoteImagesByDefault = true,
   openLink = defaultOpenLink,
+  theme,
+  darkEmailMode = "needed",
+  darkEmailDimImages = false,
+  darkEmailShowOriginal = false,
+  onDarkEmailStatusChange,
 }: HtmlEmailBodyProps) {
+  const effectiveTheme = useObservedTheme(theme);
   const [allowRemoteImages, setAllowRemoteImages] = useState(loadRemoteImagesByDefault);
   const [resolvedInlineImages, setResolvedInlineImages] = useState<Record<string, string>>({});
+  const [darkResult, setDarkResult] = useState<DarkEmailResult | null>(null);
   useEffect(() => {
     setAllowRemoteImages(loadRemoteImagesByDefault);
   }, [loadRemoteImagesByDefault, html]);
@@ -237,8 +316,37 @@ export function HtmlEmailBody({
   const currentHeightRef = useRef(LOADING_MIN_HEIGHT);
   const cleanupRef = useRef<(() => void) | null>(null);
   const settleRef = useRef<(() => void) | null>(null);
+  const reapplyDarkRef = useRef<(() => void) | null>(null);
+  const measureCurrentDocRef = useRef<(() => void) | null>(null);
+  const darkResultRef = useRef<DarkEmailResult | null>(null);
   const openLinkRef = useRef(openLink);
   openLinkRef.current = openLink;
+  const rawHtmlRef = useRef(html);
+  rawHtmlRef.current = html;
+  const messageIdRef = useRef(messageId);
+  messageIdRef.current = messageId;
+  const allowRemoteImagesRef = useRef(allowRemoteImages);
+  allowRemoteImagesRef.current = allowRemoteImages;
+  const effectiveThemeRef = useRef(effectiveTheme);
+  effectiveThemeRef.current = effectiveTheme;
+  const darkEmailModeRef = useRef(darkEmailMode);
+  darkEmailModeRef.current = darkEmailMode;
+  const darkEmailDimImagesRef = useRef(darkEmailDimImages);
+  darkEmailDimImagesRef.current = darkEmailDimImages;
+  const darkEmailShowOriginalRef = useRef(darkEmailShowOriginal);
+  darkEmailShowOriginalRef.current = darkEmailShowOriginal;
+  const onDarkEmailStatusChangeRef = useRef(onDarkEmailStatusChange);
+  onDarkEmailStatusChangeRef.current = onDarkEmailStatusChange;
+
+  const commitDarkResult = useCallback((next: DarkEmailResult) => {
+    syncCanvasDataAttr(canvasRef.current, next.canvas);
+    const changed = !darkResultsEqual(darkResultRef.current, next);
+    darkResultRef.current = next;
+    if (changed) {
+      setDarkResult(next);
+      onDarkEmailStatusChangeRef.current?.(next);
+    }
+  }, []);
 
   const attachToDocument = useCallback((doc: Document, fromLoadEvent: boolean, preparedDoc: string) => {
     cleanupRef.current?.();
@@ -252,8 +360,12 @@ export function HtmlEmailBody({
     staleDocRef.current = null;
     let disposed = false;
     let rafId: number | null = null;
+    let imageReAdaptRafId: number | null = null;
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
     let hasMarkedMeasured = false;
+    let hasAppliedDarkEmail = false;
+    let hasEverModifiedDocForDark = false;
+    let darkAsyncAbort: AbortController | null = null;
     const trackedImgs = new Set<HTMLImageElement>();
 
     const measure = () => {
@@ -285,13 +397,104 @@ export function HtmlEmailBody({
       setMeasured(true);
     };
 
+    const runDarkEmail = (runOpts?: { bypassCache?: boolean }): boolean => {
+      if (disposed) return false;
+      darkAsyncAbort?.abort();
+      darkAsyncAbort = null;
+
+      const curTheme = effectiveThemeRef.current;
+      const curMode = darkEmailModeRef.current;
+      const curDim = darkEmailDimImagesRef.current;
+      const curShowOriginal = darkEmailShowOriginalRef.current;
+
+      // In light mode on an untouched document, leave the DOM 100% identical to today.
+      if (curTheme === "light" && !hasEverModifiedDocForDark) {
+        commitDarkResult({
+          state: "light",
+          canvas: "light",
+          canToggle: false,
+          authoredDark: false,
+        });
+        return false;
+      }
+
+      if (curMode === "off" && !hasEverModifiedDocForDark) {
+        commitDarkResult({
+          state: "off",
+          canvas: "light",
+          canToggle: false,
+          authoredDark: false,
+        });
+        return false;
+      }
+
+      const opts = {
+        rawHtml: rawHtmlRef.current,
+        theme: curTheme,
+        mode: curMode,
+        dimImages: curDim,
+        showOriginal: curShowOriginal,
+        messageId: messageIdRef.current,
+        remoteImagesLoaded: allowRemoteImagesRef.current,
+        bypassCache: runOpts?.bypassCache,
+      };
+
+      const elementCount = doc.body ? doc.body.getElementsByTagName("*").length : 0;
+      if (curTheme === "dark" && curMode !== "off" && elementCount > LARGE_EMAIL_THRESHOLD) {
+        const controller = new AbortController();
+        darkAsyncAbort = controller;
+        hasEverModifiedDocForDark = true;
+        void applyDarkEmailAsync(doc, { ...opts, signal: controller.signal }).then((result) => {
+          if (disposed || controller.signal.aborted) return;
+          commitDarkResult(result);
+          measure();
+          scheduleMeasure();
+          markMeasured();
+        });
+        return true;
+      }
+
+      if (curTheme === "dark" && curMode !== "off") {
+        hasEverModifiedDocForDark = true;
+      }
+      const result = applyDarkEmail(doc, opts);
+      commitDarkResult(result);
+      return false;
+    };
+
+    const ensureDarkEmailApplied = (): boolean => {
+      if (hasAppliedDarkEmail) return false;
+      hasAppliedDarkEmail = true;
+      return runDarkEmail();
+    };
+
+    const scheduleInlineImageReAdapt = () => {
+      if (disposed || imageReAdaptRafId !== null) return;
+      if (effectiveThemeRef.current !== "dark" || darkEmailModeRef.current === "off") return;
+      imageReAdaptRafId = requestAnimationFrame(() => {
+        imageReAdaptRafId = null;
+        if (disposed) return;
+        runDarkEmail({ bypassCache: true });
+        measure();
+      });
+    };
+
+    const onImgLoad = (event: Event) => {
+      scheduleMeasure();
+      const target = event.currentTarget as HTMLImageElement | null;
+      const src = target?.currentSrc || target?.src || "";
+      if (/^data:image\//i.test(src)) {
+        scheduleInlineImageReAdapt();
+      }
+    };
+
     const bindImages = () => {
       if (disposed || !doc.images) return;
       for (let i = 0; i < doc.images.length; i += 1) {
         const img = doc.images[i];
         if (!img || trackedImgs.has(img)) continue;
         trackedImgs.add(img);
-        img.addEventListener("load", scheduleMeasure);
+        img.addEventListener("load", onImgLoad);
         img.addEventListener("error", scheduleMeasure);
       }
     };
@@ -305,8 +508,11 @@ export function HtmlEmailBody({
         safetyTimer = null;
         if (disposed) return;
         bindImages();
+        const pendingAsync = ensureDarkEmailApplied();
         measure();
-        markMeasured();
+        if (!pendingAsync) {
+          markMeasured();
+        }
       }, 120);
     };
 
@@ -330,7 +536,9 @@ export function HtmlEmailBody({
       if (!shouldForwardIframeKeyDown(event, doc)) {
         return;
       }
-      const hostTarget = frame.ownerDocument.body ?? frame.ownerDocument;
+      const hostTarget = frame.isConnected
+        ? frame
+        : (frame.ownerDocument.body ?? frame.ownerDocument);
       const HostKeyboardEvent =
         (frame.ownerDocument.defaultView as (Window & typeof globalThis) | null)?.KeyboardEvent ??
         KeyboardEvent;
@@ -353,9 +561,12 @@ export function HtmlEmailBody({
 
     const onDomContentLoaded = () => {
       bindImages();
+      const pendingAsync = ensureDarkEmailApplied();
       measure();
       scheduleMeasure();
-      markMeasured();
+      if (!pendingAsync) {
+        markMeasured();
+      }
     };
 
     doc.addEventListener("click", activate);
@@ -417,18 +628,44 @@ export function HtmlEmailBody({
       () => {},
     );
 
+    reapplyDarkRef.current = () => {
+      if (disposed) return;
+      hasAppliedDarkEmail = true;
+      const pendingAsync = runDarkEmail();
+      if (!pendingAsync) {
+        measure();
+        scheduleMeasure();
+      }
+    };
+
+    measureCurrentDocRef.current = () => {
+      measure();
+      scheduleMeasure();
+    };
+
     settleRef.current = () => {
       bindImages();
-      markMeasured();
+      const pendingAsync = ensureDarkEmailApplied();
+      if (!pendingAsync) {
+        markMeasured();
+      }
       measure();
     };
 
     cleanupRef.current = () => {
       disposed = true;
       settleRef.current = null;
+      reapplyDarkRef.current = null;
+      measureCurrentDocRef.current = null;
+      darkAsyncAbort?.abort();
+      darkAsyncAbort = null;
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
+      }
+      if (imageReAdaptRafId !== null) {
+        cancelAnimationFrame(imageReAdaptRafId);
+        imageReAdaptRafId = null;
       }
       if (safetyTimer !== null) {
         clearTimeout(safetyTimer);
@@ -440,7 +677,7 @@ export function HtmlEmailBody({
       doc.removeEventListener("load", scheduleMeasure, true);
       doc.removeEventListener("error", scheduleMeasure, true);
       trackedImgs.forEach((img) => {
-        img.removeEventListener("load", scheduleMeasure);
+        img.removeEventListener("load", onImgLoad);
         img.removeEventListener("error", scheduleMeasure);
       });
       trackedImgs.clear();
@@ -449,14 +686,19 @@ export function HtmlEmailBody({
       mutationObserver?.disconnect();
     };
 
-    measure();
-    scheduleMeasure();
     if (fromLoadEvent || doc.readyState !== "loading") {
-      markMeasured();
+      const pendingAsync = ensureDarkEmailApplied();
+      measure();
+      scheduleMeasure();
+      if (!pendingAsync) {
+        markMeasured();
+      }
     } else {
+      measure();
+      scheduleMeasure();
       ensureSafetyTimer();
     }
-  }, []);
+  }, [commitDarkResult]);
 
   useLayoutEffect(() => {
     const preparedDoc = prepared.document;
@@ -484,6 +726,8 @@ export function HtmlEmailBody({
       ) {
         attachToDocument(frameDoc, false, preparedDoc);
       } else {
+        darkResultRef.current = null;
+        setDarkResult(null);
         setMeasured(false);
         currentHeightRef.current = LOADING_MIN_HEIGHT;
         setHeight(LOADING_MIN_HEIGHT);
@@ -546,6 +790,33 @@ export function HtmlEmailBody({
     settleRef.current?.();
   }, [attachToDocument]);
 
+  // Re-run dark-email adaptation in place when theme, setting, or image-dim changes (AC #33, #39).
+  useLayoutEffect(() => {
+    if (!attachedDocRef.current) return;
+    reapplyDarkRef.current?.();
+  }, [effectiveTheme, darkEmailMode, darkEmailDimImages]);
+
+  // Toggle dark vs. original colors in place without reloading srcdoc or losing scroll position (AC #23).
+  useLayoutEffect(() => {
+    const doc = attachedDocRef.current;
+    const current = darkResultRef.current;
+    if (!doc || !current || !current.canToggle) return;
+    const isCurrentlyOriginal = current.state === "original";
+    if (isCurrentlyOriginal === darkEmailShowOriginal) return;
+    const next = setOriginalView(doc, darkEmailShowOriginal, current);
+    commitDarkResult(next);
+    measureCurrentDocRef.current?.();
+  }, [darkEmailShowOriginal, commitDarkResult]);
+
+  const canvasDataAttr =
+    darkResult !== null
+      ? darkResult.canvas === "light"
+        ? undefined
+        : darkResult.canvas
+      : effectiveTheme === "dark" && darkEmailMode !== "off" && !darkEmailShowOriginal
+        ? "dark"
+        : undefined;
+
   return (
     <div className="msg-html">
       {prepared.blockedRemoteImages > 0 && !allowRemoteImages && (
@@ -564,6 +835,7 @@ export function HtmlEmailBody({
       <div
         ref={canvasRef}
         className={`msg-html-canvas${measured ? "" : " is-loading"}`}
+        data-canvas={canvasDataAttr}
       >
         {!measured && (
           <div

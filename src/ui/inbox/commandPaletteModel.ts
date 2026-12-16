@@ -121,6 +121,9 @@ export interface BuildPaletteItemsOptions {
   onSwitchAccount: (accountId: string) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
+  onToggleOriginalColors?: () => void;
+  canToggleOriginalColors?: boolean;
+  showingOriginalColors?: boolean;
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
 }
@@ -457,6 +460,17 @@ export function buildCommandPaletteItems(
       hint: "L",
       keywords: "smoked glass stone light dark appearance",
       run: opts.onToggleTheme,
+    },
+    {
+      id: "toggle-original-colors",
+      label: opts.showingOriginalColors
+        ? "Show dark colors"
+        : "Show original colors",
+      group: "App",
+      hint: "H",
+      keywords: "original dark email colors background light invert",
+      disabled: !selectedThread || opts.canToggleOriginalColors === false,
+      run: () => opts.onToggleOriginalColors?.(),
     },
     {
       id: "shortcuts-hud",
