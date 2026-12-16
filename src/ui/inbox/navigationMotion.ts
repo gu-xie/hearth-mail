@@ -1,68 +1,79 @@
 /**
- * Accent-bar water-glide selection motion engine & single-rAF DOM controller.
+ * Accent-bar water-glide & underdamped bounce selection motion engine + single-rAF DOM controller.
  *
- * Drives the single shared `.thread-selection-marker` accent bar along Y using
- * two coupled critically damped springs (zeta = 1.0, exact closed-form
- * analytical integration):
- * - Leading edge advances faster (SELECTION_BAR_LEADING_OMEGA)
- * - Trailing edge follows slightly behind (SELECTION_BAR_TRAILING_OMEGA)
- *
- * Elongation toward the destination is smoothly capped at <= 1.5x the target
- * row height via leading-edge-anchored `tanh` saturation, settling back to
- * `scaleY(1)` within ~160-200 ms with zero overshoot.
+ * Drives the single shared `.thread-selection-marker` accent bar along Y using:
+ * - An exact closed-form underdamped position spring (`zeta = 0.65`, `omega = 40 rad/s`,
+ *   `stiffness = 1600`, `damping = 52`, `mass = 1`), giving a crisp 4-6 px overshoot
+ *   strictly capped `<= 6.0 px` via analytical crossing-velocity bounding, followed by a
+ *   single smooth rebound (`<= 2.0 px`) and clean settle in `220-260 ms`.
+ * - A leading-edge-anchored velocity-coupled water stretch (critically damped follower,
+ *   `omega = 175 rad/s`) smoothly capped `<= 1.5x` row height via `tanh` saturation during
+ *   travel, contracting cleanly back to `~1.0x` by peak overshoot so the bounce reads as
+ *   a full-size bar landing cleanly.
  *
  * Per-frame DOM writes touch strictly `transform: translateY(...) scaleY(...)`
- * (`visibility` toggles only when selection appears or clears). Deliberately
- * ignores `prefers-reduced-motion`; under `forced-colors: active` keeps the
- * bar visible and snaps cleanly with no animation.
+ * (`visibility` toggles only when selection appears or clears). Deliberately ignores
+ * `prefers-reduced-motion`; under `forced-colors: active` keeps the bar visible and snaps
+ * cleanly with no animation.
  */
 
-/** Critically damped ratio (zeta = 1.0): zero overshoot from rest. */
-export const SELECTION_BAR_SPRING_ZETA = 1.0;
+/** Underdamped damping ratio (`zeta` in `[0.65, 0.70]`): crisp 4-6 px bounce with a single <= 2 px rebound. */
+export const SELECTION_BAR_SPRING_ZETA = 0.65;
 
-/** Leading-edge natural angular frequency (rad/s); stiffness k = omega^2, damping c = 2 * omega (mass = 1). */
-export const SELECTION_BAR_LEADING_OMEGA = 82;
+/** Natural angular frequency (rad/s); stiffness k = omega^2 (1600), damping c = 2 * zeta * omega (52), mass = 1. */
+export const SELECTION_BAR_SPRING_OMEGA = 40;
 
-/** Trailing-edge natural angular frequency (rad/s); settles 1-5 row moves within ~160-200 ms. */
-export const SELECTION_BAR_TRAILING_OMEGA = 47;
+/** Critically damped angular frequency (rad/s) for the velocity-coupled water-stretch follower. */
+export const SELECTION_BAR_STRETCH_OMEGA = 175;
+
+/** Critically damped angular frequency (rad/s) for variable row-height morphing. */
+export const SELECTION_BAR_HEIGHT_OMEGA = 65;
 
 /** Maximum rendered height multiple during travel (smoothly approached via tanh saturation). */
 export const SELECTION_BAR_MAX_STRETCH_RATIO = 1.5;
 
-/** Sub-pixel settle threshold for edge positions (px). */
-export const SELECTION_BAR_SETTLE_EPSILON_PX = 0.4;
+/** Strict analytical overshoot cap (px) on jumps of any length and mid-flight retargets (always <= 6.0 px). */
+export const SELECTION_BAR_MAX_OVERSHOOT_PX = 5.75;
 
-/** Sub-pixel settle threshold for edge velocities (px/s; ~0.4 px per 60 Hz frame). */
-export const SELECTION_BAR_SETTLE_VELOCITY_EPSILON = 25;
+/** Sub-pixel settle threshold for position (px), allowing the single rebound to complete cleanly. */
+export const SELECTION_BAR_SETTLE_EPSILON_PX = 0.25;
+
+/** Sub-pixel settle threshold for velocity (px/s). */
+export const SELECTION_BAR_SETTLE_VELOCITY_EPSILON = 10;
 
 /** Maximum frame timestep (seconds) to guard against background-tab timer jumps. */
 export const SELECTION_BAR_MAX_DT_SECONDS = 1 / 20;
 
-export interface CriticallyDampedSpringParams {
-  readonly zeta: 1;
-  readonly omega: number;
-  readonly mass: 1;
-  readonly stiffness: number;
-  readonly damping: number;
-}
+const DAMPED_OMEGA =
+  SELECTION_BAR_SPRING_OMEGA *
+  Math.sqrt(1 - SELECTION_BAR_SPRING_ZETA * SELECTION_BAR_SPRING_ZETA);
+
+/** Dimensionless peak-overshoot gain K(zeta) = exp(-zeta * arccos(zeta) / sqrt(1 - zeta^2)). */
+const OVERSHOOT_VELOCITY_GAIN = Math.exp(
+  (-SELECTION_BAR_SPRING_ZETA * Math.acos(SELECTION_BAR_SPRING_ZETA)) /
+    Math.sqrt(1 - SELECTION_BAR_SPRING_ZETA * SELECTION_BAR_SPRING_ZETA),
+);
+
+/** Maximum target-crossing velocity (px/s) whose natural underdamped arc peaks at SELECTION_BAR_MAX_OVERSHOOT_PX. */
+const MAX_CROSSING_VELOCITY =
+  (SELECTION_BAR_SPRING_OMEGA * SELECTION_BAR_MAX_OVERSHOOT_PX) /
+  OVERSHOOT_VELOCITY_GAIN;
+
+const MAX_STRETCH_EXTRA_RATIO = SELECTION_BAR_MAX_STRETCH_RATIO - 1;
+const STRETCH_VELOCITY_GAIN_SEC = 0.021;
+const STRETCH_TRAVEL_CLAMP_RATIO = 0.85;
+const STRETCH_SETTLE_EPSILON_PX = 0.15;
 
 export const SELECTION_BAR_SPRING_CONFIG = {
   zeta: SELECTION_BAR_SPRING_ZETA,
-  leading: {
-    zeta: 1 as const,
-    omega: SELECTION_BAR_LEADING_OMEGA,
-    mass: 1 as const,
-    stiffness: SELECTION_BAR_LEADING_OMEGA * SELECTION_BAR_LEADING_OMEGA,
-    damping: 2 * SELECTION_BAR_LEADING_OMEGA,
-  } satisfies CriticallyDampedSpringParams,
-  trailing: {
-    zeta: 1 as const,
-    omega: SELECTION_BAR_TRAILING_OMEGA,
-    mass: 1 as const,
-    stiffness: SELECTION_BAR_TRAILING_OMEGA * SELECTION_BAR_TRAILING_OMEGA,
-    damping: 2 * SELECTION_BAR_TRAILING_OMEGA,
-  } satisfies CriticallyDampedSpringParams,
+  omega: SELECTION_BAR_SPRING_OMEGA,
+  mass: 1 as const,
+  stiffness: SELECTION_BAR_SPRING_OMEGA * SELECTION_BAR_SPRING_OMEGA,
+  damping: 2 * SELECTION_BAR_SPRING_ZETA * SELECTION_BAR_SPRING_OMEGA,
+  dampedOmega: DAMPED_OMEGA,
+  stretchOmega: SELECTION_BAR_STRETCH_OMEGA,
   maxStretchRatio: SELECTION_BAR_MAX_STRETCH_RATIO,
+  maxOvershootPx: SELECTION_BAR_MAX_OVERSHOOT_PX,
   settleEpsilonPx: SELECTION_BAR_SETTLE_EPSILON_PX,
   settleVelocityEpsilon: SELECTION_BAR_SETTLE_VELOCITY_EPSILON,
   maxDeltaTimeSeconds: SELECTION_BAR_MAX_DT_SECONDS,
@@ -131,22 +142,41 @@ export interface SelectionBarFrame {
   visible: boolean;
   /** Active travel direction: `1` downward, `-1` upward, `0` at rest. */
   direction: SelectionBarDirection;
-  /** `true` while the spring is actively gliding. */
+  /** `true` while the spring is actively gliding or bouncing. */
   animating: boolean;
-  /** `true` when both edges have settled exactly on target. */
+  /** `true` when position, stretch, and height have settled cleanly on target. */
   settled: boolean;
 }
 
 export interface SelectionBarState {
   hasPosition: boolean;
   visible: boolean;
-  top: number;
-  topVelocity: number;
-  bottom: number;
-  bottomVelocity: number;
+  /** Unstretched bar top coordinate driven by the underdamped spring (px). */
+  pos: number;
+  /** Bar vertical velocity (px/s). */
+  velocity: number;
+  /** Starting unstretched top coordinate for the active move (prevents backward trailing creep). */
+  startPos: number;
+  /** Target unstretched top coordinate (px). */
   targetTop: number;
-  targetBottom: number;
+  /** Current base row height (px). */
+  height: number;
+  /** Variable-height morph velocity (px/s). */
+  heightVelocity: number;
+  /** Target row height (px). */
+  targetHeight: number;
+  /** Current water-stretch elongation beyond `height` (px, strictly <= 0.5 * targetHeight). */
+  stretch: number;
+  /** Water-stretch follower velocity (px/s). */
+  stretchVelocity: number;
+  /** Active travel direction (`1` down, `-1` up, `0` at rest). */
   direction: SelectionBarDirection;
+  /** `true` once the bar has crossed `targetTop` along the travel direction. */
+  hasCrossedTarget: boolean;
+  /** `true` once the bar has entered the overshoot arc past `targetTop`. */
+  hasEnteredOvershoot: boolean;
+  /** `true` once the bar has crossed back through `targetTop` into the single rebound. */
+  hasRebounded: boolean;
   animating: boolean;
   settled: boolean;
 }
@@ -182,9 +212,6 @@ export interface SelectionBarController {
   destroy(): void;
 }
 
-const MAX_STRETCH_EXTRA_RATIO = SELECTION_BAR_MAX_STRETCH_RATIO - 1;
-const MAX_ATANH_RATIO = 0.99999;
-
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
   if (value > max) return max;
@@ -198,31 +225,6 @@ function roundStyleNumber(value: number, decimals = 3): number {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-/**
- * Caps incoming velocity ONLY when an edge is already rushing toward its new
- * target faster than the critically damped no-overshoot braking bound
- * (`omega * |pos - target|`). Preserves exact velocity continuity on all
- * same-direction extensions and reversals while strictly preventing overshoot
- * on mid-flight shortening retargets.
- */
-function clampVelocityForZeroOvershoot(
-  position: number,
-  velocity: number,
-  target: number,
-  omega: number,
-): number {
-  const displacement = position - target;
-  if (displacement < 0) {
-    const maxToward = -omega * displacement;
-    return velocity > maxToward ? maxToward : velocity;
-  }
-  if (displacement > 0) {
-    const minToward = -omega * displacement;
-    return velocity < minToward ? minToward : velocity;
-  }
-  return 0;
-}
-
 function isRectNearViewport(
   top: number,
   bottom: number,
@@ -234,7 +236,42 @@ function isRectNearViewport(
 }
 
 /**
- * Advances a 1D critically damped spring (zeta = 1.0, mass = 1,
+ * Advances a 1D underdamped spring (`0 < zeta < 1`, mass = 1,
+ * stiffness = omega^2, damping = 2 * zeta * omega) toward `target` over `dtSeconds`
+ * using the exact closed-form analytical solution.
+ */
+export function stepUnderdampedSpring(
+  value: number,
+  velocity: number,
+  target: number,
+  omega: number,
+  zeta: number,
+  dtSeconds: number,
+): Spring1DState {
+  if (dtSeconds <= 0 || omega <= 0) {
+    return { value, velocity };
+  }
+  if (zeta >= 1) {
+    return stepCriticallyDampedSpring(value, velocity, target, omega, dtSeconds);
+  }
+  const displacement = value - target;
+  const omegaD = omega * Math.sqrt(1 - zeta * zeta);
+  const decay = Math.exp(-zeta * omega * dtSeconds);
+  const cos = Math.cos(omegaD * dtSeconds);
+  const sin = Math.sin(omegaD * dtSeconds);
+  const nextDisplacement =
+    decay * (displacement * cos + ((velocity + zeta * omega * displacement) / omegaD) * sin);
+  const nextVelocity =
+    decay *
+    (velocity * cos - ((omega * omega * displacement + zeta * omega * velocity) / omegaD) * sin);
+  return {
+    value: target + nextDisplacement,
+    velocity: nextVelocity,
+  };
+}
+
+/**
+ * Advances a 1D critically damped spring (`zeta = 1.0`, mass = 1,
  * stiffness = omega^2, damping = 2 * omega) toward `target` over `dtSeconds`
  * using the exact closed-form analytical solution.
  */
@@ -260,6 +297,52 @@ export function stepCriticallyDampedSpring(
 }
 
 /**
+ * Computes the exact displacement at the next turning point (`v(t*) = 0`) of the
+ * default underdamped bar spring from `(displacement, velocity)`.
+ */
+function projectNextPeakDisplacement(displacement: number, velocity: number): number {
+  const omega = SELECTION_BAR_SPRING_OMEGA;
+  const zeta = SELECTION_BAR_SPRING_ZETA;
+  let theta = Math.atan2(
+    DAMPED_OMEGA * velocity,
+    omega * omega * displacement + zeta * omega * velocity,
+  );
+  if (theta <= 1e-9) theta += Math.PI;
+  const tStar = theta / DAMPED_OMEGA;
+  const decay = Math.exp(-zeta * omega * tStar);
+  return (
+    decay *
+    (displacement * Math.cos(theta) +
+      ((velocity + zeta * omega * displacement) / DAMPED_OMEGA) * Math.sin(theta))
+  );
+}
+
+/**
+ * When already past target and still moving away (`displacement * velocity > 0`),
+ * caps outgoing velocity analytically so the natural underdamped arc peaks at
+ * `<= SELECTION_BAR_MAX_OVERSHOOT_PX` without flat wall clipping.
+ */
+function clampOutgoingOvershootVelocity(displacement: number, velocity: number): number {
+  if (displacement === 0 || displacement * velocity <= 0) return velocity;
+  if (Math.abs(displacement) >= SELECTION_BAR_MAX_OVERSHOOT_PX) return 0;
+  const projected = projectNextPeakDisplacement(displacement, velocity);
+  if (Math.abs(projected) <= SELECTION_BAR_MAX_OVERSHOOT_PX) return velocity;
+
+  const sign = velocity > 0 ? 1 : -1;
+  let lo = 0;
+  let hi = Math.abs(velocity);
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (Math.abs(projectNextPeakDisplacement(displacement, sign * mid)) <= SELECTION_BAR_MAX_OVERSHOOT_PX) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return sign * lo;
+}
+
+/**
  * Returns `true` when CSS Forced Colors / Windows High Contrast Mode is active.
  * Never checks `prefers-reduced-motion` (accent bar animation always runs).
  */
@@ -275,28 +358,36 @@ export function createSelectionBarState(): SelectionBarState {
   return {
     hasPosition: false,
     visible: false,
-    top: 0,
-    topVelocity: 0,
-    bottom: 0,
-    bottomVelocity: 0,
+    pos: 0,
+    velocity: 0,
+    startPos: 0,
     targetTop: 0,
-    targetBottom: 0,
+    height: 0,
+    heightVelocity: 0,
+    targetHeight: 0,
+    stretch: 0,
+    stretchVelocity: 0,
     direction: 0,
+    hasCrossedTarget: false,
+    hasEnteredOvershoot: false,
+    hasRebounded: false,
     animating: false,
     settled: true,
   };
 }
 
 /**
- * Computes the rendered visual frame from the internal two-edge spring state,
- * applying smooth leading-edge-anchored `tanh` stretch saturation capped at
- * `<= 1.5x` target row height.
+ * Computes the rendered visual frame from the internal underdamped position +
+ * velocity-coupled stretch state. Guarantees `scaleY <= 1.5` during travel
+ * whenever `targetHeight <= effectiveBase` and contracts back near `1.0x` by
+ * peak overshoot.
  */
 export function computeSelectionBarFrame(
   state: Readonly<SelectionBarState>,
   baseHeight?: number,
 ): SelectionBarFrame {
-  const targetHeight = Math.max(0, state.targetBottom - state.targetTop);
+  const targetHeight = Math.max(0, state.targetHeight);
+  const currentHeight = Math.max(0, state.height);
   const effectiveBase =
     baseHeight !== undefined && baseHeight > 0
       ? baseHeight
@@ -307,7 +398,7 @@ export function computeSelectionBarFrame(
   if (!state.visible || !state.hasPosition) {
     return {
       top: state.targetTop,
-      bottom: state.targetBottom,
+      bottom: state.targetTop + targetHeight,
       height: targetHeight,
       scaleY: targetHeight > 0 ? targetHeight / effectiveBase : 1,
       visible: false,
@@ -318,12 +409,11 @@ export function computeSelectionBarFrame(
   }
 
   if (!state.animating || state.direction === 0) {
-    const height = Math.max(0, state.bottom - state.top);
     return {
-      top: state.top,
-      bottom: state.bottom,
-      height,
-      scaleY: height / effectiveBase,
+      top: state.pos,
+      bottom: state.pos + currentHeight,
+      height: currentHeight,
+      scaleY: currentHeight / effectiveBase,
       visible: true,
       direction: 0,
       animating: false,
@@ -331,36 +421,26 @@ export function computeSelectionBarFrame(
     };
   }
 
-  const rawHeight = Math.max(0, state.bottom - state.top);
   const maxExtra = targetHeight * MAX_STRETCH_EXTRA_RATIO;
-  const rawExtra = Math.max(0, rawHeight - targetHeight);
-  const cappedExtra =
-    rawExtra > 0 && maxExtra > 0
-      ? Math.min(maxExtra, maxExtra * Math.tanh(rawExtra / maxExtra))
-      : 0;
-  const maxHeight = Math.max(
-    targetHeight * SELECTION_BAR_MAX_STRETCH_RATIO,
-    effectiveBase * SELECTION_BAR_MAX_STRETCH_RATIO,
-  );
-  const cappedHeight =
-    rawHeight < targetHeight
-      ? rawHeight
-      : Math.min(targetHeight + cappedExtra, maxHeight);
-  const renderedHeight =
+  const safeStretch = clamp(state.stretch, 0, maxExtra);
+  const uncappedHeight = currentHeight + safeStretch;
+  const maxHeight =
     targetHeight <= effectiveBase
-      ? Math.min(cappedHeight, effectiveBase * SELECTION_BAR_MAX_STRETCH_RATIO)
-      : cappedHeight;
+      ? effectiveBase * SELECTION_BAR_MAX_STRETCH_RATIO
+      : targetHeight * SELECTION_BAR_MAX_STRETCH_RATIO;
+  const renderedHeight = Math.min(uncappedHeight, maxHeight);
+  const appliedStretch = Math.max(0, renderedHeight - currentHeight);
 
   let renderedTop: number;
   let renderedBottom: number;
   if (state.direction > 0) {
-    // Moving down: anchor at leading bottom edge so bar stretches toward destination.
-    renderedBottom = state.bottom;
+    // Moving down: anchor at leading bottom edge so trailing top lags behind.
+    renderedBottom = state.pos + currentHeight;
     renderedTop = renderedBottom - renderedHeight;
   } else {
-    // Moving up: anchor at leading top edge so bar stretches toward destination.
-    renderedTop = state.top;
-    renderedBottom = renderedTop + renderedHeight;
+    // Moving up: anchor at leading top edge so trailing bottom lags behind.
+    renderedTop = state.pos;
+    renderedBottom = state.pos + currentHeight + appliedStretch;
   }
 
   return {
@@ -378,7 +458,8 @@ export function computeSelectionBarFrame(
 /**
  * Updates the accent-bar physics state for a new selection target (or `null`
  * when selection clears). Supports smooth mid-flight retargeting with velocity
- * continuity, seamless direction reversals, and clean snaps.
+ * continuity, seamless direction reversals, non-stacking overshoot caps, and
+ * clean snaps.
  */
 export function retargetSelectionBar(
   state: SelectionBarState,
@@ -399,9 +480,14 @@ export function retargetSelectionBar(
   ) {
     state.hasPosition = false;
     state.visible = false;
-    state.topVelocity = 0;
-    state.bottomVelocity = 0;
+    state.velocity = 0;
+    state.heightVelocity = 0;
+    state.stretch = 0;
+    state.stretchVelocity = 0;
     state.direction = 0;
+    state.hasCrossedTarget = false;
+    state.hasEnteredOvershoot = false;
+    state.hasRebounded = false;
     state.animating = false;
     state.settled = true;
     return state;
@@ -415,13 +501,19 @@ export function retargetSelectionBar(
   if (shouldSnap) {
     state.hasPosition = true;
     state.visible = true;
-    state.top = nextTop;
-    state.bottom = nextBottom;
-    state.topVelocity = 0;
-    state.bottomVelocity = 0;
+    state.pos = nextTop;
+    state.velocity = 0;
+    state.startPos = nextTop;
     state.targetTop = nextTop;
-    state.targetBottom = nextBottom;
+    state.height = nextHeight;
+    state.heightVelocity = 0;
+    state.targetHeight = nextHeight;
+    state.stretch = 0;
+    state.stretchVelocity = 0;
     state.direction = 0;
+    state.hasCrossedTarget = false;
+    state.hasEnteredOvershoot = false;
+    state.hasRebounded = false;
     state.animating = false;
     state.settled = true;
     return state;
@@ -442,107 +534,100 @@ export function retargetSelectionBar(
       nextHeight,
     );
     const startFarOffscreen = !isRectNearViewport(
-      state.top,
-      state.bottom,
+      state.pos,
+      state.pos + state.height,
       effectiveViewport,
       viewportHeight,
     );
     if (targetInViewport && startFarOffscreen) {
       const maxApproachSpan = Math.max(viewportHeight, nextHeight * 6);
-      const comingFromAbove = state.bottom < effectiveViewport.top;
+      const comingFromAbove = state.pos + state.height < effectiveViewport.top;
       const clampedTop = comingFromAbove
         ? Math.max(effectiveViewport.top - nextHeight, nextTop - maxApproachSpan)
         : Math.min(effectiveViewport.bottom, nextTop + maxApproachSpan);
-      state.top = clampedTop;
-      state.bottom = clampedTop + nextHeight;
-      state.topVelocity = 0;
-      state.bottomVelocity = 0;
+      state.pos = clampedTop;
+      state.startPos = clampedTop;
+      state.velocity = 0;
+      state.stretch = 0;
+      state.stretchVelocity = 0;
     }
   }
 
-  // Compute current visual bar rect BEFORE changing direction so any mid-flight
-  // direction flip preserves exact visual top/bottom with zero discontinuity.
+  // Compute current visual bar rect BEFORE changing direction so a mid-flight
+  // reversal keeps 0.000 px visual continuity across the leading-edge anchor flip.
   const visualBefore = computeSelectionBarFrame(state, nextHeight);
   const currentMid = (visualBefore.top + visualBefore.bottom) * 0.5;
   const nextMid = (nextTop + nextBottom) * 0.5;
   const midDelta = nextMid - currentMid;
-  const topDelta = nextTop - visualBefore.top;
-  const bottomDelta = nextBottom - visualBefore.bottom;
+  const posDelta = nextTop - state.pos;
 
   let nextDirection: SelectionBarDirection = state.direction;
-  if (midDelta > 0.001 || (Math.abs(midDelta) <= 0.001 && topDelta > 0.001)) {
+  if (midDelta > 0.001 || (Math.abs(midDelta) <= 0.001 && posDelta > 0.001)) {
     nextDirection = 1;
-  } else if (midDelta < -0.001 || (Math.abs(midDelta) <= 0.001 && topDelta < -0.001)) {
+  } else if (midDelta < -0.001 || (Math.abs(midDelta) <= 0.001 && posDelta < -0.001)) {
     nextDirection = -1;
   }
 
-  // If flipping direction mid-flight while tanh-saturated, re-sync raw edge
-  // separation via inverse tanh so visual top and bottom stay 0.000 px continuous.
   if (
     state.animating &&
     state.direction !== 0 &&
     nextDirection !== 0 &&
     nextDirection !== state.direction
   ) {
-    const maxExtra = nextHeight * MAX_STRETCH_EXTRA_RATIO;
-    const visualExtra = Math.max(0, visualBefore.height - nextHeight);
-    const syncedRawExtra =
-      visualExtra > 0 && maxExtra > 0
-        ? maxExtra * Math.atanh(clamp(visualExtra / maxExtra, 0, MAX_ATANH_RATIO))
-        : 0;
-    if (nextDirection > 0) {
-      state.bottom = visualBefore.bottom;
-      state.top =
-        visualBefore.height < nextHeight
-          ? visualBefore.top
-          : visualBefore.bottom - (nextHeight + syncedRawExtra);
-    } else {
-      state.top = visualBefore.top;
-      state.bottom =
-        visualBefore.height < nextHeight
-          ? visualBefore.bottom
-          : visualBefore.top + nextHeight + syncedRawExtra;
-    }
+    state.pos = nextDirection > 0 ? visualBefore.bottom - state.height : visualBefore.top;
   }
 
-  state.targetTop = nextTop;
-  state.targetBottom = nextBottom;
-  state.visible = true;
-
   const alreadyAtTarget =
-    Math.abs(state.top - nextTop) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
-    Math.abs(state.bottom - nextBottom) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
-    Math.abs(state.topVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON &&
-    Math.abs(state.bottomVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON;
+    !state.animating &&
+    Math.abs(state.pos - nextTop) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
+    Math.abs(state.velocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON &&
+    Math.abs(state.height - nextHeight) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
+    Math.abs(state.heightVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON &&
+    state.stretch <= STRETCH_SETTLE_EPSILON_PX;
 
   if (alreadyAtTarget) {
-    state.top = nextTop;
-    state.bottom = nextBottom;
-    state.topVelocity = 0;
-    state.bottomVelocity = 0;
+    state.pos = nextTop;
+    state.velocity = 0;
+    state.startPos = nextTop;
+    state.targetTop = nextTop;
+    state.height = nextHeight;
+    state.heightVelocity = 0;
+    state.targetHeight = nextHeight;
+    state.stretch = 0;
+    state.stretchVelocity = 0;
     state.direction = 0;
+    state.hasCrossedTarget = false;
+    state.hasEnteredOvershoot = false;
+    state.hasRebounded = false;
     state.animating = false;
     state.settled = true;
     return state;
   }
 
-  state.direction = nextDirection === 0 ? (topDelta < 0 || bottomDelta < 0 ? -1 : 1) : nextDirection;
-  const movingDown = state.direction >= 0;
-  const topOmega = movingDown ? SELECTION_BAR_TRAILING_OMEGA : SELECTION_BAR_LEADING_OMEGA;
-  const bottomOmega = movingDown ? SELECTION_BAR_LEADING_OMEGA : SELECTION_BAR_TRAILING_OMEGA;
+  const resolvedDirection: SelectionBarDirection =
+    nextDirection === 0 ? (posDelta < 0 ? -1 : 1) : nextDirection;
 
-  state.topVelocity = clampVelocityForZeroOvershoot(
-    state.top,
-    state.topVelocity,
-    state.targetTop,
-    topOmega,
-  );
-  state.bottomVelocity = clampVelocityForZeroOvershoot(
-    state.bottom,
-    state.bottomVelocity,
-    state.targetBottom,
-    bottomOmega,
-  );
+  // Preserve trailing origin on mid-flight same-direction retargets so stretch
+  // never drops prematurely; reset to current pos when starting from rest.
+  state.startPos = state.animating
+    ? resolvedDirection > 0
+      ? visualBefore.top
+      : visualBefore.bottom - state.height
+    : state.pos;
+
+  state.targetTop = nextTop;
+  state.targetHeight = nextHeight;
+  state.direction = resolvedDirection;
+  state.visible = true;
+  state.hasCrossedTarget = false;
+  state.hasEnteredOvershoot = false;
+  state.hasRebounded = false;
+
+  // Guard against overshoot stacking if already on the far side of the new target.
+  const displacement = state.pos - state.targetTop;
+  if (displacement * state.velocity > 0) {
+    state.velocity = clampOutgoingOvershootVelocity(displacement, state.velocity);
+  }
 
   state.animating = true;
   state.settled = false;
@@ -550,8 +635,8 @@ export function retargetSelectionBar(
 }
 
 /**
- * Advances the accent-bar physics state by `dtSeconds` (clamped to
- * `SELECTION_BAR_MAX_DT_SECONDS` when `clampDt` is true, which is the default).
+ * Advances the accent-bar underdamped spring + water-stretch follower by
+ * `dtSeconds` (clamped to `SELECTION_BAR_MAX_DT_SECONDS` when `clampDt` is true).
  */
 export function stepSelectionBar(
   state: SelectionBarState,
@@ -571,47 +656,137 @@ export function stepSelectionBar(
     return computeSelectionBarFrame(state, baseHeight);
   }
 
-  const movingDown = state.direction >= 0;
-  const topOmega = movingDown ? SELECTION_BAR_TRAILING_OMEGA : SELECTION_BAR_LEADING_OMEGA;
-  const bottomOmega = movingDown ? SELECTION_BAR_LEADING_OMEGA : SELECTION_BAR_TRAILING_OMEGA;
+  const omega = SELECTION_BAR_SPRING_OMEGA;
+  const zeta = SELECTION_BAR_SPRING_ZETA;
+  const prevD = state.pos - state.targetTop;
 
-  const nextTop = stepCriticallyDampedSpring(
-    state.top,
-    state.topVelocity,
-    state.targetTop,
-    topOmega,
+  let next = stepUnderdampedSpring(state.pos, state.velocity, state.targetTop, omega, zeta, dt);
+  const nextD = next.value - state.targetTop;
+
+  // Detect first crossing of target along travel direction: split at the exact
+  // analytical crossing instant and cap crossing velocity so overshoot is always
+  // a natural smooth underdamped arc strictly <= SELECTION_BAR_MAX_OVERSHOOT_PX.
+  const crossedDown = state.direction > 0 && prevD < 0 && nextD >= 0;
+  const crossedUp = state.direction < 0 && prevD > 0 && nextD <= 0;
+
+  if (!state.hasCrossedTarget && (crossedDown || crossedUp)) {
+    let lo = 0;
+    let hi = dt;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) * 0.5;
+      const midD =
+        stepUnderdampedSpring(state.pos, state.velocity, state.targetTop, omega, zeta, mid).value -
+        state.targetTop;
+      if ((state.direction > 0 && midD < 0) || (state.direction < 0 && midD > 0)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    const tCross = (lo + hi) * 0.5;
+    const atCross = stepUnderdampedSpring(
+      state.pos,
+      state.velocity,
+      state.targetTop,
+      omega,
+      zeta,
+      tCross,
+    );
+    const cappedCrossV =
+      state.direction > 0
+        ? Math.min(atCross.velocity, MAX_CROSSING_VELOCITY)
+        : Math.max(atCross.velocity, -MAX_CROSSING_VELOCITY);
+    next = stepUnderdampedSpring(
+      state.targetTop,
+      cappedCrossV,
+      state.targetTop,
+      omega,
+      zeta,
+      dt - tCross,
+    );
+    state.hasCrossedTarget = true;
+  } else if (state.hasCrossedTarget) {
+    const dAfter = next.value - state.targetTop;
+    if (dAfter * next.velocity > 0) {
+      next.velocity = clampOutgoingOvershootVelocity(dAfter, next.velocity);
+    }
+  }
+
+  state.pos = next.value;
+  state.velocity = next.velocity;
+
+  // Track bounce lifecycle: overshoot -> single rebound -> settle.
+  const d = state.pos - state.targetTop;
+  const signedOvershoot = state.direction > 0 ? d : -d;
+  if (state.hasCrossedTarget && signedOvershoot > 0.5) {
+    state.hasEnteredOvershoot = true;
+  }
+  if (state.hasEnteredOvershoot && signedOvershoot < 0) {
+    state.hasRebounded = true;
+  }
+
+  // Step variable row-height morph (no-op when uniform).
+  if (
+    Math.abs(state.height - state.targetHeight) > 0.01 ||
+    Math.abs(state.heightVelocity) > 0.1
+  ) {
+    const nextH = stepCriticallyDampedSpring(
+      state.height,
+      state.heightVelocity,
+      state.targetHeight,
+      SELECTION_BAR_HEIGHT_OMEGA,
+      dt,
+    );
+    state.height = Math.max(1, nextH.value);
+    state.heightVelocity = nextH.velocity;
+    if (
+      Math.abs(state.height - state.targetHeight) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
+      Math.abs(state.heightVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON
+    ) {
+      state.height = state.targetHeight;
+      state.heightVelocity = 0;
+    }
+  } else {
+    state.height = state.targetHeight;
+    state.heightVelocity = 0;
+  }
+
+  // Step velocity-coupled water stretch during travel; contract cleanly to 0 once
+  // target is crossed so bar is back near 1.0x at peak overshoot.
+  const maxExtra = state.targetHeight * MAX_STRETCH_EXTRA_RATIO;
+  let stretchTarget = 0;
+  if (!state.hasCrossedTarget && maxExtra > 0) {
+    const velocityStretch =
+      maxExtra * Math.tanh((STRETCH_VELOCITY_GAIN_SEC * Math.abs(state.velocity)) / maxExtra);
+    const traveled = Math.abs(state.pos - state.startPos);
+    stretchTarget = Math.min(velocityStretch, traveled * STRETCH_TRAVEL_CLAMP_RATIO);
+  }
+  const nextStretch = stepCriticallyDampedSpring(
+    state.stretch,
+    state.stretchVelocity,
+    stretchTarget,
+    SELECTION_BAR_STRETCH_OMEGA,
     dt,
   );
-  const nextBottom = stepCriticallyDampedSpring(
-    state.bottom,
-    state.bottomVelocity,
-    state.targetBottom,
-    bottomOmega,
-    dt,
-  );
+  state.stretch = clamp(nextStretch.value, 0, maxExtra);
+  state.stretchVelocity = nextStretch.velocity;
 
-  state.top = nextTop.value;
-  state.topVelocity = nextTop.velocity;
-  state.bottom = nextBottom.value;
-  state.bottomVelocity = nextBottom.velocity;
+  const positionSettled =
+    (state.hasRebounded || Math.abs(d) <= 0.1) &&
+    Math.abs(d) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
+    Math.abs(state.velocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON;
+  const heightSettled =
+    Math.abs(state.height - state.targetHeight) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
+    Math.abs(state.heightVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON;
+  const stretchSettled = state.stretch <= STRETCH_SETTLE_EPSILON_PX;
 
-  const topSettled =
-    Math.abs(state.top - state.targetTop) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
-    Math.abs(state.topVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON;
-  const bottomSettled =
-    Math.abs(state.bottom - state.targetBottom) <= SELECTION_BAR_SETTLE_EPSILON_PX &&
-    Math.abs(state.bottomVelocity) <= SELECTION_BAR_SETTLE_VELOCITY_EPSILON;
-
-  if (topSettled) {
-    state.top = state.targetTop;
-    state.topVelocity = 0;
-  }
-  if (bottomSettled) {
-    state.bottom = state.targetBottom;
-    state.bottomVelocity = 0;
-  }
-
-  if (topSettled && bottomSettled) {
+  if (positionSettled && heightSettled && stretchSettled) {
+    state.pos = state.targetTop;
+    state.velocity = 0;
+    state.height = state.targetHeight;
+    state.heightVelocity = 0;
+    state.stretch = 0;
+    state.stretchVelocity = 0;
     state.direction = 0;
     state.animating = false;
     state.settled = true;
@@ -679,8 +854,7 @@ export function createSelectionBarController(
 
   const resolveBaseHeight = () => {
     if (baseHeight > 0) return baseHeight;
-    const targetHeight = state.targetBottom - state.targetTop;
-    return targetHeight > 0 ? targetHeight : 1;
+    return state.targetHeight > 0 ? state.targetHeight : 1;
   };
 
   const stopLoop = () => {

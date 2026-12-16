@@ -173,6 +173,76 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+interface BounceMetrics {
+  overshootPx: number;
+  reboundPx: number;
+  secondOvershootPx: number;
+  settleMs: number;
+  maxScaleY: number;
+  scaleYAtPeakOvershoot: number;
+}
+
+function measureBounceRun(
+  raf: ControlledRaf,
+  marker: HTMLElement,
+  targetTop: number,
+  rowHeight: number,
+  direction: 1 | -1,
+  forbiddenProps?: readonly string[],
+): BounceMetrics {
+  const startMs = raf.nowMs();
+  const targetLead = direction > 0 ? targetTop + rowHeight : targetTop;
+  let maxScaleY = 1;
+  let overshootPx = 0;
+  let scaleYAtPeakOvershoot = 1;
+  let crossedTarget = false;
+  let pastOvershootPeak = false;
+  let inRebound = false;
+  let reboundPx = 0;
+  let secondOvershootPx = 0;
+
+  while (raf.step(16.6667)) {
+    if (forbiddenProps) {
+      expect(marker.style.height).toBe(`${rowHeight}px`);
+      for (const prop of forbiddenProps) {
+        expect(marker.style.getPropertyValue(prop)).toBe("");
+      }
+    }
+    const parsed = parseBarTransform(marker.style.transform);
+    expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
+    maxScaleY = Math.max(maxScaleY, parsed.scaleY);
+
+    const leadEdge = direction > 0 ? parsed.y + parsed.scaleY * rowHeight : parsed.y;
+    const signedPastTarget = (leadEdge - targetLead) * direction;
+
+    if (signedPastTarget > 0) {
+      crossedTarget = true;
+      if (!inRebound) {
+        if (signedPastTarget > overshootPx) {
+          overshootPx = signedPastTarget;
+          scaleYAtPeakOvershoot = parsed.scaleY;
+        } else if (overshootPx > 0) {
+          pastOvershootPeak = true;
+        }
+      } else {
+        secondOvershootPx = Math.max(secondOvershootPx, signedPastTarget);
+      }
+    } else if (crossedTarget && (pastOvershootPeak || overshootPx > 0) && signedPastTarget < 0) {
+      inRebound = true;
+      reboundPx = Math.max(reboundPx, -signedPastTarget);
+    }
+  }
+
+  return {
+    overshootPx,
+    reboundPx,
+    secondOvershootPx,
+    settleMs: raf.nowMs() - startMs,
+    maxScaleY,
+    scaleYAtPeakOvershoot,
+  };
+}
+
 async function pressKey(key: string, init: KeyboardEventInit = {}) {
   await act(async () => {
     document.dispatchEvent(
@@ -218,55 +288,59 @@ describe("Accent selection bar water-glide UI integration", () => {
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 0, scaleY: 1 });
     expect(raf.pendingCount()).toBe(0);
 
-    // Click row 3 (y = 228) -> stretches up to <= 1.5x, settles within ~160-200ms, <= 2px overshoot, zero React re-renders per frame
+    // Click row 3 (y = 228) -> stretches up to <= 1.5x, underdamped bounce 4-6px overshoot, single rebound <= 2px, settles in 220-260ms, scaleY near 1.0 at peak overshoot, zero React re-renders per frame
     const row3 = container.querySelector<HTMLElement>('[data-thread-id="thr-3"]')!;
     await act(async () => {
       row3.click();
     });
     expect(raf.pendingCount()).toBe(1);
     const rendersBeforeFrames = renderCount;
-    const startMs = raf.nowMs();
-
-    let maxScaleY = 1;
-    let maxBottom = 0;
     const forbiddenAnimatedProps = ["top", "left", "width", "background", "background-color", "opacity"];
-    while (raf.step(16.6667)) {
-      expect(marker.style.height).toBe("76px");
-      for (const prop of forbiddenAnimatedProps) {
-        expect(marker.style.getPropertyValue(prop)).toBe("");
-      }
-      const parsed = parseBarTransform(marker.style.transform);
-      maxScaleY = Math.max(maxScaleY, parsed.scaleY);
-      maxBottom = Math.max(maxBottom, parsed.y + parsed.scaleY * 76);
-    }
+    const clickMetrics = measureBounceRun(raf, marker, 228, 76, 1, forbiddenAnimatedProps);
 
-    const settleMs = raf.nowMs() - startMs;
     expect(renderCount).toBe(rendersBeforeFrames);
-    expect(maxScaleY).toBeGreaterThan(1.05);
-    expect(maxScaleY).toBeLessThanOrEqual(1.501);
-    expect(maxBottom).toBeLessThanOrEqual(228 + 76 + 2.0);
-    expect(settleMs).toBeGreaterThanOrEqual(140);
-    expect(settleMs).toBeLessThanOrEqual(240);
+    expect(clickMetrics.maxScaleY).toBeGreaterThan(1.15);
+    expect(clickMetrics.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(clickMetrics.overshootPx).toBeGreaterThanOrEqual(4.0);
+    expect(clickMetrics.overshootPx).toBeLessThanOrEqual(6.0);
+    expect(clickMetrics.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(clickMetrics.reboundPx).toBeGreaterThan(0);
+    expect(clickMetrics.reboundPx).toBeLessThanOrEqual(2.0);
+    expect(clickMetrics.secondOvershootPx).toBe(0);
+    expect(clickMetrics.settleMs).toBeGreaterThanOrEqual(220);
+    expect(clickMetrics.settleMs).toBeLessThanOrEqual(260);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 228, scaleY: 1 });
 
-    // Keyboard j / k / ArrowDown / ArrowUp animate cleanly as well
+    // Single-row keyboard j (down) -> 4-6px overshoot, single rebound <= 2px, 220-260ms settle, scaleY near 1.0 at peak overshoot
     await pressKey("j");
     expect(raf.pendingCount()).toBe(1);
-    raf.step(16.6667);
-    const midDown = parseBarTransform(marker.style.transform);
-    expect(midDown.scaleY).toBeGreaterThan(1);
-    expect(midDown.scaleY).toBeLessThanOrEqual(1.501);
-    raf.stepAll(40, 16.6667);
+    const singleDown = measureBounceRun(raf, marker, 304, 76, 1);
+    expect(singleDown.maxScaleY).toBeGreaterThan(1.15);
+    expect(singleDown.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(singleDown.overshootPx).toBeGreaterThanOrEqual(4.0);
+    expect(singleDown.overshootPx).toBeLessThanOrEqual(6.0);
+    expect(singleDown.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(singleDown.reboundPx).toBeGreaterThan(0);
+    expect(singleDown.reboundPx).toBeLessThanOrEqual(2.0);
+    expect(singleDown.secondOvershootPx).toBe(0);
+    expect(singleDown.settleMs).toBeGreaterThanOrEqual(220);
+    expect(singleDown.settleMs).toBeLessThanOrEqual(260);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 304, scaleY: 1 });
 
+    // Single-row keyboard ArrowUp -> symmetric upward bounce
     await pressKey("ArrowUp");
     expect(raf.pendingCount()).toBe(1);
-    raf.step(16.6667);
-    const midUp = parseBarTransform(marker.style.transform);
-    expect(midUp.y).toBeLessThan(304);
-    expect(midUp.scaleY).toBeGreaterThan(1);
-    expect(midUp.scaleY).toBeLessThanOrEqual(1.501);
-    raf.stepAll(40, 16.6667);
+    const singleUp = measureBounceRun(raf, marker, 228, 76, -1);
+    expect(singleUp.maxScaleY).toBeGreaterThan(1.15);
+    expect(singleUp.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(singleUp.overshootPx).toBeGreaterThanOrEqual(4.0);
+    expect(singleUp.overshootPx).toBeLessThanOrEqual(6.0);
+    expect(singleUp.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(singleUp.reboundPx).toBeGreaterThan(0);
+    expect(singleUp.reboundPx).toBeLessThanOrEqual(2.0);
+    expect(singleUp.secondOvershootPx).toBe(0);
+    expect(singleUp.settleMs).toBeGreaterThanOrEqual(220);
+    expect(singleUp.settleMs).toBeLessThanOrEqual(260);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 228, scaleY: 1 });
 
     await pressKey("k");
@@ -329,20 +403,46 @@ describe("Accent selection bar water-glide UI integration", () => {
     const rightAfterRetarget = parseBarTransform(marker.style.transform);
     expect(Math.abs(rightAfterRetarget.y - beforeRetarget.y)).toBeLessThan(1);
 
-    // Rapid non-repeat key taps j, j mid-flight -> single loop, settles cleanly on row 3 (y = 228)
+    // Rapid non-repeat key taps j, j mid-flight -> single loop, overshoot never stacks > 6px, settles cleanly on row 3 (y = 228)
     await pressKey("j", { repeat: false });
     await pressKey("j", { repeat: false });
     expect(raf.pendingCount()).toBe(1);
-    raf.stepAll(50, 16.6667);
+    let retargetMaxScaleY = 1;
+    let retargetMaxBottom = 0;
+    while (raf.step(16.6667)) {
+      const parsed = parseBarTransform(marker.style.transform);
+      expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
+      retargetMaxScaleY = Math.max(retargetMaxScaleY, parsed.scaleY);
+      retargetMaxBottom = Math.max(retargetMaxBottom, parsed.y + parsed.scaleY * 76);
+    }
     expect(raf.pendingCount()).toBe(0);
+    expect(retargetMaxScaleY).toBeLessThanOrEqual(1.5);
+    expect(retargetMaxBottom - (228 + 76)).toBeLessThanOrEqual(6.0);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 228, scaleY: 1 });
+
+    // Rapid same-direction taps (row 3 -> 4 -> 5 -> 6 -> 7, spaced 33ms apart mid-flight): overshoot NEVER stacks > 6px
+    for (let tap = 0; tap < 4; tap += 1) {
+      await pressKey("j", { repeat: false });
+      expect(raf.pendingCount()).toBe(1);
+      if (tap < 3) {
+        raf.step(16.6667);
+        raf.step(16.6667);
+      }
+    }
+    const stackedTapMetrics = measureBounceRun(raf, marker, 7 * 76, 76, 1);
+    expect(stackedTapMetrics.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(stackedTapMetrics.overshootPx).toBeGreaterThanOrEqual(4.0);
+    expect(stackedTapMetrics.overshootPx).toBeLessThanOrEqual(6.0);
+    expect(stackedTapMetrics.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(stackedTapMetrics.reboundPx).toBeLessThanOrEqual(2.0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 7 * 76, scaleY: 1 });
 
     // Key auto-repeat (repeat: true) snaps immediately with scaleY(1) and zero queued rAF
     for (let step = 0; step < 6; step += 1) {
       await pressKey("j", { repeat: true });
       expect(raf.pendingCount()).toBe(0);
       expect(parseBarTransform(marker.style.transform)).toEqual({
-        y: (4 + step) * 76,
+        y: (8 + step) * 76,
         scaleY: 1,
       });
     }
@@ -541,7 +641,7 @@ describe("Accent selection bar water-glide UI integration", () => {
     expect(settled.scaleY).toBeCloseTo(92 / 76, 3);
   });
 
-  it("caps scaleY strictly <= 1.5 across every 16.67ms frame on 10+ row jumps (0 -> 14 and 14 -> 0) including auto-scroll", async () => {
+  it("caps scaleY strictly <= 1.5 across every 16.67ms frame on 10+ row jumps (0 -> 14 and 14 -> 0) including auto-scroll with 4-6px overshoot, single rebound <= 2px, 220-260ms settle, and scaleY near 1.0 at peak overshoot", async () => {
     const raf = installControlledRaf();
     const threads = makeThreads(25);
     const noop = vi.fn();
@@ -573,17 +673,17 @@ describe("Accent selection bar water-glide UI integration", () => {
     expect(listEl.scrollTop).toBeGreaterThan(0);
     expect(raf.pendingCount()).toBe(1);
 
-    let maxScaleYDown = 1;
-    let maxBottomDown = 0;
-    while (raf.step(16.6667)) {
-      const parsed = parseBarTransform(marker.style.transform);
-      expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
-      maxScaleYDown = Math.max(maxScaleYDown, parsed.scaleY);
-      maxBottomDown = Math.max(maxBottomDown, parsed.y + parsed.scaleY * 76);
-    }
-    expect(maxScaleYDown).toBeGreaterThan(1.3);
-    expect(maxScaleYDown).toBeLessThanOrEqual(1.5);
-    expect(maxBottomDown).toBeLessThanOrEqual(14 * 76 + 76 + 2.0);
+    const downMetrics = measureBounceRun(raf, marker, 14 * 76, 76, 1);
+    expect(downMetrics.maxScaleY).toBeGreaterThan(1.3);
+    expect(downMetrics.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(downMetrics.overshootPx).toBeGreaterThanOrEqual(4.0);
+    expect(downMetrics.overshootPx).toBeLessThanOrEqual(6.0);
+    expect(downMetrics.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(downMetrics.reboundPx).toBeGreaterThan(0);
+    expect(downMetrics.reboundPx).toBeLessThanOrEqual(2.0);
+    expect(downMetrics.secondOvershootPx).toBe(0);
+    expect(downMetrics.settleMs).toBeGreaterThanOrEqual(220);
+    expect(downMetrics.settleMs).toBeLessThanOrEqual(260);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 14 * 76, scaleY: 1 });
 
     // Jump 14 rows back up to top (row 14 -> row 0, y = 0) triggering auto-scroll back to 0
@@ -591,17 +691,17 @@ describe("Accent selection bar water-glide UI integration", () => {
     expect(listEl.scrollTop).toBe(0);
     expect(raf.pendingCount()).toBe(1);
 
-    let maxScaleYUp = 1;
-    let minTopUp = 14 * 76;
-    while (raf.step(16.6667)) {
-      const parsed = parseBarTransform(marker.style.transform);
-      expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
-      maxScaleYUp = Math.max(maxScaleYUp, parsed.scaleY);
-      minTopUp = Math.min(minTopUp, parsed.y);
-    }
-    expect(maxScaleYUp).toBeGreaterThan(1.3);
-    expect(maxScaleYUp).toBeLessThanOrEqual(1.5);
-    expect(minTopUp).toBeGreaterThanOrEqual(-2.0);
+    const upMetrics = measureBounceRun(raf, marker, 0, 76, -1);
+    expect(upMetrics.maxScaleY).toBeGreaterThan(1.3);
+    expect(upMetrics.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(upMetrics.overshootPx).toBeGreaterThanOrEqual(4.0);
+    expect(upMetrics.overshootPx).toBeLessThanOrEqual(6.0);
+    expect(upMetrics.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(upMetrics.reboundPx).toBeGreaterThan(0);
+    expect(upMetrics.reboundPx).toBeLessThanOrEqual(2.0);
+    expect(upMetrics.secondOvershootPx).toBe(0);
+    expect(upMetrics.settleMs).toBeGreaterThanOrEqual(220);
+    expect(upMetrics.settleMs).toBeLessThanOrEqual(260);
     expect(parseBarTransform(marker.style.transform)).toEqual({ y: 0, scaleY: 1 });
   });
 

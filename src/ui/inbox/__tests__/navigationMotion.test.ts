@@ -1,19 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  SELECTION_BAR_LEADING_OMEGA,
+  SELECTION_BAR_MAX_OVERSHOOT_PX,
   SELECTION_BAR_MAX_STRETCH_RATIO,
   SELECTION_BAR_SPRING_CONFIG,
+  SELECTION_BAR_SPRING_OMEGA,
   SELECTION_BAR_SPRING_ZETA,
-  SELECTION_BAR_TRAILING_OMEGA,
   computeSelectionBarFrame,
   createSelectionBarController,
   createSelectionBarState,
   formatSelectionBarTransform,
   noteNavigation,
   retargetSelectionBar,
-  stepCriticallyDampedSpring,
   stepSelectionBar,
+  stepUnderdampedSpring,
   takeNavigationHint,
   type SelectionBarFrame,
 } from "../navigationMotion";
@@ -21,7 +21,19 @@ import {
 const ROW_H = 76;
 const COMPACT_H = 60;
 const FRAME_DT = 1 / 60;
-const MAX_OVERSHOOT_PX = 2.0;
+const MIN_OVERSHOOT_PX = 4.0;
+const MAX_OVERSHOOT_PX = 6.0;
+const MAX_REBOUND_PX = 2.0;
+
+interface MoveMetrics {
+  frames: SelectionBarFrame[];
+  settleMs: number;
+  maxOvershootPx: number;
+  maxReboundPx: number;
+  secondOvershootPx: number;
+  maxScaleY: number;
+  scaleYAtPeakOvershoot: number;
+}
 
 function simulateMove(
   fromTop: number,
@@ -29,23 +41,66 @@ function simulateMove(
   height = ROW_H,
   dt = FRAME_DT,
   maxSteps = 120,
-): { frames: SelectionBarFrame[]; settleMs: number } {
+): MoveMetrics {
   const state = createSelectionBarState();
   retargetSelectionBar(state, { top: fromTop, height }, { snap: true });
   retargetSelectionBar(state, { top: toTop, height });
 
+  const dir = toTop >= fromTop ? 1 : -1;
   const frames: SelectionBarFrame[] = [computeSelectionBarFrame(state, height)];
   let elapsedMs = 0;
+  let maxOvershootPx = 0;
+  let maxReboundPx = 0;
+  let secondOvershootPx = 0;
+  let maxScaleY = 1;
+  let scaleYAtPeakOvershoot = 1;
+  let enteredOvershoot = false;
+  let enteredRebound = false;
 
   for (let i = 0; i < maxSteps; i++) {
     elapsedMs += dt * 1000;
     const frame = stepSelectionBar(state, dt, true, height);
     frames.push(frame);
+
+    if (frame.scaleY > maxScaleY) maxScaleY = frame.scaleY;
+
+    const signedPastTarget = dir > 0 ? frame.bottom - (toTop + height) : toTop - frame.top;
+    if (!enteredRebound && signedPastTarget > maxOvershootPx) {
+      maxOvershootPx = signedPastTarget;
+      scaleYAtPeakOvershoot = frame.scaleY;
+    }
+    if (signedPastTarget > 0.5) enteredOvershoot = true;
+    if (enteredOvershoot && signedPastTarget < 0) {
+      enteredRebound = true;
+      if (-signedPastTarget > maxReboundPx) {
+        maxReboundPx = -signedPastTarget;
+      }
+    }
+    if (enteredRebound && signedPastTarget > 0 && signedPastTarget > secondOvershootPx) {
+      secondOvershootPx = signedPastTarget;
+    }
+
     if (frame.settled) {
-      return { frames, settleMs: elapsedMs };
+      return {
+        frames,
+        settleMs: elapsedMs,
+        maxOvershootPx,
+        maxReboundPx,
+        secondOvershootPx,
+        maxScaleY,
+        scaleYAtPeakOvershoot,
+      };
     }
   }
-  return { frames, settleMs: elapsedMs };
+  return {
+    frames,
+    settleMs: elapsedMs,
+    maxOvershootPx,
+    maxReboundPx,
+    secondOvershootPx,
+    maxScaleY,
+    scaleYAtPeakOvershoot,
+  };
 }
 
 function createFakeRaf() {
@@ -121,6 +176,12 @@ function stubMatchMedia(matcher: (query: string) => boolean) {
   };
 }
 
+function parseTransform(transform: string): { y: number; scaleY: number } {
+  const m = /^translateY\((-?\d+(?:\.\d+)?)px\) scaleY\((\d+(?:\.\d+)?)\)$/.exec(transform);
+  expect(m).not.toBeNull();
+  return { y: Number(m![1]), scaleY: Number(m![2]) };
+}
+
 afterEach(() => {
   takeNavigationHint();
   vi.useRealTimers();
@@ -140,62 +201,73 @@ describe("navigation hint helper", () => {
   });
 });
 
-describe("accent-bar spring configuration & 1D analytical integrator", () => {
-  it("exports critically damped spring parameters with leading faster than trailing and 1.5x max stretch", () => {
-    expect(SELECTION_BAR_SPRING_ZETA).toBe(1.0);
-    expect(SELECTION_BAR_SPRING_CONFIG.zeta).toBe(1.0);
-    expect(SELECTION_BAR_LEADING_OMEGA).toBeGreaterThan(SELECTION_BAR_TRAILING_OMEGA);
+describe("underdamped spring configuration & 1D analytical integrator", () => {
+  it("exports underdamped spring constants with zeta in [0.65, 0.70], 1.5x max stretch, and <= 6 px overshoot cap", () => {
+    expect(SELECTION_BAR_SPRING_ZETA).toBeGreaterThanOrEqual(0.65);
+    expect(SELECTION_BAR_SPRING_ZETA).toBeLessThanOrEqual(0.7);
+    expect(SELECTION_BAR_SPRING_CONFIG.zeta).toBe(SELECTION_BAR_SPRING_ZETA);
+    expect(SELECTION_BAR_SPRING_CONFIG.omega).toBe(SELECTION_BAR_SPRING_OMEGA);
+    expect(SELECTION_BAR_SPRING_CONFIG.mass).toBe(1);
+    expect(SELECTION_BAR_SPRING_CONFIG.stiffness).toBeCloseTo(
+      SELECTION_BAR_SPRING_OMEGA * SELECTION_BAR_SPRING_OMEGA,
+      6,
+    );
+    expect(SELECTION_BAR_SPRING_CONFIG.damping).toBeCloseTo(
+      2 * SELECTION_BAR_SPRING_ZETA * SELECTION_BAR_SPRING_OMEGA,
+      6,
+    );
     expect(SELECTION_BAR_MAX_STRETCH_RATIO).toBe(1.5);
-    expect(SELECTION_BAR_SPRING_CONFIG.maxStretchRatio).toBe(1.5);
-
-    for (const spring of [
-      SELECTION_BAR_SPRING_CONFIG.leading,
-      SELECTION_BAR_SPRING_CONFIG.trailing,
-    ]) {
-      expect(spring.zeta).toBe(1);
-      expect(spring.mass).toBe(1);
-      expect(spring.stiffness).toBeCloseTo(spring.omega * spring.omega, 6);
-      expect(spring.damping).toBeCloseTo(2 * Math.sqrt(spring.stiffness * spring.mass), 6);
-    }
+    expect(SELECTION_BAR_MAX_OVERSHOOT_PX).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
   });
 
-  it("converges strictly monotonically from rest with zero overshoot across frame rates", () => {
-    for (const dt of [1 / 240, 1 / 120, 1 / 60, 1 / 30, 0.25]) {
+  it("produces exact frame-rate-invariant underdamped trajectories across 240/120/60/30 Hz", () => {
+    const target = 76;
+    const totalTime = 0.2;
+    const exact = stepUnderdampedSpring(
+      0,
+      0,
+      target,
+      SELECTION_BAR_SPRING_OMEGA,
+      SELECTION_BAR_SPRING_ZETA,
+      totalTime,
+    );
+
+    for (const hz of [240, 120, 60, 30]) {
       let value = 0;
       let velocity = 0;
-      const target = 304;
-      let prev = value;
-
-      for (let i = 0; i < 120; i++) {
-        const next = stepCriticallyDampedSpring(
+      const steps = Math.round(totalTime * hz);
+      const dt = totalTime / steps;
+      for (let i = 0; i < steps; i++) {
+        const next = stepUnderdampedSpring(
           value,
           velocity,
           target,
-          SELECTION_BAR_TRAILING_OMEGA,
+          SELECTION_BAR_SPRING_OMEGA,
+          SELECTION_BAR_SPRING_ZETA,
           dt,
         );
-        expect(next.value).toBeGreaterThanOrEqual(prev - 1e-9);
-        expect(next.value).toBeLessThanOrEqual(target + 1e-9);
-        prev = next.value;
         value = next.value;
         velocity = next.velocity;
       }
-      expect(value).toBeCloseTo(target, 2);
+      expect(value).toBeCloseTo(exact.value, 6);
+      expect(velocity).toBeCloseTo(exact.velocity, 5);
     }
   });
 });
 
-describe("light spring settle time (~160-200 ms) & strict overshoot bound (<= 2 px)", () => {
-  it("settles single-step downward and upward moves (default & compact) in 160-200 ms with <= 2 px overshoot", () => {
+describe("underdamped bounce (4-6 px overshoot, single <= 2 px rebound, 220-260 ms settle)", () => {
+  it("produces 4-6 px overshoot, single <= 2 px rebound, zero second bounce, and 220-260 ms settle on 1-row default & compact moves", () => {
     for (const h of [ROW_H, COMPACT_H]) {
       const down = simulateMove(0, h, h);
-      expect(down.settleMs).toBeGreaterThanOrEqual(160);
-      expect(down.settleMs).toBeLessThanOrEqual(200);
-      for (const frame of down.frames) {
-        expect(frame.top).toBeGreaterThanOrEqual(-MAX_OVERSHOOT_PX);
-        expect(frame.top).toBeLessThanOrEqual(h + MAX_OVERSHOOT_PX);
-        expect(frame.bottom).toBeLessThanOrEqual(h * 2);
-      }
+      expect(down.maxOvershootPx).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+      expect(down.maxOvershootPx).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+      expect(down.maxReboundPx).toBeGreaterThan(0);
+      expect(down.maxReboundPx).toBeLessThanOrEqual(MAX_REBOUND_PX);
+      expect(down.secondOvershootPx).toBe(0);
+      expect(down.settleMs).toBeGreaterThanOrEqual(220);
+      expect(down.settleMs).toBeLessThanOrEqual(260);
+      expect(down.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+
       const lastDown = down.frames[down.frames.length - 1];
       expect(lastDown.top).toBe(h);
       expect(lastDown.height).toBe(h);
@@ -203,12 +275,15 @@ describe("light spring settle time (~160-200 ms) & strict overshoot bound (<= 2 
       expect(lastDown.settled).toBe(true);
 
       const up = simulateMove(h * 3, h * 2, h);
-      expect(up.settleMs).toBeGreaterThanOrEqual(160);
-      expect(up.settleMs).toBeLessThanOrEqual(200);
-      for (const frame of up.frames) {
-        expect(frame.top).toBeGreaterThanOrEqual(h * 2);
-        expect(frame.bottom).toBeLessThanOrEqual(h * 4 + MAX_OVERSHOOT_PX);
-      }
+      expect(up.maxOvershootPx).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+      expect(up.maxOvershootPx).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+      expect(up.maxReboundPx).toBeGreaterThan(0);
+      expect(up.maxReboundPx).toBeLessThanOrEqual(MAX_REBOUND_PX);
+      expect(up.secondOvershootPx).toBe(0);
+      expect(up.settleMs).toBeGreaterThanOrEqual(220);
+      expect(up.settleMs).toBeLessThanOrEqual(260);
+      expect(up.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+
       const lastUp = up.frames[up.frames.length - 1];
       expect(lastUp.top).toBe(h * 2);
       expect(lastUp.height).toBe(h);
@@ -217,80 +292,78 @@ describe("light spring settle time (~160-200 ms) & strict overshoot bound (<= 2 
     }
   });
 
-  it("settles multi-row jumps (2, 3, 5 rows) in 160-200 ms and never overshoots > 2 px even on 20-row jumps", () => {
-    for (const rows of [2, 3, 5, 20]) {
+  it("caps overshoot strictly in [4, 6] px with single <= 2 px rebound and 220-260 ms settle on 2, 5, 12, 14, 15, and 50 row jumps", () => {
+    for (const rows of [2, 5, 12, 14, 15, 50]) {
       const targetTop = rows * ROW_H;
-      const down = simulateMove(0, targetTop, ROW_H);
-      if (rows <= 5) {
-        expect(down.settleMs).toBeGreaterThanOrEqual(160);
-        expect(down.settleMs).toBeLessThanOrEqual(200);
-      }
-      for (const frame of down.frames) {
-        expect(frame.bottom - (targetTop + ROW_H)).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
-        expect(frame.bottom).toBeLessThanOrEqual(targetTop + ROW_H + 1e-9);
-        expect(frame.top).toBeLessThanOrEqual(targetTop + 1e-9);
-      }
-
-      const up = simulateMove(targetTop, 0, ROW_H);
-      if (rows <= 5) {
-        expect(up.settleMs).toBeGreaterThanOrEqual(160);
-        expect(up.settleMs).toBeLessThanOrEqual(200);
-      }
-      for (const frame of up.frames) {
-        expect(0 - frame.top).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
-        expect(frame.top).toBeGreaterThanOrEqual(-1e-9);
-        expect(frame.bottom).toBeGreaterThanOrEqual(ROW_H - 1e-9);
+      for (const run of [
+        simulateMove(0, targetTop, ROW_H),
+        simulateMove(targetTop, 0, ROW_H),
+      ]) {
+        expect(run.maxOvershootPx).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+        expect(run.maxOvershootPx).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+        expect(run.maxReboundPx).toBeGreaterThan(0);
+        expect(run.maxReboundPx).toBeLessThanOrEqual(MAX_REBOUND_PX);
+        expect(run.secondOvershootPx).toBe(0);
+        expect(run.settleMs).toBeGreaterThanOrEqual(220);
+        expect(run.settleMs).toBeLessThanOrEqual(260);
+        expect(run.maxScaleY).toBeLessThanOrEqual(1.5);
+        expect(run.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+        expect(run.frames[run.frames.length - 1].scaleY).toBe(1);
       }
     }
   });
 });
 
-describe("water stretch on accent bar (<= 1.5x height toward destination, contracts back to 1.0x)", () => {
-  it("stretches visibly toward destination on 1-row steps and caps smoothly at <= 1.5x on large jumps", () => {
-    const peakScale = (rows: number, rowHeight = ROW_H) => {
-      const { frames } = simulateMove(0, rows * rowHeight, rowHeight, 1 / 120, 200);
-      return Math.max(...frames.map((f) => f.scaleY));
-    };
+describe("water stretch during travel (<= 1.5x) & back near 1.0x at peak overshoot", () => {
+  it("stretches visibly (> 1.15x) on 1-row steps, caps <= 1.5x on long jumps, never creeps backward, and returns near 1.0x at peak overshoot", () => {
+    const oneDown = simulateMove(0, ROW_H, ROW_H);
+    const oneCompact = simulateMove(0, COMPACT_H, COMPACT_H);
+    const fiveDown = simulateMove(0, ROW_H * 5, ROW_H);
+    const twentyDown = simulateMove(0, ROW_H * 20, ROW_H);
 
-    const s1 = peakScale(1, ROW_H);
-    const s1Compact = peakScale(1, COMPACT_H);
-    const s2 = peakScale(2, ROW_H);
-    const s5 = peakScale(5, ROW_H);
-    const s20 = peakScale(20, ROW_H);
+    // Visibly elongates in flight (> 1.15x) and saturates smoothly <= 1.5x
+    expect(oneDown.maxScaleY).toBeGreaterThan(1.15);
+    expect(oneCompact.maxScaleY).toBeGreaterThan(1.15);
+    expect(fiveDown.maxScaleY).toBeGreaterThan(oneDown.maxScaleY);
+    expect(fiveDown.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(twentyDown.maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(twentyDown.maxScaleY).toBeGreaterThan(1.48);
 
-    // Visibly elongates on single-row steps (~1.26x)
-    expect(s1).toBeGreaterThanOrEqual(1.2);
-    expect(s1Compact).toBeGreaterThanOrEqual(1.2);
-    // Monotonically approaches 1.5x via smooth tanh saturation, strictly <= 1.5x
-    expect(s2).toBeGreaterThan(s1);
-    expect(s5).toBeGreaterThan(s2);
-    expect(s5).toBeLessThanOrEqual(1.5);
-    expect(s20).toBeLessThanOrEqual(1.5);
-    expect(s20).toBeGreaterThan(1.48);
+    // Back near 1.0x (<= 1.05) when landing at peak overshoot
+    expect(oneDown.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(fiveDown.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+    expect(twentyDown.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
+
+    // Trailing edge never creeps backward behind starting row
+    for (const frame of oneDown.frames) {
+      expect(frame.top).toBeGreaterThanOrEqual(-1e-6);
+    }
+
+    const oneUp = simulateMove(ROW_H * 3, ROW_H * 2, ROW_H);
+    for (const frame of oneUp.frames) {
+      expect(frame.bottom).toBeLessThanOrEqual(ROW_H * 4 + 1e-6);
+    }
   });
 
-  it("enforces scaleY <= 1.5 across every 16.67 ms frame on 10+ row jumps (0 <-> 12, 0 <-> 15, 0 <-> 50) including controller auto-scroll", () => {
-    const parseScaleY = (transform: string): number => {
-      const m = /scaleY\(([0-9.]+)\)/.exec(transform);
-      expect(m).not.toBeNull();
-      return Number(m![1]);
-    };
-
+  it("enforces scaleY <= 1.5 and overshoot <= 6 px across every 16.67 ms frame on 10+ row jumps (0 <-> 12, 0 <-> 15, 0 <-> 50) including controller auto-scroll", () => {
     for (const h of [ROW_H, COMPACT_H]) {
       for (const rows of [12, 15, 50]) {
-        const down = simulateMove(0, rows * h, h, FRAME_DT, 120);
-        const up = simulateMove(rows * h, 0, h, FRAME_DT, 120);
-
-        for (const run of [down, up]) {
-          let maxScaleY = 0;
+        for (const run of [
+          simulateMove(0, rows * h, h, FRAME_DT, 120),
+          simulateMove(rows * h, 0, h, FRAME_DT, 120),
+        ]) {
+          let maxRenderedScale = 0;
           for (const frame of run.frames) {
             expect(frame.scaleY).toBeLessThanOrEqual(1.5);
-            const renderedScale = parseScaleY(formatSelectionBarTransform(frame, h));
-            expect(renderedScale).toBeLessThanOrEqual(1.5);
-            if (renderedScale > maxScaleY) maxScaleY = renderedScale;
+            const { scaleY } = parseTransform(formatSelectionBarTransform(frame, h));
+            expect(scaleY).toBeLessThanOrEqual(1.5);
+            if (scaleY > maxRenderedScale) maxRenderedScale = scaleY;
           }
-          expect(maxScaleY).toBeGreaterThan(1.49);
-          expect(maxScaleY).toBeLessThanOrEqual(1.5);
+          expect(maxRenderedScale).toBeGreaterThan(1.49);
+          expect(maxRenderedScale).toBeLessThanOrEqual(1.5);
+          expect(run.maxOvershootPx).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+          expect(run.maxOvershootPx).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+          expect(run.scaleYAtPeakOvershoot).toBeLessThanOrEqual(1.05);
           expect(run.frames[run.frames.length - 1].scaleY).toBe(1);
         }
       }
@@ -309,19 +382,28 @@ describe("water stretch on accent bar (<= 1.5x height toward destination, contra
     controller.updateViewport(0, 600);
     controller.setTarget({ top: 0, height: ROW_H }, { snap: true });
 
-    // Jump down 14 rows with viewport scrolled to bottom
     const scrollBottom = 14 * ROW_H + ROW_H - 600;
     controller.updateViewport(scrollBottom, scrollBottom + 600);
     controller.setTarget({ top: 14 * ROW_H, height: ROW_H });
 
     let maxDownScale = 0;
+    let maxDownOver = 0;
+    let downPeakScale = 1;
     for (let i = 0; i < 40 && controller.isAnimating(); i++) {
       raf.stepFrame(16.67);
-      const scale = parseScaleY(marker.style.transform);
-      expect(scale).toBeLessThanOrEqual(1.5);
-      if (scale > maxDownScale) maxDownScale = scale;
+      const { y, scaleY } = parseTransform(marker.style.transform);
+      expect(scaleY).toBeLessThanOrEqual(1.5);
+      if (scaleY > maxDownScale) maxDownScale = scaleY;
+      const over = y + scaleY * ROW_H - (14 * ROW_H + ROW_H);
+      if (over > maxDownOver) {
+        maxDownOver = over;
+        downPeakScale = scaleY;
+      }
     }
     expect(maxDownScale).toBeLessThanOrEqual(1.5);
+    expect(maxDownOver).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+    expect(maxDownOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+    expect(downPeakScale).toBeLessThanOrEqual(1.05);
     expect(marker.style.transform).toBe(`translateY(${14 * ROW_H}px) scaleY(1)`);
 
     // Jump back up 14 rows to top
@@ -329,36 +411,26 @@ describe("water stretch on accent bar (<= 1.5x height toward destination, contra
     controller.setTarget({ top: 0, height: ROW_H });
 
     let maxUpScale = 0;
+    let maxUpOver = 0;
+    let upPeakScale = 1;
     for (let i = 0; i < 40 && controller.isAnimating(); i++) {
       raf.stepFrame(16.67);
-      const scale = parseScaleY(marker.style.transform);
-      expect(scale).toBeLessThanOrEqual(1.5);
-      if (scale > maxUpScale) maxUpScale = scale;
+      const { y, scaleY } = parseTransform(marker.style.transform);
+      expect(scaleY).toBeLessThanOrEqual(1.5);
+      if (scaleY > maxUpScale) maxUpScale = scaleY;
+      const over = 0 - y;
+      if (over > maxUpOver) {
+        maxUpOver = over;
+        upPeakScale = scaleY;
+      }
     }
     expect(maxUpScale).toBeLessThanOrEqual(1.5);
+    expect(maxUpOver).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+    expect(maxUpOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+    expect(upPeakScale).toBeLessThanOrEqual(1.05);
     expect(marker.style.transform).toBe("translateY(0px) scaleY(1)");
 
     controller.destroy();
-  });
-
-  it("anchors stretch at leading edge in both downward and upward moves and contracts to 1.0x on settle", () => {
-    const down = simulateMove(0, ROW_H * 2, ROW_H);
-    const midDown = down.frames[2]; // ~33 ms
-    const downBottomProgress = (midDown.bottom - ROW_H) / (ROW_H * 2);
-    const downTopProgress = midDown.top / (ROW_H * 2);
-    expect(downBottomProgress).toBeGreaterThan(downTopProgress);
-    expect(midDown.scaleY).toBeGreaterThan(1.2);
-    expect(midDown.scaleY).toBeLessThanOrEqual(1.5);
-    expect(down.frames[down.frames.length - 1].scaleY).toBe(1);
-
-    const up = simulateMove(ROW_H * 2, 0, ROW_H);
-    const midUp = up.frames[2];
-    const upTopProgress = (ROW_H * 2 - midUp.top) / (ROW_H * 2);
-    const upBottomProgress = (ROW_H * 3 - midUp.bottom) / (ROW_H * 2);
-    expect(upTopProgress).toBeGreaterThan(upBottomProgress);
-    expect(midUp.scaleY).toBeGreaterThan(1.2);
-    expect(midUp.scaleY).toBeLessThanOrEqual(1.5);
-    expect(up.frames[up.frames.length - 1].scaleY).toBe(1);
   });
 
   it("morphs smoothly between variable row heights", () => {
@@ -377,8 +449,8 @@ describe("water stretch on accent bar (<= 1.5x height toward destination, contra
   });
 });
 
-describe("mid-flight retargeting, key mashing, auto-repeat snap & WKWebView guard", () => {
-  it("retargets mid-flight in the same direction with velocity continuity and single rAF loop", () => {
+describe("mid-flight retargeting, no overshoot stacking, auto-repeat snap & WKWebView guard", () => {
+  it("carries velocity across rapid same-direction taps in a single rAF loop and NEVER stacks overshoot > 6 px", () => {
     const raf = createFakeRaf();
     const marker = document.createElement("span");
     const controller = createSelectionBarController({
@@ -404,50 +476,87 @@ describe("mid-flight retargeting, key mashing, auto-repeat snap & WKWebView guar
       }
     }
 
-    for (let i = 0; i < 30 && controller.isAnimating(); i++) {
+    let maxOver = 0;
+    let peakOverScale = 1;
+    for (let i = 0; i < 40 && controller.isAnimating(); i++) {
       raf.stepFrame(16.67);
-      expect(controller.getFrame().bottom).toBeLessThanOrEqual(ROW_H * 9 + 1e-6);
+      const frame = controller.getFrame();
+      expect(frame.scaleY).toBeLessThanOrEqual(1.5);
+      const over = frame.bottom - (ROW_H * 8 + ROW_H);
+      if (over > maxOver) {
+        maxOver = over;
+        peakOverScale = frame.scaleY;
+      }
     }
     expect(controller.isAnimating()).toBe(false);
     expect(raf.pendingCount()).toBe(0);
+    expect(maxOver).toBeGreaterThanOrEqual(MIN_OVERSHOOT_PX);
+    expect(maxOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+    expect(peakOverScale).toBeLessThanOrEqual(1.05);
     expect(controller.getFrame().top).toBe(ROW_H * 8);
     expect(controller.getFrame().scaleY).toBe(1);
 
     controller.destroy();
   });
 
-  it("reverses smoothly mid-flight with 0 px visual discontinuity even when tanh-saturated", () => {
+  it("never stacks overshoot > 6 px when retargeting right at peak overshoot", () => {
     const state = createSelectionBarState();
     retargetSelectionBar(state, { top: 0, height: ROW_H }, { snap: true });
-    // Large jump so tanh saturation is strongly engaged mid-flight
+    retargetSelectionBar(state, { top: ROW_H, height: ROW_H });
+
+    // Step to peak overshoot (~100 ms = 6 frames)
+    for (let i = 0; i < 6; i++) {
+      stepSelectionBar(state, FRAME_DT, true, ROW_H);
+    }
+    expect(state.pos).toBeGreaterThan(ROW_H + 3);
+
+    // Retarget onward to row 2 right from the overshoot apex
+    retargetSelectionBar(state, { top: ROW_H * 2, height: ROW_H });
+    let maxOver = 0;
+    let frame = computeSelectionBarFrame(state, ROW_H);
+    for (let i = 0; i < 40 && !frame.settled; i++) {
+      frame = stepSelectionBar(state, FRAME_DT, true, ROW_H);
+      const over = frame.bottom - (ROW_H * 2 + ROW_H);
+      if (over > maxOver) maxOver = over;
+    }
+    expect(frame.settled).toBe(true);
+    expect(maxOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
+    expect(frame.top).toBe(ROW_H * 2);
+  });
+
+  it("reverses smoothly mid-flight with 0 px visual discontinuity and overshoot <= 6 px past origin", () => {
+    const state = createSelectionBarState();
+    retargetSelectionBar(state, { top: 0, height: ROW_H }, { snap: true });
     retargetSelectionBar(state, { top: ROW_H * 6, height: ROW_H });
 
     stepSelectionBar(state, FRAME_DT, true, ROW_H);
     const frameBeforeFlip = stepSelectionBar(state, FRAME_DT, true, ROW_H);
-    expect(frameBeforeFlip.scaleY).toBeGreaterThan(1.45);
+    expect(frameBeforeFlip.scaleY).toBeGreaterThan(1.4);
     expect(frameBeforeFlip.scaleY).toBeLessThanOrEqual(1.5);
 
     // Reverse back up to row 0 mid-flight
     retargetSelectionBar(state, { top: 0, height: ROW_H });
     const frameAfterFlip = computeSelectionBarFrame(state, ROW_H);
 
-    // Zero visual discontinuity across the leading-edge anchor flip
+    // Exact 0 px visual continuity across anchor flip
     expect(frameAfterFlip.top).toBeCloseTo(frameBeforeFlip.top, 2);
     expect(frameAfterFlip.bottom).toBeCloseTo(frameBeforeFlip.bottom, 2);
     expect(frameAfterFlip.direction).toBe(-1);
 
+    let maxOver = 0;
     let frame = frameAfterFlip;
     for (let i = 0; i < 60 && !frame.settled; i++) {
       frame = stepSelectionBar(state, FRAME_DT, true, ROW_H);
-      expect(frame.top).toBeGreaterThanOrEqual(-1e-9);
       expect(frame.scaleY).toBeLessThanOrEqual(1.5 + 1e-6);
+      if (0 - frame.top > maxOver) maxOver = 0 - frame.top;
     }
     expect(frame.settled).toBe(true);
+    expect(maxOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
     expect(frame.top).toBe(0);
     expect(frame.scaleY).toBe(1);
   });
 
-  it("prevents overshoot (> 2 px) on mid-flight shortening retargets (0 -> 10 -> 8 and 10 -> 0 -> 2)", () => {
+  it("caps overshoot <= 6 px on mid-flight shortening retargets (0 -> 10 -> 8 and 10 -> 0 -> 2)", () => {
     const downState = createSelectionBarState();
     retargetSelectionBar(downState, { top: 0, height: ROW_H }, { snap: true });
     retargetSelectionBar(downState, { top: ROW_H * 10, height: ROW_H });
@@ -456,12 +565,15 @@ describe("mid-flight retargeting, key mashing, auto-repeat snap & WKWebView guar
 
     const shortDownTop = ROW_H * 8;
     retargetSelectionBar(downState, { top: shortDownTop, height: ROW_H });
+    let downMaxOver = 0;
     let downFrame = computeSelectionBarFrame(downState, ROW_H);
     for (let i = 0; i < 60 && !downFrame.settled; i++) {
       downFrame = stepSelectionBar(downState, FRAME_DT, true, ROW_H);
-      expect(downFrame.bottom).toBeLessThanOrEqual(shortDownTop + ROW_H + 1e-9);
+      const over = downFrame.bottom - (shortDownTop + ROW_H);
+      if (over > downMaxOver) downMaxOver = over;
     }
     expect(downFrame.settled).toBe(true);
+    expect(downMaxOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
     expect(downFrame.top).toBe(shortDownTop);
 
     const upState = createSelectionBarState();
@@ -472,12 +584,15 @@ describe("mid-flight retargeting, key mashing, auto-repeat snap & WKWebView guar
 
     const shortUpTop = ROW_H * 2;
     retargetSelectionBar(upState, { top: shortUpTop, height: ROW_H });
+    let upMaxOver = 0;
     let upFrame = computeSelectionBarFrame(upState, ROW_H);
     for (let i = 0; i < 60 && !upFrame.settled; i++) {
       upFrame = stepSelectionBar(upState, FRAME_DT, true, ROW_H);
-      expect(upFrame.top).toBeGreaterThanOrEqual(shortUpTop - 1e-9);
+      const over = shortUpTop - upFrame.top;
+      if (over > upMaxOver) upMaxOver = over;
     }
     expect(upFrame.settled).toBe(true);
+    expect(upMaxOver).toBeLessThanOrEqual(MAX_OVERSHOOT_PX);
     expect(upFrame.top).toBe(shortUpTop);
   });
 
@@ -493,7 +608,6 @@ describe("mid-flight retargeting, key mashing, auto-repeat snap & WKWebView guar
     controller.attach(marker, ROW_H);
     controller.setTarget({ top: 0, height: ROW_H }, { snap: true });
 
-    // Start an animated move, then auto-repeat takes over with snap: true
     controller.setTarget({ top: ROW_H, height: ROW_H });
     expect(raf.pendingCount()).toBe(1);
     raf.stepFrame(16.67);
@@ -574,7 +688,7 @@ describe("mid-flight retargeting, key mashing, auto-repeat snap & WKWebView guar
     expect(controller.isAnimating()).toBe(false);
     expect(controller.getFrame().top).toBe(ROW_H * 3);
     expect(controller.getFrame().scaleY).toBe(1);
-    expect(syncRaf.mock.calls.length).toBeLessThan(20);
+    expect(syncRaf.mock.calls.length).toBeLessThan(25);
 
     controller.destroy();
   });
@@ -602,7 +716,6 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     expect(marker.style.visibility).toBe("visible");
     expect(marker.style.transform).toBe("translateY(0px) scaleY(1)");
 
-    // Spy on visibility setter during animation frames — must not even be rewritten per frame
     const visibilitySetter = vi.fn();
     const origVisDesc = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "visibility");
     Object.defineProperty(marker.style, "visibility", {
@@ -615,7 +728,7 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     });
 
     controller.setTarget({ top: ROW_H * 2, height: ROW_H });
-    for (let i = 0; i < 20 && controller.isAnimating(); i++) {
+    for (let i = 0; i < 30 && controller.isAnimating(); i++) {
       raf.stepFrame(16.67);
       expect(marker.style.transform).toMatch(/^translateY\(-?\d+(\.\d+)?px\) scaleY\(\d+(\.\d+)?\)$/);
     }
@@ -639,7 +752,6 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     }
     expect(marker.style.transform).toBe(`translateY(${ROW_H * 2}px) scaleY(1)`);
 
-    // Clearing selection toggles visibility to hidden
     controller.setTarget(null);
     expect(marker.style.visibility).toBe("hidden");
 
@@ -671,7 +783,7 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     expect(mid.scaleY).toBeGreaterThan(1.2);
     expect(mid.scaleY).toBeLessThanOrEqual(1.5);
 
-    for (let i = 0; i < 20 && controller.isAnimating(); i++) {
+    for (let i = 0; i < 30 && controller.isAnimating(); i++) {
       raf.stepFrame(16.67);
     }
     expect(controller.isAnimating()).toBe(false);
@@ -695,7 +807,6 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     controller.setTarget({ top: 0, height: ROW_H });
     controller.setTarget({ top: ROW_H * 2, height: ROW_H });
 
-    // Bar MUST remain visible (for system Highlight CSS) and snapped with zero rAF
     expect(controller.isAnimating()).toBe(false);
     expect(raf.requestFrame).not.toHaveBeenCalled();
     expect(marker.style.visibility).toBe("visible");
@@ -703,14 +814,12 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     expect(controller.getFrame().visible).toBe(true);
     expect(controller.getFrame().scaleY).toBe(1);
 
-    // Null target still hides the bar under forced-colors
     controller.setTarget(null);
     expect(marker.style.visibility).toBe("hidden");
 
     controller.setTarget({ top: ROW_H * 2, height: ROW_H });
     expect(marker.style.visibility).toBe("visible");
 
-    // Toggling forced-colors off resumes normal animated glides
     forced = false;
     mq.triggerChange("(forced-colors: active)");
     controller.setTarget({ top: ROW_H * 4, height: ROW_H });
@@ -732,12 +841,10 @@ describe("transform-only writes, reduced motion & forced-colors behavior", () =>
     controller.attach(marker, ROW_H);
     controller.setTarget({ top: ROW_H, height: ROW_H }, { snap: true });
 
-    // Density switch updates base height cleanly
     controller.updateBaseHeight(COMPACT_H);
     controller.setTarget({ top: COMPACT_H, height: COMPACT_H }, { snap: true });
     expect(marker.style.transform).toBe(`translateY(${COMPACT_H}px) scaleY(1)`);
 
-    // Detach cancels active rAF and re-attach restores current state cleanly
     controller.setTarget({ top: COMPACT_H * 3, height: COMPACT_H });
     expect(raf.pendingCount()).toBe(1);
     controller.detach();
