@@ -32,7 +32,7 @@ Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React
 ## Features
 
 - **Split inbox.** Gmail's own tabs (Primary, Social, Promotions, Updates, Forums), with Updates split into Receipts, Shipping, Security and Notifications. **Needs Reply** collects threads waiting on you from every category. New mail appears at the top of the list and pushes older mail down.
-- **Keyboard-first & instant local search.** Single keys for triage, a command palette (`⌘K` / `Ctrl+K`), multi-select, pop-out windows for threads and compose, and encrypted local FTS5 full-text search (`/` or `Ctrl+F` on Windows) supporting multi-term queries, `"quoted phrases"`, `-negation`, and filters (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `is:starred`, `in:`, `category:`, `after:`, `before:`, `newer_than:`, `older_than:`).
+- **Keyboard-first & instant local search.** Single keys for triage (including **Snooze** with `B` and **Go to Snoozed** with `G B`, plus automatic wake-up when a snoozed thread is due or receives a reply), a command palette (`⌘K` / `Ctrl+K`), multi-select, **One-click Unsubscribe** (RFC 8058 `List-Unsubscribe-Post`, browser link, or review-only `mailto:` draft—always confirmed by you and logged in What Left My Mac / PC), pop-out windows for threads and compose, and encrypted local FTS5 full-text search (`/` or `Ctrl+F` on Windows) supporting multi-term queries, `"quoted phrases"`, `-negation`, and filters (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `is:starred`, `in:`, `category:`, `after:`, `before:`, `newer_than:`, `older_than:`).
 - **Write and reply.** Rich-text compose with a `/` slash menu (AI, Format and Insert commands), per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing, and forwards carry over the original attachments and inline images.
 - **Attachments and inline images.** Add file attachments and inline images in New Message, inline replies, and pop-out compose windows via the paperclip button (`⌘⇧A` / `Ctrl+Shift+A`), drag-and-drop, paste, or the `/` menu. Inline images support resize presets (**Small**, **Medium**, **Large**, **Original**) and drag handles, alt text, automatic HEIC-to-JPEG conversion, EXIF and location metadata stripping, and zero remote image fetches. Messages support up to **25 MB encoded total** and **50 items**, and block executable file types (including inside `.zip` archives).
 - **Dark mode for HTML emails.** In dark mode, light HTML email bodies are darkened automatically (Dark Reader style) while preserving hue and leaving images alone. **Settings → Appearance & Shortcuts** offers **Always**, **Only when needed** (default), and **Off**, and pressing `H` or clicking the header icon toggles **Show original** (with an optional per-sender Remember choice). Everything runs locally: stored messages stay unchanged, forwarding uses the original, and behavior is identical on macOS and Windows.
@@ -95,6 +95,7 @@ Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `�
 |---|---|
 | Next / previous thread | `J` / `K` |
 | Archive | `E` |
+| Snooze | `B` |
 | Reply / Reply All / Forward | `R` / `A` / `F` |
 | Compose | `C` or `⌘N` |
 | Move to Trash | `Delete` or `D` |
@@ -105,7 +106,7 @@ Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `�
 | Search | `/` (or `Ctrl+F` on Windows) |
 | Sync now | `⌘R` (`Ctrl+R` or `F5` on Windows) |
 | Command palette | `⌘K` |
-| Go to Inbox / Archived / Starred / Drafts | `G` then `I` / `A` / `S` / `D` |
+| Go to Inbox / Snoozed / Archived / Starred / Drafts | `G` then `I` / `B` / `A` / `S` / `D` |
 | Send | `⌘↵` |
 | Send later (in compose) | `⌘⇧↵` (`Ctrl+Shift+Enter` on Windows) |
 | Attach files (in compose) | `⌘⇧A` |

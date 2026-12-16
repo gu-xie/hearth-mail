@@ -1193,19 +1193,23 @@ impl Database {
                 },
             ),
             Some("inbox") => (
-                format!("AND t.is_archived = 0 AND NOT {spam_expr}"),
+                format!("AND t.is_archived = 0 AND t.snoozed_until IS NULL AND NOT {spam_expr}"),
                 if category_is_spam {
                     Some(SPAM_CATEGORY_ID.to_string())
                 } else {
                     effective_category_param
                 },
             ),
+            Some("snoozed") => (
+                format!("AND t.snoozed_until IS NOT NULL AND NOT {spam_expr}"),
+                effective_category_param,
+            ),
             Some("sent") => (
                 format!("AND {has_sent_expr} AND NOT {spam_expr}"),
                 effective_category_param,
             ),
             Some("archived") => (
-                format!("AND t.is_archived = 1 AND NOT {spam_expr} AND NOT {sent_only_expr}"),
+                format!("AND t.is_archived = 1 AND t.snoozed_until IS NULL AND NOT {spam_expr} AND NOT {sent_only_expr}"),
                 effective_category_param,
             ),
             Some("starred") => (
@@ -1494,6 +1498,38 @@ impl Database {
         }
 
         Ok(out)
+    }
+
+    /// Lists `(thread_id, account_id)` pairs for non-trashed threads whose `snoozed_until`
+    /// timestamp is at or before `now`.
+    pub fn list_due_snoozed_threads(&self, now: DateTime<Utc>) -> Result<Vec<(String, String)>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| HearthError::Config("database lock poisoned".to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, snoozed_until
+             FROM threads
+             WHERE snoozed_until IS NOT NULL
+               AND is_trashed = 0",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut due = Vec::new();
+        for row in rows {
+            let (id, account_id, snoozed_until_raw) = row?;
+            if let Ok(dt) = parse_rfc3339(&snoozed_until_raw) {
+                if dt <= now {
+                    due.push((id, account_id));
+                }
+            }
+        }
+        Ok(due)
     }
 
     pub fn insert_network_log(&self, entry: &NetworkLogEntry) -> Result<()> {

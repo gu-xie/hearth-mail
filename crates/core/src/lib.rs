@@ -16,6 +16,7 @@ pub mod send_queue;
 pub mod snippet;
 pub mod traits;
 pub mod types;
+pub mod unsubscribe;
 
 pub use config::{
     app_data_dir, classifier_profile_privacy_badge, default_config_path,
@@ -129,6 +130,10 @@ pub use snippet::{
     strip_css_blocks, MAX_SNIPPET_CHARS,
 };
 pub use traits::{DecisionProvider, DraftProvider, MailProvider, SecretStore};
+pub use unsubscribe::{
+    parse_unsubscribe_headers, validate_public_https_url, UnsubscribeInfo, UnsubscribeKind,
+    UnsubscribeMailto,
+};
 pub use types::{
     all_imap_presets, extract_email_domain, gmail_category_label_to_category_id,
     gmail_category_label_to_slug, imap_preset_defaults, is_needs_reply_category_ref,

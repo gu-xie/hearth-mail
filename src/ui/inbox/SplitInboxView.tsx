@@ -24,6 +24,7 @@ import {
 import type { ReplyMode } from "../compose/helpers";
 import { MailSearch } from "./MailSearch";
 import { MoveCategoryPicker } from "./MoveCategoryPicker";
+import { SnoozePicker } from "./SnoozePicker";
 import { OutboxSection } from "./OutboxSection";
 import { ShortcutsHud } from "./ShortcutsHud";
 import { HearthEmblem } from "../shared/HearthEmblem";
@@ -283,6 +284,11 @@ export interface SplitInboxViewProps {
   draftSyncState?: DraftSyncState | null;
   draftSyncAuthErrors?: Record<string, string>;
   onDismissAccountDraftSyncNotice?: (accountId: string) => void;
+  /** User-confirmed List-Unsubscribe execution handler (RFC 8058 POST, browser link, or compose mailto). */
+  onUnsubscribeThread?: (
+    thread: Thread,
+    info: import("../../contracts").UnsubscribeInfo,
+  ) => Promise<import("../../contracts").UnsubscribeResult | null | void> | void;
   /** Local-first AI thread summary generator (TL;DR, action items, quick replies). */
   onSummarizeThread?: (
     thread: Thread,
@@ -480,6 +486,7 @@ export function SplitInboxView({
   draftSyncState = null,
   draftSyncAuthErrors,
   onDismissAccountDraftSyncNotice,
+  onUnsubscribeThread,
   onSummarizeThread,
   onUseQuickReply,
   showWindowControls = true,
@@ -561,6 +568,8 @@ export function SplitInboxView({
   }, [senderBundlePrefs]);
   const effectiveBundlePrefs = senderBundlePrefs ?? localBundlePrefs;
   const movePickerOpen = movePickerTargets !== null;
+  const [snoozePickerTargets, setSnoozePickerTargets] = useState<Thread[] | null>(null);
+  const snoozePickerOpen = snoozePickerTargets !== null;
   useEffect(() => {
     if (!searchOpen || !shortcutsEnabled) return;
     const back = (event: KeyboardEvent) => {
@@ -794,9 +803,10 @@ export function SplitInboxView({
           return isSpamThread(t);
         }
         if (isSpamThread(t)) return false;
-        if (state.folder === "inbox" && t.is_archived) return false;
+        if (state.folder === "inbox" && (t.is_archived || t.snoozed_until)) return false;
+        if (state.folder === "snoozed" && !t.snoozed_until) return false;
         if (state.folder === "sent" && !isSentThread(t)) return false;
-        if (state.folder === "archived" && (!t.is_archived || isSentOnlyThread(t))) return false;
+        if (state.folder === "archived" && (!t.is_archived || Boolean(t.snoozed_until) || isSentOnlyThread(t))) return false;
         if (state.folder === "starred" && !t.is_starred) return false;
         return true;
       }) ??
@@ -2067,6 +2077,74 @@ export function SplitInboxView({
     [selectedThreadsForBulk, selectedThread],
   );
 
+  const handleOpenSnoozePicker = useCallback(
+    (targets?: Thread[]) => {
+      const resolved =
+        targets && targets.length > 0
+          ? targets
+          : selectedThreadsForBulk.length > 0
+            ? selectedThreadsForBulk
+            : selectedThread
+              ? [selectedThread]
+              : [];
+      if (resolved.length > 0) {
+        setSnoozePickerTargets(resolved);
+      }
+    },
+    [selectedThreadsForBulk, selectedThread],
+  );
+
+  const handleSnoozeTargets = useCallback(
+    (snoozedUntilIso: string) => {
+      const targets = snoozePickerTargets ?? [];
+      setSnoozePickerTargets(null);
+      if (targets.length === 0) return;
+      for (const thread of targets) {
+        runOptimisticOp(thread, "snooze", { snoozed_until: snoozedUntilIso });
+      }
+      setSelectedThreadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const thread of targets) next.delete(thread.id);
+        return next;
+      });
+    },
+    [snoozePickerTargets, runOptimisticOp],
+  );
+
+  const handleUnsnoozeTargets = useCallback(
+    (targets: Thread[]) => {
+      setSnoozePickerTargets(null);
+      if (targets.length === 0) return;
+      for (const thread of targets) {
+        runOptimisticOp(thread, "unsnooze", null);
+      }
+      setSelectedThreadIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const thread of targets) next.delete(thread.id);
+        return next;
+      });
+    },
+    [runOptimisticOp],
+  );
+
+  const handleThreadUnsubscribe = useCallback(
+    async (
+      thread: Thread,
+      info: import("../../contracts").UnsubscribeInfo,
+      alsoArchive: boolean,
+    ) => {
+      if (!onUnsubscribeThread) return null;
+      const res = await onUnsubscribeThread(thread, info);
+      if (alsoArchive && !thread.is_archived) {
+        runOptimisticOp(thread, "archive");
+      }
+      return res;
+    },
+    [onUnsubscribeThread, runOptimisticOp],
+  );
+
   const handleSwitchCategory = useCallback(
     (categoryId: string) => {
       flushReaderBurst(true);
@@ -2211,6 +2289,7 @@ export function SplitInboxView({
       state.paletteOpen ||
       searchOpen ||
       movePickerOpen ||
+      snoozePickerOpen ||
       shortcutsHudOpen
     ) {
       setCtrlHeld(false);
@@ -2425,6 +2504,7 @@ export function SplitInboxView({
       !searchOpen &&
       !contextMenuOpen &&
       !movePickerOpen &&
+      !snoozePickerOpen &&
       !shortcutsHudOpen,
     paletteOpen: state.paletteOpen,
     draftsViewActive: state.folder === "drafts",
@@ -2459,6 +2539,7 @@ export function SplitInboxView({
       }
     },
     onOpenMovePicker: () => handleOpenMovePicker(),
+    onOpenSnoozePicker: () => handleOpenSnoozePicker(),
     onUndo: handleUndo,
     onReply: handleReply,
     onReplyAll: handleReplyAll,
@@ -2488,6 +2569,7 @@ export function SplitInboxView({
     onSwitchAccount: handleSwitchAccount,
     onGoInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
     onGoDrafts: () => handleSelectFolder("drafts"),
+    onGoSnoozed: () => handleSelectFolder("snoozed"),
     onGoArchived: () => handleSelectFolder("archived"),
     onGoStarred: () => handleSelectFolder("starred"),
     onTogglePalette: () =>
@@ -2538,12 +2620,15 @@ export function SplitInboxView({
       },
       onOpenInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
       onOpenDrafts: () => handleSelectFolder("drafts"),
+      onOpenSnoozed: () => handleSelectFolder("snoozed"),
       onOpenSent: () => handleSelectFolder("sent"),
       onOpenArchived: () => handleSelectFolder("archived"),
       onOpenStarred: () => handleSelectFolder("starred"),
       onOpenAllMail: () => handleSelectFolder("all_mail"),
       onOpenSpamFolder: () => handleSelectFolder("spam"),
       onOpenMovePicker: () => handleOpenMovePicker(),
+      onOpenSnoozePicker: () => handleOpenSnoozePicker(),
+      onUnsnooze: (thread) => handleUnsnoozeTargets([thread]),
       onReply: handleReply,
       onReplyAll: handleReplyAll,
       onForward: handleForward,
@@ -2679,17 +2764,19 @@ export function SplitInboxView({
   const folderLabel =
     state.folder === "drafts"
       ? "Drafts"
-      : state.folder === "sent"
-        ? "Sent"
-        : state.folder === "archived"
-          ? "Archived"
-          : state.folder === "starred"
-            ? "Starred"
-            : state.folder === "all_mail"
-              ? "All Mail"
-              : state.folder === "spam"
-                ? "Spam"
-                : null;
+      : state.folder === "snoozed"
+        ? "Snoozed"
+        : state.folder === "sent"
+          ? "Sent"
+          : state.folder === "archived"
+            ? "Archived"
+            : state.folder === "starred"
+              ? "Starred"
+              : state.folder === "all_mail"
+                ? "All Mail"
+                : state.folder === "spam"
+                  ? "Spam"
+                  : null;
   const activeCategoryName = folderLabel
     ? folderLabel
     : state.categoryId === ALL_CATEGORY_ID
@@ -2915,6 +3002,17 @@ export function SplitInboxView({
     );
   }, [outboxItems, state.accountId]);
   const scopedOutboxCount = scopedOutboxItems.length;
+  const snoozedCount = useMemo(
+    () =>
+      state.threads.filter(
+        (t) =>
+          Boolean(t.snoozed_until) &&
+          !t.is_trashed &&
+          !isSpamThread(t) &&
+          (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId),
+      ).length,
+    [state.threads, state.accountId],
+  );
 
   const scopedScheduledSends = useMemo(() => {
     if (state.accountId === ALL_ACCOUNT_ID) return scheduledSends;
@@ -3177,6 +3275,31 @@ export function SplitInboxView({
                 {ctrlHeld ? (
                   <span className="nav-item-right">
                     <KeyboardHint subtle>G S</KeyboardHint>
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                className={`nav-item nav-mailbox-item ${state.folder === "snoozed" ? "active" : ""}`}
+                aria-current={state.folder === "snoozed" ? "page" : undefined}
+                data-testid="sidebar-snoozed-nav"
+                title="Snoozed (G B)"
+                onClick={() => handleSelectFolder("snoozed")}
+              >
+                <span className="nav-item-left">
+                  <Icon name="clock" size={14} />
+                  <span className="truncate">Snoozed</span>
+                </span>
+                {ctrlHeld ? (
+                  <span className="nav-item-right">
+                    <KeyboardHint subtle>G B</KeyboardHint>
+                  </span>
+                ) : snoozedCount > 0 ? (
+                  <span className="nav-item-right">
+                    <span className="count-pill tabular" data-testid="sidebar-snoozed-count">
+                      {snoozedCount}
+                    </span>
                   </span>
                 ) : null}
               </button>
@@ -4004,6 +4127,7 @@ export function SplitInboxView({
             !searchOpen &&
             !contextMenuOpen &&
             !movePickerOpen &&
+            !snoozePickerOpen &&
             !shortcutsHudOpen
           }
           toggleOriginalRef={toggleOriginalRef}
@@ -4013,6 +4137,9 @@ export function SplitInboxView({
           summaryPrivacyBadge={draftPrivacyBadge}
           onActiveDarkEmailStateChange={handleActiveDarkEmailStateChange}
           onArchive={(thread) => handleArchive(readerBurstSettling && selectedThread ? selectedThread : thread, "pointer")}
+          onSnooze={(thread) => handleOpenSnoozePicker([readerBurstSettling && selectedThread ? selectedThread : thread])}
+          onUnsnooze={(thread) => handleUnsnoozeTargets([readerBurstSettling && selectedThread ? selectedThread : thread])}
+          onUnsubscribe={onUnsubscribeThread ? handleThreadUnsubscribe : undefined}
           onTrash={(thread) => handleTrash(readerBurstSettling && selectedThread ? selectedThread : thread, "pointer")}
           onMarkSpam={handleMarkSpam}
           onUnmarkSpam={handleUnmarkSpam}
@@ -4044,6 +4171,15 @@ export function SplitInboxView({
         onToggleNeedsReply={handleBulkToggleNeedsReply}
         onMarkSpam={handleBulkMarkSpam}
         onClose={() => setMovePickerTargets(null)}
+      />
+
+      <SnoozePicker
+        open={snoozePickerOpen}
+        threadCount={snoozePickerTargets?.length ?? 0}
+        alreadySnoozed={Boolean(snoozePickerTargets?.some((t) => Boolean(t.snoozed_until)))}
+        onSnooze={handleSnoozeTargets}
+        onUnsnooze={() => handleUnsnoozeTargets(snoozePickerTargets ?? [])}
+        onClose={() => setSnoozePickerTargets(null)}
       />
 
       <ShortcutsHud
