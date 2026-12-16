@@ -379,6 +379,12 @@ mod tests {
                 "capabilities/default.json missing required permission: {required}"
             );
         }
+        // Main window custom Close button must use `close()` (emitting `CloseRequested`
+        // for tray hide-on-close / quit guard) and must never bypass it via `destroy()`.
+        assert!(
+            !perms.contains(&"core:window:allow-destroy"),
+            "capabilities/default.json must not grant core:window:allow-destroy"
+        );
 
         let popout_cap: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/popout.json"))
@@ -386,6 +392,36 @@ mod tests {
         assert_eq!(
             popout_cap["windows"],
             serde_json::json!(["thread-*", "compose-*", "reply-*"])
+        );
+    }
+
+    #[test]
+    fn custom_close_routes_through_windows_tray_and_quit_guard_policy() {
+        use crate::lifecycle::{
+            close_action_for_platform_with_tray, quit_guard_for_sends, CloseAction, QuitDecision,
+        };
+
+        // Windows with tray enabled: custom Close -> CloseRequested -> HideMainWindow
+        assert_eq!(
+            close_action_for_platform_with_tray("main", false, true),
+            CloseAction::HideMainWindow
+        );
+        // Windows with tray disabled: custom Close -> CloseRequested -> QuitApp (guarded)
+        assert_eq!(
+            close_action_for_platform_with_tray("main", false, false),
+            CloseAction::QuitApp
+        );
+        assert!(quit_guard_for_sends(1, 0, false).should_prevent_quit());
+        assert_eq!(
+            quit_guard_for_sends(0, 2, false),
+            QuitDecision::PromptQueuedSends { queued_count: 2 }
+        );
+        assert_eq!(quit_guard_for_sends(0, 0, false), QuitDecision::AllowQuit);
+
+        // macOS unchanged regardless of tray preference
+        assert_eq!(
+            close_action_for_platform_with_tray("main", true, false),
+            CloseAction::HideMainWindow
         );
     }
 

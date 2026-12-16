@@ -25,6 +25,32 @@ import {
   toggleWindowMaximizeOnDoubleClick,
 } from "../ui/shared/windowDrag";
 
+const mockEvents = vi.hoisted(() => {
+  const listeners = new Map<string, Array<(event: { payload: unknown }) => void>>();
+  return {
+    reset() {
+      listeners.clear();
+    },
+    listen: vi.fn(async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+      const list = listeners.get(eventName) ?? [];
+      list.push(handler);
+      listeners.set(eventName, list);
+      return () => {
+        const current = listeners.get(eventName) ?? [];
+        listeners.set(
+          eventName,
+          current.filter((entry) => entry !== handler),
+        );
+      };
+    }),
+    emit(eventName: string, payload: unknown) {
+      for (const handler of listeners.get(eventName) ?? []) {
+        handler({ payload });
+      }
+    },
+  };
+});
+
 const mockWin = vi.hoisted(() => {
   let maximized = false;
   let resizeListener: (() => void) | null = null;
@@ -44,6 +70,7 @@ const mockWin = vi.hoisted(() => {
       this.minimize.mockClear();
       this.toggleMaximize.mockClear();
       this.close.mockClear();
+      this.destroy.mockClear();
       this.isMaximized.mockClear();
       this.onResized.mockClear();
       this.startDragging.mockClear();
@@ -57,6 +84,7 @@ const mockWin = vi.hoisted(() => {
       maximized = !maximized;
     }),
     close: vi.fn(async () => {}),
+    destroy: vi.fn(async () => {}),
     isMaximized: vi.fn(async () => maximized),
     onResized: vi.fn(async (cb: () => void) => {
       resizeListener = cb;
@@ -76,7 +104,7 @@ const mockWin = vi.hoisted(() => {
 });
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async () => () => {},
+  listen: mockEvents.listen,
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -162,6 +190,7 @@ describe("Windows custom window chrome & Alt menu bar", () => {
       clear: () => data.clear(),
     });
     mockWin.reset();
+    mockEvents.reset();
     resetWindowDragStateForTest();
     setPlatformOverrideForTest(null);
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -238,11 +267,12 @@ describe("Windows custom window chrome & Alt menu bar", () => {
     expect(maxBtn.getAttribute("aria-label")).toBe("Maximize");
     expect(maxBtn.dataset.maximized).toBe("false");
 
-    // Close
+    // Close (must call close() -> CloseRequested, never destroy())
     await act(async () => {
       closeBtn.click();
     });
     expect(mockWin.close).toHaveBeenCalledTimes(1);
+    expect(mockWin.destroy).not.toHaveBeenCalled();
   });
 
   it("does NOT render Windows caption controls on macOS across WindowControls, SplitInboxView, FirstRunWizard, SettingsPanel, and App", async () => {
@@ -644,5 +674,59 @@ describe("Windows custom window chrome & Alt menu bar", () => {
     const controlsCss = readFileSync(resolve("src/ui/shared/windowControls.css"), "utf8");
     expect(controlsCss).toContain("var(--win-caption-btn-width)");
     expect(controlsCss).toContain("var(--win-caption-close-hover-bg)");
+  });
+
+  it("routes custom Close button through window.close() (CloseRequested) so Windows tray hide and quit-guard dialogs work", async () => {
+    setPlatformOverrideForTest("windows");
+    stubMainAppTauriApis({
+      ...BROWSER_DEMO_CONFIG,
+      onboarding: { completed: true },
+      window: { keep_running_in_tray: false },
+    });
+
+    await act(async () => root!.render(<App />));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const closeBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="window-control-close"]',
+    );
+    expect(closeBtn).not.toBeNull();
+
+    // Simulate Rust CloseRequested handler running quit guard when tray mode is off:
+    // 1) Queued sends -> prevents close and emits hearth://quit-requested-with-queued
+    mockWin.close.mockImplementationOnce(async () => {
+      mockEvents.emit("hearth://quit-requested-with-queued", { queued_count: 2 });
+    });
+
+    await act(async () => {
+      closeBtn!.click();
+    });
+    expect(mockWin.close).toHaveBeenCalledTimes(1);
+    expect(mockWin.destroy).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="quit-with-queued-dialog"]')).not.toBeNull();
+
+    // Dismiss queued dialog
+    const cancelBtn = document.querySelector<HTMLButtonElement>('[data-testid="quit-dialog-cancel"]')!;
+    await act(async () => {
+      cancelBtn.click();
+    });
+    expect(document.querySelector('[data-testid="quit-with-queued-dialog"]')).toBeNull();
+
+    // 2) In-flight sends -> prevents close and emits hearth://quit-requested-with-in-flight
+    mockWin.close.mockImplementationOnce(async () => {
+      mockEvents.emit("hearth://quit-requested-with-in-flight", {
+        in_flight_count: 1,
+        message: "1 message is still sending. Wait for delivery to finish before quitting.",
+      });
+    });
+
+    await act(async () => {
+      closeBtn!.click();
+    });
+    expect(mockWin.close).toHaveBeenCalledTimes(2);
+    expect(mockWin.destroy).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="quit-with-in-flight-dialog"]')).not.toBeNull();
   });
 });

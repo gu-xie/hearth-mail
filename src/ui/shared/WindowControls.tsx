@@ -131,6 +131,10 @@ export function WindowControls({
 
   const handleClose = () => {
     try {
+      // Intentionally call `close()` (never `destroy()`) so Tauri dispatches the
+      // exact same `WindowEvent::CloseRequested` path as the native Windows X button:
+      // hides to the system tray when `keep_running_in_tray` is enabled, or runs the
+      // in-flight / queued send quit guard when disabled.
       const win = getCurrentWindow();
       if (typeof win.close === "function") {
         void Promise.resolve(win.close()).catch(() => {});
