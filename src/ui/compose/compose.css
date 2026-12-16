@@ -1072,6 +1072,11 @@
   border-radius: var(--radius-sm);
 }
 
+:root[data-platform="windows"] .send-split-group .btn-send-explicit {
+  gap: var(--space-1-5);
+  padding: 0 var(--space-1-5) 0 var(--space-2);
+}
+
 .send-split-group .btn-send-explicit:not(:last-child) {
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
@@ -1130,6 +1135,10 @@
   font-weight: 600;
 }
 
+.ai-draft-status-bar-spacer {
+  flex: 1;
+}
+
 .ai-draft-error {
   padding: var(--space-2-5) var(--space-4);
   background: var(--red-soft);
@@ -1137,7 +1146,16 @@
   color: var(--red);
   font-size: var(--text-md);
   font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
   animation: hearthSubtleReveal var(--dur-travel) var(--ease-out) both;
+}
+
+.ai-draft-error-text {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Send Safety Recovery Banner */

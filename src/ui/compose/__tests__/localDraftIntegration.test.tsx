@@ -549,3 +549,449 @@ it("preserves formatted note and non-editable HTML forward block across ReplyDra
     await act(async () => root.unmount());
   }
 });
+
+it("reopens a closed native ComposeModal on the same mounted instance and draftId without hanging (#182)", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const { acquireDraft, newComposeId } = await import("../localDraftStore");
+  const id = newComposeId("acc-1");
+  await writeLocalDraft(id, {
+    accountId: "acc-1",
+    toRaw: "alex@example.com",
+    ccRaw: "sam@example.com",
+    bccRaw: "audit@example.com",
+    subject: "Quarterly Sync",
+    bodyText: "Initial local draft body",
+    tone: "concise",
+    instruction: "",
+    origin: "ai-assisted",
+    aiLabel: "Polish",
+    updatedAt: Date.now() - 5000,
+  });
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onPopout = vi.fn(async () => {});
+  let openState = true;
+  const onClose = vi.fn(() => {
+    openState = false;
+  });
+
+  const renderModal = (isOpen: boolean) => (
+    <ComposeModal
+      isOpen={isOpen}
+      draftId={id}
+      accounts={[{ id: "acc-1", provider: "gmail", email: "me@example.com", display_name: "Me", created_at: "", updated_at: "" }]}
+      initialAccountId="acc-1"
+      onPopout={onPopout}
+      onClose={onClose}
+    />
+  );
+
+  try {
+    // 1. Open saved draft
+    await act(async () => root.render(renderModal(true)));
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+    expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("Initial local draft body");
+    expect((await acquireDraft(id, "competing-window")).acquired).toBe(false);
+
+    // 2. Close with X (runs releaseForClose because onPopout is defined)
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[aria-label="Close compose modal"]')!.click();
+    });
+    await waitFor(() => onClose.mock.calls.length === 1, 2000);
+    expect(openState).toBe(false);
+
+    // Keep ComposeModal mounted with isOpen=false (just like App.tsx)
+    await act(async () => root.render(renderModal(false)));
+
+    // Confirm the lease was released when closed
+    expect((await acquireDraft(id, "other-window")).acquired).toBe(true);
+    expect(await mutateOwnedDraft(id, "other-window", undefined, "release")).toBe(true);
+
+    // 3. Reopen the SAME mounted instance with the SAME draftId (isOpen: false -> true)
+    openState = true;
+    await act(async () => root.render(renderModal(true)));
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+
+    expect(host.textContent).not.toContain("Loading local draft");
+    expect(host.querySelector<HTMLInputElement>("#compose-to")?.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue).toBe("alex@example.com");
+    expect(host.querySelector<HTMLInputElement>("#compose-cc")?.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue).toBe("sam@example.com");
+    expect(host.querySelector<HTMLInputElement>("#compose-bcc")?.closest<HTMLElement>(".recipient-field")?.dataset.recipientValue).toBe("audit@example.com");
+    expect(host.querySelector<HTMLInputElement>("#compose-subject")?.value).toBe("Quarterly Sync");
+    expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("Initial local draft body");
+
+    // Lease must be owned again by this editor
+    expect((await acquireDraft(id, "competing-window")).acquired).toBe(false);
+
+    // Further edits must persist to IndexedDB
+    const body = host.querySelector<HTMLElement>("#compose-body")!;
+    await editField(body, "Edited after reopen");
+    await waitFor(
+      () => host.querySelector('[data-testid="draft-save-status"]')?.textContent === "Saved",
+      2000,
+    );
+    expect(await readLocalDraft<{ bodyText: string }>(id)).toMatchObject({
+      bodyText: "Edited after reopen",
+    });
+
+    // 4. Close via Escape must still dismiss cleanly
+    await act(async () => {
+      host.querySelector('[role="dialog"]')!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await waitFor(() => onClose.mock.calls.length === 2, 2000);
+
+    // 5. Reopen once more and verify backdrop click also dismisses
+    await act(async () => root.render(renderModal(false)));
+    await act(async () => root.render(renderModal(true)));
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+    await act(async () => {
+      host.querySelector<HTMLElement>(".hearth-compose-root.overlay")!.click();
+    });
+    await waitFor(() => onClose.mock.calls.length === 3, 2000);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("shows 'Couldn't open draft' with Retry within 5s when draft load hangs, allows closing, and recovers on Retry (#182)", async () => {
+  const gated = createGatedIndexedDB(new IDBFactory());
+  vi.stubGlobal("indexedDB", gated.idb);
+  const { newComposeId } = await import("../localDraftStore");
+  const id = newComposeId("acc-1");
+  await writeLocalDraft(id, {
+    accountId: "acc-1",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Delayed draft",
+    bodyText: "Recovered after retry",
+    tone: "concise",
+    instruction: "",
+  });
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onClose = vi.fn();
+  const releaseHungOpen = gated.pauseNextOpen();
+
+  try {
+    const startedAt = Date.now();
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen
+          draftId={id}
+          accounts={[]}
+          initialAccountId="acc-1"
+          onPopout={async () => {}}
+          onClose={onClose}
+        />,
+      ),
+    );
+    expect(host.textContent).toContain("Loading local draft");
+
+    // Must time out well under 5s and display error + Retry instead of hanging forever
+    await waitFor(
+      () =>
+        (host.textContent?.includes("Couldn't open draft") ?? false) &&
+        host.querySelector<HTMLButtonElement>('[data-testid="draft-load-retry"]') !== null,
+      4900,
+    );
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    expect(host.textContent).not.toContain("Loading local draft");
+    expect(host.querySelector("fieldset")?.disabled).toBe(true);
+
+    // Retry re-attempts the load and restores the saved draft cleanly
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-load-retry"]')!;
+    await act(async () => {
+      retryBtn.click();
+    });
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+    expect(host.textContent).not.toContain("Couldn't open draft");
+    expect(host.querySelector<HTMLInputElement>("#compose-subject")?.value).toBe("Delayed draft");
+    expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe("Recovered after retry");
+
+    // Close still works after recovery
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[aria-label="Close compose modal"]')!.click();
+    });
+    await waitFor(() => onClose.mock.calls.length === 1, 2000);
+  } finally {
+    releaseHungOpen();
+    await act(async () => root.unmount());
+  }
+}, 10_000);
+
+it("reopens cleanly on the same ComposeModal instance after Pop out handoff and restores pop-out edits (#182)", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  const { acquireDraft, newComposeId } = await import("../localDraftStore");
+  const id = newComposeId("acc-1");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  let poppedOut = false;
+  const onClose = vi.fn();
+
+  const renderModal = (isOpen: boolean) => (
+    <ComposeModal
+      isOpen={isOpen}
+      draftId={id}
+      accounts={[]}
+      initialAccountId="acc-1"
+      onPopout={async (key) => {
+        const claimed = await acquireDraft<{ bodyText: string }>(key, "popout-win");
+        expect(claimed.acquired).toBe(true);
+        poppedOut = true;
+      }}
+      onClose={onClose}
+    />
+  );
+
+  try {
+    await act(async () => root.render(renderModal(true)));
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+    await editField(host.querySelector<HTMLElement>("#compose-body")!, "Inline text");
+
+    const popoutBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Pop out"),
+    )!;
+    await act(async () => popoutBtn.click());
+    await waitFor(() => poppedOut, 2000);
+
+    // Parent hides the mounted ComposeModal after pop-out (matching App.tsx)
+    await act(async () => root.render(renderModal(false)));
+
+    // Pop-out window edits and releases the draft when closed
+    expect(
+      await mutateOwnedDraft(
+        id,
+        "popout-win",
+        {
+          accountId: "acc-1",
+          toRaw: "taylor@example.com",
+          ccRaw: "",
+          bccRaw: "",
+          subject: "Popout edited",
+          bodyText: "Updated in pop-out window",
+          tone: "concise",
+          instruction: "",
+        },
+        "write",
+      ),
+    ).toBe(true);
+    expect(await mutateOwnedDraft(id, "popout-win", undefined, "release")).toBe(true);
+
+    // Reopen the same ComposeModal instance -> restores pop-out edits and owns lease
+    await act(async () => root.render(renderModal(true)));
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+    expect(host.querySelector<HTMLInputElement>("#compose-subject")?.value).toBe("Popout edited");
+    expect(getEditorText(host.querySelector<HTMLElement>("#compose-body")!)).toBe(
+      "Updated in pop-out window",
+    );
+    expect((await acquireDraft(id, "third-window")).acquired).toBe(false);
+
+    // Close works cleanly
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[aria-label="Close compose modal"]')!.click();
+    });
+    await waitFor(() => onClose.mock.calls.length === 1, 2000);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("allows X, Esc, and backdrop click to dismiss ComposeModal even when draft load or close release fails (#182)", async () => {
+  const storage = new IDBFactory();
+  vi.stubGlobal("indexedDB", storage);
+  const { newComposeId } = await import("../localDraftStore");
+  const id = newComposeId("acc-1");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onClose = vi.fn();
+
+  try {
+    // 1. Storage fails during close release -> X still dismisses instead of trapping the modal
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen
+          draftId={id}
+          accounts={[]}
+          initialAccountId="acc-1"
+          initialBody="Draft before storage failure"
+          onPopout={async () => {}}
+          onClose={onClose}
+        />,
+      ),
+    );
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>("#compose-body")), 2000);
+    vi.stubGlobal("indexedDB", undefined);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[aria-label="Close compose modal"]')!.click();
+    });
+    await waitFor(() => onClose.mock.calls.length === 1, 2000);
+
+    // 2. When load fails (fieldset disabled) and focus is on document.body, Esc still dismisses
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen={false}
+          draftId={id}
+          accounts={[]}
+          initialAccountId="acc-1"
+          onPopout={async () => {}}
+          onClose={onClose}
+        />,
+      ),
+    );
+    await act(async () =>
+      root.render(
+        <ComposeModal
+          isOpen
+          draftId={id}
+          accounts={[]}
+          initialAccountId="acc-1"
+          onPopout={async () => {}}
+          onClose={onClose}
+        />,
+      ),
+    );
+    await waitFor(() => host.textContent?.includes("Couldn't open draft") ?? false, 2000);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await waitFor(() => onClose.mock.calls.length === 2, 2000);
+
+    // 3. Backdrop click while load is hung dismisses on repeat click without waiting forever
+    const gated = createGatedIndexedDB(storage);
+    vi.stubGlobal("indexedDB", gated.idb);
+    const releaseHung = gated.pauseNextOpen();
+    try {
+      await act(async () =>
+        root.render(
+          <ComposeModal
+            isOpen={false}
+            draftId={id}
+            accounts={[]}
+            initialAccountId="acc-1"
+            onPopout={async () => {}}
+            onClose={onClose}
+          />,
+        ),
+      );
+      await act(async () =>
+        root.render(
+          <ComposeModal
+            isOpen
+            draftId={id}
+            accounts={[]}
+            initialAccountId="acc-1"
+            onPopout={async () => {}}
+            onClose={onClose}
+          />,
+        ),
+      );
+      expect(host.textContent).toContain("Loading local draft");
+      const overlay = host.querySelector<HTMLElement>(".hearth-compose-root.overlay")!;
+      await act(async () => {
+        overlay.click();
+        overlay.click();
+      });
+      await waitFor(() => onClose.mock.calls.length === 3, 2000);
+    } finally {
+      releaseHung();
+    }
+  } finally {
+    vi.stubGlobal("indexedDB", storage);
+    await act(async () => root.unmount());
+    await readLocalDraft(id).catch(() => undefined);
+  }
+});
+
+it("recovers ReplyDraftCard on collapse/Resume reply and shows Retry + working Close when reply draft load hangs (#182)", async () => {
+  const gated = createGatedIndexedDB(new IDBFactory());
+  vi.stubGlobal("indexedDB", gated.idb);
+  const { acquireDraft } = await import("../localDraftStore");
+  const draftId = localDraftId(false, "acc-1", "thr-reply-182");
+  await writeLocalDraft(draftId, {
+    body: "Saved reply draft body",
+    to: "jordan@example.com",
+    cc: "",
+    bcc: "",
+    mode: "reply",
+    tone: "concise",
+    instruction: "",
+    accountId: "acc-1",
+    subject: "Re: Status check",
+    origin: "ai-assisted",
+    aiLabel: "Shorten",
+    updatedAt: Date.now() - 2000,
+  });
+
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const releaseHung = gated.pauseNextOpen();
+
+  try {
+    await act(async () =>
+      root.render(
+        <ReplyDraftCard
+          draftId={draftId}
+          accountId="acc-1"
+          threadId="thr-reply-182"
+          subject="Status check"
+          to={[{ email: "jordan@example.com" }]}
+          autoDraftOnReply={false}
+        />,
+      ),
+    );
+    expect(host.textContent).toContain("Loading local draft");
+    // Close button is available even while loading
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Close reply draft"]')?.disabled).toBe(false);
+
+    // Wait for timeout error + Retry well under 5s
+    await waitFor(
+      () =>
+        (host.textContent?.includes("Couldn't open draft") ?? false) &&
+        host.querySelector<HTMLButtonElement>('[data-testid="draft-load-retry"]') !== null,
+      4900,
+    );
+    // Close button remains enabled even when fieldset is disabled due to load failure
+    expect(host.querySelector("fieldset")?.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Close reply draft"]')?.disabled).toBe(false);
+
+    // Click Retry -> restores reply draft and acquires lease
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="draft-load-retry"]')!.click();
+    });
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")), 2000);
+    expect(getEditorText(host.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe(
+      "Saved reply draft body",
+    );
+    expect((await acquireDraft(draftId, "other-window")).acquired).toBe(false);
+
+    // Collapse via Close (X) -> releases lease -> Resume reply re-acquires and restores
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[aria-label="Close reply draft"]')!.click();
+    });
+    await waitFor(() => host.querySelector(".reply-resume-btn") !== null, 2000);
+    expect((await acquireDraft(draftId, "other-window")).acquired).toBe(true);
+    expect(await mutateOwnedDraft(draftId, "other-window", undefined, "release")).toBe(true);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(".reply-resume-btn")!.click();
+    });
+    await waitFor(() => isEditorEnabled(host.querySelector<HTMLElement>(".ai-draft-editor")), 2000);
+    expect(getEditorText(host.querySelector<HTMLElement>(".ai-draft-editor")!)).toBe(
+      "Saved reply draft body",
+    );
+    expect((await acquireDraft(draftId, "other-window")).acquired).toBe(false);
+  } finally {
+    releaseHung();
+    await act(async () => root.unmount());
+  }
+}, 10_000);

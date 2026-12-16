@@ -137,6 +137,10 @@ pnpm typecheck && pnpm test && pnpm build
 
 Issues and pull requests are welcome. Run the test commands above before opening a PR. For architecture, the database schema and IPC contracts, see [`CONTRACTS.md`](CONTRACTS.md). The website source is in [`site/`](site).
 
+## Support
+
+Support: [hearth-mail-support@googlegroups.com](mailto:hearth-mail-support@googlegroups.com)
+
 ## License
 
 Hearth Mail is licensed under the **GNU Affero General Public License v3.0** ([`AGPL-3.0-only`](LICENSE)).

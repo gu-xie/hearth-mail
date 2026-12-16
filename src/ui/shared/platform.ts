@@ -135,6 +135,35 @@ export function formatAccountShortcut(digit: number | string): string {
   return formatShortcut({ ctrl: true, key: String(digit) });
 }
 
+/**
+ * Formats a compact account-switching chip for the hold-Ctrl sidebar overlay.
+ * macOS keeps "⌃0"–"⌃9"; Windows uses "^0"–"^9" so account names are not truncated.
+ */
+export function formatCompactAccountShortcut(digit: number | string): string {
+  return isWindows() ? `^${digit}` : formatAccountShortcut(digit);
+}
+
+/**
+ * Formats a compact inline keycap for tight chrome (e.g. list header and Send button at 960px).
+ * macOS keeps its exact symbols ("⌘K", "⌘↵"); Windows uses compact "Ctrl K" / "Ctrl ↵" labels.
+ */
+export function formatCompactShortcut(spec: ShortcutSpec): string {
+  if (!isWindows()) {
+    return formatShortcut(spec);
+  }
+  const normalizedKey =
+    spec.key === "Enter" || spec.key === "↵" ? "↵" : spec.key;
+  const parts: string[] = [];
+  if (spec.mod || spec.ctrl) parts.push("Ctrl");
+  if (spec.alt) parts.push("Alt");
+  if (spec.shift) parts.push("Shift");
+  parts.push(normalizedKey);
+  return parts.join(" ");
+}
+
+/** Delay (ms) before revealing sidebar shortcut chips while holding Ctrl alone on Windows. */
+export const WINDOWS_CTRL_HOLD_DELAY_MS = 500;
+
 /** Formats an Updates sub-label shortcut digit ("⌥0" on macOS, "Alt+0" on Windows). */
 export function formatUpdatesSubShortcut(digit: number | string): string {
   return formatShortcut({ alt: true, key: String(digit) });

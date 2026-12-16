@@ -132,6 +132,7 @@ import {
   type SettingsTabId,
 } from "./ui/settings";
 import {
+  AboutDialog,
   MoveToApplicationsPill,
   UpdatePill,
   UpdateSheet,
@@ -212,6 +213,11 @@ type SendDelayToastState = {
   sendAtMs: number;
   startedAtMs: number;
   undoing?: boolean;
+};
+
+type SendUndoneToastState = {
+  id: number;
+  message: string;
 };
 
 type DraftUndoToastState = {
@@ -351,6 +357,10 @@ function MainApp() {
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [renderedSendDelayToast, setRenderedSendDelayToast] =
     useState<SendDelayToastState | null>(null);
+  const [sendUndoneToast, setSendUndoneToast] = useState<SendUndoneToastState | null>(null);
+  const [renderedSendUndoneToast, setRenderedSendUndoneToast] =
+    useState<SendUndoneToastState | null>(null);
+  const sendUndoneSeqRef = useRef(0);
   const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
   const demoQueuedSendsRef = useRef(
@@ -551,13 +561,28 @@ function MainApp() {
         ? parsedSendAt
         : now + fallbackMs;
       setSentNotice(null);
+      setSendUndoneToast(null);
+      setRenderedSendUndoneToast(null);
       setSendDelayNowMs(now);
       setSendDelayToast({ queueId, delaySeconds, sendAtMs, startedAtMs: now });
     },
     [],
   );
+  const showSendUndoneNotice = useCallback(() => {
+    setSentNotice(null);
+    setRenderedSentNotice(null);
+    setSendDelayToast(null);
+    setRenderedSendDelayToast(null);
+    setSendUndoneToast({
+      id: ++sendUndoneSeqRef.current,
+      message: "Send undone · back in Drafts",
+    });
+  }, []);
   if (sendDelayToast && sendDelayToast !== renderedSendDelayToast) {
     setRenderedSendDelayToast(sendDelayToast);
+  }
+  if (sendUndoneToast && sendUndoneToast !== renderedSendUndoneToast) {
+    setRenderedSendUndoneToast(sendUndoneToast);
   }
   useEffect(() => {
     if (!sendDelayToast) return;
@@ -578,9 +603,39 @@ function MainApp() {
   }, [sendDelayToast]);
   useEffect(() => {
     if (sendDelayToast || !renderedSendDelayToast) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      setRenderedSendDelayToast(null);
+      return;
+    }
     const timer = window.setTimeout(() => setRenderedSendDelayToast(null), 130);
     return () => window.clearTimeout(timer);
   }, [sendDelayToast, renderedSendDelayToast]);
+  useEffect(() => {
+    if (!sendUndoneToast) return;
+    const timer = window.setTimeout(() => {
+      setSendUndoneToast((curr) =>
+        curr?.id === sendUndoneToast.id ? null : curr,
+      );
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [sendUndoneToast]);
+  useEffect(() => {
+    if (sendUndoneToast || !renderedSendUndoneToast) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      setRenderedSendUndoneToast(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setRenderedSendUndoneToast(null), 130);
+    return () => window.clearTimeout(timer);
+  }, [sendUndoneToast, renderedSendUndoneToast]);
   useEffect(() => {
     return () => {
       for (const entry of demoQueuedSendsRef.current.values()) {
@@ -621,6 +676,7 @@ function MainApp() {
   const updater = useUpdater(tauri);
   const installLocation = useInstallLocation(tauri && !isWindows());
   const [updateSheetOpen, setUpdateSheetOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const whatsNew = useWhatsNew({
     enabled: tauri,
     ready: configReady && startupOnboardingChecked && storageStatus.status === "ready",
@@ -1471,6 +1527,33 @@ function MainApp() {
   }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast]);
 
   const checkForUpdatesNow = updater.checkNow;
+  const openWhatsNewForVersion = whatsNew.openForVersion;
+  const knownInstalledVersionRef = useRef<string | null>(null);
+  knownInstalledVersionRef.current =
+    effectiveUpdateStatus?.current_version || whatsNew.installedVersion || null;
+  const openInstalledReleaseNotes = useCallback(() => {
+    const knownVersion = knownInstalledVersionRef.current;
+    if (knownVersion) {
+      openWhatsNewForVersion(knownVersion);
+      return;
+    }
+    if (!tauri) {
+      openSettings("updates");
+      return;
+    }
+    void hearthApi
+      .getWhatsNewState()
+      .then((state) => {
+        if (state.current_version) {
+          openWhatsNewForVersion(state.current_version);
+        } else {
+          openSettings("updates");
+        }
+      })
+      .catch(() => {
+        openSettings("updates");
+      });
+  }, [openWhatsNewForVersion, tauri, openSettings]);
   useEffect(() => {
     if (!tauri) return;
     let active = true;
@@ -1488,8 +1571,14 @@ function MainApp() {
           lastSettingsMenuEventAtRef.current = now;
           openSettings("accounts");
         } else if (action === "check_updates") {
+          setAboutOpen(false);
           openSettings("updates");
           void checkForUpdatesNow();
+        } else if (action === "release_notes") {
+          setAboutOpen(false);
+          openInstalledReleaseNotes();
+        } else if (action === "about") {
+          setAboutOpen(true);
         }
       })
       .then((fn) => {
@@ -1501,7 +1590,7 @@ function MainApp() {
       active = false;
       unlisten?.();
     };
-  }, [tauri, openSettings, checkForUpdatesNow]);
+  }, [tauri, openSettings, checkForUpdatesNow, openInstalledReleaseNotes]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -1612,17 +1701,48 @@ function MainApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const win = isWindows();
-      // On Windows, Ctrl+0..9 are reserved for account switching and must never trigger
-      // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
-      if (win && e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9]$/.test(e.key)) {
-        e.preventDefault();
-        return;
+      if (win && e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Windows Actual Size zoom reset: Ctrl+Numpad0 and Ctrl+Shift+0 work in both Tauri and
+        // browser builds while keeping top-row Ctrl+0..9 bound to account switching.
+        const isWinZoomReset =
+          e.code === "Numpad0" ||
+          (e.shiftKey && (e.code === "Digit0" || e.key === ")" || e.key === "0"));
+        if (isWinZoomReset) {
+          e.preventDefault();
+          setZoomFactor(1);
+          return;
+        }
+        // Windows Zoom In via Ctrl++ (Ctrl+Shift+=) and Ctrl+NumpadAdd (not matched by native Ctrl+=).
+        const isWinZoomInExtra =
+          e.code === "NumpadAdd" ||
+          e.key === "+" ||
+          (e.shiftKey && e.code === "Equal");
+        if (isWinZoomInExtra) {
+          e.preventDefault();
+          setZoomFactor((prev) => clampZoomFactor(prev + ZOOM_STEP));
+          return;
+        }
+        // Windows Zoom Out via Ctrl+NumpadSubtract (not matched by native Ctrl+-).
+        if (e.code === "NumpadSubtract") {
+          e.preventDefault();
+          setZoomFactor((prev) => clampZoomFactor(prev - ZOOM_STEP));
+          return;
+        }
+        // On Windows, top-row Ctrl+0..9 are reserved for account switching and must never trigger
+        // WebView2's built-in zoom reset (Ctrl+0) even when focus is outside the inbox.
+        if (!e.shiftKey && /^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          return;
+        }
       }
       if (!tauri && !e.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && e.key === ",") {
         e.preventDefault();
         if (e.repeat) return;
         openSettings("accounts");
       } else if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        void handleSyncNow(ALL_ACCOUNT_ID);
+      } else if (win && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "F5") {
         e.preventDefault();
         void handleSyncNow(ALL_ACCOUNT_ID);
       } else if (!tauri && isPlatformModOnly(e) && !e.altKey && (e.key === "=" || e.key === "+")) {
@@ -1810,6 +1930,7 @@ function MainApp() {
     onOpenMainCompose: ({ accountId, draftId, prefill }) => {
       setComposePrefill(prefill);
       setComposeDraftId(draftId);
+      setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(accountId);
       setComposeOpen(true);
     },
@@ -1875,7 +1996,9 @@ function MainApp() {
   const handleResumeLocalDraft = useCallback(
     async (entry: LocalDraftListEntry) => {
       if (entry.kind === "compose") {
-        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id).catch(() => undefined);
+        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id, {
+          timeoutMs: 800,
+        }).catch(() => undefined);
         const subject =
           stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject);
         setComposePrefill({
@@ -1894,12 +2017,15 @@ function MainApp() {
               : null,
         });
         setComposeDraftId(entry.id);
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(entry.accountId);
         setComposeOpen(true);
         return;
       }
 
-      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id).catch(() => undefined);
+      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id, {
+        timeoutMs: 800,
+      }).catch(() => undefined);
       const targetThread = entry.threadId
         ? combinedShownThreads.find((t) => t.id === entry.threadId) ?? null
         : null;
@@ -1957,6 +2083,7 @@ function MainApp() {
       setComposeDraftId(
         showDemoData ? localDraftId(true, entry.accountId) : newComposeId(entry.accountId),
       );
+      setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(entry.accountId);
       setComposeOpen(true);
     },
@@ -2204,9 +2331,11 @@ function MainApp() {
           });
           setDraftStoreRevision((rev) => rev + 1);
           void refreshLocalDrafts();
-          setSentNotice({ message: "Moved back to drafts" });
           if (options?.reopenComposer) {
             reopenRestoredQueuedDraft(undone, restored);
+            showSendUndoneNotice();
+          } else {
+            setSentNotice({ message: "Moved back to drafts" });
           }
           return;
         }
@@ -2226,9 +2355,11 @@ function MainApp() {
         setDraftStoreRevision((rev) => rev + 1);
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
-        setSentNotice({ message: "Moved back to drafts" });
         if (options?.reopenComposer) {
           reopenRestoredQueuedDraft(undone, restored);
+          showSendUndoneNotice();
+        } else {
+          setSentNotice({ message: "Moved back to drafts" });
         }
       } catch (err) {
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
@@ -2244,7 +2375,14 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox, refreshLocalDrafts, reopenRestoredQueuedDraft],
+    [
+      showDemoData,
+      setOutboxItemBusy,
+      refreshOutbox,
+      refreshLocalDrafts,
+      reopenRestoredQueuedDraft,
+      showSendUndoneNotice,
+    ],
   );
 
   useEffect(() => {
@@ -2336,6 +2474,7 @@ function MainApp() {
           body: "",
         });
         setComposeDraftId(localDraftId(true, item.account_id));
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(item.account_id);
         setComposeOpen(true);
         return;
@@ -2858,7 +2997,8 @@ function MainApp() {
           !quitPrompt &&
           !quitInFlightPrompt &&
           !updateSheetOpen &&
-          !whatsNew.sheet
+          !whatsNew.sheet &&
+          !aboutOpen
         }
         showWindowControls={view === "inbox"}
         enableTauriEvents={tauri && !demoInbox}
@@ -2881,6 +3021,7 @@ function MainApp() {
           setComposePrefill(null);
           // Native drafts can be resumed independently from the command palette.
           setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
+          setComposeMountSeq((seq) => seq + 1);
           setComposeAccountId(sender);
           setComposeOpen(true);
         }}
@@ -2915,6 +3056,7 @@ function MainApp() {
           void handleSaveConfig(next).catch(() => setConfig(config));
         }}
         onSyncNow={(accountId) => void handleSyncNow(accountId)}
+        onResetZoom={() => setZoomFactor(1)}
         renderReplySlot={(ctx) => {
           const draftKey = JSON.stringify([showDemoData, ctx.thread.account_id, ctx.thread.id]);
           const collapsed = collapsedReplies.current.get(draftKey);
@@ -3143,6 +3285,31 @@ function MainApp() {
         );
       })()}
 
+      {!sendDelayToast &&
+        !renderedSendDelayToast &&
+        !draftUndoToast &&
+        (sendUndoneToast || renderedSendUndoneToast) &&
+        (() => {
+          const toastData = sendUndoneToast ?? renderedSendUndoneToast!;
+          const isVisible = Boolean(sendUndoneToast);
+          return (
+            <div
+              className={`toast triage-toast send-delay-toast send-undone-toast${isVisible ? " visible" : " is-exiting"}`}
+              role="status"
+              aria-live="polite"
+              aria-hidden={!isVisible}
+              data-testid={isVisible ? "send-undone-toast" : undefined}
+              onTransitionEnd={(e) => {
+                if (e.target === e.currentTarget && !sendUndoneToast) {
+                  setRenderedSendUndoneToast(null);
+                }
+              }}
+            >
+              <span className="toast-message">{toastData.message}</span>
+            </div>
+          );
+        })()}
+
       {!sendDelayToast && draftUndoToast && (
         <div
           className="toast triage-toast sent-notice draft-undo-toast visible"
@@ -3166,7 +3333,7 @@ function MainApp() {
         </div>
       )}
 
-      {!sendDelayToast && !draftUndoToast && (sentNotice || renderedSentNotice) && (
+      {!sendDelayToast && !sendUndoneToast && !draftUndoToast && (sentNotice || renderedSentNotice) && (
         <div
           className={`toast triage-toast sent-notice${sentNotice ? " visible" : ""}`}
           role="status"
@@ -3235,6 +3402,21 @@ function MainApp() {
             onClose={whatsNew.close}
           />
         )}
+
+        <AboutDialog
+          open={aboutOpen}
+          version={effectiveUpdateStatus?.current_version || whatsNew.installedVersion}
+          onClose={() => setAboutOpen(false)}
+          onOpenReleaseNotes={() => {
+            setAboutOpen(false);
+            openInstalledReleaseNotes();
+          }}
+          onCheckForUpdates={() => {
+            setAboutOpen(false);
+            openSettings("updates");
+            void checkForUpdatesNow();
+          }}
+        />
 
         <QuitWithQueuedDialog
           open={Boolean(quitPrompt)}

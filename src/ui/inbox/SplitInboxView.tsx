@@ -34,9 +34,13 @@ import {
   isWindowsCustomChromeActive,
 } from "../shared/WindowControls";
 import {
+  WINDOWS_CTRL_HOLD_DELAY_MS,
   formatAccountShortcut,
+  formatCompactAccountShortcut,
+  formatCompactShortcut,
   formatShortcut,
   formatUpdatesSubShortcut,
+  isWindows,
   matchesPlatformModAltKey,
 } from "../shared/platform";
 import {
@@ -176,6 +180,7 @@ export interface SplitInboxViewProps {
   onOpenThreadWindow?: (thread: Thread) => void;
   onThemeChange?: (theme: InboxTheme) => void;
   onSyncNow?: (accountId: string) => void;
+  onResetZoom?: () => void;
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
   /** Optional moment-of-action AI classification privacy badge (static or resolved per active thread). */
   aiPrivacyBadge?: PrivacyBadge | null;
@@ -270,7 +275,9 @@ function buildSyncButtonTooltip(options: {
   nowMs: number;
 }): string {
   const { isSyncing, lastSyncedAt, accounts, activeAccountId, syncFailures, nowMs } = options;
-  const syncKey = formatShortcut({ mod: true, key: "R" });
+  const syncKey = isWindows()
+    ? `${formatShortcut({ mod: true, key: "R" })} / F5`
+    : formatShortcut({ mod: true, key: "R" });
   if (isSyncing) return `Syncing… (${syncKey})`;
   const scopedAccounts = accounts.filter(
     (account) => activeAccountId === ALL_ACCOUNT_ID || account.id === activeAccountId,
@@ -367,6 +374,7 @@ export function SplitInboxView({
   onOpenThreadWindow,
   onThemeChange,
   onSyncNow,
+  onResetZoom,
   renderReplySlot,
   aiPrivacyBadge,
   resolveAiPrivacyBadge,
@@ -1927,34 +1935,92 @@ export function SplitInboxView({
       setCtrlHeld(false);
       return;
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Control" || event.metaKey || event.altKey) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      if (
+    const win = isWindows();
+    let holdTimer: number | null = null;
+    let cancelled = false;
+    let revealed = false;
+
+    const clearHoldTimer = () => {
+      if (holdTimer !== null) {
+        window.clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    };
+
+    const resetCtrlHold = (resetCancelled = true) => {
+      clearHoldTimer();
+      revealed = false;
+      if (resetCancelled) {
+        cancelled = false;
+      }
+      setCtrlHeld(false);
+    };
+
+    const isEditableCtrlTarget = (target: HTMLElement | null) =>
+      Boolean(
         target &&
-        (target.isContentEditable ||
-          target.closest(
-            'input, textarea, select, [contenteditable="true"], [contenteditable=""]',
-          ))
-      ) {
+          (target.isContentEditable ||
+            target.closest(
+              'input, textarea, select, [contenteditable="true"], [contenteditable=""]',
+            )),
+      );
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!win) {
+        if (event.key !== "Control" || event.metaKey || event.altKey) return;
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        if (isEditableCtrlTarget(target)) {
+          return;
+        }
+        setCtrlHeld(true);
         return;
       }
-      setCtrlHeld(true);
+
+      if (event.key === "Control") {
+        if (event.metaKey || event.altKey || event.shiftKey) {
+          cancelled = true;
+          resetCtrlHold(false);
+          return;
+        }
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        if (isEditableCtrlTarget(target)) {
+          cancelled = true;
+          resetCtrlHold(false);
+          return;
+        }
+        if (cancelled || revealed || holdTimer !== null) {
+          return;
+        }
+        holdTimer = window.setTimeout(() => {
+          holdTimer = null;
+          revealed = true;
+          setCtrlHeld(true);
+        }, WINDOWS_CTRL_HOLD_DELAY_MS);
+        return;
+      }
+
+      // Any other key pressed while Ctrl is held or pending cancels the overlay so
+      // normal Windows Ctrl+key shortcuts never flash sidebar chips.
+      if (holdTimer !== null || revealed || event.ctrlKey) {
+        cancelled = true;
+        resetCtrlHold(false);
+      }
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Control" || !event.ctrlKey) {
-        setCtrlHeld(false);
+        resetCtrlHold(true);
       }
     };
-    const clear = () => setCtrlHeld(false);
+    const clear = () => resetCtrlHold(true);
     const onVisibilityChange = () => {
-      if (document.hidden) setCtrlHeld(false);
+      if (document.hidden) resetCtrlHold(true);
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", clear);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      clearHoldTimer();
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", clear);
@@ -2209,6 +2275,7 @@ export function SplitInboxView({
       onToggleTheme: handleToggleTheme,
       onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
       onSyncNow: handleSyncNow,
+      onResetZoom,
     });
     const windows: CommandPaletteActionExtra[] = [];
     if (nativeWindow && enableTauriEvents) {
@@ -2288,6 +2355,7 @@ export function SplitInboxView({
     handleOpenSettings,
     handleToggleTheme,
     handleSyncNow,
+    onResetZoom,
     onClassifyBacklog,
     isClassifying,
     extraPaletteItems,
@@ -2846,7 +2914,9 @@ export function SplitInboxView({
               </span>
               <span className="nav-item-right">
                 {ctrlHeld ? (
-                  <KeyboardHint subtle>{formatAccountShortcut(0)}</KeyboardHint>
+                  <KeyboardHint subtle className="kbd-compact">
+                    {formatCompactAccountShortcut(0)}
+                  </KeyboardHint>
                 ) : (
                   <span className="count-pill tabular">
                     {accountUnread.totalUnread || ""}
@@ -2861,6 +2931,7 @@ export function SplitInboxView({
               const unread = accountUnread.byAccount[account.id] ?? 0;
               const label = account.display_name ?? account.email;
               const shortcut = idx < 9 ? formatAccountShortcut(idx + 1) : null;
+              const compactShortcut = idx < 9 ? formatCompactAccountShortcut(idx + 1) : null;
 
               return (
                 <button
@@ -2895,8 +2966,10 @@ export function SplitInboxView({
                         aria-label="Reconnect required"
                       />
                     )}
-                    {ctrlHeld && shortcut ? (
-                      <KeyboardHint subtle>{shortcut}</KeyboardHint>
+                    {ctrlHeld && compactShortcut ? (
+                      <KeyboardHint subtle className="kbd-compact">
+                        {compactShortcut}
+                      </KeyboardHint>
                     ) : (
                       <span className="count-pill tabular">{unread || ""}</span>
                     )}
@@ -2995,7 +3068,9 @@ export function SplitInboxView({
                 aria-label={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
                 title={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
               >
-                <KeyboardHint>{formatShortcut({ mod: true, key: "K" })}</KeyboardHint>
+                <KeyboardHint className="kbd-compact">
+                  {formatCompactShortcut({ mod: true, key: "K" })}
+                </KeyboardHint>
               </button>
             }
           />
@@ -3050,7 +3125,13 @@ export function SplitInboxView({
                 className="pane-control pane-control-icon"
                 aria-label="Search mail"
                 aria-pressed={searchOpen}
-                title={searchOpen ? "Close search (/)" : "Search mail (/)"}
+                title={
+                  searchOpen
+                    ? "Close search (/)"
+                    : isWindows()
+                      ? "Search mail (/ or Ctrl+F)"
+                      : "Search mail (/)"
+                }
                 onClick={() =>
                   setSearchOpen((open) => {
                     if (open) setSearchSelection(null);
@@ -3078,7 +3159,9 @@ export function SplitInboxView({
                 aria-label={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
                 title={`Open Command Palette (${formatShortcut({ mod: true, key: "K" })})`}
               >
-                <KeyboardHint>{formatShortcut({ mod: true, key: "K" })}</KeyboardHint>
+                <KeyboardHint className="kbd-compact">
+                  {formatCompactShortcut({ mod: true, key: "K" })}
+                </KeyboardHint>
               </button>
             </div>
           </div>
@@ -3510,6 +3593,13 @@ export function SplitInboxView({
             onForwardThread={(t) => handleForward(resolveOriginalThread(t))}
             onContextMenuOpenChange={setContextMenuOpen}
             onVisibleThreadsChange={handleVisibleThreadsChange}
+            keyboardContextMenuEnabled={
+              shortcutsEnabled &&
+              !state.paletteOpen &&
+              !searchOpen &&
+              !movePickerOpen &&
+              !shortcutsHudOpen
+            }
           />}
           {activeSyncCount > 0 ? (
             <div

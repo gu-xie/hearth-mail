@@ -1,3 +1,4 @@
+export { AboutDialog, type AboutDialogProps } from "./AboutDialog";
 export {
   MoveToApplicationsPill,
   moveToApplicationsLabel,

@@ -733,7 +733,7 @@ describe("Windows platform support", () => {
     await act(async () => {
       editorRef.current!.replaceWithPlainText("/");
     });
-    expect(container!.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
 
     const slashAltGrS = await dispatchKey(
       "ś",
@@ -749,7 +749,7 @@ describe("Windows platform support", () => {
     );
     expect(slashAltGrC.defaultPrevented).toBe(false);
     expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
-    expect(container!.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
 
     // Plain Ctrl+Alt+C (without AltGraph) still toggles code block on Windows
     await act(async () => {
@@ -917,7 +917,10 @@ describe("Windows platform support", () => {
       ),
     );
     const modal = document.querySelector(".compose-modal")!;
-    expect(modal.textContent).toContain("Ctrl+Enter");
+    expect(modal.textContent).toContain("Ctrl ↵");
+    expect(modal.querySelector<HTMLButtonElement>(".btn-send-explicit")?.title).toContain(
+      "Ctrl+Enter",
+    );
     expect(modal.textContent).not.toContain("⌘");
 
     await dispatchKey("Enter", { ctrlKey: true }, modal);
@@ -950,11 +953,16 @@ describe("Windows platform support", () => {
     expect(winLayout).toContain("Ctrl+R");
     expect(winLayout).toContain("Ctrl+Enter");
     expect(winLayout).toContain("Ctrl+=");
+    expect(winLayout).toContain("Ctrl++");
     expect(winLayout).toContain("Ctrl+-");
+    expect(winLayout).toContain("Ctrl+Numpad0");
+    expect(winLayout).toContain("Ctrl+Shift+0");
+    expect(winLayout).toContain("F5");
+    expect(winLayout).toContain("Ctrl+F");
     expect(winLayout).toContain("Inbox tabs (Primary–Updates) / All");
     expect(winLayout).toContain("Needs Reply / Forums / Spam");
     expect(winLayout).toContain("Follows Windows appearance automatically");
-    expect(winLayout).not.toContain("Zoom In / Out / Reset");
+    expect(winLayout).toContain("Zoom In / Out / Reset");
     expect(winLayout).not.toMatch(/[⌘⌥⌃⇧]/);
 
     const winPaletteItems = buildCommandPaletteItems({

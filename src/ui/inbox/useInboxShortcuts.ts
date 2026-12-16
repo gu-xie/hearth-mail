@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Account, Category, Thread } from "../../contracts";
+import { isWindows } from "../shared/platform";
 import { noteNavigation } from "./navigationMotion";
 import {
   resolveAccountByShortcutDigit,
@@ -339,6 +340,11 @@ export function resolveInboxShortcut(
     return { type: "sync_now" };
   }
 
+  // Global (Windows): F5 triggers Sync Now (must preventDefault so WebView2 never reloads)
+  if (isWindows() && !hasCmdOrCtrl && !hasAlt && !hasShift && key === "F5") {
+    return { type: "sync_now" };
+  }
+
   // Global: Escape
   if (key === "Escape") {
     return ctx.paletteOpen ? { type: "close_palette" } : { type: "escape" };
@@ -372,8 +378,24 @@ export function resolveInboxShortcut(
     return { type: "select_all" };
   }
 
-  // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5)
-  if (event.ctrlKey && !event.metaKey && !hasAlt && /^[0-9]$/.test(key)) {
+  // Windows: Ctrl+F opens Hearth mail search instead of WebView2's built-in find bar.
+  if (isWindows() && event.ctrlKey && !event.metaKey && !hasAlt && !hasShift && lower === "f") {
+    return { type: "open_search" };
+  }
+
+  // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5).
+  // On Windows, Ctrl+Numpad0 and Ctrl+Shift+0 are reserved for Actual Size zoom reset.
+  const isWindowsZoomResetChord =
+    isWindows() &&
+    (event.code === "Numpad0" ||
+      (hasShift && (key === "0" || key === ")" || event.code === "Digit0")));
+  if (
+    event.ctrlKey &&
+    !event.metaKey &&
+    !hasAlt &&
+    !isWindowsZoomResetChord &&
+    /^[0-9]$/.test(key)
+  ) {
     const accountId = resolveAccountByShortcutDigit(key, ctx.accounts);
     if (!accountId) return null;
     return { type: "switch_account", accountId };

@@ -111,6 +111,13 @@
   opacity: 0.72;
 }
 
+:root[data-platform="windows"] .kbd-compact {
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-display);
+  padding: 0 var(--space-0-5);
+  min-width: var(--space-3);
+}
+
 .btn-compose .kbd,
 .btn-send-explicit .kbd,
 .hearth-btn-primary .kbd {
