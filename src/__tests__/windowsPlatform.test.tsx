@@ -733,7 +733,7 @@ describe("Windows platform support", () => {
     await act(async () => {
       editorRef.current!.replaceWithPlainText("/");
     });
-    expect(container!.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
 
     const slashAltGrS = await dispatchKey(
       "ś",
@@ -749,7 +749,7 @@ describe("Windows platform support", () => {
     );
     expect(slashAltGrC.defaultPrevented).toBe(false);
     expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
-    expect(container!.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
 
     // Plain Ctrl+Alt+C (without AltGraph) still toggles code block on Windows
     await act(async () => {

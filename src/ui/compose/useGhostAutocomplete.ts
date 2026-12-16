@@ -34,6 +34,7 @@ export interface ComposeBodySelection {
 export interface ComposeBodyAdapter {
   focus: (caretPos?: number | "start" | "end") => void;
   scrollIntoView?: (options?: ScrollIntoViewOptions) => void;
+  isDestroyed?: () => boolean;
   isFocused: () => boolean;
   getSelection: () => ComposeBodySelection | null;
   setSelectionRange: (start: number, end?: number) => void;
@@ -194,6 +195,7 @@ export function useGhostAutocomplete(
   const subjectEditedPendingRef = useRef(false);
   const isFocusedRef = useRef(false);
   const isComposingRef = useRef(false);
+  const isMountedRef = useRef(true);
 
   const cacheRef = useRef<BoundedGhostCache>(new BoundedGhostCache());
   const rateLimiterRef = useRef<SlidingWindowRateLimiter>(
@@ -263,8 +265,10 @@ export function useGhostAutocomplete(
   onSuccessRef.current = onSuccess;
 
   const isEditorFocused = useCallback((): boolean => {
+    if (!isMountedRef.current) return false;
     const adapter = editorRef?.current;
     if (adapter) {
+      if (adapter.isDestroyed?.()) return false;
       return adapter.isFocused();
     }
     const textarea = textareaRef?.current ?? null;
@@ -276,8 +280,10 @@ export function useGhostAutocomplete(
   }, [editorRef, textareaRef]);
 
   const getEditorSelection = useCallback((): ComposeBodySelection | null => {
+    if (!isMountedRef.current) return null;
     const adapter = editorRef?.current;
     if (adapter) {
+      if (adapter.isDestroyed?.()) return null;
       return adapter.getSelection();
     }
     const textarea = textareaRef?.current ?? null;
@@ -584,8 +590,10 @@ export function useGhostAutocomplete(
   }, [tone, replyMode, cancelAll]);
 
   // Cancel any pending timers and in-flight requests on unmount.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
       if (initialTimerRef.current !== null) {
         clearTimeout(initialTimerRef.current);
         initialTimerRef.current = null;
@@ -603,9 +611,8 @@ export function useGhostAutocomplete(
           void Promise.resolve(cancelFn(reqId)).catch(() => {});
         }
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   // Gate & initial empty-note ghost trigger (ReplyDraftCard only).
   const noteIsEmpty = note.trim().length === 0;

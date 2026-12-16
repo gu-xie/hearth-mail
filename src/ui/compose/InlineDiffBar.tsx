@@ -42,6 +42,13 @@ export function InlineDiffBar({
 
   const isDraft = session.kind === "draft";
   const isStreaming = session.phase === "streaming";
+  const statusLabel = isStreaming
+    ? isDraft
+      ? "Drafting…"
+      : `${session.actionLabel} · writing suggestion…`
+    : isDraft
+      ? `${session.actionLabel} · review draft`
+      : `${session.actionLabel} · review the change`;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
@@ -92,10 +99,8 @@ export function InlineDiffBar({
 
       {isStreaming ? (
         <>
-          <span className="diff-bar-status" aria-live="polite">
-            {isDraft
-              ? "Drafting…"
-              : `${session.actionLabel} · writing suggestion…`}
+          <span className="diff-bar-status" aria-live="polite" title={statusLabel}>
+            {statusLabel}
           </span>
           <span className="diff-bar-spacer" />
           <PrivacyBadgePill
@@ -117,10 +122,8 @@ export function InlineDiffBar({
         </>
       ) : (
         <>
-          <span className="diff-bar-status" aria-live="polite">
-            {isDraft
-              ? `${session.actionLabel} · review draft`
-              : `${session.actionLabel} · review the change`}
+          <span className="diff-bar-status" aria-live="polite" title={statusLabel}>
+            {statusLabel}
           </span>
           {!isDraft && (
             <span className="diff-bar-legend" aria-hidden="true">

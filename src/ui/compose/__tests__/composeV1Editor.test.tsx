@@ -276,19 +276,19 @@ describe("Compose v1 Editor Suite (AC 1–15, 17, 21, 30, 34, 36)", () => {
       editorRef.current!.focus();
       editorRef.current!.insertPlainText("https://example.com/");
     });
-    expect(container.querySelector('[data-testid="slash-menu"]')).toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).toBeNull();
 
     // Mid-word slash must NOT open slash menu
     await act(async () => {
       editorRef.current!.replaceWithPlainText("foo/bar");
     });
-    expect(container.querySelector('[data-testid="slash-menu"]')).toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).toBeNull();
 
     // Typing "/" at line start opens SlashMenu with AI, Format, Insert groups
     await act(async () => {
       editorRef.current!.replaceWithPlainText("/");
     });
-    const menu = container.querySelector('[data-testid="slash-menu"]');
+    const menu = document.querySelector('[data-testid="slash-menu"]');
     expect(menu).toBeTruthy();
     expect(menu?.querySelector('[data-slash-group="AI"]')).toBeTruthy();
     expect(menu?.querySelector('[data-slash-group="Format"]')).toBeTruthy();
@@ -304,21 +304,21 @@ describe("Compose v1 Editor Suite (AC 1–15, 17, 21, 30, 34, 36)", () => {
 
     // Esc closes SlashMenu keeping "/" in editor
     await dispatchKey(el, { key: "Escape" });
-    expect(container.querySelector('[data-testid="slash-menu"]')).toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).toBeNull();
     expect(editorRef.current!.getPlainText()).toBe("/");
 
     // Typing "/cod" after a space filters to Code block, Enter picks & strips "/cod"
     await act(async () => {
       editorRef.current!.replaceWithPlainText("Hello /cod");
     });
-    expect(container.querySelector('[data-testid="slash-menu"]')).toBeTruthy();
+    expect(document.querySelector('[data-testid="slash-menu"]')).toBeTruthy();
     expect(
-      container.querySelectorAll('[data-testid="slash-menu"] [role="option"]'),
+      document.querySelectorAll('[data-testid="slash-menu"] [role="option"]'),
     ).toHaveLength(1);
-    expect(container.querySelector('[data-slash-id="codeBlock"]')).toBeTruthy();
+    expect(document.querySelector('[data-slash-id="codeBlock"]')).toBeTruthy();
 
     await dispatchKey(el, { key: "Enter" });
-    expect(container.querySelector('[data-testid="slash-menu"]')).toBeNull();
+    expect(document.querySelector('[data-testid="slash-menu"]')).toBeNull();
     expect(editorRef.current!.getHtml()).toContain("<pre><code>");
     expect(editorRef.current!.getPlainText()).not.toContain("/cod");
 
@@ -331,7 +331,7 @@ describe("Compose v1 Editor Suite (AC 1–15, 17, 21, 30, 34, 36)", () => {
     await act(async () => {
       editorRef.current!.replaceWithPlainText("/sig");
     });
-    expect(container.querySelector('[data-slash-id="signature"]')).toBeTruthy();
+    expect(document.querySelector('[data-slash-id="signature"]')).toBeTruthy();
     await dispatchKey(el, { key: "Tab" });
     expect(onInsertSignature).toHaveBeenCalledTimes(1);
     expect(editorRef.current!.getPlainText()).toBe("");
@@ -715,7 +715,7 @@ describe("Compose v1 Editor Suite (AC 1–15, 17, 21, 30, 34, 36)", () => {
       editorRef.current!.focus("end");
       editorRef.current!.insertPlainText(" /short");
     });
-    expect(container.querySelector('[data-slash-id="shorten"]')).toBeTruthy();
+    expect(document.querySelector('[data-slash-id="shorten"]')).toBeTruthy();
     await dispatchKey(el, { key: "Enter" });
     expect(editorRef.current!.isDiffActive()).toBe(true);
     expect(container.querySelector("del.diff-del")?.textContent).toContain(
@@ -733,7 +733,7 @@ describe("Compose v1 Editor Suite (AC 1–15, 17, 21, 30, 34, 36)", () => {
       editorRef.current!.focus("end");
       editorRef.current!.insertPlainText(" /sum");
     });
-    expect(container.querySelector('[data-slash-id="summarize"]')).toBeTruthy();
+    expect(document.querySelector('[data-slash-id="summarize"]')).toBeTruthy();
     await dispatchKey(el, { key: "Enter" });
     expect(editorRef.current!.getHtml()).toContain("<blockquote>");
     expect(editorRef.current!.getPlainText()).toContain(
