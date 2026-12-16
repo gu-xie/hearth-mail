@@ -599,8 +599,8 @@
   }
 
   /* Subtle hover cue for unselected rows, nav items, tabs & disclosure rows */
+  :root .thread-list:not([data-triage-hover-lock]) .thread-row:not(.selected):not(.multi-selected):hover,
   :root :is(
-    .thread-row:not(.selected):not(.multi-selected),
     .draft-row:not(.is-active),
     .nav-item:not(.active),
     .palette-item:not(.active),

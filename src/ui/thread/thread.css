@@ -210,7 +210,8 @@
 .reader-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-6) var(--space-7) var(--space-9);
+  padding: var(--space-6) var(--space-7) var(--toast-clearance);
+  scroll-padding-bottom: var(--toast-clearance);
   user-select: text;
   -webkit-user-select: text;
 }
