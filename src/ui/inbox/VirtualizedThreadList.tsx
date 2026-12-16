@@ -10,7 +10,7 @@ import {
   type SelectionBarController,
 } from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
-import { clearTriageMotion } from "./triageMotion";
+import { clearTriageMotion, noteThreadListPointerPosition } from "./triageMotion";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
 import "./navigationMotion.css";
 import "./mailArrivals.css";
@@ -478,6 +478,10 @@ export function VirtualizedThreadList({
       }
     };
     const onListPointerMove = (event: Event) => {
+      const pe = event as PointerEvent;
+      if (typeof pe.clientX === "number" && typeof pe.clientY === "number") {
+        noteThreadListPointerPosition(pe.clientX, pe.clientY);
+      }
       const overRow = isInsideRow(event.target);
       if (pointerHover.current !== overRow) {
         pointerHover.current = overRow;
