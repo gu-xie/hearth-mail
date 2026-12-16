@@ -32,6 +32,9 @@ jobs:
     name: Build & Notarize macOS Release
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, hearth-mail-mac]
+    environment:
+      name: Mac app
+      url: https://github.com/gu-xie/hearth-mail/releases/latest
     env:
       CARGO_TARGET_DIR: /Users/guxie/src/actions-runner-hearth-mail/_shared-cargo-target
     outputs:
@@ -381,7 +384,9 @@ jobs:
     needs: [release-macos]
     if: needs.release-macos.outputs.skip != 'true'
     runs-on: windows-latest
-    environment: windows-signing
+    environment:
+      name: Windows app
+      url: https://github.com/gu-xie/hearth-mail/releases/latest
     permissions:
       id-token: write
       contents: write
