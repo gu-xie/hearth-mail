@@ -352,9 +352,9 @@
   padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-3);
   border-radius: var(--radius-pill);
   border: var(--hairline) solid var(--border-strong);
-  background: var(--bg-glass);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--surface-overlay);
+  backdrop-filter: blur(var(--surface-overlay-blur));
+  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
   box-shadow: var(--specular-top), var(--shadow-popover);
   color: var(--text-primary);
   font-size: var(--text-md);
