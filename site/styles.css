@@ -489,14 +489,19 @@ kbd, .kbd {
   margin-top: clamp(40px, 6vw, 72px);
   padding-bottom: 0;
 }
-.hero-stage::after {
-  /* fade the mockup into the canvas, Linear-style */
-  content: "";
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
-  height: 7%;
-  background: linear-gradient(to bottom, transparent, var(--bg-canvas));
-  pointer-events: none;
+.hero-tagline { margin-top: var(--space-2); }
+.hero-shot {
+  margin: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--mk-list);
+  box-shadow: var(--shadow-window);
+}
+.hero-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 h1 {
@@ -1099,7 +1104,8 @@ th {
   .log-table td, .log-table th { padding-left: 8px; padding-right: 8px; }
   .log-table .pill { white-space: normal; }
   .log-table td.host { word-break: break-all; }
-  .eyebrow { flex-wrap: wrap; justify-content: center; row-gap: 4px; }
+  .eyebrow { flex-wrap: wrap; justify-content: center; row-gap: 4px; font-size: 0.75rem; padding: 5px 10px 5px 6px; }
+  .eyebrow .icon { display: none; }
   .header-inner { gap: var(--space-2); }
   .brand span { font-size: 0.9375rem; }
   .site-nav { gap: 0; }
@@ -1220,4 +1226,121 @@ th {
 @media (max-width: 480px) {
   .scan-row-rich { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
   .scan-row-rich .pill { grid-column: 1 / -1; justify-self: start; }
+}
+
+/* ==========================================================================
+   v0.12 — Mac + Windows refresh, inline AI diff preview, What's new grid,
+   and two-column platform install card
+   ========================================================================== */
+.key-sep {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  padding: 0 2px;
+}
+
+.diff-preview {
+  padding: 12px;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--mk-text-2);
+}
+.diff-preview p {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--mk-text-2);
+}
+.diff-del {
+  text-decoration: line-through;
+  color: var(--mk-text-3);
+  background: rgba(240, 96, 96, 0.12);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.diff-ins {
+  color: var(--mk-text);
+  background: var(--green-soft);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.diff-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--mk-border);
+  font-size: var(--fs-caption);
+  color: var(--mk-text-3);
+}
+.diff-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.diff-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--mk-border-strong);
+  background: var(--mk-list);
+  color: var(--mk-text-2);
+  font-size: var(--fs-caption);
+}
+.diff-btn.is-primary {
+  background: var(--mk-active);
+  color: var(--mk-text);
+  font-weight: 550;
+}
+.diff-btn .kbd {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.whats-new-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.whats-new-grid > * { min-width: 0; }
+.whats-new-grid .card h3 { font-size: 1rem; margin-bottom: var(--space-2); }
+.whats-new-grid .card p { font-size: var(--fs-sm); }
+
+.install-card h2,
+.sysreq-card h2 {
+  margin: 0 0 var(--space-5);
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 630;
+  letter-spacing: -0.02em;
+}
+.sysreq-card { margin-top: var(--space-4); }
+.install-platforms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+.install-platforms > * { min-width: 0; }
+.install-col-title {
+  margin: 0 0 var(--space-4);
+  font-size: var(--fs-xs);
+  font-weight: 620;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+}
+.install-shared { margin-top: var(--space-6); }
+
+@media (max-width: 860px) {
+  .whats-new-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .install-platforms { grid-template-columns: 1fr; gap: var(--space-6); }
+}
+@media (max-width: 540px) {
+  .whats-new-grid { grid-template-columns: 1fr; }
 }

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hearth Mail — Inbox zero at keyboard speed</title>
-  <meta name="description" content="Inbox zero at keyboard speed. Hearth Mail is a free, open-source, keyboard-first mail client for Mac. AI sorts and drafts on a model you run, every outbound request is logged, and Hearth runs no mail servers.">
+  <meta name="description" content="Inbox zero at keyboard speed. Hearth Mail is a free, open-source, keyboard-first mail client for Mac and Windows. AI sorts and drafts on a model you run, every outbound request is logged, and Hearth runs no mail servers.">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
@@ -33,134 +33,33 @@
       <div class="container">
         <a class="eyebrow" href="https://github.com/gu-xie/hearth-mail">
           <span class="pill">Open source</span>
-          Free · AGPL-3.0 · macOS Apple Silicon
+          Free &middot; AGPL-3.0 &middot; macOS &amp; Windows
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
         </a>
         <h1 id="hero-title">Inbox zero at keyboard speed.</h1>
         <p class="hero-lead">
-          A keyboard-first mail client for Mac. AI sorts and drafts on a model you run, and Hearth never sees your mail.
+          A keyboard-first mail client for Mac and Windows. AI sorts and drafts on a model you run, and Hearth never sees your mail.
         </p>
         <div class="cta-row">
           <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
             Download for Mac
           </a>
+          <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
+            Download for Windows
+          </a>
           <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail">
             View on GitHub
           </a>
         </div>
-        <p class="hero-footnote">For people who live in their inbox and keep their hands on the keyboard.</p>
+        <p class="hero-footnote">Mac: Apple Silicon. Windows 10/11: x64.</p>
+        <p class="hero-footnote hero-tagline">For people who live in their inbox and keep their hands on the keyboard.</p>
 
         <div class="hero-stage">
-        <div class="mock" role="img" aria-label="Illustration of the Hearth Mail window with made-up sample mail: a sidebar with split-inbox categories, a thread list, and an open thread from Maya Lin with a “Stays on this Mac” privacy badge and a suggested reply.">
-          <div class="mock-titlebar" aria-hidden="true">
-            <span class="traffic"><i></i><i></i><i></i></span>
-            <span class="mock-title">Hearth Mail</span>
-          </div>
-          <div class="mock-app" aria-hidden="true">
-            <div class="mock-side">
-              <div class="side-brand"><img src="/assets/hearth-icon.png" alt="" width="18" height="18">Hearth Mail</div>
-              <div class="mock-compose"><span>Compose</span><span class="kbd">C</span></div>
-              <div class="side-label">Inbox</div>
-              <div class="side-item is-active"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg><span>Inbox</span><span class="count">12</span></div>
-              <div class="side-item sub"><span>Primary</span><span class="count">3</span></div>
-              <div class="side-item sub"><span>Needs Reply</span><span class="count">2</span></div>
-              <div class="side-item sub"><span>Social</span><span class="count">1</span></div>
-              <div class="side-item sub"><span>Promotions</span><span class="count">2</span></div>
-              <div class="side-item sub"><span>Updates</span><span class="count">6</span></div>
-              <div class="side-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><span>Archived</span></div>
-              <div class="side-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.5 2.3a.55.55 0 0 1 1 0l2.4 4.9 5.4.8a.55.55 0 0 1 .3.94l-3.9 3.8.9 5.4a.55.55 0 0 1-.8.58L12 16l-4.8 2.5a.55.55 0 0 1-.8-.58l.9-5.4-3.9-3.8a.55.55 0 0 1 .3-.94l5.4-.8z"/></svg><span>Starred</span></div>
-              <div class="side-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg><span>Spam</span></div>
-              <div class="side-label">Accounts</div>
-              <div class="side-item"><span class="acct-dot">A</span><span>All Accounts</span></div>
-              <div class="side-item"><span class="acct-dot">P</span><span>Alex (Personal)</span></div>
-              <div class="side-item"><span class="acct-dot">W</span><span>Alex (Work)</span></div>
-              <div class="side-bottom"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.31.22.65.22 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001"/><path d="M10 8h.001"/><path d="M14 8h.001"/><path d="M18 8h.001"/><path d="M8 12h.001"/><path d="M12 12h.001"/><path d="M16 12h.001"/><path d="M7 16h10"/></svg></span></div>
-            </div>
-            <div class="mock-list">
-              <div class="list-head">
-                <strong>All Accounts</strong>
-                <span class="tools"><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></span><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/></svg></span></span>
-              </div>
-              <div class="list-tabs"><span>All</span><span class="is-active">Primary</span><span>Needs Reply</span><span>Updates</span><span>Social</span><span>Promotions</span></div>
-              <div class="thread is-unread is-selected">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Maya Lin</span><span class="time">6:18 AM</span></div>
-                <div class="subj">Q4 Architecture Review — Sync Latency Budget</div>
-                <div class="snip">Can you confirm whether the 150ms SQLite target holds for multi-account sync?</div>
-                <div class="meta"><span class="cat">Primary</span><span class="cat">Needs Reply</span></div>
-              </div>
-              <div class="thread is-unread">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Devon Park</span><span class="time">5:42 AM</span></div>
-                <div class="subj">Release Sign-Off: Mac Build Checklist</div>
-                <div class="snip">Notarization dry-run passed; only the final Dock icon check remains.</div>
-                <div class="meta"><span class="cat">Primary</span><span class="cat">Needs Reply</span></div>
-              </div>
-              <div class="thread">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Cedar Ridge Billing</span><span class="time">4:30 AM</span></div>
-                <div class="subj">Receipt: Cedar Ridge Roasters Order #4821</div>
-                <div class="snip">Total charged: $28.50 — Single-origin beans shipped via Ground.</div>
-                <div class="meta"><span class="cat">Updates</span><span class="cat">Receipts</span></div>
-              </div>
-              <div class="thread">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Local-First Weekly</span><span class="time">1:30 AM</span></div>
-                <div class="subj">Local-First Weekly #112: Fast SQLite &amp; Zero-Cloud AI</div>
-                <div class="snip">This week: conflict-free sync, embedded databases, and on-device models.</div>
-                <div class="meta"><span class="cat">Promotions</span></div>
-              </div>
-              <div class="thread">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Build Runner</span><span class="time">Yesterday</span></div>
-                <div class="subj">[CI] hearth-mail workspace suite passed (148 checks)</div>
-                <div class="snip">All checks passed on main in 4m 12s.</div>
-                <div class="meta"><span class="cat">Updates</span><span class="cat">Notifications</span></div>
-              </div>
-              <div class="thread">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Juniper Trail Club</span><span class="time">Yesterday</span></div>
-                <div class="subj">Saturday ridge hike: meet at 7:30</div>
-                <div class="snip">Bring layers, the forecast says windy above the tree line.</div>
-                <div class="meta"><span class="cat">Social</span></div>
-              </div>
-              <div class="thread">
-                <span class="unread"></span>
-                <div class="row1"><span class="from">Parcel Post</span><span class="time">Mon</span></div>
-                <div class="subj">Your package is out for delivery</div>
-                <div class="snip">Arriving Tuesday by 8 PM. Track it from your order page.</div>
-                <div class="meta"><span class="cat">Updates</span><span class="cat">Shipping</span></div>
-              </div>
-            </div>
-            <div class="mock-reader">
-              <div class="reader-actions">
-                <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg> Archive <span class="kbd">E</span></span>
-                <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/></svg> Reply <span class="kbd">R</span></span>
-                <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.5 2.3a.55.55 0 0 1 1 0l2.4 4.9 5.4.8a.55.55 0 0 1 .3.94l-3.9 3.8.9 5.4a.55.55 0 0 1-.8.58L12 16l-4.8 2.5a.55.55 0 0 1-.8-.58l.9-5.4-3.9-3.8a.55.55 0 0 1 .3-.94l5.4-.8z"/></svg> <span class="kbd">S</span></span>
-              </div>
-              <h3>Q4 Architecture Review — Sync Latency Budget</h3>
-              <div class="msg-collapsed"><span class="avatar">A</span><span class="who">Alex Morgan</span><span>Sharing the draft Q4 sync latency notes…</span></div>
-              <div class="msg">
-                <div class="msg-head">
-                  <span class="avatar">M</span>
-                  <span><span class="who">Maya Lin</span><br><span class="addr">to Alex Morgan (Work)</span></span>
-                  <span class="when">6:18 AM</span>
-                </div>
-                <p>Hi Alex,</p>
-                <p>Can you confirm whether the 150ms SQLite target holds for multi-account sync? I'd like to lock the budget before Thursday's review.</p>
-                <p>Thanks,<br>Maya</p>
-              </div>
-              <div class="reply-box">
-                <div class="ghost">Hi Maya, yes — the 150ms target holds with WAL mode and batched upserts, even across both accounts…</div>
-                <div class="reply-foot">
-                  <span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span>
-                  <span class="hint"><span class="kbd">Tab</span> accept suggestion</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+          <figure class="hero-shot">
+            <img src="/assets/hearth-main.png" alt="Hearth Mail window with synthetic demo mail: a sidebar with split-inbox categories, Drafts, and Sent, a thread list, and an open thread from Maya Lin." width="2560" height="1560">
+          </figure>
         </div>
       </div>
     </section>
@@ -177,7 +76,7 @@
           <article class="card key-card"><div class="keys"><kbd>E</kbd></div><h3>Archive</h3><p>Clear it from your inbox.</p></article>
           <article class="card key-card"><div class="keys"><kbd>Z</kbd></div><h3>Undo</h3><p>Take back the last action.</p></article>
           <article class="card key-card"><div class="keys"><kbd>/</kbd></div><h3>Search local mail</h3><p>Find anything in your mail.</p></article>
-          <article class="card key-card"><div class="keys"><kbd>⌘</kbd><kbd>K</kbd></div><h3>Command palette</h3><p>Every action, by name.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>⌘</kbd><kbd>K</kbd><span class="key-sep" aria-hidden="true">/</span><kbd>Ctrl</kbd><kbd>K</kbd></div><h3>Command palette</h3><p>Every action, by name.</p></article>
           <article class="card key-card"><div class="keys"><kbd>V</kbd></div><h3>Move to category</h3><p>Fix a sort in one key.</p></article>
         </div>
       </div>
@@ -195,7 +94,7 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/></svg></span>
             <h3>Split-inbox sorting</h3>
-            <p>New mail lands grouped by what needs you.</p>
+            <p>New mail lands grouped by what needs you. Gmail's tabs, with Updates split into Receipts, Shipping, Security and Notifications, plus Needs Reply.</p>
             <div class="card-visual">
               <div class="cat-chips" aria-hidden="true">
                 <span class="cat-chip is-active">Primary <span class="n">3</span></span>
@@ -207,7 +106,7 @@
               </div>
               <div class="mini-list" aria-hidden="true" style="margin-top:12px">
                 <div class="mini-row is-unread"><span class="from">Maya Lin</span><span class="subj">Q4 Architecture Review — Sync Latency Budget</span><span class="pill">Needs Reply</span></div>
-                <div class="mini-row is-unread"><span class="from">Devon Park</span><span class="subj">Release Sign-Off: Mac Build Checklist</span><span class="pill">Needs Reply</span></div>
+                <div class="mini-row is-unread"><span class="from">Devon Park</span><span class="subj">Release Sign-Off: Build Checklist</span><span class="pill">Needs Reply</span></div>
                 <div class="mini-row"><span class="from">Cedar Ridge Billing</span><span class="subj">Receipt: Cedar Ridge Roasters Order #4821</span><span class="pill">Receipts</span></div>
               </div>
             </div>
@@ -215,18 +114,30 @@
 
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
-            <h3>Review-only drafts</h3>
-            <p>Drafts in four tones, and AI never sends.</p>
+            <h3>AI writing you review</h3>
+            <p>Ask AI to rewrite, shorten or fix grammar. Each change shows inline, and you keep it or put your original back. AI never sends.</p>
             <div class="card-visual">
-              <div class="tone-row" aria-hidden="true"><span class="tone is-active">Concise</span><span class="tone">Warm</span><span class="tone">Formal</span><span class="tone">Direct</span></div>
+              <div class="tone-row" aria-hidden="true">
+                <span class="tone is-active">Shorten</span>
+                <span class="tone">Friendlier</span>
+                <span class="tone">Fix grammar</span>
+                <span class="tone">Custom&hellip;</span>
+              </div>
               <div class="preview-card" aria-hidden="true">
-                <div class="preview-head"><span>Review what will be sent to the AI</span><span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span></div>
-                <dl class="preview-kv">
-                  <dt>Destination</dt><dd><code>127.0.0.1:11434</code> (Ollama)</dd>
-                  <dt>Tone</dt><dd>Concise</dd>
-                  <dt>Context</dt><dd>Subject, recipients, and thread text</dd>
-                </dl>
-                <div class="preview-foot">Review-only draft — never auto-sent</div>
+                <div class="preview-head">
+                  <span>Shorten &middot; review the change</span>
+                  <span class="pill pill-green"><span class="dot"></span>Stays on this computer</span>
+                </div>
+                <div class="diff-preview">
+                  <p><span class="diff-del">I just wanted to follow up and confirm that yes, the 150ms SQLite latency target still holds across both synced accounts.</span> <span class="diff-ins">Confirmed &mdash; the 150ms SQLite target holds across both accounts.</span></p>
+                </div>
+                <div class="diff-actions">
+                  <span class="diff-hint">AI never sends</span>
+                  <span class="diff-btns">
+                    <span class="diff-btn">Reject <span class="kbd">Esc</span></span>
+                    <span class="diff-btn is-primary">Accept <span class="kbd">↵</span></span>
+                  </span>
+                </div>
               </div>
             </div>
           </article>
@@ -234,25 +145,61 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/></svg></span>
             <h3>Ghost-text suggestions</h3>
-            <p>A suggested reply, one <kbd>Tab</kbd> away.</p>
+            <p>AI continues your sentence as you type. Press <kbd>Tab</kbd> to keep it or <kbd>Esc</kbd> to dismiss it.</p>
             <div class="card-visual draft-box" aria-hidden="true">
-              <span class="ghost">Thanks Devon — I'll check the Dock icon on my machine and sign off by end of day.</span>
-              <div class="draft-foot"><span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span><span class="hint"><span class="kbd">Tab</span> accept</span></div>
+              <span class="ghost">Thanks Maya &mdash; the 150ms target holds with WAL mode and batched upserts across both accounts.</span>
+              <div class="draft-foot"><span class="pill pill-green"><span class="dot"></span>Stays on this computer</span><span class="hint"><span class="kbd">Tab</span> accept</span></div>
             </div>
           </article>
 
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></span>
             <h3>Finds local models for you</h3>
-            <p>Scan this Mac or your network for models.</p>
+            <p>Scan your computer or your network for models.</p>
             <div class="card-visual scanner" aria-hidden="true">
-              <div class="scanner-bar"><span class="scanner-btn is-primary">Scan this Mac</span><span class="scanner-input">studio.local:8081</span><span class="scanner-btn">Scan host</span></div>
+              <div class="scanner-bar"><span class="scanner-btn is-primary">Scan this computer</span><span class="scanner-input">studio.local:8081</span><span class="scanner-btn">Scan host</span></div>
               <div class="scan-list">
-                <div class="scan-row scan-row-rich"><span class="scan-name">Ollama<span class="scan-model">qwen2.5:7b</span></span><code>127.0.0.1:11434</code><span class="pill pill-green">Stays on this Mac</span></div>
+                <div class="scan-row scan-row-rich"><span class="scan-name">Ollama<span class="scan-model">qwen2.5:7b</span></span><code>127.0.0.1:11434</code><span class="pill pill-green">Local</span></div>
                 <div class="scan-row scan-row-rich"><span class="scan-name">llama.cpp<span class="scan-model">on studio.local</span></span><code>studio.local:8081</code><span class="pill pill-blue">Stays on your network</span></div>
               </div>
               <div class="scanner-foot"><span>Also checks LM Studio (1234) and vLLM (8000)</span><span>Public hosts refused</span></div>
             </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-tight" id="whats-new" aria-labelledby="whats-new-title">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker">What's new</p>
+          <h2 class="section-heading" id="whats-new-title">Built for daily mail.</h2>
+          <p class="section-sub">The essentials for writing, sending, and staying up to date on Mac and Windows.</p>
+        </div>
+        <div class="whats-new-grid">
+          <article class="card">
+            <h3>Sent and Outbox</h3>
+            <p>See what you've sent and what's waiting to go out. Undo a send within the delay you choose.</p>
+          </article>
+          <article class="card">
+            <h3>Drafts</h3>
+            <p>Pick up any draft where you left off, including replies the AI prepared for you. Nothing sends without you.</p>
+          </article>
+          <article class="card">
+            <h3>Rich-text compose</h3>
+            <p>Bold, lists, links and code, with a signature per account.</p>
+          </article>
+          <article class="card">
+            <h3>Recipient suggestions</h3>
+            <p>Names from your synced mail and, if you sign in with Google, your Google contacts.</p>
+          </article>
+          <article class="card">
+            <h3>Default mail app</h3>
+            <p>Email links open a pre-filled compose in Hearth.</p>
+          </article>
+          <article class="card">
+            <h3>Updates with release notes</h3>
+            <p>See what changed before you update.</p>
           </article>
         </div>
       </div>
@@ -263,14 +210,14 @@
         <div class="section-head">
           <p class="section-kicker">Privacy model</p>
           <h2 class="section-heading" id="privacy-title">Hearth runs no mail servers.</h2>
-          <p class="section-sub">Mail syncs straight between your Mac and your provider.</p>
+          <p class="section-sub">Mail syncs straight between your computer and your provider.</p>
         </div>
 
         <div class="dest-grid">
           <article class="card dest-card">
-            <span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span>
-            <h3>A model on your Mac</h3>
-            <p>The default. AI never sends mail text off your Mac.</p>
+            <span class="pill pill-green"><span class="dot"></span>Stays on this Mac / PC</span>
+            <h3>A model on your computer</h3>
+            <p>The default. AI never sends mail text off your computer.</p>
           </article>
           <article class="card dest-card">
             <span class="pill pill-blue"><span class="dot"></span>Stays on your network</span>
@@ -293,18 +240,18 @@
           <div class="split-copy">
             <p class="section-kicker">Transparency</p>
             <h2 id="audit-title">Every request, on the record.</h2>
-            <p>What Left My Mac logs each outbound request live: purpose, host, size and status.</p>
+            <p>What Left My Mac (called What Left My PC on Windows) logs each outbound request live: purpose, host, size and status.</p>
             <ul class="check-list">
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Zero telemetry.</strong> No analytics or tracking.</span></li>
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Manual send only.</strong> Nothing goes out until you send it.</span></li>
-              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Mail stored locally.</strong> Your mail lives on your Mac.</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Mail stored locally.</strong> Your mail lives on your computer.</span></li>
             </ul>
           </div>
           <div class="split-visual">
           <div class="mock mock-log" role="img" aria-label="Illustration of Settings, What Left My Mac: a local log of outbound requests with made-up sample rows showing mail sync to gmail.googleapis.com, sorting on 127.0.0.1:11434, and an update check on github.com.">
             <div class="mock-titlebar" aria-hidden="true">
               <span class="traffic"><i></i><i></i><i></i></span>
-              <span class="mock-title">Settings · What Left My Mac</span>
+              <span class="mock-title">Settings &middot; What Left My Mac</span>
             </div>
             <div aria-hidden="true">
               <div class="log-head"><strong>What Left My Mac</strong><span class="pill pill-green"><span class="dot"></span>Live</span></div>
@@ -337,12 +284,12 @@
         <div class="section-head">
           <p class="section-kicker">Get started</p>
           <h2 class="section-heading" id="get-started-title">Up and running in three steps.</h2>
-          <p class="section-sub">Free, open source, and built for Apple Silicon Macs.</p>
+          <p class="section-sub">Free and open source, for Apple Silicon Macs and Windows 10/11 (x64).</p>
         </div>
         <ol class="step-rail">
-          <li class="card"><span class="step-num">01</span><h3>Download the .dmg</h3><p>Get the latest release from GitHub.</p></li>
-          <li class="card"><span class="step-num">02</span><h3>Drag Hearth Mail to Applications</h3><p>Signed and notarized, so it opens normally.</p></li>
-          <li class="card"><span class="step-num">03</span><h3>Connect your mail</h3><p>Pick your provider and paste an app password.</p></li>
+          <li class="card"><span class="step-num">01</span><h3>Download for Mac or Windows</h3><p>Get the latest release from GitHub.</p></li>
+          <li class="card"><span class="step-num">02</span><h3>Install it</h3><p>On Mac, drag Hearth Mail to Applications. On Windows, run the installer. Both are signed.</p></li>
+          <li class="card"><span class="step-num">03</span><h3>Connect your mail</h3><p>Sign in with Google for Gmail, or pick your provider and paste an app password.</p></li>
         </ol>
       </div>
     </section>
@@ -363,7 +310,7 @@
           </details>
           <details>
             <summary>What AI do I need?</summary>
-            <p>None. You can turn AI off, or point Hearth at a model on your Mac or your network.</p>
+            <p>None. You can turn AI off, or point Hearth at a model on your computer or your network.</p>
           </details>
           <details>
             <summary>Does Hearth see my mail?</summary>
@@ -371,7 +318,15 @@
           </details>
           <details>
             <summary>How do I connect my email account?</summary>
-            <p>Pick your provider in setup and paste an app password.</p>
+            <p>For Gmail, use Sign in with Google or an app password. For iCloud, Fastmail, Yahoo and other IMAP providers, pick your provider and paste an app password.</p>
+          </details>
+          <details>
+            <summary>Which computers does it run on?</summary>
+            <p>Apple Silicon Macs and Windows 10/11 on x64. Intel Macs aren't supported.</p>
+          </details>
+          <details>
+            <summary>Why does Google say the app is unverified?</summary>
+            <p>Google hasn't verified Hearth Mail yet, so it shows an &ldquo;unverified app&rdquo; warning when you sign in with Google. You can continue, or connect Gmail with an app password instead.</p>
           </details>
         </div>
       </div>
@@ -383,9 +338,10 @@
         <div class="cta-band">
           <img src="/assets/hearth-icon.png" alt="" width="64" height="64">
           <h2 id="cta-title">Try it on today's inbox.</h2>
-          <p>Free and open source. Signed for Apple Silicon.</p>
+          <p>Free and open source, for Mac and Windows.</p>
           <div class="cta-row">
             <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Mac</a>
+            <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Windows</a>
             <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail">Star on GitHub</a>
           </div>
         </div>
@@ -401,12 +357,12 @@
             <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
             <span>Hearth Mail</span>
           </a>
-          <p>A local-first, open-source email client for macOS. Your mail is stored on your Mac.</p>
+          <p>A local-first, open-source email client for macOS and Windows. Your mail is stored on your computer.</p>
         </div>
         <div class="footer-col">
           <h2>Product</h2>
           <ul>
-            <li><a href="/download.html">Download for Mac</a></li>
+            <li><a href="/download.html">Download</a></li>
             <li><a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest release</a></li>
             <li><a href="https://github.com/gu-xie/hearth-mail/releases">Changelog</a></li>
             <li><a href="/#faq">FAQ</a></li>
@@ -429,7 +385,7 @@
         </div>
       </div>
       <div class="footer-bottom">
-        <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+        <span>Hearth Mail &middot; Open-source email client for macOS and Windows (AGPL-3.0)</span>
         <span>hearthmail.app sets no cookies and runs no analytics.</span>
       </div>
     </div>

@@ -5,264 +5,127 @@
 <h1 align="center">Hearth Mail</h1>
 
 <p align="center">
-  A local-first, privacy-transparent macOS email client with keyboard-first triage and swappable local or cloud AI.
+  A free, open-source, local-first email client for macOS and Windows, with keyboard-first triage and AI that can run on your own machine.
 </p>
 
 <p align="center">
-  <a href="https://github.com/gu-xie/hearth-mail/releases/latest">
-    <img src="https://img.shields.io/github/v/release/gu-xie/hearth-mail?label=release" alt="Latest Release" />
-  </a>
+  <a href="https://github.com/gu-xie/hearth-mail/releases/latest"><img src="https://img.shields.io/github/v/release/gu-xie/hearth-mail?label=release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple" alt="macOS Apple Silicon" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0 License" />
-  </a>
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?logo=windows" alt="Windows 10/11 x64" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0 License" /></a>
 </p>
 
 <p align="center">
   <a href="https://hearthmail.app">Website</a> ·
-  <a href="https://github.com/gu-xie/hearth-mail/releases/latest">Download Latest</a> ·
+  <a href="#download">Download</a> ·
   <a href="#features">Features</a> ·
-  <a href="#quick-start--configuration">Quick Start</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
-  <a href="CONTRACTS.md">Architecture &amp; Contracts</a>
+  <a href="https://github.com/gu-xie/hearth-mail/releases">Changelog</a>
 </p>
 
----
+<p align="center">
+  <img src="docs/images/hearth-main.png" alt="Hearth Mail inbox with split categories" width="960" />
+</p>
 
-Hearth Mail is a native macOS desktop email client built with Tauri 2, Rust, SQLite, and React/TypeScript. It syncs directly with Gmail, stores your mail locally, lets you run AI inbox sorting and reply drafting on your Mac, on your local network, or in the cloud—and logs every outbound network request in real time.
-
-Project site, Privacy Policy, and Terms of Use: [hearthmail.app](https://hearthmail.app).
-
-## Contents
-
-- [Features](#features)
-- [Install](#install)
-- [Quick Start & Configuration](#quick-start--configuration)
-- [Privacy & Safety](#privacy--safety)
-- [Keyboard Shortcuts](#keyboard-shortcuts)
-- [Build from Source](#build-from-source)
-- [Development & Releases](#development--releases)
-- [Project Structure](#project-structure)
-- [Contributing](#contributing)
-- [License](#license)
+Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React. It syncs straight from your computer to your mail provider and stores your mail locally. AI sorting and drafting can run on your own machine or your local network, or in the cloud only if you opt in. Every outbound request is logged so you can see what left your computer.
 
 ## Features
 
-- **Local-first Gmail sync:** Direct multi-account Gmail sync into a local SQLite database with incremental updates, offline optimistic triage, instant undo, spam quarantine, and attachment downloads with Quick Look preview.
-- **AI split-inbox sorting:** Automatically categorizes incoming mail into **Important**, **Needs Reply**, **Newsletters**, **Receipts**, and **Notifications** (with **Other** for unsorted mail) using a local model on your Mac, a server on your LAN, **Jev Cloud**, or turned off completely.
-- **Review-only AI replies & ghost text:** Draft inline replies, Reply All, or forwards in four tones (**Concise**, **Warm**, **Formal**, **Direct**), with a pre-request preview showing exactly what will be sent to the model. When using a local or LAN drafting server, Hearth Mail can automatically suggest a ghost-text reply when you open an empty reply—press `Tab` to accept or `Esc` to dismiss (auto-suggestions never run on cloud endpoints).
-- **Manual send only:** AI has zero ability to send email. Only your own explicit **Send** (clicking **Send** or confirming `⌘↵` twice) creates a queued message, and nothing is ever sent without one; a user-confirmed send may wait out the undo delay before going out, backed by an idempotent send ledger to prevent duplicate sends.
-- **Keyboard-first workspace:** Resizable 3-pane layout, unified **All Accounts** or per-account views, local Spotlight-style search (`/` with `from:`, `has:attachment`, `is:unread`, `is:starred`, and `is:archived` operators), a fuzzy command palette (`⌘K`), multi-select triage, and native pop-out windows for threads, replies, and compose.
-- **Live network transparency:** Every outbound HTTP call is logged and inspectable under **Settings → What Left My Mac**, and every AI endpoint shows a non-editable privacy badge computed directly from its URL.
-- **Adaptive appearance & opt-in updates:** System, Dark, and Light themes (`L` to toggle), Compact / Comfortable / Spacious density, zoom controls, and an Ed25519-verified updater that installs only when you click **Download & Restart**.
+- **Split inbox.** Gmail's own tabs (Primary, Social, Promotions, Updates, Forums), with Updates split into Receipts, Shipping, Security and Notifications. **Needs Reply** collects threads waiting on you from every category. New mail appears at the top of the list and pushes older mail down.
+- **Keyboard-first.** Single keys for triage, local search (`/`), a command palette (`⌘K` / `Ctrl+K`), multi-select, and pop-out windows for threads and compose.
+- **Write and reply.** Rich-text compose, per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing.
+- **Sent, Outbox and undo send.** Sent mail and messages waiting to go out share one view. After you press Send, a message waits 10 seconds by default so you can undo it. You can set the delay from Off to 5 minutes.
+- **AI sorting and drafting (optional).** Sorting runs on a model on your computer, a server on your network, or a cloud provider you choose. In the editor, AI suggests text as you type (press `Tab` to accept or `Esc` to dismiss), and `⌘J` / `Ctrl+J` (or the selection toolbar: **Shorten**, **Friendlier**, **Fix grammar**, **Custom…**) asks AI to rewrite or shorten. Every AI change is shown inline for review before it is kept. AI never sends mail.
+- **Default mail app.** Set Hearth Mail as your default mail app, and `mailto:` links open a pre-filled compose window.
+- **Updates with release notes.** Signed automatic updates show the release notes before you install, and a one-time **What's new** appears after updating.
+- **Privacy you can inspect.** **What Left My Mac** (called **What Left My PC** on Windows) logs every outbound request live.
 
-## Install
+## Download
 
-Prebuilt downloads are available for **macOS on Apple Silicon (`aarch64`)**:
+Get the latest version from [GitHub Releases](https://github.com/gu-xie/hearth-mail/releases/latest).
 
-1. Download `Hearth-Mail-v*-macos-aarch64.dmg` from the [latest GitHub Release](https://github.com/gu-xie/hearth-mail/releases/latest).
-2. Open the `.dmg` and drag **Hearth Mail** to **Applications**.
-3. Launch **Hearth Mail**. Official releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so the app opens normally under Gatekeeper.
-
-On first launch, a 5-step setup wizard walks you through connecting Gmail and choosing your AI privacy setup—or click **Explore the demo inbox** on any step to try the app with sample mail stored only in memory.
-
-Future updates can be checked and installed from **Settings (`⌘,`) → Updates**. Updates are signature-verified against the app's bundled public key, logged in **What Left My Mac**, and automatically disabled when **Local-only mode** is enabled.
-
-## Quick Start & Configuration
-
-### First-Run Setup Wizard
-
-When no mail account is configured, Hearth Mail opens a 5-step wizard:
-
-1. **Google OAuth** — Drop your Google Cloud Desktop `client_secret_*.json` (or paste a Client ID) into macOS Keychain, with an inline checklist linking directly to each Google Cloud Console page.
-2. **Sign in** — Connect one or more Gmail accounts via local loopback OAuth (`127.0.0.1`) with PKCE.
-3. **Classifier** — Choose **Jev Cloud**, a server **On this Mac / Local Network**, or **No AI sorting**, with an optional **Local-only mode** switch.
-4. **Intelligence** — Configure reply drafting with a local/LAN server, a cloud OpenAI-compatible API, or **Off**.
-5. **Ready** — Review your choices, run a live health check, and open Hearth Mail.
-
-You can **Explore the demo inbox** or **Skip setup** from any step, and re-run the wizard later from **Settings (`⌘,`) → Accounts & Connections**.
-
-### Connecting Gmail
-
-Hearth Mail talks directly from your Mac to Google's Gmail API—there is no intermediary server holding your tokens.
-
-- **Official signed releases** include **Sign in with Google** next to **IMAP + app password** setup, with bring-your-own OAuth available under **Advanced**.
-- **Local development builds and forks** compiled without the release build-time OAuth environment variables automatically hide **Sign in with Google** and fall back to **IMAP + app password** and bring-your-own OAuth.
-- **Forks and third-party redistributions** must configure their own Google OAuth client and must not ship or reuse Hearth Mail's client ID—see [`TRADEMARKS.md`](TRADEMARKS.md).
-
-#### Bring Your Own Desktop OAuth (Advanced)
-
-1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project and enable the **Gmail API**.
-2. Open **OAuth consent screen**, configure your app, and set **Publishing status** to **External → In Production (Unverified)** for personal use.
-   > Keeping the consent screen in *Testing* causes Google refresh tokens to expire every 7 days. Publishing as *In Production (Unverified)* avoids that 7-day expiry for personal Desktop OAuth without third-party verification—you simply confirm Google's unverified-app prompt once when signing in.
-3. Under **Credentials**, create an **OAuth 2.0 Client ID** of type **Desktop app** and click **Download JSON**.
-4. In the setup wizard or **Settings (`⌘,`) → Accounts & Connections**, drop `client_secret_*.json` onto the drop zone (or paste the Client ID) and click **Connect Gmail**.
-
-Your OAuth client and account tokens are stored exclusively in **macOS Keychain** (`com.hearthmail.app`). If no client is saved in Keychain, Hearth Mail also supports the legacy `HEARTH_GMAIL_CLIENT_ID` and `HEARTH_GMAIL_CLIENT_SECRET` environment variables.
-
-### AI Providers & LAN Server Discovery
-
-Configure sorting and drafting independently in **Settings (`⌘,`) → AI** (**Classifier** and **General Intelligence** tabs) or in **Accounts & Connections**:
-
-- **On this Mac:** Connect to local servers such as **Ollama** (`11434`), **LM Studio** (`1234`), **llama.cpp** (`8080`, `8081`), or **vLLM** (`8000`).
-- **On your local network (LAN):** Point Hearth Mail at another machine on your network (for example `192.168.1.10:8081` or `studio.local:8081`).
-- **Cloud:** Use **Jev Cloud** (`https://api.typesafe.ai`, default model `jev-latest`) for classification, or any OpenAI-compatible API for drafting. API keys are saved in macOS Keychain.
-- **Off:** Disable classification and/or drafting for zero AI traffic.
-
-**Built-in LAN scanner:** In the setup wizard or **Settings (`⌘,`) → Accounts & Connections**, click **Scan this Mac** or enter a local host (such as `192.168.1.10` or `studio.local:8081`) and click **Scan host**. Scans run only when you click, refuse public hosts, probe Ollama (`11434`), LM Studio (`1234`), llama.cpp (`8080`, `8081`), and vLLM (`8000`), and let you assign discovered models with **Use for sorting** or **Use for drafting**.
-
-#### Strict URL Privacy Badges
-
-Every AI endpoint displays a non-editable privacy badge computed strictly from its URL:
-
-| Scope | Endpoint Host | Badge |
+| Platform | File | Notes |
 |---|---|---|
-| On this Mac | `127.0.0.1` (`127.0.0.0/8`), `::1`, `localhost`, `*.localhost`, or `off` | **Stays on this Mac** |
-| Local network | RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`, `fe80::/10`), IPv6 ULA (`fc00::/7`), `*.local` | **Stays on your network** |
-| Built-in Jev Cloud | `api.typesafe.ai` | **Jev Cloud** |
-| Other external host | Any other public host | **Sends email text to `<host>`** |
+| macOS, Apple Silicon | `Hearth-Mail-v*-macos-aarch64.dmg` | Signed with an Apple Developer ID and notarized by Apple. |
+| Windows 10/11, x64 | `Hearth-Mail-v*-windows-x86_64-setup.exe` | Signed. Installs for your user only, with no admin rights needed. |
 
-Settings are persisted to `~/Library/Application Support/Hearth Mail/config.toml` (without secrets). See [`CONTRACTS.md`](CONTRACTS.md) for the full configuration reference, fallback chains, and side-by-side compare mode.
+**Intel Macs are not supported.** Releases ship an Apple Silicon build only.
 
-## Privacy & Safety
+**macOS:** open the `.dmg` and drag **Hearth Mail** to **Applications**.
 
-- **Mail stays on your Mac:** Messages, threads, and local search indexes live in SQLite at `~/Library/Application Support/Hearth Mail/hearth.db`.
-- **Zero telemetry:** No analytics, crash reporting, tracking, or background phone-home calls.
-- **Secrets only in macOS Keychain:** Gmail OAuth credentials, OAuth tokens, and AI API keys live exclusively in macOS Keychain (`com.hearthmail.app`). `config.toml` stores only Keychain item references and rejects plaintext secret fields.
-- **Manual send only:** Only your own explicit Send creates a queued message, and nothing is ever sent without one; a user-confirmed send may wait out the undo delay before it goes out. AI drafting is strictly review-only and has no send capability.
-- **Tight outbound network controls:** Traffic goes only to Gmail, your chosen AI provider(s), and—unless **Local-only mode** is enabled—the GitHub Releases update check. Gmail and AI HTTP clients never follow redirects.
-- **What Left My Mac:** Every outbound request (provider, method, host, path without query strings or bodies, HTTP status, byte counts, and latency) is logged locally and visible live under **Settings (`⌘,`) → What Left My Mac**. You can export a secret-free config and network audit JSON from **Settings → Privacy**.
+**Windows:** run the installer. Windows SmartScreen may show "Windows protected your PC" while the app is new. Click **More info**, check the publisher, then click **Run anyway**.
 
-## Keyboard Shortcuts
+Once installed, Hearth Mail checks for updates on its own. You can also use **Check for Updates…** in the menu bar (**Hearth Mail** on macOS, **Edit** on Windows) or open **Settings → Updates**.
 
-Press `?` anytime inside Hearth Mail to view the in-app shortcuts HUD.
+## Connect your accounts
 
-### Navigation & Search
+Setup starts by asking for your mail provider. Hearth Mail connects directly to your provider; there is no Hearth server in between.
 
-| Action | Shortcut |
-|---|---|
-| Next / previous thread | `J` / `K` or `↓` / `↑` |
-| Previous / next Split Inbox category | `←` / `→` |
-| Open / focus selected thread | `Enter` |
-| Scroll thread reader down / up | `Space` / `⇧Space` |
-| Expand or collapse focused message / all messages *(in reader)* | `O` / `⇧O` |
-| All Inbox / Split Inbox tabs (`Important` … `Notifications`) | `0` / `1`–`5` |
-| All Accounts / switch to account 1–9 | `⌃0` / `⌃1`–`⌃9` |
-| Search local mail | `/` |
+- **Gmail and Google Workspace:** **Sign in with Google**, or **Use an app password**. Your own Google OAuth client is available under **Advanced**.
+- **iCloud, Fastmail, Yahoo and other IMAP providers:** IMAP/SMTP with an app password. Hearth Mail shows the steps to create one and tests the connection before saving.
 
-### Triage & Selection
+**About the Google sign-in warning:** Google has not yet verified Hearth Mail, so Google shows an "unverified app" warning when you sign in with Google. You can continue past it, or connect Gmail with an app password instead. Builds made from source don't include the built-in Google sign-in and use an app password or your own OAuth client. Forks must use their own Google OAuth client; see [`TRADEMARKS.md`](TRADEMARKS.md).
 
-| Action | Shortcut |
-|---|---|
-| Archive / unarchive | `E` |
-| Move to Trash | `#` |
-| Move to category | `V` |
-| Star / unstar | `S` |
-| Mark read / unread | `U` |
-| Toggle multi-select thread | `X` |
-| Extend range selection | `⇧J` / `⇧K` (or `⇧↓` / `⇧↑`) |
-| Undo last action *(also works in pop-out thread windows)* | `Z` |
-| Clear selection or close modal / search / Settings | `Esc` |
+## Privacy
 
-### Compose & Reply
+- **Your mail stays on your device.** Mail, drafts, signatures, contacts and the search index are stored in a local SQLite database: `~/Library/Application Support/Hearth Mail/` on macOS and `%APPDATA%\Hearth Mail` on Windows.
+- **Passwords and tokens are stored by the operating system:** macOS Keychain, or Windows Credential Manager.
+- **Hearth runs no mail servers.** Mail syncs between your computer and your provider.
+- **AI is optional and local by default.** If you point Hearth at a cloud AI provider with your own key, the mail text needed for sorting or drafting goes to that provider. Every AI endpoint shows a badge for where it runs ("Stays on this Mac" / "Stays on this PC", "Stays on your network" or "External Cloud"), and the composer always shows where AI requests go. **Local-only mode** blocks cloud AI and update checks.
+- **No telemetry.** No analytics, tracking or ads.
+- **Manual send only.** A message goes out only when you press Send. AI drafts are never sent on their own.
+- **What left your computer.** Every outbound request is logged locally under **Settings → What Left My Mac** (or **What Left My PC** on Windows). Outbound traffic goes to your mail provider, Google (for sign-in and, if granted, contacts), an AI provider only if you configured one, and GitHub for update and release-notes checks.
+
+Full details: [Privacy Policy](https://hearthmail.app/privacy.html).
+
+## Keyboard shortcuts
+
+Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+J`, `Ctrl+,`).
 
 | Action | Shortcut |
 |---|---|
-| Compose new message | `C` or `⌘N` |
+| Next / previous thread | `J` / `K` |
+| Archive | `E` |
 | Reply / Reply All / Forward | `R` / `A` / `F` |
-| Pop out Compose / Reply / selected Thread window | `⇧C` (or `⌘⇧N`) / `⇧R` / `⌘⇧O` |
-| Accept ghost-text AI reply *(local/LAN drafting; `Esc` dismisses)* | `Tab` |
-| Send message *(press once to confirm, again to send)* | `⌘↵` |
+| Compose | `C` or `⌘N` |
+| Move to Trash | `Delete` or `D` |
+| Star / mark read or unread | `S` / `U` |
+| Select thread / select all in view | `X` / `⌘A` |
+| Undo last action | `Z` |
+| Search | `/` |
+| Command palette | `⌘K` |
+| Go to Inbox / Archived / Starred / Drafts | `G` then `I` / `A` / `S` / `D` |
+| Send | `⌘↵` |
+| Ask AI (in compose) | `⌘J` |
+| Settings | `⌘,` |
 
-### Workspace & App
-
-| Action | Shortcut |
-|---|---|
-| Command Palette | `⌘K` |
-| Sync now | `⌘R` |
-| Open Settings | `⌘,` |
-| Toggle Light / Dark theme | `L` |
-| Toggle sidebar rail | `⌘⌥S` |
-| Zoom in / zoom out / actual size | `⌘=` / `⌘-` / `⌘0` |
-| Toggle Keyboard Shortcuts HUD | `?` |
-
-## Build from Source
+## Build from source
 
 ### Prerequisites
 
-- macOS (Apple Silicon) with Xcode Command Line Tools (`xcode-select --install`)
-- [Rust](https://rustup.rs/) (`cargo`, `rustc`) and Tauri CLI v2:
-  ```bash
-  cargo install tauri-cli --version "^2" --locked
-  ```
-- [Node.js](https://nodejs.org/) (22+) and [pnpm](https://pnpm.io/) (12+)
+- **macOS (Apple Silicon)** with Xcode Command Line Tools (`xcode-select --install`), or **Windows 10/11 (x64)** with the Microsoft C++ Build Tools and WebView2.
+- [Rust](https://rustup.rs/)
+- [Node.js](https://nodejs.org/) 22+ and [pnpm](https://pnpm.io/) 12 (the versions CI uses)
+- Tauri CLI v2: `cargo install tauri-cli --version "^2" --locked`
 
-### Run Locally
+### Run and build
 
 ```bash
 pnpm install
 
-# Launch the native desktop app in development mode (starts Vite automatically)
+# Run the app in development mode
 cargo tauri dev
 
-# Launch with synthetic demo accounts (no Gmail account or API key required)
+# Run with synthetic demo accounts (no mail account needed)
 HEARTH_DEMO_MODE=1 cargo tauri dev
-```
 
-For quick UI iteration in a browser, `pnpm dev` serves a synthetic demo inbox at `http://localhost:5173` (open `http://localhost:5173/?onboarding` to preview the setup wizard).
-
-### Test & Build
-
-```bash
-# Rust workspace tests and clippy
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-
-# Frontend typecheck, unit tests, and production bundle
-pnpm typecheck && pnpm test && pnpm build
-
-# End-to-end demo-mode CLI smoke test
-HEARTH_DEMO_MODE=1 HEARTH_DB_PATH=/tmp/hearth-smoke.db HEARTH_CONFIG_PATH=/tmp/hearth-smoke.toml \
-  cargo run -p hearth-mail -- --smoke-test
-```
-
-To build a local macOS `.app` bundle without the release updater signing key, disable updater artifact generation:
-
-```bash
+# Build a local bundle without the release updater signing key
 cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 ```
 
-This outputs `target/release/bundle/macos/Hearth Mail.app`.
+On macOS this produces `target/release/bundle/macos/Hearth Mail.app`. On Windows it produces the NSIS installer under `target/release/bundle/nsis/`.
 
-### Environment Overrides
-
-- `HEARTH_DEMO_MODE=1` — Seeds synthetic Personal and Work demo accounts with an in-memory secret store.
-- `HEARTH_DB_PATH` — Overrides the default SQLite path (`~/Library/Application Support/Hearth Mail/hearth.db`).
-- `HEARTH_CONFIG_PATH` — Overrides the default config path (`~/Library/Application Support/Hearth Mail/config.toml`).
-
-## Development & Releases
-
-- **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on pull requests to `main` and manual dispatch, executing frontend typechecks, tests, and builds alongside macOS Rust clippy, workspace tests, and the demo-mode `--smoke-test`.
-- **Releases ([`.github/workflows/release.yml`](.github/workflows/release.yml)):** Triggered manually on `main` to bump versions from Conventional Commits, build a Developer ID-signed, Apple-notarized, and stapled Apple Silicon `.dmg` and signed updater archive, and publish them with `latest.json` and `SHA256SUMS.txt` to GitHub Releases.
-
-For architecture details, SQLite schema, Rust traits, IPC commands, and full `config.toml` specifications, see [`CONTRACTS.md`](CONTRACTS.md).
-
-## Project Structure
-
-| Path | Description |
-|---|---|
-| [`src/`](src) | React 19 + TypeScript UI (`ui/`) and Tauri IPC contracts (`contracts/`) |
-| [`src-tauri/`](src-tauri) | Tauri 2 macOS app, IPC commands, sync scheduler, updater, LAN AI discovery, and attachments |
-| [`crates/`](crates) | Rust workspace crates: SQLite core, offline ops queue, Gmail sync, AI classification, and AI drafting |
-| [`public/`](public) | Static web assets |
-| [`site/`](site) | Public website for [hearthmail.app](https://hearthmail.app) (homepage, privacy policy, terms), deployed via GitHub Pages |
-| [`scripts/`](scripts) | Release automation scripts and tests |
-| [`design/`](design) | Design tokens and UI prototypes |
-| [`.github/workflows/`](.github/workflows) | CI and release GitHub Actions workflows |
-
-## Contributing
-
-Issues and pull requests are welcome. If your change updates schemas, config fields, or IPC contracts, review [`CONTRACTS.md`](CONTRACTS.md) first, and run the full check suite locally before opening a PR:
+### Test
 
 ```bash
 cargo test --workspace
@@ -270,8 +133,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 pnpm typecheck && pnpm test && pnpm build
 ```
 
+## Contributing
+
+Issues and pull requests are welcome. Run the test commands above before opening a PR. For architecture, the database schema and IPC contracts, see [`CONTRACTS.md`](CONTRACTS.md). The website source is in [`site/`](site).
+
 ## License
 
-Hearth Mail is licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). See [`LICENSE`](LICENSE) for the full license text.
+Hearth Mail is licensed under the **GNU Affero General Public License v3.0** ([`AGPL-3.0-only`](LICENSE)).
 
-For trademark guidelines and official Google OAuth client rules for forks and redistributions, see [`TRADEMARKS.md`](TRADEMARKS.md).
+For trademark guidelines and Google OAuth client rules for forks, see [`TRADEMARKS.md`](TRADEMARKS.md).
