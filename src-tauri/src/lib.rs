@@ -268,6 +268,20 @@ fn zoom_reset_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
     }
 }
 
+/// Returns the menu accelerator for `View -> Toggle Sidebar` on the given platform.
+///
+/// On macOS this stays `CmdOrCtrl+Alt+S` (`⌘⌥S`). On Windows, Win32's `TranslateAcceleratorW`
+/// cannot distinguish `AltGr` from `Ctrl+Alt`, so binding a native `Ctrl+Alt+S` accelerator
+/// would swallow `AltGr+S` characters (e.g. Polish `ś`) before WebView2 receives them.
+/// Plain `Ctrl+Alt+S` is still handled in the frontend with an `AltGraph` guard.
+fn sidebar_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
+    if is_macos {
+        Some("CmdOrCtrl+Alt+S")
+    } else {
+        None
+    }
+}
+
 fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let settings = MenuItemBuilder::with_id(MENU_ID_SETTINGS, MENU_LABEL_SETTINGS)
         .accelerator("CmdOrCtrl+,")
@@ -323,9 +337,11 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     }
     let zoom_reset = zoom_reset_builder.build(app)?;
 
-    let sidebar = MenuItemBuilder::with_id("view_sidebar", "Toggle Sidebar")
-        .accelerator("CmdOrCtrl+Alt+S")
-        .build(app)?;
+    let mut sidebar_builder = MenuItemBuilder::with_id("view_sidebar", "Toggle Sidebar");
+    if let Some(accel) = sidebar_accelerator_for_platform(cfg!(target_os = "macos")) {
+        sidebar_builder = sidebar_builder.accelerator(accel);
+    }
+    let sidebar = sidebar_builder.build(app)?;
     let list = MenuItemBuilder::with_id("view_list", "Toggle Thread List").build(app)?;
 
     let view_builder = SubmenuBuilder::new(app, "View")
@@ -930,6 +946,11 @@ mod tests {
         );
         assert_eq!(zoom_reset_accelerator_for_platform(true), Some("CmdOrCtrl+0"));
         assert_eq!(zoom_reset_accelerator_for_platform(false), None);
+        assert_eq!(
+            sidebar_accelerator_for_platform(true),
+            Some("CmdOrCtrl+Alt+S")
+        );
+        assert_eq!(sidebar_accelerator_for_platform(false), None);
     }
 
     #[test]

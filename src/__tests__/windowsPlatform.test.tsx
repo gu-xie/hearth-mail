@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,8 +20,10 @@ import {
   formatShortcut,
   formatUpdatesSubShortcut,
   getPlatform,
+  isAltGraph,
   isMac,
   isWindows,
+  matchesPlatformModAltKey,
   modKeyLabel,
   setPlatformOverrideForTest,
 } from "../ui/shared/platform";
@@ -33,6 +35,7 @@ import {
   buildCommandPaletteItems,
 } from "../ui/inbox";
 import { ComposeModal } from "../ui/compose";
+import { RichTextEditor, type RichTextEditorHandle } from "../ui/compose/RichTextEditor";
 import { SelectionToolbar } from "../ui/compose/SelectionToolbar";
 import {
   NetworkLogView,
@@ -405,6 +408,319 @@ describe("Windows platform support", () => {
     );
     expect(expandEvent.defaultPrevented).toBe(true);
     expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+  });
+
+  it("ignores AltGr chords and event.code fallback on Windows while preserving Mac ⌘⌥ matching", () => {
+    const altGrS = new KeyboardEvent("keydown", {
+      key: "ś",
+      code: "KeyS",
+      ctrlKey: true,
+      altKey: true,
+      modifierAltGraph: true,
+    });
+    const altGrKeyS = new KeyboardEvent("keydown", {
+      key: "s",
+      code: "KeyS",
+      ctrlKey: true,
+      altKey: true,
+      modifierAltGraph: true,
+    });
+    const codeOnlyS = new KeyboardEvent("keydown", {
+      key: "ś",
+      code: "KeyS",
+      ctrlKey: true,
+      altKey: true,
+    });
+    const plainCtrlAltS = new KeyboardEvent("keydown", {
+      key: "s",
+      code: "KeyS",
+      ctrlKey: true,
+      altKey: true,
+    });
+    const altGrC = new KeyboardEvent("keydown", {
+      key: "ć",
+      code: "KeyC",
+      ctrlKey: true,
+      altKey: true,
+      modifierAltGraph: true,
+    });
+    const altGrKeyC = new KeyboardEvent("keydown", {
+      key: "c",
+      code: "KeyC",
+      ctrlKey: true,
+      altKey: true,
+      modifierAltGraph: true,
+    });
+    const codeOnlyC = new KeyboardEvent("keydown", {
+      key: "ć",
+      code: "KeyC",
+      ctrlKey: true,
+      altKey: true,
+    });
+    const cedillaWinC = new KeyboardEvent("keydown", {
+      key: "ç",
+      code: "KeyC",
+      ctrlKey: true,
+      altKey: true,
+    });
+    const plainCtrlAltC = new KeyboardEvent("keydown", {
+      key: "c",
+      code: "KeyC",
+      ctrlKey: true,
+      altKey: true,
+    });
+
+    expect(isAltGraph(altGrS)).toBe(true);
+    expect(isAltGraph(plainCtrlAltS)).toBe(false);
+    expect(isAltGraph({})).toBe(false);
+
+    // Windows path: ignore AltGraph and match strictly on event.key (no event.code or macKeys fallback)
+    setPlatformOverrideForTest("windows");
+    expect(matchesPlatformModAltKey(altGrS, { key: "s", code: "KeyS" })).toBe(false);
+    expect(matchesPlatformModAltKey(altGrKeyS, { key: "s", code: "KeyS" })).toBe(false);
+    expect(matchesPlatformModAltKey(codeOnlyS, { key: "s", code: "KeyS" })).toBe(false);
+    expect(matchesPlatformModAltKey(plainCtrlAltS, { key: "s", code: "KeyS" })).toBe(true);
+
+    const codeBlockOpts = {
+      key: "c",
+      code: "KeyC",
+      macKeys: ["ç"],
+      allowCtrlOnMac: true,
+    } as const;
+    expect(matchesPlatformModAltKey(altGrC, codeBlockOpts)).toBe(false);
+    expect(matchesPlatformModAltKey(altGrKeyC, codeBlockOpts)).toBe(false);
+    expect(matchesPlatformModAltKey(codeOnlyC, codeBlockOpts)).toBe(false);
+    expect(matchesPlatformModAltKey(cedillaWinC, codeBlockOpts)).toBe(false);
+    expect(matchesPlatformModAltKey(plainCtrlAltC, codeBlockOpts)).toBe(true);
+
+    // macOS path: unchanged ⌘⌥ matching (including Option-produced glyphs and event.code fallback)
+    setPlatformOverrideForTest("macos");
+    const macCmdOptS = new KeyboardEvent("keydown", {
+      key: "ß",
+      code: "KeyS",
+      metaKey: true,
+      altKey: true,
+    });
+    const macOptOnlyS = new KeyboardEvent("keydown", {
+      key: "ß",
+      code: "KeyS",
+      altKey: true,
+    });
+    const macCmdOptC = new KeyboardEvent("keydown", {
+      key: "ç",
+      code: "KeyC",
+      metaKey: true,
+      altKey: true,
+    });
+    const macOptOnlyC = new KeyboardEvent("keydown", {
+      key: "ç",
+      code: "KeyC",
+      altKey: true,
+    });
+    expect(matchesPlatformModAltKey(macCmdOptS, { key: "s", code: "KeyS" })).toBe(true);
+    expect(matchesPlatformModAltKey(macOptOnlyS, { key: "s", code: "KeyS" })).toBe(false);
+    expect(matchesPlatformModAltKey(macCmdOptC, codeBlockOpts)).toBe(true);
+    expect(matchesPlatformModAltKey(macOptOnlyC, codeBlockOpts)).toBe(false);
+  });
+
+  it("lets AltGr+S pass untouched in SplitInboxView and search on Windows while keeping Ctrl+Alt+S and macOS ⌘⌥S working", async () => {
+    setPlatformOverrideForTest("windows");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+
+    await act(async () =>
+      root!.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          accounts={BROWSER_DEMO_ACCOUNTS}
+          threads={BROWSER_DEMO_THREADS}
+          api={{ enqueueOp: vi.fn(), undoOp: vi.fn() }}
+        />,
+      ),
+    );
+
+    const shell = document.querySelector(".app-shell")!;
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+
+    // Polish AltGr+S ("ś") on document must NOT toggle sidebar or preventDefault
+    const docAltGrS = await dispatchKey(
+      "ś",
+      { ctrlKey: true, altKey: true, code: "KeyS", modifierAltGraph: true },
+      document,
+    );
+    expect(docAltGrS.defaultPrevented).toBe(false);
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+
+    // Even when event.key is "s" with AltGraph active, it must NOT trigger
+    const docAltGrAsciiS = await dispatchKey(
+      "s",
+      { ctrlKey: true, altKey: true, code: "KeyS", modifierAltGraph: true },
+      document,
+    );
+    expect(docAltGrAsciiS.defaultPrevented).toBe(false);
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+
+    // Even without modifierAltGraph, event.code fallback is disabled on Windows so "ś" passes through
+    const docCodeOnlyS = await dispatchKey(
+      "ś",
+      { ctrlKey: true, altKey: true, code: "KeyS" },
+      document,
+    );
+    expect(docCodeOnlyS.defaultPrevented).toBe(false);
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+
+    // Open search ("/") and verify AltGr+S inside the search input is never swallowed
+    await dispatchKey("/", {}, document);
+    const searchInput = document.querySelector<HTMLInputElement>(".mail-search-main-input");
+    expect(searchInput).not.toBeNull();
+    searchInput!.focus();
+
+    const searchAltGrS = await dispatchKey(
+      "ś",
+      { ctrlKey: true, altKey: true, code: "KeyS", modifierAltGraph: true },
+      searchInput!,
+    );
+    expect(searchAltGrS.defaultPrevented).toBe(false);
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+
+    const searchAltGrC = await dispatchKey(
+      "ć",
+      { ctrlKey: true, altKey: true, code: "KeyC", modifierAltGraph: true },
+      searchInput!,
+    );
+    expect(searchAltGrC.defaultPrevented).toBe(false);
+
+    // Plain Ctrl+Alt+S (without AltGraph) still toggles the sidebar on Windows
+    const plainWinToggle = await dispatchKey(
+      "s",
+      { ctrlKey: true, altKey: true, code: "KeyS" },
+      document,
+    );
+    expect(plainWinToggle.defaultPrevented).toBe(true);
+    expect(shell.getAttribute("data-sidebar")).toBe("rail");
+
+    // macOS behavior remains untouched: ⌘⌥S (with key "ß" + code "KeyS") still toggles, ⌥S does not
+    setPlatformOverrideForTest("macos");
+    const macOptS = await dispatchKey(
+      "ß",
+      { altKey: true, code: "KeyS" },
+      document,
+    );
+    expect(macOptS.defaultPrevented).toBe(false);
+    expect(shell.getAttribute("data-sidebar")).toBe("rail");
+
+    const macCmdOptS = await dispatchKey(
+      "ß",
+      { metaKey: true, altKey: true, code: "KeyS" },
+      document,
+    );
+    expect(macCmdOptS.defaultPrevented).toBe(true);
+    expect(shell.getAttribute("data-sidebar")).toBe("expanded");
+  });
+
+  it("lets AltGr+C and AltGr+S pass untouched in RichTextEditor and SlashMenu on Windows while preserving Ctrl+Alt+C and macOS ⌘⌥C", async () => {
+    setPlatformOverrideForTest("windows");
+    const editorRef = createRef<RichTextEditorHandle>();
+
+    await act(async () =>
+      root!.render(
+        <RichTextEditor
+          ref={editorRef}
+          ariaLabel="Message body"
+          initialText="Polish text test"
+        />,
+      ),
+    );
+
+    const editorEl = container!.querySelector<HTMLElement>(".rich-text-editor-content")!;
+    expect(editorEl).not.toBeNull();
+
+    // AltGr+C ("ć") must NOT toggle code block and must NOT call preventDefault
+    const altGrC = await dispatchKey(
+      "ć",
+      { ctrlKey: true, altKey: true, code: "KeyC", modifierAltGraph: true },
+      editorEl,
+    );
+    expect(altGrC.defaultPrevented).toBe(false);
+    expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
+
+    // AltGr+C with key "c" and AltGraph active must also bypass TipTap's Mod-Alt-c keymap
+    const altGrAsciiC = await dispatchKey(
+      "c",
+      { ctrlKey: true, altKey: true, code: "KeyC", modifierAltGraph: true },
+      editorEl,
+    );
+    expect(altGrAsciiC.defaultPrevented).toBe(false);
+    expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
+
+    // Even without AltGraph modifier state, event.code fallback is disabled on Windows so "ć" passes through
+    const codeOnlyC = await dispatchKey(
+      "ć",
+      { ctrlKey: true, altKey: true, code: "KeyC" },
+      editorEl,
+    );
+    expect(codeOnlyC.defaultPrevented).toBe(false);
+    expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
+
+    // Open SlashMenu and verify AltGr+S ("ś") and AltGr+C ("ć") pass through untouched
+    await act(async () => {
+      editorRef.current!.replaceWithPlainText("/");
+    });
+    expect(container!.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
+
+    const slashAltGrS = await dispatchKey(
+      "ś",
+      { ctrlKey: true, altKey: true, code: "KeyS", modifierAltGraph: true },
+      editorEl,
+    );
+    expect(slashAltGrS.defaultPrevented).toBe(false);
+
+    const slashAltGrC = await dispatchKey(
+      "ć",
+      { ctrlKey: true, altKey: true, code: "KeyC", modifierAltGraph: true },
+      editorEl,
+    );
+    expect(slashAltGrC.defaultPrevented).toBe(false);
+    expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
+    expect(container!.querySelector('[data-testid="slash-menu"]')).not.toBeNull();
+
+    // Plain Ctrl+Alt+C (without AltGraph) still toggles code block on Windows
+    await act(async () => {
+      editorRef.current!.replaceWithPlainText("const ok = true;");
+    });
+    const plainWinC = await dispatchKey(
+      "c",
+      { ctrlKey: true, altKey: true, code: "KeyC" },
+      editorEl,
+    );
+    expect(plainWinC.defaultPrevented).toBe(true);
+    expect(editorRef.current!.getHtml()).toContain("<pre><code>");
+
+    // Toggle back to paragraph on Windows
+    const plainWinToggleOff = await dispatchKey(
+      "c",
+      { ctrlKey: true, altKey: true, code: "KeyC" },
+      editorEl,
+    );
+    expect(plainWinToggleOff.defaultPrevented).toBe(true);
+    expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
+
+    // macOS behavior remains untouched: Option+C ("ç") passes through, ⌘⌥C toggles code block
+    setPlatformOverrideForTest("macos");
+    const macOptC = await dispatchKey(
+      "ç",
+      { altKey: true, code: "KeyC" },
+      editorEl,
+    );
+    expect(macOptC.defaultPrevented).toBe(false);
+    expect(editorRef.current!.getHtml()).not.toContain("<pre><code>");
+
+    const macCmdOptC = await dispatchKey(
+      "ç",
+      { metaKey: true, altKey: true, code: "KeyC" },
+      editorEl,
+    );
+    expect(macCmdOptC.defaultPrevented).toBe(true);
+    expect(editorRef.current!.getHtml()).toContain("<pre><code>");
   });
 
   it("switches accounts with Ctrl+0..9 on Windows, prevents default on Ctrl+0, and never resets zoom", async () => {

@@ -192,3 +192,84 @@ export function isPlatformModOnly(event: {
     ? Boolean(event.ctrlKey && !event.metaKey)
     : Boolean(event.metaKey && !event.ctrlKey);
 }
+
+export interface AltGraphEventLike {
+  getModifierState?: (keyArg: string) => boolean;
+}
+
+/**
+ * Returns true when a KeyboardEvent has the AltGraph modifier active.
+ * On Windows keyboard layouts with AltGr (e.g. Polish, German, French), Chromium/WebView2
+ * reports AltGr chords with both ctrlKey and altKey set to true alongside AltGraph.
+ */
+export function isAltGraph(event: AltGraphEventLike): boolean {
+  return (
+    typeof event.getModifierState === "function" &&
+    Boolean(event.getModifierState("AltGraph"))
+  );
+}
+
+export interface ModAltShortcutEventLike extends AltGraphEventLike {
+  key: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+}
+
+export interface ModAltShortcutOptions {
+  /** Base ASCII key to match (case-insensitive), e.g. "s" or "c". */
+  key: string;
+  /** Physical KeyboardEvent.code fallback used on macOS (e.g. "KeyS", "KeyC"). Ignored on Windows. */
+  code: string;
+  /** Additional macOS Option-produced characters to match (e.g. ["ç"]). Ignored on Windows. */
+  macKeys?: readonly string[];
+  /**
+   * When true, accepts `metaKey || ctrlKey` on macOS (preserving existing editor behavior)
+   * instead of `metaKey && !ctrlKey`. On Windows always requires `ctrlKey && !metaKey`.
+   */
+  allowCtrlOnMac?: boolean;
+}
+
+/**
+ * Matches a platform Mod+Alt+<key> shortcut (⌘⌥<key> on macOS, Ctrl+Alt+<key> on Windows).
+ *
+ * - On Windows: ignores the event when AltGraph is active and matches strictly on `event.key`
+ *   (dropping `event.code` / macOS Option-glyph fallbacks) so AltGr text input such as Polish
+ *   `ś` / `ć` reaches inputs and editors untouched.
+ * - On macOS: preserves the exact existing matching behavior, including `event.code` and
+ *   Option-produced glyph fallbacks.
+ */
+export function matchesPlatformModAltKey(
+  event: ModAltShortcutEventLike,
+  options: ModAltShortcutOptions,
+): boolean {
+  if (event.isComposing || !event.altKey || event.shiftKey) {
+    return false;
+  }
+
+  const lower = event.key.toLowerCase();
+  const target = options.key.toLowerCase();
+
+  if (isWindows()) {
+    if (isAltGraph(event) || !isPlatformModOnly(event)) {
+      return false;
+    }
+    return lower === target;
+  }
+
+  const hasMacMod = options.allowCtrlOnMac
+    ? Boolean(event.metaKey || event.ctrlKey)
+    : isPlatformModOnly(event);
+  if (!hasMacMod) {
+    return false;
+  }
+
+  return (
+    lower === target ||
+    Boolean(options.macKeys?.some((macKey) => lower === macKey.toLowerCase())) ||
+    event.code === options.code
+  );
+}

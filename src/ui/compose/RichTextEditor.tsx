@@ -1,4 +1,9 @@
-import { formatShortcut } from "../shared/platform";
+import {
+  formatShortcut,
+  isAltGraph,
+  isWindows,
+  matchesPlatformModAltKey,
+} from "../shared/platform";
 import {
   forwardRef,
   useCallback,
@@ -1725,6 +1730,15 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         handleScrollToSelection() {
           return !canUseClientRects();
         },
+        handleDOMEvents: {
+          keydown(_view, event) {
+            // On Windows, AltGr is reported as Ctrl+Alt and would otherwise match
+            // ProseMirror/TipTap Mod-Alt-* keymaps (e.g. CodeBlock's Mod-Alt-c).
+            // Returning true skips ProseMirror's keydown dispatch without calling
+            // preventDefault(), so AltGr characters (e.g. Polish ś, ć) type normally.
+            return isWindows() && isAltGraph(event);
+          },
+        },
         handleKeyDown(_view, event) {
           const ed = editorRefInternal.current;
           if (!ed || disabledRef.current) return false;
@@ -1877,12 +1891,14 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             }
           }
 
-          // 6. Option+Cmd+C toggles code block (AC 7)
+          // 6. Option+Cmd+C (macOS) / Ctrl+Alt+C (Windows, excluding AltGr) toggles code block (AC 7)
           if (
-            hasMod &&
-            event.altKey &&
-            !event.shiftKey &&
-            (lower === "c" || lower === "ç" || event.code === "KeyC")
+            matchesPlatformModAltKey(event, {
+              key: "c",
+              code: "KeyC",
+              macKeys: ["ç"],
+              allowCtrlOnMac: true,
+            })
           ) {
             event.preventDefault();
             event.stopPropagation();
