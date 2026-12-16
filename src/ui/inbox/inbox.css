@@ -832,7 +832,9 @@
 }
 
 .thread-list-loading-more,
-.thread-list-load-error {
+.thread-list-load-error,
+.thread-list-load-more,
+.thread-list-end {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -840,6 +842,11 @@
   padding: var(--space-3);
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.thread-list-end {
+  font-size: var(--text-xs);
+  opacity: 0.75;
 }
 
 .thread-list-spinner {

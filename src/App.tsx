@@ -117,6 +117,7 @@ import {
   isEditableEventTarget,
   isModalOrPopoverTarget,
 } from "./ui/inbox/useInboxShortcuts";
+import { mergeThreadPages } from "./ui/inbox/virtualization";
 import {
   StorageMigrationOverlay,
   StorageRecoveryScreen,
@@ -394,6 +395,9 @@ function MainApp() {
   const [hasOlderThreads, setHasOlderThreads] = useState(false);
   const [loadingOlderThreads, setLoadingOlderThreads] = useState(false);
   const [olderThreadsError, setOlderThreadsError] = useState(false);
+  const threadsRef = useRef<Thread[]>(threads);
+  threadsRef.current = threads;
+  const loadingOlderRef = useRef(false);
   const loadedThreadCount = useRef(100);
   const loadGeneration = useRef(0);
   const spamLoadGeneration = useRef(0);
@@ -449,36 +453,51 @@ function MainApp() {
   }, []);
   const loadInboxPages = useCallback(async () => {
     const generation = ++loadGeneration.current;
-    const rows: Thread[] = [];
+    let rows: Thread[] = [];
     let page: Thread[] = [];
+    let addedCount = 0;
     do {
       const last = rows[rows.length - 1];
       page = await hearthApi.listThreads({ limit: 100, before: last ? [last.last_message_at, last.id] : null });
-      rows.push(...page);
-    } while (page.length === 100 && rows.length < loadedThreadCount.current);
+      const merged = mergeThreadPages(rows, page);
+      rows = merged.threads;
+      addedCount = merged.addedCount;
+    } while (page.length === 100 && addedCount > 0 && rows.length < loadedThreadCount.current);
     if (generation === loadGeneration.current) {
       loadedThreadCount.current = Math.max(100, rows.length);
-      setHasOlderThreads(page.length === 100);
+      setHasOlderThreads(page.length === 100 && addedCount > 0);
       setThreads(rows);
     }
     return rows;
   }, []);
   const loadOlderThreads = useCallback(async () => {
-    if (loadingOlderThreads) return;
+    if (loadingOlderRef.current) return;
+    const currentThreads = threadsRef.current;
+    const last = currentThreads[currentThreads.length - 1];
+    if (!last) {
+      setHasOlderThreads(false);
+      return;
+    }
     const generation = loadGeneration.current;
+    loadingOlderRef.current = true;
     setLoadingOlderThreads(true);
     setOlderThreadsError(false);
     try {
-      const last = threads[threads.length - 1];
-      if (!last) return;
       const page = await hearthApi.listThreads({ limit: 100, before: [last.last_message_at, last.id] });
       if (generation !== loadGeneration.current) return;
-      loadedThreadCount.current += page.length;
-      setHasOlderThreads(page.length === 100);
-      setThreads((previous) => [...previous, ...page.filter((thread) => !previous.some((item) => item.id === thread.id))]);
+      const preview = mergeThreadPages(threadsRef.current, page);
+      loadedThreadCount.current += preview.addedCount;
+      setHasOlderThreads(page.length === 100 && preview.addedCount > 0);
+      setThreads((previous) => {
+        const merged = mergeThreadPages(previous, page);
+        return merged.addedCount > 0 ? merged.threads : previous;
+      });
     } catch { setOlderThreadsError(true); }
-    finally { setLoadingOlderThreads(false); }
-  }, [loadingOlderThreads, threads]);
+    finally {
+      loadingOlderRef.current = false;
+      setLoadingOlderThreads(false);
+    }
+  }, []);
   const searchLocalThreads = useCallback((query: ListThreadsRequest) => hearthApi.listThreads(query), []);
   const [configReady, setConfigReady] = useState(!tauri);
   const [startupOnboardingChecked, setStartupOnboardingChecked] = useState(!tauri);
