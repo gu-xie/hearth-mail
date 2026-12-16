@@ -119,8 +119,9 @@
           Gmail category labels, local Updates sub-label and Needs Reply assignments, pending
           offline triage operations, and the local outbound network audit log are stored on your
           computer in <code>~/Library/Application Support/Hearth Mail/</code> on macOS, or
-          <code>%APPDATA%\Hearth Mail\</code> on Windows (in <code>hearth.db</code>). Category
-          changes stay local and are never written back to Gmail.
+          <code>%LOCALAPPDATA%\Hearth Mail\</code> on Windows (in <code>hearth.db</code>; window
+          layout state on Windows is also stored locally there). Category changes stay local and
+          are never written back to Gmail.
         </li>
         <li>
           <strong>macOS Keychain, or Windows Credential Manager on Windows:</strong> Google OAuth
@@ -133,7 +134,8 @@
           <strong>Local configuration file:</strong> Non-secret preferences (layout, privacy
           toggles, AI profile URLs and credential store item references) are stored in
           <code>~/Library/Application Support/Hearth Mail/config.toml</code> on macOS, or
-          <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows.
+          <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows (small settings stay in
+          Roaming AppData).
         </li>
         <li>
           <strong>Temporary attachment previews:</strong> When you preview an attachment, Hearth
@@ -331,9 +333,9 @@
           <strong>Full local removal:</strong> To remove all local Hearth Mail data and settings
           from your computer, quit Hearth Mail, delete
           <code>~/Library/Application Support/Hearth Mail/</code> on macOS, or
-          <code>%APPDATA%\Hearth Mail\</code> on Windows, and delete any remaining
-          <code>com.hearthmail.app</code> items in macOS Keychain, or Windows Credential Manager on
-          Windows.
+          <code>%LOCALAPPDATA%\Hearth Mail\</code> and <code>%APPDATA%\Hearth Mail\</code> on
+          Windows, and delete any remaining <code>com.hearthmail.app</code> items in macOS
+          Keychain, or Windows Credential Manager on Windows.
         </li>
       </ul>
 

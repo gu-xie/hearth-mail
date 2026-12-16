@@ -17,7 +17,7 @@ fn geometry_path(app: &AppHandle, kind: &str) -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let _ = app;
-        crate::state::resolve_app_data_dir().map(|dir| geometry_file_in_dir(&dir, kind))
+        crate::state::resolve_local_data_dir().map(|dir| geometry_file_in_dir(&dir, kind))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -212,8 +212,8 @@ mod tests {
     }
 
     #[test]
-    fn geometry_file_lives_directly_in_app_data_dir() {
-        let win_dir = std::path::PathBuf::from(r"C:\Users\alex\AppData\Roaming").join("Hearth Mail");
+    fn geometry_file_lives_directly_in_local_data_dir_on_windows() {
+        let win_dir = std::path::PathBuf::from(r"C:\Users\alex\AppData\Local").join("Hearth Mail");
         assert_eq!(
             geometry_file_in_dir(&win_dir, "thread"),
             win_dir.join("thread-window.json")

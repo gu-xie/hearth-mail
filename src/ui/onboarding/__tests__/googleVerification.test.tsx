@@ -362,7 +362,13 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(privacyText).toContain("macOS and Windows email client");
     expect(privacyText).toContain("macOS Keychain, or Windows Credential Manager on Windows");
     expect(privacyText).toContain(
-      "~/Library/Application Support/Hearth Mail/ on macOS, or %APPDATA%\\Hearth Mail\\ on Windows",
+      "~/Library/Application Support/Hearth Mail/ on macOS, or %LOCALAPPDATA%\\Hearth Mail\\ on Windows",
+    );
+    expect(privacyText).toContain(
+      "~/Library/Application Support/Hearth Mail/config.toml on macOS, or %APPDATA%\\Hearth Mail\\config.toml on Windows",
+    );
+    expect(privacyText).toContain(
+      "%LOCALAPPDATA%\\Hearth Mail\\ and %APPDATA%\\Hearth Mail\\ on Windows",
     );
     expect(privacyText).toContain(
       "Disconnect also deletes the Google contacts Hearth Mail imported for that account.",
