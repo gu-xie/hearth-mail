@@ -4,6 +4,7 @@ pub mod contact_index;
 pub mod db;
 pub mod db_crypto;
 pub mod draft_attachments;
+pub mod draft_sync;
 pub mod error;
 pub mod mime_builder;
 pub mod outbox;
@@ -45,7 +46,8 @@ pub use db::{
     inspect_schema_version_in_conn, refile_inbox_threads_for_sender_rule_conn,
     resolve_gmail_category_for_thread_conn, resolve_visible_category_id_conn,
     restore_sender_rule_conn, sent_backfill_metadata_key, set_account_tab_source_conn,
-    upsert_sender_rule_conn, Database, LATEST_MIGRATION_VERSION, METADATA_NEEDS_V4_RECLASSIFY,
+    upsert_sender_rule_conn, Database, LATEST_MIGRATION_VERSION,
+    METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN, METADATA_NEEDS_V4_RECLASSIFY,
     METADATA_NEEDS_V6_RECLASSIFY, METADATA_SENT_BACKFILL_DONE_PREFIX, METADATA_SNIPPET_CLEANUP_V1,
     METADATA_SNIPPET_CLEANUP_V2,
 };
@@ -71,14 +73,21 @@ pub use draft_attachments::{
     update_draft_attachment, DraftAttachmentBytes, DraftAttachmentInsert, DraftAttachmentRecord,
     DraftAttachmentUpdate, OrphanSweepSummary, SendQueueAttachmentCounts,
 };
+pub use draft_sync::{
+    complete_draft_sync_disclosure, dismiss_account_draft_sync_notice,
+    ensure_account_draft_sync_row, force_disable_account_draft_sync_in_conn, get_draft_sync_state,
+    is_account_draft_sync_active, is_draft_sync_disclosure_shown, set_account_draft_sync,
+    AccountDraftSyncOverride, AccountDraftSyncSetting, DraftSyncState,
+};
 pub use error::{HearthError, ProviderErrorKind, Result};
 pub use mime_builder::{
     base64_decode_lenient, base64_encode_mime_wrapped, base64_encode_standard,
-    base64url_encode_no_pad, build_rfc822_message, encode_rfc2047_b_words, encode_rfc5987_value,
-    encoded_part_size, estimate_encoded_message_size, format_mime_filename_params,
-    normalize_bare_content_id, sha256_bytes, sha256_hex, OutboundMimeOptions,
-    MAX_ATTACHMENT_COUNT, MAX_ENCODED_MESSAGE_BYTES, MESSAGE_HEADER_OVERHEAD_BYTES,
-    PART_HEADER_OVERHEAD_BYTES, SIZE_DISPLAY_THRESHOLD_BYTES, SIZE_WARNING_THRESHOLD_BYTES,
+    base64url_encode_no_pad, build_rfc822_draft_message, build_rfc822_message,
+    encode_rfc2047_b_words, encode_rfc5987_value, encoded_part_size, estimate_encoded_message_size,
+    format_mime_filename_params, normalize_bare_content_id, sha256_bytes, sha256_hex,
+    DraftMimeInput, OutboundMimeOptions, MAX_ATTACHMENT_COUNT, MAX_ENCODED_MESSAGE_BYTES,
+    MESSAGE_HEADER_OVERHEAD_BYTES, PART_HEADER_OVERHEAD_BYTES, SIZE_DISPLAY_THRESHOLD_BYTES,
+    SIZE_WARNING_THRESHOLD_BYTES,
 };
 pub use outbox::{
     begin_send_intent, compute_body_hash, count_in_flight_send_intents, get_send_intent,

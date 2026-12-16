@@ -135,3 +135,7 @@ export * from "./composeHtml";
 export * from "./helpers";
 export * from "./sendLaterTime";
 export { SendLaterMenu, type SendLaterMenuProps } from "./SendLaterMenu";
+export {
+  DraftSyncDisclosureModal,
+  type DraftSyncDisclosureModalProps,
+} from "./DraftSyncDisclosureModal";

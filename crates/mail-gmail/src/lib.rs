@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod batch;
 pub mod client_config;
 pub mod crypto;
+pub mod drafts;
 pub mod mime;
 pub mod network;
 pub mod oauth;
@@ -60,6 +61,10 @@ pub use crate::client_config::{
 pub use crate::crypto::{
     base64_decode_lenient, base64url_encode_no_pad, compute_pkce_challenge_s256,
     generate_oauth_state, generate_pkce_s256, sha256, PkceChallenge,
+};
+pub use crate::drafts::{
+    GmailDraftDetail, GmailDraftListItem, GmailDraftPartDescriptor, GmailDraftWriteInput,
+    GmailDraftWriteResult,
 };
 pub use crate::network::{InMemoryNetworkLogSink, NetworkLogSink as GmailNetworkLogSink};
 pub use crate::oauth::{
@@ -328,8 +333,10 @@ impl GmailProvider {
         purpose: NetworkLogPurpose,
         body_len: usize,
     ) -> Result<&reqwest::Client> {
-        if purpose == NetworkLogPurpose::MailSend
-            && body_len > GMAIL_LARGE_SEND_TIMEOUT_THRESHOLD_BYTES
+        if matches!(
+            purpose,
+            NetworkLogPurpose::MailSend | NetworkLogPurpose::MailMutation
+        ) && body_len > GMAIL_LARGE_SEND_TIMEOUT_THRESHOLD_BYTES
         {
             self.send_http.as_ref().map_err(|message| HearthError::Provider {
                 provider: self.id().to_string(),

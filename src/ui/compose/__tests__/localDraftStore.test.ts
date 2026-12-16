@@ -5,17 +5,24 @@ import { afterEach, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import {
   acquireDraft,
+  areDraftContentsEquivalent,
+  computeNormalizedDraftContentHash,
   deleteLocalDraft,
   draftIdForAccount,
   listAllLocalDrafts,
   localDraftId,
   migrateOwnedDraft,
+  migrateOwnedDraftWithMeta,
   mutateOwnedDraft,
   newComposeId,
+  patchLocalDraftSyncState,
   readLocalDraft,
+  removeDraftDeletedInGmail,
   resolveDraftBody,
   resolveDraftConflict,
+  restoreDeletedGmailDraft,
   restoreDeletedLocalDraft,
+  restoreQueuedSendToLocalDraft,
   savePendingAiReply,
   softDeleteLocalDraft,
   subscribeLocalDraftsChanged,
@@ -452,6 +459,342 @@ it("exposes saveStatus, lastSavedAt, saveNow(), and conflictDetected on useLocal
     });
     expect(latestRef.current?.owned).toBe(false);
     expect(latestRef.current?.conflictDetected).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it("computes normalized draft content hashes ignoring recipient ordering/case, plain HTML wrappers, and ephemeral image IDs", () => {
+  const hashA = computeNormalizedDraftContentHash({
+    toRaw: "Bob <BOB@EXAMPLE.COM>, alice@example.com",
+    ccRaw: "carol@example.com",
+    bccRaw: "",
+    subject: "  Weekly   Update ",
+    bodyText: "Hello team\r\nLine two  ",
+    bodyHtml: '<div dir="ltr">Hello team<br>Line two</div>',
+    attachments: [
+      { id: "att-a", filename: "Spec.PDF", inline: false, sizeBytes: 1024, sha256: "ABCD1234" },
+      { id: "att-b", filename: "Chart.PNG", inline: true, sizeBytes: 512, sha256: "EF567890" },
+    ],
+  });
+  const hashB = computeNormalizedDraftContentHash({
+    toRaw: "alice@example.com, bob@example.com",
+    ccRaw: "CAROL@example.com",
+    bccRaw: "",
+    subject: "Weekly Update",
+    bodyText: "Hello team\nLine two",
+    bodyHtml: "<p>Hello team</p><p>Line two</p>",
+    attachments: [
+      { id: "att-9", filename: "chart.png", inline: true, sizeBytes: 512, sha256: "ef567890" },
+      { id: "att-8", filename: "spec.pdf", inline: false, sizeBytes: 1024, sha256: "abcd1234" },
+    ],
+  });
+  expect(hashA).toBe(hashB);
+
+  // Rich inline image HTML with different ephemeral attachment IDs still matches by CID + alt + width.
+  const imgHashA = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Screenshot",
+    bodyText: "See image",
+    bodyHtml:
+      '<p>See image</p><img data-hearth-attachment-id="local-1" data-hearth-cid="img-1@hearth" alt="Graph" width="400">',
+  });
+  const imgHashB = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Screenshot",
+    bodyText: "See image",
+    bodyHtml:
+      '<p>See image</p><img data-hearth-attachment-id="remote-99" data-hearth-cid="IMG-1@HEARTH" alt="Graph" width="400">',
+  });
+  expect(imgHashA).toBe(imgHashB);
+
+  // Genuine content difference yields a different hash.
+  const differentHash = computeNormalizedDraftContentHash({
+    toRaw: "sam@example.com",
+    subject: "Screenshot",
+    bodyText: "Different text",
+    bodyHtml: "<p>Different text</p>",
+  });
+  expect(differentHash).not.toBe(imgHashA);
+
+  // SHA-256 mismatch detects same-filename same-size different bytes when both sides provide sha256.
+  expect(
+    areDraftContentsEquivalent(
+      {
+        subject: "Doc",
+        bodyText: "Hi",
+        attachments: [{ id: "1", filename: "a.pdf", inline: false, sizeBytes: 100 }],
+      },
+      {
+        subject: "Doc",
+        bodyText: "Hi",
+        attachments: [{ id: "2", filename: "a.pdf", inline: false, sizeBytes: 100 }],
+      },
+      {
+        leftSha256ById: { "1": "aaa" },
+        rightSha256ById: { "2": "bbb" },
+      },
+    ),
+  ).toBe(false);
+});
+
+it("atomically preserves sync metadata across editor writes, guards stale pushes, and strips linkage on account switch", async () => {
+  setup();
+  const id = newComposeId("acct-a");
+  const initial: ComposeLocalDraft = {
+    accountId: "acct-a",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Sync test",
+    bodyText: "Version 1",
+    tone: "concise",
+    instruction: "",
+  };
+  await acquireDraft(id, "editor-1");
+  await mutateOwnedDraft(id, "editor-1", initial, "write");
+
+  const hashV1 = computeNormalizedDraftContentHash(initial);
+  await patchLocalDraftSyncState(id, {
+    gmailDraftId: "gd-1",
+    lastSyncedGmailMessageId: "gm-1",
+    lastSyncedAtMs: 10_000,
+    lastSyncedContentHash: hashV1,
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  });
+
+  // Editor writes Version 2 WITHOUT sync fields -> existing sync linkage is preserved and marked dirty!
+  const v2: ComposeLocalDraft = { ...initial, bodyText: "Version 2" };
+  await mutateOwnedDraft(id, "editor-1", v2, "write");
+  const afterV2 = await readLocalDraft<ComposeLocalDraft>(id);
+  expect(afterV2?.gmailDraftId).toBe("gd-1");
+  expect(afterV2?.lastSyncedGmailMessageId).toBe("gm-1");
+  expect(afterV2?.localDirtySinceSync).toBe(true);
+
+  // Stale push for V1 completes after V2 was written -> must keep localDirtySinceSync: true!
+  await patchLocalDraftSyncState(
+    id,
+    {
+      gmailDraftId: "gd-1",
+      lastSyncedGmailMessageId: "gm-2",
+      lastSyncedAtMs: 11_000,
+      lastSyncedContentHash: hashV1,
+      localDirtySinceSync: false,
+      syncStatus: "synced",
+    },
+    { expectedContentHash: hashV1 },
+  );
+  const afterStalePatch = await readLocalDraft<ComposeLocalDraft>(id);
+  expect(afterStalePatch?.localDirtySinceSync).toBe(true);
+  expect(afterStalePatch?.syncStatus).toBe("idle");
+  expect(afterStalePatch?.lastSyncedGmailMessageId).toBe("gm-2");
+
+  // Switching From account strips Gmail linkage and returns previousGmailDraft for cleanup.
+  const destId = draftIdForAccount(id, "acct-b");
+  const migrated = await migrateOwnedDraftWithMeta(
+    id,
+    destId,
+    "editor-1",
+    { ...v2, accountId: "acct-b" },
+    true,
+  );
+  expect(migrated).toEqual({
+    ok: true,
+    previousGmailDraft: { accountId: "acct-a", gmailDraftId: "gd-1" },
+  });
+  const destRecord = await readLocalDraft<ComposeLocalDraft>(destId);
+  expect(destRecord?.gmailDraftId).toBeUndefined();
+  expect(destRecord?.lastSyncedGmailMessageId).toBeUndefined();
+  expect(destRecord?.localDirtySinceSync).toBe(true);
+});
+
+it("handles Gmail conflict resolution (keep_this, keep_other, keep_both), deleted-in-Gmail, canceled-schedule sync, and live useLocalDraft syncMeta", async () => {
+  setup();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const makeGmailConflicted = (localBody: string, remoteBody: string): ComposeLocalDraft => ({
+    accountId: "acct-1",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Launch plan",
+    bodyText: localBody,
+    bodyHtml: `<p>${localBody}</p>`,
+    tone: "concise",
+    instruction: "",
+    updatedAt: 5_000,
+    gmailDraftId: "gd-conflict",
+    lastSyncedGmailMessageId: "gm-old",
+    localDirtySinceSync: true,
+    syncStatus: "idle",
+    gmailConflict: {
+      gmailDraftId: "gd-conflict",
+      gmailMessageId: "gm-remote",
+      toRaw: "sam@example.com",
+      ccRaw: "pat@example.com",
+      bccRaw: "",
+      subject: "Launch plan (Gmail)",
+      bodyText: remoteBody,
+      bodyHtml: `<p>${remoteBody}</p>`,
+      remoteDraftStorageId: "remote:gd-conflict",
+      updatedAtMs: 7_000,
+      detectedAtMs: 7_500,
+    },
+  });
+
+  // listAllLocalDrafts exposes gmailConflict and marks hasConflict: true
+  const idKeepThis = newComposeId("acct-1");
+  await writeLocalDraft(idKeepThis, makeGmailConflicted("Local edit", "Gmail edit"));
+  const listedBefore = await listAllLocalDrafts(["acct-1"]);
+  expect(listedBefore[0].hasConflict).toBe(true);
+  expect(listedBefore[0].gmailConflict?.gmailMessageId).toBe("gm-remote");
+
+  // 1. keep_this — preserves active composer lease so open editor stays owned
+  expect((await acquireDraft(idKeepThis, "open-composer")).acquired).toBe(true);
+  const resThis = await resolveDraftConflict(idKeepThis, "keep_this");
+  expect(resThis.wasGmailConflict).toBe(true);
+  expect(resThis.discardedRemoteStorageId).toBe("remote:gd-conflict");
+  expect(await mutateOwnedDraft(idKeepThis, "open-composer", undefined, "renew")).toBe(true);
+  const afterThis = await readLocalDraft<ComposeLocalDraft>(idKeepThis);
+  expect(afterThis?.bodyText).toBe("Local edit");
+  expect(afterThis?.gmailConflict).toBeUndefined();
+  expect(afterThis?.lastSyncedGmailMessageId).toBe("gm-remote");
+  expect(afterThis?.localDirtySinceSync).toBe(true);
+
+  // 2. keep_other ("Keep Gmail version") — preserves active composer lease
+  const idKeepOther = newComposeId("acct-1");
+  await writeLocalDraft(idKeepOther, makeGmailConflicted("Local edit", "Gmail edit"));
+  expect((await acquireDraft(idKeepOther, "open-composer")).acquired).toBe(true);
+  const resOther = await resolveDraftConflict(idKeepOther, "keep_other");
+  expect(resOther.wasGmailConflict).toBe(true);
+  expect(resOther.adoptRemoteStorageId).toBe("remote:gd-conflict");
+  expect(await mutateOwnedDraft(idKeepOther, "open-composer", undefined, "renew")).toBe(true);
+  const afterOther = await readLocalDraft<ComposeLocalDraft>(idKeepOther);
+  expect(afterOther?.subject).toBe("Launch plan (Gmail)");
+  expect(afterOther?.ccRaw).toBe("pat@example.com");
+  expect(afterOther?.bodyText).toBe("Gmail edit");
+  expect(afterOther?.gmailConflict).toBeUndefined();
+  expect(afterOther?.localDirtySinceSync).toBe(false);
+  expect(afterOther?.syncStatus).toBe("synced");
+
+  // 3. keep_both — preserves active composer lease
+  const idKeepBoth = newComposeId("acct-1");
+  await writeLocalDraft(idKeepBoth, makeGmailConflicted("Local edit", "Gmail edit"));
+  expect((await acquireDraft(idKeepBoth, "open-composer")).acquired).toBe(true);
+  const resBoth = await resolveDraftConflict(idKeepBoth, "keep_both");
+  expect(resBoth.wasGmailConflict).toBe(true);
+  expect(resBoth.copyId).toBeTruthy();
+  expect(resBoth.copyAdoptRemoteStorageId).toBe("remote:gd-conflict");
+  expect(await mutateOwnedDraft(idKeepBoth, "open-composer", undefined, "renew")).toBe(true);
+  const localAfterBoth = await readLocalDraft<ComposeLocalDraft>(idKeepBoth);
+  const copyAfterBoth = await readLocalDraft<ComposeLocalDraft>(resBoth.copyId!);
+  expect(localAfterBoth?.bodyText).toBe("Local edit");
+  expect(localAfterBoth?.gmailDraftId).toBeUndefined();
+  expect(localAfterBoth?.localDirtySinceSync).toBe(true);
+  expect(copyAfterBoth?.bodyText).toBe("Gmail edit");
+  expect(copyAfterBoth?.gmailDraftId).toBe("gd-conflict");
+  expect(copyAfterBoth?.lastSyncedGmailMessageId).toBe("gm-remote");
+  expect(copyAfterBoth?.localDirtySinceSync).toBe(false);
+  expect(copyAfterBoth?.syncStatus).toBe("synced");
+
+  // removeDraftDeletedInGmail: clean -> deletes & returns snapshot; restoreDeletedGmailDraft strips link & marks dirty
+  const cleanDeleted = await removeDraftDeletedInGmail(resBoth.copyId!);
+  expect(cleanDeleted.shouldReupload).toBe(false);
+  expect(cleanDeleted.deletedSnapshot?.id).toBe(resBoth.copyId);
+  expect(await readLocalDraft(resBoth.copyId!)).toBeUndefined();
+  expect(await restoreDeletedGmailDraft(cleanDeleted.deletedSnapshot!)).toBe(true);
+  const restoredFromGmailDelete = await readLocalDraft<ComposeLocalDraft>(resBoth.copyId!);
+  expect(restoredFromGmailDelete?.gmailDraftId).toBeUndefined();
+  expect(restoredFromGmailDelete?.localDirtySinceSync).toBe(true);
+
+  // restoreQueuedSendToLocalDraft (AC 80 cancel schedule): clears gmailDraftId and marks dirty for sync
+  const restoredScheduled = await restoreQueuedSendToLocalDraft({
+    id: "q-1",
+    account_id: "acct-1",
+    draft_id: null,
+    kind: "new",
+    scheduled: true,
+    send_at: "2026-12-17T09:00:00Z",
+    request: {
+      account_id: "acct-1",
+      to: [{ email: "sam@example.com" }],
+      cc: [],
+      bcc: [],
+      subject: "Canceled schedule",
+      body_text: "Back to draft",
+      gmail_draft_id: "stale-gd-9",
+      user_confirmed_send: true,
+    },
+  });
+  const storedRestored = await readLocalDraft<ComposeLocalDraft>(restoredScheduled.draftId);
+  expect(storedRestored?.gmailDraftId).toBeUndefined();
+  expect(storedRestored?.localDirtySinceSync).toBe(true);
+
+  // restoreQueuedSendToLocalDraft (AC 81 undo delayed send, scheduled: false): preserves live gmailDraftId so no duplicate is created
+  const restoredUndoSend = await restoreQueuedSendToLocalDraft({
+    id: "q-2",
+    account_id: "acct-1",
+    draft_id: null,
+    kind: "new",
+    scheduled: false,
+    request: {
+      account_id: "acct-1",
+      to: [{ email: "sam@example.com" }],
+      cc: [],
+      bcc: [],
+      subject: "Undone delayed send",
+      body_text: "Still linked to original Gmail draft",
+      gmail_draft_id: "live-gd-42",
+      user_confirmed_send: true,
+    },
+  });
+  const storedUndoSend = await readLocalDraft<ComposeLocalDraft>(restoredUndoSend.draftId);
+  expect(storedUndoSend?.gmailDraftId).toBe("live-gd-42");
+  expect(storedUndoSend?.localDirtySinceSync).toBe(true);
+
+  // useLocalDraft reflects live syncMeta updates from patchLocalDraftSyncState
+  const liveId = newComposeId("acct-1");
+  const liveDraft: ComposeLocalDraft = {
+    accountId: "acct-1",
+    toRaw: "sam@example.com",
+    ccRaw: "",
+    bccRaw: "",
+    subject: "Live sync status",
+    bodyText: "Initial",
+    tone: "concise",
+    instruction: "",
+  };
+  await writeLocalDraft(liveId, liveDraft);
+  const hookRef: { current: ReturnType<typeof useLocalDraft<ComposeLocalDraft>> | null } = {
+    current: null,
+  };
+  function SyncHarness() {
+    hookRef.current = useLocalDraft<ComposeLocalDraft>(liveId, liveDraft, () => {});
+    return createElement("div", null, hookRef.current.syncMeta.syncStatus);
+  }
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(createElement(SyncHarness));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(hookRef.current?.syncMeta.syncStatus).toBe("idle");
+
+    await act(async () => {
+      await patchLocalDraftSyncState(liveId, {
+        gmailDraftId: "gd-live",
+        syncStatus: "synced",
+        lastSyncedAtMs: 20_000,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(hookRef.current?.syncMeta.syncStatus).toBe("synced");
+    expect(hookRef.current?.syncMeta.gmailDraftId).toBe("gd-live");
   } finally {
     act(() => root.unmount());
     host.remove();

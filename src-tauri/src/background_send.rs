@@ -180,6 +180,30 @@ pub async fn run_background_send_with_deps(
     dwell_window: Duration,
     now_override: Option<DateTime<Utc>>,
 ) -> BackgroundSendRunOutcome {
+    run_background_send_inner(
+        db_path,
+        config_path,
+        secrets,
+        notifier,
+        provider_override,
+        None,
+        dwell_window,
+        now_override,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_background_send_inner(
+    db_path: &Path,
+    config_path: &Path,
+    secrets: Arc<dyn SecretStore>,
+    notifier: &dyn BackgroundSendNotifier,
+    provider_override: Option<Arc<dyn MailProvider>>,
+    gmail_provider_override: Option<Arc<hearth_mail_gmail::GmailProvider>>,
+    dwell_window: Duration,
+    now_override: Option<DateTime<Utc>>,
+) -> BackgroundSendRunOutcome {
     // 1. Respect user setting immediately before touching locks, Keychain, or SQLite (AC 99).
     let cfg = match load_or_default_config(config_path) {
         Ok(c) => c,
@@ -255,7 +279,7 @@ pub async fn run_background_send_with_deps(
         }
     };
 
-    let state = match AppState::for_background_helper(
+    let mut state = match AppState::for_background_helper(
         db,
         db_path.to_path_buf(),
         secrets,
@@ -268,6 +292,9 @@ pub async fn run_background_send_with_deps(
             return BackgroundSendRunOutcome::CredentialStoreUnavailable;
         }
     };
+    if let Some(gmail) = gmail_provider_override {
+        state.gmail_provider = gmail;
+    }
 
     let _ = sweep_startup_orphans(&state.db);
     let _ = reconcile_sending_on_launch(&state.db);
@@ -573,6 +600,7 @@ mod tests {
             in_reply_to_message_id: None,
             user_confirmed_send: confirmed,
             attachment_ids,
+            gmail_draft_id: None,
         }
     }
 
@@ -1240,6 +1268,167 @@ mod tests {
                 NetworkLogPurpose::Classify | NetworkLogPurpose::Draft
             )
         }));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn helper_deletes_synced_gmail_draft_after_scheduled_send_ac81() {
+        use hearth_mail_gmail::{
+            network::DatabaseNetworkLogSink as GmailDbNetworkLogSink, GmailConfig,
+            GmailOAuthClientKind, GmailProvider, OAuthTokens,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_c = Arc::clone(&seen_requests);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                while let Ok(n) = stream.read(&mut tmp).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            for line in headers.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf);
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                seen_c.lock().unwrap().push(first_line.clone());
+
+                let (status, body) = if first_line.starts_with("POST /gmail/v1/users/me/messages/send")
+                {
+                    (
+                        "200 OK",
+                        r#"{"id":"gmail-bg-sent-ac81","threadId":"gmail-bg-thr-ac81"}"#,
+                    )
+                } else if first_line.starts_with("DELETE /gmail/v1/users/me/drafts/dr-bg-ac81") {
+                    ("204 No Content", "")
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let dir = temp_dir("hearth-bg-draft-cleanup");
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let (db_path, cfg_path, db) =
+            seed_encrypted_db_with_account(&dir, secrets.clone() as Arc<dyn SecretStore>);
+
+        hearth_core::ensure_account_draft_sync_row(
+            &db,
+            DEMO_PERSONAL_ACCOUNT_ID,
+            MailProviderKind::Gmail,
+        )
+        .unwrap();
+        hearth_core::complete_draft_sync_disclosure(&db, &[]).unwrap();
+
+        let tokens = OAuthTokens {
+            access_token: "synthetic-bg-access-token".to_string(),
+            refresh_token: Some("synthetic-bg-refresh-token".to_string()),
+            token_type: "Bearer".to_string(),
+            scope: Some("https://www.googleapis.com/auth/gmail.modify".to_string()),
+            expires_at: Some(Utc::now() + Duration::hours(1)),
+            client_kind: GmailOAuthClientKind::default(),
+        };
+        hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), DEMO_PERSONAL_ACCOUNT_ID, &tokens)
+            .unwrap();
+
+        let now = Utc::now();
+        let mut payload = sample_payload("Scheduled with synced draft", true, vec![]);
+        payload.gmail_draft_id = Some("dr-bg-ac81".to_string());
+        enqueue_send(
+            &db,
+            NewQueuedSend {
+                id: Some("sched-bg-draft-1".to_string()),
+                idempotency_key: "idem-bg-draft-1".to_string(),
+                account_id: DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                draft_id: None,
+                kind: SendQueueKind::New,
+                payload,
+                send_at: now - Duration::seconds(5),
+                scheduled: true,
+            },
+        )
+        .unwrap();
+
+        let gmail_provider = Arc::new(GmailProvider::with_dependencies(
+            GmailConfig {
+                api_base_url: format!("http://{addr}"),
+                ..GmailConfig::default()
+            },
+            secrets.clone() as Arc<dyn SecretStore>,
+            Arc::new(GmailDbNetworkLogSink::new(db.clone())),
+        ));
+        drop(db);
+
+        let notifier = RecordingNotifier::default();
+        let outcome = run_background_send_inner(
+            &db_path,
+            &cfg_path,
+            secrets.clone() as Arc<dyn SecretStore>,
+            &notifier,
+            None,
+            Some(gmail_provider),
+            Duration::zero(),
+            Some(now),
+        )
+        .await;
+        server.abort();
+
+        assert_eq!(
+            outcome,
+            BackgroundSendRunOutcome::Completed {
+                sent: 1,
+                failed: 0,
+                missed: 0,
+                yielded_to_full_app: false,
+            }
+        );
+
+        let reqs = seen_requests.lock().unwrap().clone();
+        assert!(
+            reqs.iter()
+                .any(|line| line.starts_with("POST /gmail/v1/users/me/messages/send")),
+            "expected send request, got {reqs:?}"
+        );
+        assert!(
+            reqs.iter()
+                .any(|line| line.starts_with("DELETE /gmail/v1/users/me/drafts/dr-bg-ac81")),
+            "expected post-send Gmail draft delete in --background-send, got {reqs:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

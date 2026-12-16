@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountConnectionCheck,
+  AccountDraftSyncOverride,
   AccountTabSourceInfo,
   AddDraftAttachmentFromBytesRequest,
   AddDraftAttachmentFromPathRequest,
@@ -29,6 +30,7 @@ import type {
   DraftAttachmentItem,
   DraftRequest,
   DraftResponse,
+  DraftSyncState,
   EnqueueOpRequest,
   FetchedThread,
   ForgottenContact,
@@ -50,6 +52,10 @@ import type {
   OutboxItem,
   PrivacyBadge,
   ProviderHealth,
+  PullGmailDraftsRequest,
+  PullGmailDraftsResult,
+  PushGmailDraftRequest,
+  PushGmailDraftResult,
   QueuedSendRequest,
   QueueSendResult,
   QuitWithQueuedChoice,
@@ -201,6 +207,13 @@ export const HEARTH_COMMANDS = {
   SWEEP_ORPHAN_DRAFT_ATTACHMENTS: "sweep_orphan_draft_attachments",
   CLONE_DRAFT_ATTACHMENTS: "clone_draft_attachments",
   MIGRATE_DRAFT_ATTACHMENTS_ACCOUNT: "migrate_draft_attachments_account",
+  GET_DRAFT_SYNC_STATE: "get_draft_sync_state",
+  COMPLETE_DRAFT_SYNC_DISCLOSURE: "complete_draft_sync_disclosure",
+  SET_ACCOUNT_DRAFT_SYNC: "set_account_draft_sync",
+  DISMISS_ACCOUNT_DRAFT_SYNC_NOTICE: "dismiss_account_draft_sync_notice",
+  PUSH_GMAIL_DRAFT: "push_gmail_draft",
+  PULL_GMAIL_DRAFTS: "pull_gmail_drafts",
+  DELETE_GMAIL_DRAFT: "delete_gmail_draft",
 } as const;
 
 export const hearthApi = {
@@ -833,4 +846,44 @@ export const hearthApi = {
       targetAccountId,
       targetDraftId,
     }),
+
+  /** Reads one-time draft sync disclosure status and per-account sync preferences. */
+  getDraftSyncState: (): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.GET_DRAFT_SYNC_STATE),
+
+  /** Records one-time draft sync disclosure acknowledgment and optional per-account overrides. */
+  completeDraftSyncDisclosure: (
+    accountOverrides: AccountDraftSyncOverride[],
+  ): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.COMPLETE_DRAFT_SYNC_DISCLOSURE, {
+      accountOverrides,
+    }),
+
+  /** Enables or disables Gmail draft sync for a single account. */
+  setAccountDraftSync: (
+    accountId: string,
+    enabled: boolean,
+  ): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.SET_ACCOUNT_DRAFT_SYNC, { accountId, enabled }),
+
+  /** Dismisses the quiet one-time notice for a newly connected Gmail account in Drafts. */
+  dismissAccountDraftSyncNotice: (accountId: string): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.DISMISS_ACCOUNT_DRAFT_SYNC_NOTICE, { accountId }),
+
+  /** Creates or updates a draft in Gmail Drafts (enforcing disclosure, toggle, provider, and 25 MB limit). */
+  pushGmailDraft: (req: PushGmailDraftRequest): Promise<PushGmailDraftResult> =>
+    invoke(HEARTH_COMMANDS.PUSH_GMAIL_DRAFT, { req }),
+
+  /** Pulls changed remote Gmail drafts and current remote draft IDs for a Gmail account. */
+  pullGmailDrafts: (
+    req: PullGmailDraftsRequest,
+  ): Promise<PullGmailDraftsResult> =>
+    invoke(HEARTH_COMMANDS.PULL_GMAIL_DRAFTS, { req }),
+
+  /** Deletes a draft from Gmail Drafts (e.g. on discard or schedule). */
+  deleteGmailDraft: (
+    accountId: string,
+    gmailDraftId: string,
+  ): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.DELETE_GMAIL_DRAFT, { accountId, gmailDraftId }),
 };

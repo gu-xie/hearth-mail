@@ -80,7 +80,8 @@ import {
   demoRestoreCanceledScheduledSend,
   demoSendScheduledNow,
 } from "./demoFallback";
-import { ComposeModal, ReplyDraftCard } from "./ui/compose";
+import { ComposeModal, DraftSyncDisclosureModal, ReplyDraftCard } from "./ui/compose";
+import { draftSyncManager, useDraftSyncState } from "./ui/compose/draftSyncManager";
 import type { DraftAttachmentMeta } from "./ui/compose/attachmentTypes";
 import type { QuotedForwardPayload } from "./ui/compose/composeHtml";
 import { buildQuotedReplyPayload, mergeSelfEmails, replyEnvelope, messageHeader, type ReplyMode } from "./ui/compose/helpers";
@@ -236,6 +237,7 @@ type DraftUndoToastState = {
   message: string;
   snapshot: DeletedDraftSnapshot;
   pendingRelease?: { accountId: string; draftId: string } | null;
+  fromGmailDelete?: boolean;
 };
 
 type ScheduleToastState =
@@ -419,6 +421,7 @@ function MainApp() {
   const sendUndoneSeqRef = useRef(0);
   const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
+  const draftSync = useDraftSyncState();
   const [scheduleToast, setScheduleToast] = useState<ScheduleToastState | null>(null);
   const scheduleToastSeqRef = useRef(0);
   const lastScheduledToastQueueIdRef = useRef<string | null>(null);
@@ -785,6 +788,54 @@ function MainApp() {
       }
     };
   }, []);
+  useEffect(() => {
+    draftSyncManager.setDemoMode(showDemoData);
+  }, [showDemoData]);
+
+  const draftSyncAccountsKey = accounts.map((a) => `${a.id}:${a.provider}`).join(",");
+  useEffect(() => {
+    if (!tauri || showDemoData || storageStatus.status !== "ready") return;
+    void draftSyncManager.refreshState();
+  }, [tauri, showDemoData, storageStatus.status, draftSyncAccountsKey]);
+
+  useEffect(() => {
+    if (!tauri || showDemoData || storageStatus.status !== "ready") return;
+    const handleFocus = () => {
+      void draftSyncManager.pullAllEnabledAccounts("focus");
+    };
+    const handleOnline = () => {
+      void draftSyncManager.onOnline();
+    };
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [tauri, showDemoData, storageStatus.status]);
+
+  useEffect(() => {
+    return draftSyncManager.subscribeDeletedInGmail((snapshot, accountId) => {
+      const pendingRelease = accountId
+        ? { accountId, draftId: snapshot.id }
+        : null;
+      const prev = pendingDraftReleaseRef.current;
+      if (prev && prev.draftId !== snapshot.id) {
+        pendingDraftReleaseRef.current = null;
+        releaseDraftAttachmentsSafeRef.current(prev.accountId, prev.draftId);
+      }
+      pendingDraftReleaseRef.current = pendingRelease;
+      setDraftStoreRevision((rev) => rev + 1);
+      setDraftUndoToast({
+        id: `${snapshot.id}:${Date.now()}`,
+        message: "Draft deleted in Gmail",
+        snapshot,
+        pendingRelease,
+        fromGmailDelete: true,
+      });
+    });
+  }, []);
+
   useEffect(() => {
     if (!draftUndoToast) return;
     const timer = window.setTimeout(() => {
@@ -1471,7 +1522,28 @@ function MainApp() {
                 })
                 .catch(() => {});
             }
+            if (payload.account_id) {
+              void draftSyncManager.pullAccount(payload.account_id, "sync_progress");
+            }
           }
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED, (nextState) => {
+        if (!active) return;
+        draftSyncManager.setState(nextState);
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_REQUESTED, (payload) => {
+        if (!active) return;
+        if (payload.account_id) {
+          void draftSyncManager.pullAccount(payload.account_id, "draft_sync_requested");
+        } else {
+          void draftSyncManager.pullAllEnabledAccounts("draft_sync_requested");
         }
       }),
     );
@@ -2262,6 +2334,13 @@ function MainApp() {
       if (folder === "drafts") {
         void refreshLocalDrafts();
         void refreshScheduledSends();
+        if (!showDemoData) {
+          if (accountId && accountId !== ALL_ACCOUNT_ID) {
+            void draftSyncManager.pullAccount(accountId, "open_drafts");
+          } else {
+            void draftSyncManager.pullAllEnabledAccounts("open_drafts");
+          }
+        }
       } else if (folder === "spam" && !showDemoData) {
         void loadSpamThreads(accountId).catch(() => {});
       } else if (folder === "sent" && !showDemoData) {
@@ -2388,6 +2467,9 @@ function MainApp() {
     async (entry: LocalDraftListEntry) => {
       const snapshot = await softDeleteLocalDraft(entry.id);
       if (!snapshot) return;
+      if (entry.gmailDraftId) {
+        void draftSyncManager.deleteRemoteDraft(entry.accountId, entry.gmailDraftId);
+      }
       flushPreviousPendingRelease(entry.id);
       const pendingRelease = entry.accountId
         ? { accountId: entry.accountId, draftId: entry.id }
@@ -2431,13 +2513,33 @@ function MainApp() {
     // Cancel pending SQLite attachment cleanup so restored draft retains all bytes (AC 48).
     pendingDraftReleaseRef.current = null;
     setDraftUndoToast(null);
-    await restoreDeletedLocalDraft(current.snapshot);
+    const shouldResyncToGmail = Boolean(
+      current.fromGmailDelete || current.snapshot.value.gmailDraftId,
+    );
+    if (shouldResyncToGmail) {
+      await draftSyncManager.restoreDeletedDraftAndSync(current.snapshot);
+    } else {
+      await restoreDeletedLocalDraft(current.snapshot);
+      draftSyncManager.schedulePush(current.snapshot.id, "restore");
+    }
     setDraftStoreRevision((rev) => rev + 1);
     void refreshLocalDrafts();
   }, [draftUndoToast, refreshLocalDrafts]);
 
   const handleResolveDraftConflict = useCallback(
     async (entry: LocalDraftListEntry, choice: DraftConflictChoice) => {
+      if (entry.gmailConflict) {
+        await draftSyncManager.resolveGmailDraftConflict(entry.id, choice);
+        setDraftStoreRevision((rev) => rev + 1);
+        await refreshLocalDrafts();
+        setSentNotice({
+          message:
+            choice === "keep_both"
+              ? "Kept both versions as separate drafts"
+              : "Draft conflict resolved",
+        });
+        return;
+      }
       const resolved = await resolveDraftConflict(entry.id, choice);
       if (choice === "keep_both" && resolved.copyId && entry.hasAttachments) {
         const cloned =
@@ -2951,6 +3053,9 @@ function MainApp() {
           demo: showDemoData,
           previousIdempotencyKey: item.idempotency_key,
         });
+        if (!showDemoData) {
+          draftSyncManager.schedulePush(restored.draftId, "restore");
+        }
         setDraftStoreRevision((rev) => rev + 1);
         void refreshLocalDrafts();
         setScheduledSends((prev) => prev.filter((row) => row.id !== item.id));
@@ -3004,6 +3109,9 @@ function MainApp() {
       const restored = await restoreQueuedSendToLocalDraft(undone, {
         demo: showDemoData,
       });
+      if (!showDemoData) {
+        draftSyncManager.schedulePush(restored.draftId, "restore");
+      }
       setDraftStoreRevision((rev) => rev + 1);
       void refreshLocalDrafts();
       setScheduledSends((prev) => prev.filter((row) => row.id !== queueId));
@@ -3514,6 +3622,20 @@ function MainApp() {
           showDemoData ? browserFallbackBackgroundHelperApi : undefined
         }
         onBackgroundHelperStatusChange={setBackgroundHelperStatus}
+        draftSyncApi={
+          showDemoData
+            ? undefined
+            : {
+                getState: async () =>
+                  (await draftSyncManager.refreshState()) ?? {
+                    disclosure_shown: false,
+                    accounts: [],
+                  },
+                setAccountEnabled: (accountId, enabled) =>
+                  draftSyncManager.setAccountEnabled(accountId, enabled),
+              }
+        }
+        draftSyncState={showDemoData ? null : draftSync.state}
       />
   ) : null;
 
@@ -3581,6 +3703,11 @@ function MainApp() {
         onResolveDraftConflict={(entry, choice) => void handleResolveDraftConflict(entry, choice)}
         onUndoDeleteDraft={() => void handleUndoDraftToast()}
         canUndoDeleteDraft={Boolean(draftUndoToast)}
+        draftSyncState={showDemoData ? null : draftSync.state}
+        draftSyncAuthErrors={showDemoData ? undefined : draftSync.authErrorsByAccount}
+        onDismissAccountDraftSyncNotice={(acctId) => {
+          void draftSyncManager.dismissAccountNotice(acctId);
+        }}
         reconnectingAccountId={showDemoData ? null : reconnectingAccountId}
         onReconnectAccount={(account) => void handleReconnectAccount(account)}
         onRetryFailedOps={(accountId, opIds) => void handleRetryFailedOps(accountId, opIds)}
@@ -3599,7 +3726,14 @@ function MainApp() {
           !quitInFlightPrompt &&
           !updateSheetOpen &&
           !whatsNew.sheet &&
-          !aboutOpen
+          !aboutOpen &&
+          !(
+            !showDemoData &&
+            draftSync.loaded &&
+            draftSync.state &&
+            !draftSync.state.disclosure_shown &&
+            draftSync.state.accounts.some((a) => a.provider === "gmail" && a.supported)
+          )
         }
         showWindowControls={view === "inbox"}
         enableTauriEvents={tauri && !demoInbox}
@@ -3773,6 +3907,17 @@ function MainApp() {
                 setReplyTarget(null);
                 showSentNotice();
               }}
+              draftSyncState={showDemoData ? null : draftSync.state}
+              onScheduleDraftSyncPush={(id) => draftSyncManager.schedulePush(id, "edit")}
+              onFlushDraftSyncPush={(id, trigger) => draftSyncManager.flushPush(id, trigger ?? "save_now")}
+              onDeleteRemoteGmailDraft={(acctId, gId) => {
+                void draftSyncManager.deleteRemoteDraft(acctId, gId);
+              }}
+              onResolveGmailConflict={async (id, choice) => {
+                await draftSyncManager.resolveGmailDraftConflict(id, choice);
+                setDraftStoreRevision((rev) => rev + 1);
+                void refreshLocalDrafts();
+              }}
             />
           );
         }}
@@ -3836,6 +3981,17 @@ function MainApp() {
           setComposeOpen(false);
           setComposePrefill(null);
           showSentNotice();
+        }}
+        draftSyncState={showDemoData ? null : draftSync.state}
+        onScheduleDraftSyncPush={(id) => draftSyncManager.schedulePush(id, "edit")}
+        onFlushDraftSyncPush={(id, trigger) => draftSyncManager.flushPush(id, trigger ?? "save_now")}
+        onDeleteRemoteGmailDraft={(acctId, gId) => {
+          void draftSyncManager.deleteRemoteDraft(acctId, gId);
+        }}
+        onResolveGmailConflict={async (id, choice) => {
+          await draftSyncManager.resolveGmailDraftConflict(id, choice);
+          setDraftStoreRevision((rev) => rev + 1);
+          void refreshLocalDrafts();
         }}
       />}
 
@@ -4099,6 +4255,24 @@ function MainApp() {
           inFlightCount={quitInFlightPrompt?.inFlightCount ?? 0}
           message={quitInFlightPrompt?.message ?? null}
           onDismiss={() => setQuitInFlightPrompt(null)}
+        />
+
+        <DraftSyncDisclosureModal
+          open={Boolean(
+            !showDemoData &&
+              storageStatus.status === "ready" &&
+              view === "inbox" &&
+              draftSync.loaded &&
+              draftSync.state &&
+              !draftSync.state.disclosure_shown &&
+              draftSync.state.accounts.some(
+                (a) => a.provider === "gmail" && a.supported,
+              ),
+          )}
+          accounts={draftSync.state?.accounts ?? []}
+          onComplete={async (overrides) => {
+            await draftSyncManager.completeDisclosure(overrides);
+          }}
         />
       </div>
     </>

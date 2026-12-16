@@ -445,6 +445,8 @@ export interface BuildSendMessageParams {
   bodyHtml?: string | null;
   inReplyToMessageId?: string | null;
   threadId?: string | null;
+  /** Optional linked Gmail draft ID to delete on confirmed send (Phase 4). */
+  gmailDraftId?: string | null;
   /** HARD RULE #1: Must be true ONLY from an explicit Send button click / confirmed Cmd+Enter. */
   explicitUserSendAction: boolean;
 }
@@ -467,6 +469,7 @@ export function buildSendMessageRequest(
     body_html: params.bodyHtml ?? null,
     in_reply_to_message_id: params.inReplyToMessageId ?? null,
     thread_id: params.threadId ?? null,
+    ...(params.gmailDraftId ? { gmail_draft_id: params.gmailDraftId } : {}),
     user_confirmed_send: true,
   };
 }

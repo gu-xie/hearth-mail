@@ -26,6 +26,7 @@ import {
   createBrowserFallbackInboxApi,
 } from "../../demoFallback";
 import { ComposeModal, ReplyDraftCard } from "../compose";
+import { draftSyncManager, useDraftSyncState } from "../compose/draftSyncManager";
 import { localDraftId } from "../compose/localDraftStore";
 import { buildQuotedReplyPayload, messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
@@ -179,6 +180,30 @@ export function PopoutHost({
   const unknownCategoryIdsRef = useRef(new Set<string>());
   const light = useSyncExternalStore(watchAppearance, () => !!systemLight?.matches, () => false);
   const resolvedTheme = themeMode === "system" ? (light ? "light" : "dark") : themeMode;
+  const draftSync = useDraftSyncState();
+
+  useEffect(() => {
+    draftSyncManager.setDemoMode(browserDemo || isDemoFallback);
+  }, [browserDemo, isDemoFallback]);
+
+  useEffect(() => {
+    if (browserDemo || isDemoFallback) return;
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void draftSyncManager.refreshState();
+    void listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED, (next) => {
+      if (active) draftSyncManager.setState(next);
+    })
+      .then((fn) => {
+        if (active) dispose = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, [browserDemo, isDemoFallback]);
 
   useLayoutEffect(() => {
     if (typeof document === "undefined") return;
@@ -399,6 +424,18 @@ export function PopoutHost({
       if (!saved) {
         event.preventDefault();
         setError("Draft is busy or could not be saved. Please retry.");
+        return;
+      }
+      if (!isDemoFallbackRef.current) {
+        const closingDraftId =
+          route.kind === "compose"
+            ? route.id
+            : route.accountId
+              ? localDraftId(false, route.accountId, route.id)
+              : null;
+        if (closingDraftId) {
+          await draftSyncManager.flushPushOnWindowClose(closingDraftId);
+        }
       }
     }).then((fn) => { if (active) dispose = fn; else fn(); });
     return () => { active = false; dispose?.(); };
@@ -737,6 +774,21 @@ export function PopoutHost({
         }) : undefined}
         onClose={close}
         onSent={() => { sent.current = true; close(); }}
+        draftSyncState={isDemoFallback ? null : draftSync.state}
+        onScheduleDraftSyncPush={(id) => draftSyncManager.schedulePush(id, "edit")}
+        onFlushDraftSyncPush={(id, trigger) => {
+          if (trigger === "close") {
+            void draftSyncManager.flushPushOnWindowClose(id);
+          } else {
+            draftSyncManager.flushPush(id, trigger ?? "save_now");
+          }
+        }}
+        onDeleteRemoteGmailDraft={(acctId, gId) => {
+          void draftSyncManager.deleteRemoteDraftOnWindowClose(acctId, gId);
+        }}
+        onResolveGmailConflict={async (id, choice) => {
+          await draftSyncManager.resolveGmailDraftConflict(id, choice);
+        }}
       />
     </div>
   </div>;
@@ -797,6 +849,21 @@ export function PopoutHost({
             onCollapse={close}
             onDiscard={() => { sent.current = true; close(); }}
             onSent={() => { sent.current = true; close(); }}
+            draftSyncState={isDemoFallback ? null : draftSync.state}
+            onScheduleDraftSyncPush={(id) => draftSyncManager.schedulePush(id, "edit")}
+            onFlushDraftSyncPush={(id, trigger) => {
+              if (trigger === "close") {
+                void draftSyncManager.flushPushOnWindowClose(id);
+              } else {
+                draftSyncManager.flushPush(id, trigger ?? "save_now");
+              }
+            }}
+            onDeleteRemoteGmailDraft={(acctId, gId) => {
+              void draftSyncManager.deleteRemoteDraftOnWindowClose(acctId, gId);
+            }}
+            onResolveGmailConflict={async (id, choice) => {
+              await draftSyncManager.resolveGmailDraftConflict(id, choice);
+            }}
           />
         ) : (
           <div className="popout-state" role="status" aria-live="polite">

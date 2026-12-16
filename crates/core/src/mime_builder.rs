@@ -82,6 +82,22 @@ pub fn estimate_encoded_message_size(
         .saturating_add(parts_total)
 }
 
+/// Unsent draft input for [`build_rfc822_draft_message`].
+///
+/// Unlike [`UserInitiatedSend`], drafts are unsent and may have zero recipients.
+#[derive(Debug, Clone, Default)]
+pub struct DraftMimeInput {
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub subject: String,
+    pub body_text: String,
+    pub body_html: Option<String>,
+    pub in_reply_to_message_id: Option<String>,
+    pub references: Vec<String>,
+    pub attachments: Vec<OutgoingAttachment>,
+}
+
 /// Builds a complete CRLF-normalized RFC 2822 MIME message supporting all 4 Phase 2 MIME shapes
 /// identically across Gmail API and IMAP/SMTP.
 ///
@@ -100,17 +116,92 @@ pub fn build_rfc822_message(
             "cannot send email without at least one recipient".to_string(),
         ));
     }
-    if req.attachments.len() > MAX_ATTACHMENT_COUNT {
+    build_rfc822_inner(
+        account,
+        MimeMessageParts {
+            to: &req.to,
+            cc: &req.cc,
+            bcc: &req.bcc,
+            subject: &req.subject,
+            body_text: &req.body_text,
+            body_html: req.body_html.as_deref(),
+            in_reply_to_message_id: req.in_reply_to_message_id.as_deref(),
+            references: &[],
+            attachments: &req.attachments,
+        },
+        opts,
+    )
+}
+
+/// Builds a complete CRLF-normalized RFC 2822 MIME message for an unsent draft (Phase 4 Gmail Draft
+/// Sync).
+///
+/// Shares the exact same 4 MIME shapes as [`build_rfc822_message`], allows empty recipients,
+/// preserves `Bcc` when `opts.include_bcc_header` is true, and enforces `MAX_ATTACHMENT_COUNT` and
+/// (when `opts.enforce_size_limit` is true) `MAX_ENCODED_MESSAGE_BYTES` via
+/// [`HearthError::MessageTooLarge`].
+pub fn build_rfc822_draft_message(
+    account: &Account,
+    draft: &DraftMimeInput,
+    opts: OutboundMimeOptions<'_>,
+) -> Result<Vec<u8>> {
+    build_rfc822_inner(
+        account,
+        MimeMessageParts {
+            to: &draft.to,
+            cc: &draft.cc,
+            bcc: &draft.bcc,
+            subject: &draft.subject,
+            body_text: &draft.body_text,
+            body_html: draft.body_html.as_deref(),
+            in_reply_to_message_id: draft.in_reply_to_message_id.as_deref(),
+            references: &draft.references,
+            attachments: &draft.attachments,
+        },
+        opts,
+    )
+}
+
+struct MimeMessageParts<'a> {
+    to: &'a [EmailAddress],
+    cc: &'a [EmailAddress],
+    bcc: &'a [EmailAddress],
+    subject: &'a str,
+    body_text: &'a str,
+    body_html: Option<&'a str>,
+    in_reply_to_message_id: Option<&'a str>,
+    references: &'a [String],
+    attachments: &'a [OutgoingAttachment],
+}
+
+fn format_bracketed_message_id(raw: &str) -> Option<String> {
+    let sanitized = sanitize_header_value(raw);
+    if sanitized.is_empty() {
+        return None;
+    }
+    if sanitized.starts_with('<') && sanitized.ends_with('>') {
+        Some(sanitized)
+    } else {
+        Some(format!("<{sanitized}>"))
+    }
+}
+
+fn build_rfc822_inner(
+    account: &Account,
+    parts: MimeMessageParts<'_>,
+    opts: OutboundMimeOptions<'_>,
+) -> Result<Vec<u8>> {
+    if parts.attachments.len() > MAX_ATTACHMENT_COUNT {
         return Err(HearthError::Config(format!(
-            "cannot send message with {} attachments/images (maximum is {MAX_ATTACHMENT_COUNT})",
-            req.attachments.len()
+            "cannot build message with {} attachments/images (maximum is {MAX_ATTACHMENT_COUNT})",
+            parts.attachments.len()
         )));
     }
 
     let inline_parts: Vec<&OutgoingAttachment> =
-        req.attachments.iter().filter(|a| a.is_inline).collect();
+        parts.attachments.iter().filter(|a| a.is_inline).collect();
     let regular_parts: Vec<&OutgoingAttachment> =
-        req.attachments.iter().filter(|a| !a.is_inline).collect();
+        parts.attachments.iter().filter(|a| !a.is_inline).collect();
 
     let mut msg = String::new();
 
@@ -119,17 +210,17 @@ pub fn build_rfc822_message(
         email: account.email.clone(),
     };
     push_header(&mut msg, "From", &format_address(&from_addr));
-    if !req.to.is_empty() {
-        push_header(&mut msg, "To", &format_address_list(&req.to));
+    if !parts.to.is_empty() {
+        push_header(&mut msg, "To", &format_address_list(parts.to));
     }
-    if !req.cc.is_empty() {
-        push_header(&mut msg, "Cc", &format_address_list(&req.cc));
+    if !parts.cc.is_empty() {
+        push_header(&mut msg, "Cc", &format_address_list(parts.cc));
     }
-    if opts.include_bcc_header && !req.bcc.is_empty() {
-        push_header(&mut msg, "Bcc", &format_address_list(&req.bcc));
+    if opts.include_bcc_header && !parts.bcc.is_empty() {
+        push_header(&mut msg, "Bcc", &format_address_list(parts.bcc));
     }
 
-    push_header(&mut msg, "Subject", &encode_header_text(&req.subject));
+    push_header(&mut msg, "Subject", &encode_header_text(parts.subject));
     push_header(&mut msg, "Date", &opts.sent_at.to_rfc2822());
     if let Some(mid) = opts.message_id.map(str::trim).filter(|s| !s.is_empty()) {
         push_header(&mut msg, "Message-ID", mid);
@@ -143,26 +234,35 @@ pub fn build_rfc822_message(
     }
     push_header(&mut msg, "MIME-Version", "1.0");
 
-    if let Some(reply_id) = req
+    let bracketed_reply_to = parts
         .in_reply_to_message_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let sanitized = sanitize_header_value(reply_id);
-        let bracketed = if sanitized.starts_with('<') && sanitized.ends_with('>') {
-            sanitized
-        } else {
-            format!("<{sanitized}>")
-        };
-        push_header(&mut msg, "In-Reply-To", &bracketed);
-        push_header(&mut msg, "References", &bracketed);
+        .and_then(format_bracketed_message_id);
+    if let Some(ref bracketed) = bracketed_reply_to {
+        push_header(&mut msg, "In-Reply-To", bracketed);
     }
 
-    let plain_body = normalize_crlf(&req.body_text);
-    let html_body = req
+    let mut formatted_refs: Vec<String> = Vec::new();
+    for entry in parts.references {
+        for token in entry.split_ascii_whitespace() {
+            if let Some(bracketed) = format_bracketed_message_id(token) {
+                if !formatted_refs.contains(&bracketed) {
+                    formatted_refs.push(bracketed);
+                }
+            }
+        }
+    }
+    if formatted_refs.is_empty() {
+        if let Some(ref bracketed) = bracketed_reply_to {
+            formatted_refs.push(bracketed.clone());
+        }
+    }
+    if !formatted_refs.is_empty() {
+        push_header(&mut msg, "References", &formatted_refs.join(" "));
+    }
+
+    let plain_body = normalize_crlf(parts.body_text);
+    let html_body = parts
         .body_html
-        .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(normalize_crlf);
 
@@ -217,10 +317,10 @@ pub fn build_rfc822_message(
 
     let bytes = msg.into_bytes();
     if opts.enforce_size_limit && bytes.len() > MAX_ENCODED_MESSAGE_BYTES {
-        return Err(HearthError::Config(format!(
-            "Message encoded size ({} bytes) exceeds the 25 MB limit ({MAX_ENCODED_MESSAGE_BYTES} bytes)",
-            bytes.len()
-        )));
+        return Err(HearthError::MessageTooLarge {
+            encoded_bytes: bytes.len(),
+            limit_bytes: MAX_ENCODED_MESSAGE_BYTES,
+        });
     }
     Ok(bytes)
 }
@@ -1074,6 +1174,130 @@ mod tests {
         }]);
         let err = build_rfc822_message(&acc, &req_huge, OutboundMimeOptions::default())
             .expect_err("message exceeding 25 MB encoded must fail");
+        assert!(matches!(err, HearthError::MessageTooLarge { .. }));
         assert!(err.to_string().contains("25 MB"));
+    }
+
+    #[test]
+    fn draft_mime_allows_empty_recipients_preserves_bcc_references_inline_and_enforces_caps() {
+        let acc = test_account();
+
+        // Empty recipients + empty subject draft succeeds.
+        let empty_draft = DraftMimeInput {
+            body_text: "Scratch notes".to_string(),
+            ..Default::default()
+        };
+        let raw_empty = build_rfc822_draft_message(
+            &acc,
+            &empty_draft,
+            OutboundMimeOptions {
+                include_bcc_header: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let text_empty = String::from_utf8(raw_empty).unwrap();
+        assert!(text_empty.contains("From: Alex Example <alex@example.com>\r\n"));
+        assert!(!text_empty.contains("\r\nTo:"));
+        assert!(!text_empty.contains("\r\nCc:"));
+        assert!(!text_empty.contains("\r\nBcc:"));
+        assert!(text_empty.contains("Scratch notes"));
+
+        // Full draft with Bcc, In-Reply-To, References, inline image, and regular attachment.
+        let rich_draft = DraftMimeInput {
+            to: vec![EmailAddress {
+                name: Some("Sam".to_string()),
+                email: "sam@example.com".to_string(),
+            }],
+            cc: vec![EmailAddress {
+                name: None,
+                email: "cc@example.com".to_string(),
+            }],
+            bcc: vec![EmailAddress {
+                name: None,
+                email: "secret-bcc@example.com".to_string(),
+            }],
+            subject: "Re: Draft sync check".to_string(),
+            body_text: "Hello with inline + file".to_string(),
+            body_html: Some("<p>Hello <img src=\"cid:img-draft@hearth.local\"></p>".to_string()),
+            in_reply_to_message_id: Some("msg-2@example.com".to_string()),
+            references: vec![
+                "<msg-1@example.com>".to_string(),
+                "msg-2@example.com".to_string(),
+            ],
+            attachments: vec![
+                OutgoingAttachment {
+                    id: "att-inline".to_string(),
+                    filename: "pic.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    bytes: b"PNG-BYTES".to_vec(),
+                    is_inline: true,
+                    content_id: Some("img-draft@hearth.local".to_string()),
+                },
+                OutgoingAttachment {
+                    id: "att-doc".to_string(),
+                    filename: "spec.txt".to_string(),
+                    mime_type: "text/plain".to_string(),
+                    bytes: b"draft attachment".to_vec(),
+                    is_inline: false,
+                    content_id: None,
+                },
+            ],
+        };
+        let raw_rich = build_rfc822_draft_message(
+            &acc,
+            &rich_draft,
+            OutboundMimeOptions {
+                include_bcc_header: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let text_rich = String::from_utf8(raw_rich).unwrap();
+        assert!(text_rich.contains("Bcc: secret-bcc@example.com\r\n"));
+        assert!(text_rich.contains("In-Reply-To: <msg-2@example.com>\r\n"));
+        assert!(text_rich.contains("References: <msg-1@example.com> <msg-2@example.com>\r\n"));
+        assert!(text_rich.contains("Content-Type: multipart/mixed;"));
+        assert!(text_rich.contains("Content-Type: multipart/related;"));
+        assert!(text_rich.contains("Content-ID: <img-draft@hearth.local>\r\n"));
+        assert!(text_rich.contains("Content-Disposition: attachment; filename=\"spec.txt\"\r\n"));
+
+        // > 50 items rejected.
+        let too_many = DraftMimeInput {
+            attachments: (0..51)
+                .map(|i| OutgoingAttachment {
+                    id: format!("d-{i}"),
+                    filename: format!("d{i}.txt"),
+                    mime_type: "text/plain".to_string(),
+                    bytes: vec![b'a'],
+                    is_inline: false,
+                    content_id: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(build_rfc822_draft_message(&acc, &too_many, OutboundMimeOptions::default()).is_err());
+
+        // > 25 MiB encoded rejected with HearthError::MessageTooLarge.
+        let too_big = DraftMimeInput {
+            attachments: vec![OutgoingAttachment {
+                id: "huge".to_string(),
+                filename: "huge.bin".to_string(),
+                mime_type: "application/octet-stream".to_string(),
+                bytes: vec![0u8; 19 * 1024 * 1024],
+                is_inline: false,
+                content_id: None,
+            }],
+            ..Default::default()
+        };
+        let err = build_rfc822_draft_message(&acc, &too_big, OutboundMimeOptions::default())
+            .expect_err("draft > 25 MiB must fail");
+        assert!(matches!(
+            err,
+            HearthError::MessageTooLarge {
+                encoded_bytes,
+                limit_bytes
+            } if encoded_bytes > MAX_ENCODED_MESSAGE_BYTES && limit_bytes == MAX_ENCODED_MESSAGE_BYTES
+        ));
     }
 }

@@ -1,5 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Account, EmailAddress, OutboxItem, PrivacyBadge } from "../../contracts";
+import type {
+  Account,
+  DraftSyncState,
+  EmailAddress,
+  OutboxItem,
+  PrivacyBadge,
+} from "../../contracts";
 import type {
   DraftConflictChoice,
   DraftOrigin,
@@ -15,7 +21,7 @@ import {
   useDeviceTimeZone,
 } from "../compose/sendLaterTime";
 import { formatAttachmentSize } from "../shared/AttachmentPreviewLightbox";
-import { enterKeyLabel } from "../shared/platform";
+import { deviceNoun, enterKeyLabel, savedOnDeviceLabel } from "../shared/platform";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
@@ -48,6 +54,14 @@ export interface DraftsViewProps {
   onReconnectAccount?: (account: Account) => void;
   onUndoDelete?: () => void;
   canUndoDelete?: boolean;
+  /** Phase 4 Gmail draft sync state (used for notices, footer status, and auth errors). */
+  draftSyncState?: DraftSyncState | null;
+  /** Per-account draft sync auth error messages (quiet notice in Drafts). */
+  draftSyncAuthErrors?: Record<string, string>;
+  /** Navigate to Settings → Accounts & Connections from a draft sync notice. */
+  onOpenDraftSyncSettings?: () => void;
+  /** Dismiss a newly-connected Gmail account's one-time draft sync notice (AC 111). */
+  onDismissAccountDraftSyncNotice?: (accountId: string) => void;
   /** Optional leading toolbar control (e.g. sidebar toggle in SplitInboxView). */
   leadingToolbar?: ReactNode;
   /** Optional trailing toolbar controls (e.g. Command Palette button). */
@@ -303,6 +317,10 @@ export function DraftsView({
   onReconnectAccount,
   onUndoDelete,
   canUndoDelete = false,
+  draftSyncState = null,
+  draftSyncAuthErrors,
+  onOpenDraftSyncSettings,
+  onDismissAccountDraftSyncNotice,
   leadingToolbar,
   trailingToolbar,
   shortcutsEnabled = true,
@@ -625,6 +643,15 @@ export function DraftsView({
               <Icon name="paperclip" size={12} />
             </span>
           ) : null}
+          {entry.syncStatus === "too_large" ? (
+            <span
+              className="draft-sync-note is-warn"
+              data-testid={`draft-too-large-note-${entry.id}`}
+            >
+              <Icon name="warning" size={12} />
+              <span>Too large to sync to Gmail</span>
+            </span>
+          ) : null}
           {entry.hasConflict ? (
             <span
               className="draft-conflict-badge"
@@ -937,6 +964,79 @@ export function DraftsView({
     );
   };
 
+  const newAccountNotices = useMemo(() => {
+    if (!draftSyncState?.disclosure_shown) return [];
+    return draftSyncState.accounts.filter(
+      (acct) => acct.supported && acct.provider === "gmail" && acct.enabled && !acct.notice_seen,
+    );
+  }, [draftSyncState]);
+
+  const authErrorNotices = useMemo(() => {
+    const map = new Map<string, { accountId: string; email: string; message: string }>();
+    if (draftSyncAuthErrors) {
+      for (const [accountId, message] of Object.entries(draftSyncAuthErrors)) {
+        if (!message) continue;
+        const acct = accounts.find((a) => a.id === accountId);
+        const setting = draftSyncState?.accounts.find((a) => a.account_id === accountId);
+        map.set(accountId, {
+          accountId,
+          email: acct?.email ?? setting?.email ?? accountId,
+          message,
+        });
+      }
+    }
+    for (const entry of drafts) {
+      if (entry.syncStatus === "auth_error" && !map.has(entry.accountId)) {
+        const acct = accounts.find((a) => a.id === entry.accountId);
+        const setting = draftSyncState?.accounts.find((a) => a.account_id === entry.accountId);
+        map.set(entry.accountId, {
+          accountId: entry.accountId,
+          email: acct?.email ?? setting?.email ?? entry.accountId,
+          message: entry.syncError || "Sign in again to resume syncing drafts with Gmail.",
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [draftSyncAuthErrors, drafts, accounts, draftSyncState]);
+
+  const selectedDraftFooterStatus = useMemo(() => {
+    if (!selectedDraft) return null;
+    if (selectedDraft.pendingAiReply) {
+      return {
+        text: "Nothing is sent until you review and press Send.",
+        warn: false,
+      };
+    }
+    if (selectedDraft.syncStatus === "too_large") {
+      return {
+        text: "Too large to sync to Gmail",
+        warn: true,
+      };
+    }
+    const setting = draftSyncState?.accounts.find(
+      (a) => a.account_id === selectedDraft.accountId,
+    );
+    const gmailSyncActive = Boolean(
+      draftSyncState?.disclosure_shown &&
+        setting?.supported &&
+        setting.provider === "gmail" &&
+        setting.enabled,
+    );
+    if (
+      selectedDraft.syncStatus === "synced" &&
+      (gmailSyncActive || (!draftSyncState && Boolean(selectedDraft.gmailDraftId)))
+    ) {
+      return {
+        text: "Saved to Gmail",
+        warn: false,
+      };
+    }
+    return {
+      text: savedOnDeviceLabel(),
+      warn: false,
+    };
+  }, [selectedDraft, draftSyncState]);
+
   return (
     <div className="drafts-view" data-testid="drafts-view">
       <section className="drafts-list-pane" aria-label="Drafts list pane">
@@ -1053,6 +1153,76 @@ export function DraftsView({
       </section>
 
       <section className="drafts-preview-pane" aria-label="Draft preview">
+        {(newAccountNotices.length > 0 || authErrorNotices.length > 0) && (
+          <div className="drafts-sync-notices">
+            {newAccountNotices.map((acct) => (
+              <div
+                key={acct.account_id}
+                className="drafts-sync-notice"
+                role="status"
+                data-testid="drafts-new-account-sync-notice"
+                data-account-id={acct.account_id}
+              >
+                <span className="drafts-sync-notice-icon" aria-hidden="true">
+                  <Icon name="sync" size={14} />
+                </span>
+                <span className="drafts-sync-notice-text">
+                  {`Drafts for ${acct.email} sync to Gmail · `}
+                  <button
+                    type="button"
+                    className="drafts-sync-notice-link"
+                    data-testid={`drafts-new-account-sync-settings-${acct.account_id}`}
+                    onClick={() => onOpenDraftSyncSettings?.()}
+                  >
+                    Settings
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  className="drafts-sync-notice-dismiss"
+                  aria-label={`Dismiss draft sync notice for ${acct.email}`}
+                  data-testid={`drafts-new-account-sync-dismiss-${acct.account_id}`}
+                  onClick={() => onDismissAccountDraftSyncNotice?.(acct.account_id)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+            ))}
+            {authErrorNotices.map((notice) => {
+              const targetAcct = accounts.find((a) => a.id === notice.accountId);
+              return (
+                <div
+                  key={notice.accountId}
+                  className="drafts-sync-notice is-warn"
+                  role="status"
+                  data-testid="drafts-sync-auth-notice"
+                  data-account-id={notice.accountId}
+                >
+                  <span className="drafts-sync-notice-icon" aria-hidden="true">
+                    <Icon name="warning" size={14} />
+                  </span>
+                  <span className="drafts-sync-notice-text">
+                    {`Draft sync paused for ${notice.email}: ${notice.message} `}
+                    <button
+                      type="button"
+                      className="drafts-sync-notice-link"
+                      data-testid={`drafts-sync-auth-action-${notice.accountId}`}
+                      onClick={() => {
+                        if (targetAcct && onReconnectAccount) {
+                          onReconnectAccount(targetAcct);
+                        } else {
+                          onOpenDraftSyncSettings?.();
+                        }
+                      }}
+                    >
+                      {targetAcct && onReconnectAccount ? "Reconnect" : "Settings"}
+                    </button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {totalCount === 0 ? (
           <div className="drafts-empty-state" data-testid="drafts-empty-state">
             <div className="drafts-empty-inner">
@@ -1136,89 +1306,120 @@ export function DraftsView({
               />
             </div>
 
-            {selectedDraft.hasConflict && (
-              <div
-                className="draft-conflict-panel"
-                role="region"
-                aria-label="Draft conflict resolution"
-                data-testid="draft-conflict-panel"
-              >
-                <h2 className="draft-conflict-title">
-                  <Icon name="warning" size={14} />
-                  <span>
-                    {selectedDraft.conflictSnapshot
-                      ? "This draft was edited elsewhere"
-                      : "This draft is open in another window"}
-                  </span>
-                </h2>
-                <p className="draft-conflict-desc">
-                  Choose which version to keep, or keep both as separate drafts. Nothing is
-                  overwritten without your choice.
-                </p>
+            {selectedDraft.hasConflict && (() => {
+              const gmailConflict = selectedDraft.gmailConflict;
+              const isGmailConflict = Boolean(gmailConflict);
+              const localAttachCount = selectedDraft.attachments?.length ?? 0;
+              const remoteAttachCount = gmailConflict?.attachments?.length ?? 0;
+              return (
+                <div
+                  className="draft-conflict-panel"
+                  role="region"
+                  aria-label="Draft conflict resolution"
+                  data-testid="draft-conflict-panel"
+                  data-gmail-conflict={isGmailConflict ? "true" : undefined}
+                >
+                  <h2 className="draft-conflict-title">
+                    <Icon name="warning" size={14} />
+                    <span>
+                      {isGmailConflict
+                        ? "This draft was changed in Gmail"
+                        : selectedDraft.conflictSnapshot
+                          ? "This draft was edited elsewhere"
+                          : "This draft is open in another window"}
+                    </span>
+                  </h2>
+                  <p className="draft-conflict-desc">
+                    Choose which version to keep, or keep both as separate drafts. Nothing is
+                    overwritten without your choice.
+                  </p>
 
-                <div className="draft-conflict-versions">
-                  <div className="draft-conflict-version">
-                    <div className="draft-conflict-version-head">
-                      <span>This version</span>
-                      <span className="draft-conflict-version-time">
-                        {formatDraftEditedTime(selectedDraft.updatedAt)}
-                      </span>
+                  <div className="draft-conflict-versions">
+                    <div className="draft-conflict-version">
+                      <div className="draft-conflict-version-head">
+                        <span>{isGmailConflict ? `This ${deviceNoun()}` : "This version"}</span>
+                        <span className="draft-conflict-version-time">
+                          {formatDraftEditedTime(selectedDraft.updatedAt)}
+                        </span>
+                      </div>
+                      <div className="draft-conflict-version-body">
+                        {selectedDraft.bodyText.trim() || "(Empty draft)"}
+                      </div>
+                      {isGmailConflict && localAttachCount > 0 && (
+                        <span className="draft-conflict-version-meta">
+                          <Icon name="paperclip" size={12} />
+                          <span>
+                            {localAttachCount} attachment{localAttachCount === 1 ? "" : "s"}
+                          </span>
+                        </span>
+                      )}
+                      <div>
+                        <button
+                          type="button"
+                          className="draft-btn"
+                          data-testid="conflict-keep-this"
+                          onClick={() => onResolveConflict(selectedDraft, "keep_this")}
+                        >
+                          Keep this version
+                        </button>
+                      </div>
                     </div>
-                    <div className="draft-conflict-version-body">
-                      {selectedDraft.bodyText.trim() || "(Empty draft)"}
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        className="draft-btn"
-                        data-testid="conflict-keep-this"
-                        onClick={() => onResolveConflict(selectedDraft, "keep_this")}
-                      >
-                        Keep this version
-                      </button>
+
+                    <div className="draft-conflict-version">
+                      <div className="draft-conflict-version-head">
+                        <span>
+                          {isGmailConflict
+                            ? "Gmail"
+                            : selectedDraft.conflictSnapshot?.sourceLabel || "Other window"}
+                        </span>
+                        <span className="draft-conflict-version-time">
+                          {gmailConflict
+                            ? formatDraftEditedTime(gmailConflict.updatedAtMs)
+                            : selectedDraft.conflictSnapshot
+                              ? formatDraftEditedTime(selectedDraft.conflictSnapshot.updatedAt)
+                              : "Open now"}
+                        </span>
+                      </div>
+                      <div className="draft-conflict-version-body">
+                        {gmailConflict
+                          ? gmailConflict.bodyText.trim() || "(Empty draft)"
+                          : selectedDraft.conflictSnapshot?.bodyText.trim() ||
+                            "This draft is currently open in another window. Choose Keep other version to preserve that copy."}
+                      </div>
+                      {isGmailConflict && remoteAttachCount > 0 && (
+                        <span className="draft-conflict-version-meta">
+                          <Icon name="paperclip" size={12} />
+                          <span>
+                            {remoteAttachCount} attachment{remoteAttachCount === 1 ? "" : "s"}
+                          </span>
+                        </span>
+                      )}
+                      <div>
+                        <button
+                          type="button"
+                          className="draft-btn draft-btn-primary"
+                          data-testid="conflict-keep-other"
+                          onClick={() => onResolveConflict(selectedDraft, "keep_other")}
+                        >
+                          {isGmailConflict ? "Keep Gmail version" : "Keep other version"}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="draft-conflict-version">
-                    <div className="draft-conflict-version-head">
-                      <span>
-                        {selectedDraft.conflictSnapshot?.sourceLabel || "Other window"}
-                      </span>
-                      <span className="draft-conflict-version-time">
-                        {selectedDraft.conflictSnapshot
-                          ? formatDraftEditedTime(selectedDraft.conflictSnapshot.updatedAt)
-                          : "Open now"}
-                      </span>
-                    </div>
-                    <div className="draft-conflict-version-body">
-                      {selectedDraft.conflictSnapshot?.bodyText.trim() ||
-                        "This draft is currently open in another window. Choose Keep other version to preserve that copy."}
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        className="draft-btn draft-btn-primary"
-                        data-testid="conflict-keep-other"
-                        onClick={() => onResolveConflict(selectedDraft, "keep_other")}
-                      >
-                        Keep other version
-                      </button>
-                    </div>
+                  <div className="draft-conflict-both-row">
+                    <button
+                      type="button"
+                      className="draft-btn"
+                      data-testid="conflict-keep-both"
+                      onClick={() => onResolveConflict(selectedDraft, "keep_both")}
+                    >
+                      Keep both
+                    </button>
                   </div>
                 </div>
-
-                <div className="draft-conflict-both-row">
-                  <button
-                    type="button"
-                    className="draft-btn"
-                    data-testid="conflict-keep-both"
-                    onClick={() => onResolveConflict(selectedDraft, "keep_both")}
-                  >
-                    Keep both
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {selectedDraft.sendFailureNotice && (
               <div
@@ -1302,10 +1503,11 @@ export function DraftsView({
               )}
 
               <div className="draft-preview-foot">
-                <span className="draft-preview-status">
-                  {selectedDraft.pendingAiReply
-                    ? "Nothing is sent until you review and press Send."
-                    : "Saved locally"}
+                <span
+                  className={`draft-preview-status${selectedDraftFooterStatus?.warn ? " is-warn" : ""}`}
+                  data-testid="draft-preview-footer-status"
+                >
+                  {selectedDraftFooterStatus?.text ?? savedOnDeviceLabel()}
                 </span>
                 <span className="drafts-pane-spacer" />
                 <button

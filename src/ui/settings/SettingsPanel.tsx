@@ -27,12 +27,16 @@ import {
   type BackgroundSendHelperStatus,
   type Category,
   type ClassifyBacklogResult,
+  type DraftSyncState,
   type NetworkLogEntry,
   type SenderRule,
   type UpdateCheckResult,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
-import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
+import {
+  AccountsConnectionsSettings,
+  type DraftSyncSettingsApi,
+} from "./AccountsConnectionsSettings";
 import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
 import {
   ClassifierBackfillContext,
@@ -181,6 +185,12 @@ export interface SettingsPanelProps {
   backgroundHelperApi?: BackgroundSendHelperApi;
   /** Called whenever background send helper status refreshes or changes. */
   onBackgroundHelperStatusChange?: (status: BackgroundSendHelperStatus) => void;
+  /** Optional draft sync settings API override (manager integration / tests). */
+  draftSyncApi?: DraftSyncSettingsApi;
+  /** Optional draft sync state snapshot. */
+  draftSyncState?: DraftSyncState | null;
+  /** Called whenever draft sync state updates from Settings → Accounts & Connections. */
+  onDraftSyncStateChange?: (next: DraftSyncState) => void;
 }
 
 export function SettingsPanel({
@@ -219,6 +229,9 @@ export function SettingsPanel({
   contactsApi,
   backgroundHelperApi,
   onBackgroundHelperStatusChange,
+  draftSyncApi,
+  draftSyncState,
+  onDraftSyncStateChange,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -727,6 +740,9 @@ export function SettingsPanel({
                 onRerunSetup={onRerunSetup}
                 initialReconnectAccountId={initialReconnectAccountId}
                 aliasesSection={<SelfAliasesSettings />}
+                draftSyncApi={draftSyncApi}
+                initialDraftSyncState={draftSyncState ?? null}
+                onDraftSyncStateChange={onDraftSyncStateChange}
               />
             )}
 

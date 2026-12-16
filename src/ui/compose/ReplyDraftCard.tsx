@@ -1,6 +1,10 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
-import { formatCompactShortcut, formatShortcut } from "../shared/platform";
+import {
+  formatCompactShortcut,
+  formatShortcut,
+  savedOnDeviceLabel,
+} from "../shared/platform";
 import {
   useCallback,
   useEffect,
@@ -17,6 +21,7 @@ import type {
   ContactSuggestion,
   DraftRequest,
   DraftResponse,
+  DraftSyncState,
   DraftTone,
   EmailAddress,
   Message,
@@ -84,10 +89,12 @@ import {
 import {
   readLocalDraft,
   resolveDraftBody,
+  resolveDraftConflict,
   useLocalDraft,
   useDraftClose,
   type DeletedDraftSnapshot,
   type DraftCloseRef,
+  type DraftConflictChoice,
   type DraftOrigin,
   type ReplyLocalDraft,
 } from "./localDraftStore";
@@ -174,6 +181,39 @@ export interface ReplyDraftCardProps {
   onDraftDiscarded?: (snapshot: DeletedDraftSnapshot) => void;
   onSent?: (result: SendResult | void) => void;
   onStorageError?: () => void;
+  /** Phase 4 Gmail draft sync state (drives header "Saved to Gmail" vs "Saved on this Mac/PC"). */
+  draftSyncState?: DraftSyncState | null;
+  /** Schedule a debounced push after local edits are persisted. */
+  onScheduleDraftSyncPush?: (draftId: string) => void;
+  /** Flush a push immediately on Cmd/Ctrl+S or composer close. */
+  onFlushDraftSyncPush?: (draftId: string, trigger?: "save_now" | "close") => void;
+  /** Delete remote Gmail draft copy on discard, schedule, or account switch. */
+  onDeleteRemoteGmailDraft?: (accountId: string, gmailDraftId: string) => void;
+  /** Resolve a Gmail draft conflict from the composer banner. */
+  onResolveGmailConflict?: (
+    draftId: string,
+    choice: DraftConflictChoice,
+  ) => Promise<void> | void;
+}
+
+function formatConflictRelativeTime(updatedAtMs: number): string {
+  if (!updatedAtMs || !Number.isFinite(updatedAtMs) || updatedAtMs <= 0) {
+    return "just now";
+  }
+  const diffMs = Math.max(0, Date.now() - updatedAtMs);
+  if (diffMs < 60_000) return "just now";
+  if (diffMs < 3_600_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return `${mins} minute${mins === 1 ? "" : "s"} ago`;
+  }
+  if (diffMs < 86_400_000) {
+    const hrs = Math.floor(diffMs / 3_600_000);
+    return `${hrs} hour${hrs === 1 ? "" : "s"} ago`;
+  }
+  return new Date(updatedAtMs).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 export function ReplyDraftCard({
@@ -222,6 +262,11 @@ export function ReplyDraftCard({
   onStorageError,
   onPopout,
   closeRef,
+  draftSyncState = null,
+  onScheduleDraftSyncPush,
+  onFlushDraftSyncPush,
+  onDeleteRemoteGmailDraft,
+  onResolveGmailConflict,
 }: ReplyDraftCardProps) {
   const declaredAliases = useSelfAliases();
   const effectiveSelfEmails = useMemo(
@@ -306,6 +351,10 @@ export function ReplyDraftCard({
 
   const [isSending, setIsSending] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine !== false : true,
+  );
   const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -395,6 +444,18 @@ export function ReplyDraftCard({
     setAiOffline(false);
     setGhostError(null);
   }, [draftingEnabled, privacyBadge]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
 
   const autoDraftEnabled = autoDraftOnOpen && autoDraftOnReply && draftingEnabled;
   const effectiveCancelDraftRequest =
@@ -735,6 +796,42 @@ export function ReplyDraftCard({
 
   useDraftClose(closeRef, isSending || isDiscarding, localDraft);
 
+  // Schedule debounced Gmail draft push on edits (never for pending AI replies, AC 75, 82).
+  const lastScheduledSavedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      collapsed ||
+      !draftId ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      pendingAiReply ||
+      sent ||
+      isDiscarding ||
+      isSending ||
+      localDraft.saveStatus !== "saved" ||
+      localDraft.lastSavedAt === null ||
+      localDraft.lastSavedAt === lastScheduledSavedAtRef.current ||
+      Boolean(localDraft.syncMeta.gmailConflict)
+    ) {
+      return;
+    }
+    lastScheduledSavedAtRef.current = localDraft.lastSavedAt;
+    onScheduleDraftSyncPush?.(draftId);
+  }, [
+    collapsed,
+    draftId,
+    localDraft.ready,
+    localDraft.owned,
+    localDraft.saveStatus,
+    localDraft.lastSavedAt,
+    localDraft.syncMeta.gmailConflict,
+    pendingAiReply,
+    sent,
+    isDiscarding,
+    isSending,
+    onScheduleDraftSyncPush,
+  ]);
+
   useEffect(() => {
     const handle = editorRef.current;
     const el = handle?.getEditorElement?.();
@@ -995,6 +1092,7 @@ export function ReplyDraftCard({
     subject: sendSubject,
     bodyText: effectiveValidationBody,
   });
+  const hasGmailConflict = Boolean(localDraft.syncMeta.gmailConflict);
   const validationErrors = validation.errors;
   const canSend =
     validation.valid &&
@@ -1002,7 +1100,54 @@ export function ReplyDraftCard({
     localDraft.ready &&
     localDraft.owned &&
     !localDraft.pendingSend &&
+    !hasGmailConflict &&
     !attachments.sendBlockedByAttachments;
+
+  async function handleResolveGmailConflict(choice: DraftConflictChoice) {
+    const conflict = localDraft.syncMeta.gmailConflict;
+    if (!draftId || !conflict || resolvingConflict) return;
+    setResolvingConflict(true);
+    setErrorMsg(null);
+    try {
+      if (onResolveGmailConflict) {
+        await onResolveGmailConflict(draftId, choice);
+      } else {
+        await resolveDraftConflict(draftId, choice);
+      }
+      if (choice === "keep_other") {
+        const updated = await readLocalDraft<ReplyLocalDraft>(draftId).catch(
+          () => undefined,
+        );
+        const nextTo = updated?.to ?? conflict.toRaw;
+        const nextCc = updated?.cc ?? conflict.ccRaw;
+        const nextBcc = updated?.bcc ?? conflict.bccRaw;
+        const nextBodyText = updated?.body ?? conflict.bodyText;
+        const nextBodyHtml = updated?.bodyHtml ?? conflict.bodyHtml ?? "";
+        const nextAttachments = updated?.attachments ?? conflict.attachments ?? [];
+        setToRaw(nextTo);
+        setCcRaw(nextCc);
+        if (nextCc.trim()) setCcOpen(true);
+        setBccRaw(nextBcc);
+        if (nextBcc.trim()) setBccOpen(true);
+        setBodyText(nextBodyText);
+        setEditorHtml(nextBodyHtml);
+        setCleanBodyText(nextBodyText);
+        setCleanEditorHtml(nextBodyHtml);
+        if (nextBodyHtml) {
+          editorRef.current?.setContentFromHtml(nextBodyHtml);
+        } else {
+          editorRef.current?.setContentFromPlainText(nextBodyText);
+        }
+        attachments.restoreFromDraftMeta(nextAttachments, selectedAccountId);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not resolve draft conflict.",
+      );
+    } finally {
+      setResolvingConflict(false);
+    }
+  }
 
   const parsedTo = useMemo(() => parseRecipientList(toRaw), [toRaw]);
   const parsedCc = useMemo(() => parseRecipientList(ccRaw), [ccRaw]);
@@ -1391,9 +1536,12 @@ export function ReplyDraftCard({
       !localDraft.ready ||
       !localDraft.owned ||
       localDraft.pendingSend ||
+      hasGmailConflict ||
       attachments.sendBlockedByAttachments
     ) {
-      if (attachments.sendBlockedReason) {
+      if (hasGmailConflict) {
+        setErrorMsg("Resolve the draft conflict before sending.");
+      } else if (attachments.sendBlockedReason) {
         setErrorMsg(attachments.sendBlockedReason);
       }
       return;
@@ -1421,6 +1569,8 @@ export function ReplyDraftCard({
         quotedForward: mode === "forward" ? quotedForward : null,
       });
 
+      const linkedGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
+
       if (sendDelaySeconds > 0) {
         const baseReq = buildSendMessageRequest({
           accountId: selectedAccountId,
@@ -1432,6 +1582,7 @@ export function ReplyDraftCard({
           bodyHtml: outgoing.bodyHtml ?? null,
           inReplyToMessageId: mode === "forward" ? null : inReplyToMessageId,
           threadId: mode === "forward" ? null : threadId,
+          gmailDraftId: linkedGmailDraftId,
           explicitUserSendAction: true,
         });
         const sendReq: SendMessageRequest = {
@@ -1487,6 +1638,7 @@ export function ReplyDraftCard({
           bodyHtml: outgoing.bodyHtml ?? null,
           inReplyToMessageId: mode === "forward" ? null : inReplyToMessageId,
           threadId: mode === "forward" ? null : threadId,
+          gmailDraftId: linkedGmailDraftId,
           explicitUserSendAction: true,
         },
         (req) =>
@@ -1541,9 +1693,11 @@ export function ReplyDraftCard({
     }
     if (!canSend) {
       setErrorMsg(
-        attachments.sendBlockedReason ??
-          validationErrors[0] ??
-          "Cannot send right now.",
+        hasGmailConflict
+          ? "Resolve the draft conflict before sending."
+          : (attachments.sendBlockedReason ??
+            validationErrors[0] ??
+            "Cannot send right now."),
       );
       return;
     }
@@ -1560,9 +1714,12 @@ export function ReplyDraftCard({
       !localDraft.ready ||
       !localDraft.owned ||
       localDraft.pendingSend ||
+      hasGmailConflict ||
       attachments.sendBlockedByAttachments
     ) {
-      if (attachments.sendBlockedReason) {
+      if (hasGmailConflict) {
+        setErrorMsg("Resolve the draft conflict before sending.");
+      } else if (attachments.sendBlockedReason) {
         setErrorMsg(attachments.sendBlockedReason);
       }
       return;
@@ -1608,6 +1765,7 @@ export function ReplyDraftCard({
           ? { attachment_ids: attachments.sendAttachmentIds }
           : {}),
       };
+      const scheduledGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
       const queueFn = onQueueSend ?? hearthApi.queueSend;
       const queueResult = await queueFn({
         ...sendReq,
@@ -1617,6 +1775,9 @@ export function ReplyDraftCard({
         scheduled: true,
         send_at: sendAtIso,
       });
+      if (scheduledGmailDraftId) {
+        onDeleteRemoteGmailDraft?.(selectedAccountId, scheduledGmailDraftId);
+      }
       clearIdempotencyKey(draftId);
       const nextKey = generateIdempotencyKey();
       idempotencyKeyRef.current = nextKey;
@@ -1661,6 +1822,11 @@ export function ReplyDraftCard({
     if (isSending) return;
     handleCancelAiAction();
     ghost.cancelGhost();
+    if (draftId && !sent && !pendingAiReply && !hasGmailConflict) {
+      void localDraft.saveNow().finally(() => {
+        onFlushDraftSyncPush?.(draftId, "close");
+      });
+    }
     if (!closeRef) setCollapsed(true);
     const liveHtml = editorRef.current?.getCleanHtml() ?? cleanEditorHtml;
     const livePlain = editorRef.current?.getCleanPlainText() ?? cleanBodyText;
@@ -1704,12 +1870,20 @@ export function ReplyDraftCard({
         pendingAiReply ||
         attachments.entries.length > 0,
     );
+    const remoteGmailDraftId =
+      existing?.gmailDraftId ?? localDraft.syncMeta.gmailDraftId ?? null;
     const removed = await localDraft.clear();
     if (!removed) {
       sendLock.current = false;
       setIsDiscarding(false);
       onStorageError?.();
       return;
+    }
+    if (remoteGmailDraftId) {
+      onDeleteRemoteGmailDraft?.(
+        existing?.accountId ?? selectedAccountId,
+        remoteGmailDraftId,
+      );
     }
     const discardedSnapshot: DeletedDraftSnapshot | null =
       draftId && hasDraftContent
@@ -1756,7 +1930,11 @@ export function ReplyDraftCard({
     if (mod && !event.shiftKey && !event.altKey && lower === "s") {
       event.preventDefault();
       event.stopPropagation();
-      void localDraft.saveNow();
+      void localDraft.saveNow().then((saved) => {
+        if (saved && draftId && !pendingAiReply && !hasGmailConflict) {
+          onFlushDraftSyncPush?.(draftId, "save_now");
+        }
+      });
       return;
     }
 
@@ -1810,9 +1988,11 @@ export function ReplyDraftCard({
       }
       if (!canSend) {
         setErrorMsg(
-          attachments.sendBlockedReason ??
-            validationErrors[0] ??
-            "Cannot send right now.",
+          hasGmailConflict
+            ? "Resolve the draft conflict before sending."
+            : (attachments.sendBlockedReason ??
+              validationErrors[0] ??
+              "Cannot send right now."),
         );
         return;
       }
@@ -1876,14 +2056,62 @@ export function ReplyDraftCard({
         ? "forwardMail"
         : "reply";
 
-  const saveStatusText =
-    localDraft.saveStatus === "saving"
-      ? "Saving…"
-      : localDraft.saveStatus === "saved"
-        ? "Saved"
-        : localDraft.saveStatus === "error"
-          ? "Save failed"
-          : null;
+  const saveStatusInfo = (() => {
+    if (localDraft.saveStatus === "saving") {
+      return { text: "Saving…", tone: "saving" as const, title: undefined };
+    }
+    if (localDraft.saveStatus === "error") {
+      return { text: "Save failed", tone: "error" as const, title: undefined };
+    }
+    if (localDraft.saveStatus !== "saved") {
+      return null;
+    }
+    if (localDraft.syncMeta.syncStatus === "too_large") {
+      return {
+        text: "Too large to sync to Gmail",
+        tone: "warn" as const,
+        title: "Draft exceeds Gmail's 25 MB encoded size limit and stays on this device.",
+      };
+    }
+    if (pendingAiReply) {
+      return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+    }
+    if (draftSyncState) {
+      const setting = draftSyncState.accounts.find(
+        (a) => a.account_id === selectedAccountId,
+      );
+      const gmailSyncEnabled = Boolean(
+        !demoMode &&
+          draftSyncState.disclosure_shown &&
+          setting?.supported &&
+          setting.provider === "gmail" &&
+          setting.enabled,
+      );
+      if (gmailSyncEnabled) {
+        if (!isOnline || localDraft.syncMeta.syncStatus === "offline") {
+          return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+        }
+        if (localDraft.syncMeta.syncStatus === "synced") {
+          return { text: "Saved to Gmail", tone: "saved" as const, title: undefined };
+        }
+        return { text: "Saved", tone: "saved" as const, title: undefined };
+      }
+      if (!demoMode) {
+        return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+      }
+      return { text: "Saved", tone: "saved" as const, title: undefined };
+    }
+    if (localDraft.syncMeta.syncStatus === "synced") {
+      return { text: "Saved to Gmail", tone: "saved" as const, title: undefined };
+    }
+    if (!isOnline || localDraft.syncMeta.syncStatus === "offline") {
+      return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+    }
+    if (selectedAccount?.provider === "imap") {
+      return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+    }
+    return { text: "Saved", tone: "saved" as const, title: undefined };
+  })();
 
   return (
     <section
@@ -2039,14 +2267,15 @@ export function ReplyDraftCard({
             </div>
             <div className="reply-draft-header-spacer" />
             <div className="reply-draft-header-actions">
-              {saveStatusText && (
+              {saveStatusInfo && (
                 <span
-                  className={`draft-save-status${localDraft.saveStatus === "saving" ? " is-saving" : ""}${localDraft.saveStatus === "error" ? " is-error" : ""}`}
+                  className={`draft-save-status${saveStatusInfo.tone === "saving" ? " is-saving" : ""}${saveStatusInfo.tone === "error" ? " is-error" : ""}${saveStatusInfo.tone === "warn" ? " is-warn" : ""}`}
                   data-testid="draft-save-status"
                   role="status"
                   aria-live="polite"
+                  title={saveStatusInfo.title}
                 >
-                  {saveStatusText}
+                  {saveStatusInfo.text}
                 </span>
               )}
               {onPopout && draftId && (
@@ -2253,6 +2482,55 @@ export function ReplyDraftCard({
                   Only your own addresses or an invalid Reply-To were found. Enter a recipient in To before sending.
                 </span>
               )}
+            </div>
+          )}
+
+          {localDraft.syncMeta.gmailConflict && !sent && !isDiscarding && (
+            <div
+              className="draft-conflict-banner"
+              role="alert"
+              data-testid="composer-gmail-conflict-banner"
+            >
+              <span className="draft-conflict-banner-icon" aria-hidden="true">
+                <Icon name="warning" size={14} />
+              </span>
+              <div className="draft-conflict-banner-copy">
+                <strong className="draft-conflict-banner-title">
+                  This draft was changed in Gmail
+                </strong>
+                <p className="draft-conflict-banner-sub">
+                  {`The Gmail version was saved ${formatConflictRelativeTime(localDraft.syncMeta.gmailConflict.updatedAtMs)}. Your edits here are kept until you choose.`}
+                </p>
+              </div>
+              <div className="draft-conflict-banner-actions">
+                <button
+                  type="button"
+                  className="btn-triage"
+                  data-testid="composer-conflict-keep-this"
+                  disabled={resolvingConflict}
+                  onClick={() => void handleResolveGmailConflict("keep_this")}
+                >
+                  Keep this version
+                </button>
+                <button
+                  type="button"
+                  className="btn-triage"
+                  data-testid="composer-conflict-keep-gmail"
+                  disabled={resolvingConflict}
+                  onClick={() => void handleResolveGmailConflict("keep_other")}
+                >
+                  Keep Gmail version
+                </button>
+                <button
+                  type="button"
+                  className="btn-triage primary"
+                  data-testid="composer-conflict-keep-both"
+                  disabled={resolvingConflict}
+                  onClick={() => void handleResolveGmailConflict("keep_both")}
+                >
+                  Keep both
+                </button>
+              </div>
             </div>
           )}
 

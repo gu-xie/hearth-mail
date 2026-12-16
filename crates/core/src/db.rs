@@ -33,6 +33,8 @@ pub const METADATA_SNIPPET_CLEANUP_V1: &str = "snippet_cleanup_v1_done";
 pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
 /// `app_metadata` key prefix recording per-account completion of the one-time 30-day Sent backfill.
 pub const METADATA_SENT_BACKFILL_DONE_PREFIX: &str = "sent_backfill_done:";
+/// `app_metadata` one-way latch recording completion of the Phase 4 draft sync privacy disclosure (AC 108/109).
+pub const METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN: &str = "draft_sync_disclosure_shown";
 
 /// Returns the canonical `app_metadata` key recording Sent backfill completion for `account_id`.
 pub fn sent_backfill_metadata_key(account_id: &str) -> String {
@@ -40,7 +42,7 @@ pub fn sent_backfill_metadata_key(account_id: &str) -> String {
 }
 
 /// Highest SQLite migration version supported by this build of `hearth-core`.
-pub const LATEST_MIGRATION_VERSION: i64 = 12;
+pub const LATEST_MIGRATION_VERSION: i64 = 13;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -400,6 +402,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0012_send_later",
         sql: include_str!("../migrations/0012_send_later.sql"),
     },
+    Migration {
+        version: 13,
+        name: "0013_draft_sync",
+        sql: include_str!("../migrations/0013_draft_sync.sql"),
+    },
 ];
 
 /// Returns the highest applied migration version recorded in `schema_migrations`,
@@ -651,6 +658,7 @@ impl Database {
                     || migration.version == 8
                     || migration.version == 10
                     || migration.version == 11
+                    || migration.version == 13
                 {
                     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
                     let fk_violations: Vec<String> = fk_stmt
@@ -3342,7 +3350,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3357,6 +3365,7 @@ mod tests {
             "contact_index_state",
             "draft_attachment_blobs",
             "draft_attachments",
+            "draft_sync_accounts",
             "imap_accounts",
             "labels",
             "message_labels",
@@ -3385,7 +3394,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3840,7 +3849,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -4148,7 +4157,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4418,7 +4427,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4910,7 +4919,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
 
         let allowlist_count: i64 = db
@@ -5049,7 +5058,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -5119,7 +5128,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -5474,7 +5483,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -5539,7 +5548,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -5809,7 +5818,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v11 -> v12 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
 
         let row = crate::send_queue::get_queued_send(&db, "sq-v11")
@@ -5891,6 +5900,108 @@ mod tests {
             "refused v99 database file must remain byte-identical"
         );
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn migration_v12_to_v13_backfills_draft_sync_accounts_and_cascades_on_delete() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("hearth-migrate-v12-v13-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("hearth.db");
+
+        // 1. Build a v12 database with existing Gmail and IMAP accounts.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            let now = Utc::now().to_rfc3339();
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 12) {
+                let rebuilds_fk_parent = m.version == 5 || m.version == 12;
+                if rebuilds_fk_parent {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                conn.execute_batch(m.sql).unwrap();
+                if rebuilds_fk_parent {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    params![m.version, m.name, now],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-v12-gmail', 'gmail', 'alex@example.com', 'Alex', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-v12-imap', 'imap', 'imap@example.com', 'Imap', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+        }
+
+        // 2. Open with Database::open_file -> applies migration 13 and backfills draft_sync_accounts.
+        let db = Database::open_file(&db_path).expect("upgrade v12 -> v13 cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        );
+        assert!(!crate::draft_sync::is_draft_sync_disclosure_shown(&db).unwrap());
+
+        let (gmail_enabled, gmail_notice): (i64, i64) = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT enabled, notice_seen FROM draft_sync_accounts WHERE account_id = 'acc-v12-gmail'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((gmail_enabled, gmail_notice), (1, 1));
+
+        let (imap_enabled, imap_notice): (i64, i64) = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT enabled, notice_seen FROM draft_sync_accounts WHERE account_id = 'acc-v12-imap'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!((imap_enabled, imap_notice), (0, 1));
+
+        // 3. Deleting an account cascades cleanly to draft_sync_accounts with 0 FK violations.
+        db.with_connection(|conn| {
+            conn.execute("DELETE FROM accounts WHERE id = 'acc-v12-gmail'", [])?;
+            let remaining: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM draft_sync_accounts WHERE account_id = 'acc-v12-gmail'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(remaining, 0);
+            let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+            let violations: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            assert!(violations.is_empty(), "FK violations: {violations:?}");
+            Ok(())
+        })
+        .unwrap();
+
+        drop(db);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

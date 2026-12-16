@@ -42,7 +42,7 @@ pub fn normalize_content_id(raw: &str) -> Option<String> {
     }
 }
 
-fn extract_content_id(part: &GmailMessagePart) -> Option<String> {
+pub(crate) fn extract_content_id(part: &GmailMessagePart) -> Option<String> {
     part.headers
         .as_ref()?
         .iter()
@@ -119,7 +119,7 @@ impl GmailProvider {
         serde_json::from_slice(&response.body).map_err(|e| HearthError::Serialization(format!("invalid Gmail message response: {e}")))
     }
 
-    async fn fetch_attachment_bytes(&self, account: &Account, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
+    pub(crate) async fn fetch_attachment_bytes(&self, account: &Account, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
         let id = safe_id(attachment_id)?;
         let url = self.endpoint_url(&format!("/gmail/v1/users/me/messages/{}/attachments/{id}", safe_id(message_id)?))?;
         let response = self

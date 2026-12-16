@@ -603,6 +603,7 @@ pub async fn run_smoke_test(state: AppState) -> Result<SmokeTestReport, String> 
         thread_id: Some(target.id.clone()),
         user_confirmed_send: false,
         attachment_ids: vec![],
+        gmail_draft_id: None,
     });
     if !matches!(rejected, Err(HearthError::ExplicitSendConfirmationRequired)) {
         return Err(

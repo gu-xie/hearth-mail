@@ -5,6 +5,8 @@ import {
   HEARTH_EVENTS,
   hearthApi,
   type AccountConnectionCheck,
+  type AccountDraftSyncOverride,
+  type AccountDraftSyncSetting,
   type AccountHealth,
   type AppConfig,
   type AttachmentInfo,
@@ -25,6 +27,8 @@ import {
   type DraftReplyMode,
   type DraftRequest,
   type DraftSuggestionKind,
+  type DraftSyncRequestedEvent,
+  type DraftSyncState,
   type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
   type GooglePeopleAccountStatus,
@@ -38,6 +42,12 @@ import {
   type OpStatusEvent,
   type OutboxItem,
   type OutboxItemStatus,
+  type PulledGmailDraft,
+  type PullGmailDraftsRequest,
+  type PullGmailDraftsResult,
+  type PushGmailDraftErrorCode,
+  type PushGmailDraftRequest,
+  type PushGmailDraftResult,
   type QueuedSendRequest,
   type QueueSendRequest,
   type QueueSendResult,
@@ -47,6 +57,7 @@ import {
   type SenderRule,
   type SendingConfig,
   type SendQueueChangedEvent,
+  type SendMessageRequest,
   type StorageStatus,
   type StorageUnlockErrorReason,
   type SyncErrorKind,
@@ -54,6 +65,12 @@ import {
   type UndoQueuedSendResult,
   type WindowConfig,
 } from "../index";
+
+import { buildSendMessageRequest } from "../../ui/compose/helpers";
+import {
+  savedOnDeviceLabel,
+  setPlatformOverrideForTest,
+} from "../../ui/shared/platform";
 
 describe("Hearth Mail Phase 0 contracts", () => {
   it("never permits email sending in op_queue OpKind", () => {
@@ -875,5 +892,163 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(undoRes.send_at).toBe("2026-12-16T14:00:00Z");
     expect(queueEv.scheduled).toBe(true);
     expect(notifEv.queue_id).toBe("q-sched-1");
+  });
+
+  it("exposes Phase 4 Gmail draft sync commands, events, wire structs, gmail_draft_id, and savedOnDeviceLabel", () => {
+    expect(HEARTH_COMMANDS.GET_DRAFT_SYNC_STATE).toBe("get_draft_sync_state");
+    expect(HEARTH_COMMANDS.COMPLETE_DRAFT_SYNC_DISCLOSURE).toBe(
+      "complete_draft_sync_disclosure",
+    );
+    expect(HEARTH_COMMANDS.SET_ACCOUNT_DRAFT_SYNC).toBe(
+      "set_account_draft_sync",
+    );
+    expect(HEARTH_COMMANDS.DISMISS_ACCOUNT_DRAFT_SYNC_NOTICE).toBe(
+      "dismiss_account_draft_sync_notice",
+    );
+    expect(HEARTH_COMMANDS.PUSH_GMAIL_DRAFT).toBe("push_gmail_draft");
+    expect(HEARTH_COMMANDS.PULL_GMAIL_DRAFTS).toBe("pull_gmail_drafts");
+    expect(HEARTH_COMMANDS.DELETE_GMAIL_DRAFT).toBe("delete_gmail_draft");
+
+    expect(HEARTH_EVENTS.DRAFT_SYNC_REQUESTED).toBe(
+      "hearth://draft-sync-requested",
+    );
+    expect(HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED).toBe(
+      "hearth://draft-sync-state-changed",
+    );
+
+    expect(typeof hearthApi.getDraftSyncState).toBe("function");
+    expect(typeof hearthApi.completeDraftSyncDisclosure).toBe("function");
+    expect(typeof hearthApi.setAccountDraftSync).toBe("function");
+    expect(typeof hearthApi.dismissAccountDraftSyncNotice).toBe("function");
+    expect(typeof hearthApi.pushGmailDraft).toBe("function");
+    expect(typeof hearthApi.pullGmailDrafts).toBe("function");
+    expect(typeof hearthApi.deleteGmailDraft).toBe("function");
+
+    const setting: AccountDraftSyncSetting = {
+      account_id: "acc-gmail-1",
+      email: "alex@example.com",
+      provider: "gmail",
+      supported: true,
+      enabled: true,
+      notice_seen: false,
+      updated_at: "2026-12-16T00:00:00Z",
+    };
+    const syncState: DraftSyncState = {
+      disclosure_shown: false,
+      accounts: [setting],
+    };
+    const override: AccountDraftSyncOverride = {
+      account_id: "acc-gmail-1",
+      enabled: false,
+    };
+    const pushReq: PushGmailDraftRequest = {
+      account_id: "acc-gmail-1",
+      local_draft_id: '["live","acc-gmail-1","compose","d1"]',
+      gmail_draft_id: "r123",
+      to: [{ email: "sam@example.com" }],
+      cc: [],
+      bcc: [],
+      subject: "Draft sync check",
+      body_text: "Hello world",
+      body_html: "<p>Hello world</p>",
+      in_reply_to_message_id: null,
+      references: [],
+      thread_id: null,
+      attachment_ids: [],
+    };
+    const errorCodes: PushGmailDraftErrorCode[] = [
+      "disclosure_pending",
+      "unsupported_provider",
+      "sync_disabled",
+      "too_large",
+      "missing_attachment",
+      "offline",
+      "auth_error",
+      "rate_limited",
+      "error",
+    ];
+    const pushRes: PushGmailDraftResult = {
+      ok: true,
+      skipped: false,
+      gmail_draft_id: "r123",
+      gmail_message_id: "m456",
+      gmail_thread_id: "t789",
+      recreated: false,
+      synced_at_ms: 1765843200000,
+      encoded_size_bytes: 1200,
+      error_code: null,
+      error_message: null,
+    };
+    const pullReq: PullGmailDraftsRequest = {
+      account_id: "acc-gmail-1",
+      known_draft_message_ids: { r123: "m456" },
+    };
+    const pulled: PulledGmailDraft = {
+      gmail_draft_id: "r123",
+      gmail_message_id: "m457",
+      gmail_thread_id: "t789",
+      local_thread_id: "thr-1",
+      to: [{ email: "sam@example.com" }],
+      cc: [],
+      bcc: [],
+      subject: "Draft sync check",
+      in_reply_to: null,
+      references: [],
+      body_text: "Updated from Gmail",
+      body_html: "<p>Updated from Gmail</p>",
+      updated_at_ms: 1765843260000,
+      storage_draft_id: "remote:r123",
+      attachments: [],
+    };
+    const pullRes: PullGmailDraftsResult = {
+      ok: true,
+      skipped: false,
+      account_id: "acc-gmail-1",
+      remote_draft_ids: ["r123"],
+      updated_drafts: [pulled],
+      error_code: null,
+      error_message: null,
+    };
+    const reqEv: DraftSyncRequestedEvent = {
+      account_id: "acc-gmail-1",
+      reason: "sync_complete",
+      requested_at: "2026-12-16T00:00:00Z",
+    };
+
+    const sendWithDraftId: SendMessageRequest = buildSendMessageRequest({
+      accountId: "acc-gmail-1",
+      to: [{ email: "sam@example.com" }],
+      subject: "Hi",
+      bodyText: "Body",
+      gmailDraftId: "r123",
+      explicitUserSendAction: true,
+    });
+    const sendWithoutDraftId: SendMessageRequest = buildSendMessageRequest({
+      accountId: "acc-gmail-1",
+      to: [{ email: "sam@example.com" }],
+      subject: "Hi",
+      bodyText: "Body",
+      explicitUserSendAction: true,
+    });
+
+    expect(syncState.accounts[0].supported).toBe(true);
+    expect(override.enabled).toBe(false);
+    expect(pushReq.local_draft_id).toContain("acc-gmail-1");
+    expect(errorCodes).toHaveLength(9);
+    expect(pushRes.gmail_draft_id).toBe("r123");
+    expect(pullReq.known_draft_message_ids.r123).toBe("m456");
+    expect(pullRes.updated_drafts[0].storage_draft_id).toBe("remote:r123");
+    expect(reqEv.reason).toBe("sync_complete");
+    expect(sendWithDraftId.gmail_draft_id).toBe("r123");
+    expect("gmail_draft_id" in sendWithoutDraftId).toBe(false);
+
+    try {
+      setPlatformOverrideForTest("macos");
+      expect(savedOnDeviceLabel()).toBe("Saved on this Mac");
+      setPlatformOverrideForTest("windows");
+      expect(savedOnDeviceLabel()).toBe("Saved on this PC");
+    } finally {
+      setPlatformOverrideForTest(null);
+    }
   });
 });

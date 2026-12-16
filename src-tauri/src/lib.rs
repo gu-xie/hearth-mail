@@ -9,6 +9,7 @@ pub mod contact_sources;
 pub mod data_migration;
 pub mod default_mail;
 pub mod draft_attachments;
+pub mod draft_sync;
 pub mod events;
 pub mod fake_provider;
 pub mod image_processing;
@@ -77,6 +78,13 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "sweep_orphan_draft_attachments",
     "clone_draft_attachments",
     "migrate_draft_attachments_account",
+    "get_draft_sync_state",
+    "complete_draft_sync_disclosure",
+    "set_account_draft_sync",
+    "dismiss_account_draft_sync_notice",
+    "push_gmail_draft",
+    "pull_gmail_drafts",
+    "delete_gmail_draft",
     "enqueue_op",
     "undo_op",
     "list_unresolved_ops",
@@ -1070,6 +1078,13 @@ pub fn run() {
             draft_attachments::sweep_orphan_draft_attachments,
             draft_attachments::clone_draft_attachments,
             draft_attachments::migrate_draft_attachments_account,
+            draft_sync::get_draft_sync_state,
+            draft_sync::complete_draft_sync_disclosure,
+            draft_sync::set_account_draft_sync,
+            draft_sync::dismiss_account_draft_sync_notice,
+            draft_sync::push_gmail_draft,
+            draft_sync::pull_gmail_drafts,
+            draft_sync::delete_gmail_draft,
             commands::enqueue_op,
             commands::undo_op,
             commands::list_unresolved_ops,
@@ -1242,6 +1257,7 @@ mod tests {
             thread_id: None,
             user_confirmed_send: false,
             attachment_ids: vec![],
+            gmail_draft_id: None,
         };
         assert!(matches!(
             validate_send_request(req),

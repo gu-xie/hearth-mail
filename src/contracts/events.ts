@@ -3,6 +3,7 @@ import type {
   Account,
   AttachmentDownloadPhase,
   ContactSourcesStatus,
+  DraftSyncState,
   MailProviderKind,
   MailtoPayload,
   AppConfig,
@@ -37,6 +38,8 @@ export const HEARTH_EVENTS = {
   QUIT_REQUESTED_WITH_IN_FLIGHT: "hearth://quit-requested-with-in-flight",
   MAILTO_OPEN: "hearth://mailto-open",
   STORAGE_STATUS: "hearth://storage-status",
+  DRAFT_SYNC_REQUESTED: "hearth://draft-sync-requested",
+  DRAFT_SYNC_STATE_CHANGED: "hearth://draft-sync-state-changed",
 } as const;
 
 export interface SyncProgressEvent {
@@ -161,6 +164,12 @@ export interface QuitRequestedWithInFlightEvent {
   message: string;
 }
 
+export interface DraftSyncRequestedEvent {
+  account_id: string;
+  reason: string;
+  requested_at: string;
+}
+
 export type ZoomAction = "in" | "out" | "reset";
 
 export type MenuAction = "settings" | "check_updates" | "release_notes" | "about";
@@ -187,6 +196,8 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.QUIT_REQUESTED_WITH_IN_FLIGHT]: QuitRequestedWithInFlightEvent;
   [HEARTH_EVENTS.MAILTO_OPEN]: MailtoPayload;
   [HEARTH_EVENTS.STORAGE_STATUS]: StorageStatus;
+  [HEARTH_EVENTS.DRAFT_SYNC_REQUESTED]: DraftSyncRequestedEvent;
+  [HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED]: DraftSyncState;
 }
 
 export function listenHearthEvent<K extends keyof HearthEventPayloads>(
