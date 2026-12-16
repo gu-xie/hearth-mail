@@ -265,6 +265,7 @@ Computed strictly from the provider URL (never user-chosen):
 | `classify_thread` | `(req: ClassifyThreadRequest) -> DecisionResponse` | `hearthApi.classifyThread(req)` |
 | `check_classifier_health` | `(profile_id: Option<String>) -> ProviderHealth` | `hearthApi.checkClassifierHealth(profileId)` |
 | `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
+| `summarize_thread` | `(thread_id: String, force_refresh?: bool) -> ThreadSummaryResponse` (`src-tauri/src/thread_summary.rs`; local-first TL;DR, key points, action items, and review-only quick replies routed through `DraftRouter` with session cache and `network_log` audit) | `hearthApi.summarizeThread(threadId, forceRefresh?)` |
 | `get_config` | `() -> AppConfig` | `hearthApi.getConfig()` |
 | `save_config` | `(config: AppConfig) -> AppConfig` | `hearthApi.saveConfig(config)` |
 | `get_privacy_badge` | `(url: String) -> PrivacyBadge` | `hearthApi.getPrivacyBadge(url)` |
