@@ -3,12 +3,15 @@ import type {
   AccountTabSource,
   ClassifierProfileKind,
   ColorPalette,
+  DarkEmailMode,
+  DarkEmailSenderPref,
   ListThreadsRequest,
   OpQueueItem,
   OutboxItem,
   PrivacyBadge,
   SenderBundlePref,
 } from "../../contracts";
+import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
 import {
   formatAccountSyncStatus,
   formatFailedOpsSummary,
@@ -187,6 +190,17 @@ export interface SplitInboxViewProps {
   resolveAiPrivacyBadge?: (thread: Thread) => PrivacyBadge | null;
   /** Whether remote images load automatically in non-spam threads (always false for spam). */
   loadRemoteImagesByDefault?: boolean;
+  /** Dark-mode email body adaptation mode (`"always" | "needed" | "off"`). */
+  darkEmailMode?: DarkEmailMode;
+  /** Slightly dim images in darkened HTML emails. */
+  darkEmailDimImages?: boolean;
+  /** Per-sender dark-email preference map keyed by lowercase sender email. */
+  darkEmailSenderPrefs?: Record<string, DarkEmailSenderPref>;
+  /** Persist or clear a per-sender dark-email preference (`null` to forget). */
+  onSetDarkEmailSenderPref?: (
+    senderEmail: string,
+    pref: DarkEmailSenderPref | null,
+  ) => void;
   /** Called when the active folder or scoped account changes (e.g., entering Spam). */
   onFolderChange?: (folder: AccountFolder, accountId: string) => void;
   hasOlderThreads?: boolean;
@@ -379,6 +393,10 @@ export function SplitInboxView({
   aiPrivacyBadge,
   resolveAiPrivacyBadge,
   loadRemoteImagesByDefault = true,
+  darkEmailMode = "needed",
+  darkEmailDimImages = false,
+  darkEmailSenderPrefs,
+  onSetDarkEmailSenderPref,
   onFolderChange,
   hasOlderThreads = false,
   loadingOlderThreads = false,
@@ -426,6 +444,52 @@ export function SplitInboxView({
     Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
   const listRef = useRef<HTMLElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
+  const toggleOriginalRef = useRef<(() => boolean) | null>(null);
+  const [activeDarkEmailState, setActiveDarkEmailState] = useState<{
+    canToggle: boolean;
+    showingOriginal: boolean;
+  }>({ canToggle: false, showingOriginal: false });
+  const handleActiveDarkEmailStateChange = useCallback(
+    (next: { canToggle: boolean; showingOriginal: boolean }) => {
+      setActiveDarkEmailState((prev) =>
+        prev.canToggle === next.canToggle &&
+        prev.showingOriginal === next.showingOriginal
+          ? prev
+          : next,
+      );
+    },
+    [],
+  );
+  const [localDarkEmailSenderPrefs, setLocalDarkEmailSenderPrefs] = useState<
+    Record<string, DarkEmailSenderPref>
+  >(() => darkEmailSenderPrefs ?? {});
+  useEffect(() => {
+    if (darkEmailSenderPrefs) {
+      setLocalDarkEmailSenderPrefs(darkEmailSenderPrefs);
+    }
+  }, [darkEmailSenderPrefs]);
+  const effectiveDarkEmailSenderPrefs =
+    darkEmailSenderPrefs ?? localDarkEmailSenderPrefs;
+  const handleSetDarkEmailSenderPref = useCallback(
+    (senderEmail: string, pref: DarkEmailSenderPref | null) => {
+      const key = normalizeDarkEmailSenderKey(senderEmail);
+      if (!key) return;
+      if (onSetDarkEmailSenderPref) {
+        onSetDarkEmailSenderPref(key, pref);
+        return;
+      }
+      setLocalDarkEmailSenderPrefs((prev) => {
+        const next = { ...prev };
+        if (pref === null) {
+          delete next[key];
+        } else {
+          next[key] = pref;
+        }
+        return next;
+      });
+    },
+    [onSetDarkEmailSenderPref],
+  );
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchSelection, setSearchSelection] = useState<Thread | null>(null);
   const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(() => new Set());
@@ -2273,6 +2337,11 @@ export function SplitInboxView({
       onSwitchAccount: handleSwitchAccount,
       onOpenSettings: handleOpenSettings,
       onToggleTheme: handleToggleTheme,
+      onToggleOriginalColors: () => {
+        toggleOriginalRef.current?.();
+      },
+      canToggleOriginalColors: activeDarkEmailState.canToggle,
+      showingOriginalColors: activeDarkEmailState.showingOriginal,
       onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
       onSyncNow: handleSyncNow,
       onResetZoom,
@@ -2354,6 +2423,8 @@ export function SplitInboxView({
     handleSwitchAccount,
     handleOpenSettings,
     handleToggleTheme,
+    activeDarkEmailState.canToggle,
+    activeDarkEmailState.showingOriginal,
     handleSyncNow,
     onResetZoom,
     onClassifyBacklog,
@@ -3661,6 +3732,21 @@ export function SplitInboxView({
               ? false
               : loadRemoteImagesByDefault
           }
+          theme={resolvedTheme}
+          darkEmailMode={darkEmailMode}
+          darkEmailDimImages={darkEmailDimImages}
+          darkEmailSenderPrefs={effectiveDarkEmailSenderPrefs}
+          onSetDarkEmailSenderPref={handleSetDarkEmailSenderPref}
+          shortcutsEnabled={
+            shortcutsEnabled &&
+            !state.paletteOpen &&
+            !searchOpen &&
+            !contextMenuOpen &&
+            !movePickerOpen &&
+            !shortcutsHudOpen
+          }
+          toggleOriginalRef={toggleOriginalRef}
+          onActiveDarkEmailStateChange={handleActiveDarkEmailStateChange}
           onArchive={handleArchive}
           onTrash={handleTrash}
           onMarkSpam={handleMarkSpam}

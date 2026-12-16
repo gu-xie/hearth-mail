@@ -35,6 +35,7 @@ Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React
 - **Keyboard-first.** Single keys for triage, local search (`/` or `Ctrl+F` on Windows), a command palette (`⌘K` / `Ctrl+K`), multi-select, and pop-out windows for threads and compose.
 - **Write and reply.** Rich-text compose with a `/` slash menu (AI, Format and Insert commands), per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing, and forwards carry over the original attachments and inline images.
 - **Attachments and inline images.** Add file attachments and inline images in New Message, inline replies, and pop-out compose windows via the paperclip button (`⌘⇧A` / `Ctrl+Shift+A`), drag-and-drop, paste, or the `/` menu. Inline images support resize presets (**Small**, **Medium**, **Large**, **Original**) and drag handles, alt text, automatic HEIC-to-JPEG conversion, EXIF and location metadata stripping, and zero remote image fetches. Messages support up to **25 MB encoded total** and **50 items**, and block executable file types (including inside `.zip` archives).
+- **Dark mode for HTML emails.** In dark mode, light HTML email bodies are darkened automatically (Dark Reader style) while preserving hue and leaving images alone. **Settings → Appearance & Shortcuts** offers **Always**, **Only when needed** (default), and **Off**, and pressing `H` or clicking the header icon toggles **Show original** (with an optional per-sender Remember choice). Everything runs locally: stored messages stay unchanged, forwarding uses the original, and behavior is identical on macOS and Windows.
 - **Sent, Outbox and undo send.** Sent mail and messages waiting to go out share one view. After you press Send, a message waits 10 seconds by default so you can undo it (returning the message to Drafts and reopening the composer). You can set the delay from Off to 5 minutes.
 - **AI sorting and drafting (optional).** Sorting runs on a model on your computer, a server on your network, or a cloud provider you choose. In the editor, AI suggests text as you type (press `Tab` to accept or `Esc` to dismiss), and `⌘J` / `Ctrl+J` (or the selection toolbar: **Shorten**, **Friendlier**, **Fix grammar**, **Custom…**) asks AI to rewrite or shorten. Every AI change is shown inline for review before it is kept. AI never sends mail.
 - **Default mail app.** Set Hearth Mail as your default mail app, and `mailto:` links open a pre-filled compose window.
@@ -93,6 +94,7 @@ Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `�
 | Compose | `C` or `⌘N` |
 | Move to Trash | `Delete` or `D` |
 | Star / mark read or unread | `S` / `U` |
+| Show original / dark email colors | `H` |
 | Select thread / select all in view | `X` / `⌘A` |
 | Undo last action | `Z` |
 | Search | `/` (or `Ctrl+F` on Windows) |

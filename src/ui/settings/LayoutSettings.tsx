@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import {
@@ -6,11 +7,20 @@ import {
   isWindows,
   osName,
 } from "../shared/platform";
-import type { AppConfig, LayoutDensity, ThemeMode } from "../../contracts";
+import type {
+  AppConfig,
+  DarkEmailMode,
+  LayoutDensity,
+  ThemeMode,
+} from "../../contracts";
 import {
   LAYOUT_DENSITIES,
   SHORTCUT_MAPS,
   THEME_MODES,
+  clearDarkEmailSenderPrefs,
+  resolveDarkEmailDimImages,
+  resolveDarkEmailMode,
+  resolveDarkEmailSenderPrefs,
   resolveKeepRunningInTray,
 } from "./configUtils";
 
@@ -43,6 +53,48 @@ function getThemeOptions(): ThemeOption[] {
       subtitle: "Frosted Glass & Mist Grey",
     },
   ];
+}
+
+interface DarkEmailModeOption {
+  value: DarkEmailMode;
+  label: string;
+  help: string;
+}
+
+const DARK_EMAIL_MODE_OPTIONS: readonly DarkEmailModeOption[] = [
+  {
+    value: "always",
+    label: "Always",
+    help: "Darken every light email. Emails that ship their own dark design are redrawn on Hearth’s surfaces too.",
+  },
+  {
+    value: "needed",
+    label: "Only when needed",
+    help: "Use the sender’s own dark mode when the email has one, and darken the rest.",
+  },
+  {
+    value: "off",
+    label: "Off",
+    help: "Show every email as designed.",
+  },
+];
+
+function detectDocumentTheme(): "dark" | "light" {
+  if (typeof document !== "undefined") {
+    const attr = document.documentElement?.dataset?.theme;
+    if (attr === "light" || attr === "dark") {
+      return attr;
+    }
+  }
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    if (window.matchMedia("(prefers-color-scheme: light)").matches) {
+      return "light";
+    }
+  }
+  return "dark";
 }
 
 interface ShortcutItem {
@@ -113,6 +165,7 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
       label: "View & App",
       items: [
         { action: "Toggle Light / Dark Theme", keys: ["L"] },
+        { action: "Show original colors", keys: ["H"] },
         { action: "Keyboard Shortcuts HUD", keys: ["?"] },
         {
           action: "Open Settings",
@@ -138,8 +191,108 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
 export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
   const win = isWindows();
   const keepRunningInTray = resolveKeepRunningInTray(config);
+  const darkEmailMode = resolveDarkEmailMode(config);
+  const darkEmailDimImages = resolveDarkEmailDimImages(config);
+  const darkEmailSenderPrefs = resolveDarkEmailSenderPrefs(config);
+  const rememberedSenderCount = Object.keys(darkEmailSenderPrefs).length;
   const themeOptions = getThemeOptions();
   const shortcutGroups = getShortcutGroups(config.layout.shortcut_map);
+  const radioRefs = useRef<
+    Partial<Record<DarkEmailMode, HTMLButtonElement | null>>
+  >({});
+
+  const [systemTheme, setSystemTheme] = useState<"dark" | "light">(() =>
+    detectDocumentTheme(),
+  );
+
+  useEffect(() => {
+    if (config.layout.theme !== "system") return;
+    setSystemTheme(detectDocumentTheme());
+
+    let observer: MutationObserver | null = null;
+    if (
+      typeof document !== "undefined" &&
+      typeof MutationObserver !== "undefined" &&
+      document.documentElement
+    ) {
+      observer = new MutationObserver(() => {
+        setSystemTheme(detectDocumentTheme());
+      });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+
+    let mql: MediaQueryList | null = null;
+    const handleMediaChange = () => setSystemTheme(detectDocumentTheme());
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      mql = window.matchMedia("(prefers-color-scheme: light)");
+      mql.addEventListener?.("change", handleMediaChange);
+    }
+
+    return () => {
+      observer?.disconnect();
+      mql?.removeEventListener?.("change", handleMediaChange);
+    };
+  }, [config.layout.theme]);
+
+  const effectiveTheme: "dark" | "light" =
+    config.layout.theme === "light"
+      ? "light"
+      : config.layout.theme === "dark"
+        ? "dark"
+        : systemTheme;
+  const isLightTheme = effectiveTheme === "light";
+
+  const activeDarkEmailOption =
+    DARK_EMAIL_MODE_OPTIONS.find((opt) => opt.value === darkEmailMode) ??
+    DARK_EMAIL_MODE_OPTIONS[1];
+
+  const selectDarkEmailMode = (nextMode: DarkEmailMode, focusOption = false) => {
+    if (isLightTheme) return;
+    if (nextMode !== darkEmailMode) {
+      onChange({
+        ...config,
+        layout: {
+          ...config.layout,
+          dark_email_mode: nextMode,
+          dark_email_dim_images: darkEmailDimImages,
+          dark_email_sender_prefs: darkEmailSenderPrefs,
+        },
+      });
+    }
+    if (focusOption) {
+      radioRefs.current[nextMode]?.focus();
+    }
+  };
+
+  const handleDarkEmailKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (isLightTheme || e.metaKey || e.ctrlKey || e.altKey) return;
+    let nextIndex: number | null = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      nextIndex = (index + 1) % DARK_EMAIL_MODE_OPTIONS.length;
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      nextIndex =
+        (index - 1 + DARK_EMAIL_MODE_OPTIONS.length) %
+        DARK_EMAIL_MODE_OPTIONS.length;
+    } else if (e.key === "Home") {
+      nextIndex = 0;
+    } else if (e.key === "End") {
+      nextIndex = DARK_EMAIL_MODE_OPTIONS.length - 1;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectDarkEmailMode(DARK_EMAIL_MODE_OPTIONS[nextIndex].value, true);
+    }
+  };
 
   return (
     <div>
@@ -230,6 +383,107 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           )}
         </div>
       </fieldset>
+
+      <div
+        className={`hearth-section-card${isLightTheme ? " hearth-dark-email-card-disabled" : ""}`}
+        data-testid="dark-email-settings-card"
+      >
+        <div className="hearth-section-head">
+          <span className="hearth-section-title">Darken email backgrounds</span>
+          {isLightTheme && (
+            <span
+              className="hearth-dark-email-hint"
+              data-testid="dark-email-light-hint"
+            >
+              Only applies in dark mode
+            </span>
+          )}
+        </div>
+
+        <p className="hearth-section-copy">
+          In dark mode, light emails are redrawn on Hearth’s dark surfaces.
+          Images and brand colors keep their look. Print and forward always use
+          the original.
+        </p>
+
+        <div
+          role="radiogroup"
+          aria-label="Darken email backgrounds"
+          aria-disabled={isLightTheme || undefined}
+          className={`hearth-segmented${isLightTheme ? " is-disabled" : ""}`}
+          data-testid="dark-email-mode-radiogroup"
+        >
+          {DARK_EMAIL_MODE_OPTIONS.map((option, index) => {
+            const selected = darkEmailMode === option.value;
+            return (
+              <button
+                key={option.value}
+                ref={(el) => {
+                  radioRefs.current[option.value] = el;
+                }}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                tabIndex={isLightTheme ? -1 : selected ? 0 : -1}
+                disabled={isLightTheme}
+                data-mode={option.value}
+                className="hearth-segmented-btn"
+                onClick={() => selectDarkEmailMode(option.value)}
+                onKeyDown={(e) => handleDarkEmailKeyDown(e, index)}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <p
+          className="hearth-dark-email-help"
+          data-testid="dark-email-mode-help"
+        >
+          {activeDarkEmailOption.help}
+        </p>
+
+        <label
+          className={`hearth-dark-email-check${isLightTheme ? " is-disabled" : ""}`}
+        >
+          <input
+            type="checkbox"
+            checked={darkEmailDimImages}
+            disabled={isLightTheme}
+            data-testid="dark-email-dim-images-checkbox"
+            onChange={(e) =>
+              onChange({
+                ...config,
+                layout: {
+                  ...config.layout,
+                  dark_email_mode: darkEmailMode,
+                  dark_email_dim_images: e.target.checked,
+                  dark_email_sender_prefs: darkEmailSenderPrefs,
+                },
+              })
+            }
+          />
+          <span>Slightly dim images in darkened emails</span>
+        </label>
+
+        <div
+          className="hearth-dark-email-senders"
+          data-testid="dark-email-remembered-senders"
+        >
+          <span>Remembered senders: {rememberedSenderCount}</span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="hearth-dark-email-clear"
+            disabled={isLightTheme || rememberedSenderCount === 0}
+            data-testid="dark-email-clear-senders-btn"
+            onClick={() => onChange(clearDarkEmailSenderPrefs(config))}
+          >
+            Clear
+          </button>
+        </div>
+      </div>
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">

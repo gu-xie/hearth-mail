@@ -131,9 +131,10 @@ describe("prepareEmailHtml", () => {
       { allowRemoteImages: false },
     );
     expect(blocked.document).toContain('<html data-hearth-frame="1">');
+    expect(blocked.document).toContain('<style data-hearth-base="1">');
     expect(blocked.document).toContain("height: auto !important;");
     expect(blocked.document).toContain("overflow-y: hidden !important;");
-    expect(blocked.document.match(/<style>/g)?.length).toBe(2);
+    expect(blocked.document.match(/<style\b[^>]*>/g)?.length).toBe(2);
     expect(blocked.document.match(/<\/style>/g)?.length).toBe(2);
 
     const blockedParsed = new DOMParser().parseFromString(blocked.document, "text/html");
@@ -149,7 +150,8 @@ describe("prepareEmailHtml", () => {
       '<img id="remote" src="https://cdn.example.com/a.png"><img id="inline" src="data:image/png;base64,iVBORw0KGgo=">',
       { allowRemoteImages: true },
     );
-    expect(allowed.document.match(/<style>/g)?.length).toBe(1);
+    expect(allowed.document).toContain('<style data-hearth-base="1">');
+    expect(allowed.document.match(/<style\b[^>]*>/g)?.length).toBe(1);
     expect(allowed.document.match(/<\/style>/g)?.length).toBe(1);
     const allowedParsed = new DOMParser().parseFromString(allowed.document, "text/html");
     expect(allowedParsed.getElementById("remote")?.getAttribute("decoding")).toBe("async");

@@ -568,6 +568,8 @@ export interface NotificationsConfig {
 export type LayoutDensity = "compact" | "comfortable" | "spacious";
 export type ColorPalette = "indigo" | "hearth" | "pine";
 export type ThemeMode = "system" | "light" | "dark";
+export type DarkEmailMode = "always" | "needed" | "off";
+export type DarkEmailSenderPref = "original" | "dark";
 
 export interface LayoutConfig {
   split_inbox: boolean;
@@ -575,6 +577,9 @@ export interface LayoutConfig {
   density: LayoutDensity;
   theme: ThemeMode;
   palette?: ColorPalette;
+  dark_email_mode?: DarkEmailMode;
+  dark_email_dim_images?: boolean;
+  dark_email_sender_prefs?: Record<string, DarkEmailSenderPref>;
 }
 
 export interface PrivacyConfig {

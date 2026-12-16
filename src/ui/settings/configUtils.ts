@@ -1,6 +1,8 @@
 import type {
   AppConfig,
   ClassifierProfile,
+  DarkEmailMode,
+  DarkEmailSenderPref,
   DraftProfile,
   LayoutDensity,
   ThemeMode,
@@ -86,6 +88,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     density: "comfortable",
     theme: "system",
     palette: "indigo",
+    dark_email_mode: "needed",
+    dark_email_dim_images: false,
+    dark_email_sender_prefs: {},
   },
   privacy: {
     local_only_mode: false,
@@ -132,6 +137,98 @@ export function resolveKeepRunningInTray(
   config?: Pick<AppConfig, "window"> | null,
 ): boolean {
   return config?.window?.keep_running_in_tray ?? true;
+}
+
+export const DEFAULT_DARK_EMAIL_MODE: DarkEmailMode = "needed";
+
+export const DARK_EMAIL_MODES: readonly DarkEmailMode[] = [
+  "always",
+  "needed",
+  "off",
+];
+
+export function normalizeDarkEmailSenderKey(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function resolveDarkEmailMode(
+  config?: Pick<AppConfig, "layout"> | null,
+): DarkEmailMode {
+  const raw = config?.layout?.dark_email_mode;
+  if (raw === "always" || raw === "needed" || raw === "off") {
+    return raw;
+  }
+  return DEFAULT_DARK_EMAIL_MODE;
+}
+
+export function resolveDarkEmailDimImages(
+  config?: Pick<AppConfig, "layout"> | null,
+): boolean {
+  return config?.layout?.dark_email_dim_images === true;
+}
+
+export function normalizeDarkEmailSenderPrefs(
+  raw: Record<string, unknown> | null | undefined,
+): Record<string, DarkEmailSenderPref> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const normalized: Record<string, DarkEmailSenderPref> = {};
+  for (const [sender, pref] of Object.entries(raw)) {
+    const key = normalizeDarkEmailSenderKey(sender);
+    if (!key) continue;
+    if (pref === "original" || pref === "dark") {
+      normalized[key] = pref;
+    }
+  }
+  return normalized;
+}
+
+export function resolveDarkEmailSenderPrefs(
+  config?: Pick<AppConfig, "layout"> | null,
+): Record<string, DarkEmailSenderPref> {
+  return normalizeDarkEmailSenderPrefs(
+    config?.layout?.dark_email_sender_prefs as
+      | Record<string, unknown>
+      | null
+      | undefined,
+  );
+}
+
+export function setDarkEmailSenderPref(
+  config: AppConfig,
+  senderEmail: string,
+  pref: DarkEmailSenderPref | null,
+): AppConfig {
+  const key = normalizeDarkEmailSenderKey(senderEmail);
+  if (!key) return config;
+  const nextPrefs = resolveDarkEmailSenderPrefs(config);
+  if (pref === null) {
+    delete nextPrefs[key];
+  } else {
+    nextPrefs[key] = pref;
+  }
+  return {
+    ...config,
+    layout: {
+      ...config.layout,
+      dark_email_mode: resolveDarkEmailMode(config),
+      dark_email_dim_images: resolveDarkEmailDimImages(config),
+      dark_email_sender_prefs: nextPrefs,
+    },
+  };
+}
+
+export function clearDarkEmailSenderPrefs(config: AppConfig): AppConfig {
+  return {
+    ...config,
+    layout: {
+      ...config.layout,
+      dark_email_mode: resolveDarkEmailMode(config),
+      dark_email_dim_images: resolveDarkEmailDimImages(config),
+      dark_email_sender_prefs: {},
+    },
+  };
 }
 
 export function formatSendDelayLabel(seconds: number): string {
@@ -277,6 +374,9 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
       density: config.layout.density,
       theme: config.layout.theme,
       palette: config.layout.palette ?? "indigo",
+      dark_email_mode: resolveDarkEmailMode(config),
+      dark_email_dim_images: resolveDarkEmailDimImages(config),
+      dark_email_sender_prefs: resolveDarkEmailSenderPrefs(config),
     },
     privacy: {
       local_only_mode: config.privacy.local_only_mode,
