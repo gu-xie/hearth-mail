@@ -1,5 +1,6 @@
 @import "./ui/shared/tokens.css";
 @import "./ui/shared/components.css";
+@import "./ui/shared/forcedColors.css";
 
 *,
 *::before,

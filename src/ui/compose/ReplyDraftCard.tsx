@@ -530,6 +530,7 @@ export function ReplyDraftCard({
       initialPendingAiDraft ||
       (initialMode === "forward" && message)
     ),
+    { active: !collapsed },
   );
 
   useDraftClose(closeRef, isSending || isDiscarding, localDraft);
@@ -541,6 +542,12 @@ export function ReplyDraftCard({
       replyEditorHandleMap.set(el, handle);
     }
   });
+
+  useEffect(() => {
+    if (collapsed) {
+      startedPendingAiKeyRef.current = null;
+    }
+  }, [collapsed]);
 
   useEffect(() => {
     restoredDraftRef.current = false;
@@ -1443,8 +1450,22 @@ export function ReplyDraftCard({
       onKeyDown={handleEditorKeyDown}
     >
       {localDraft.error && (
-        <div className="ai-draft-error" role="status">
-          {localDraft.error}
+        <div
+          className="ai-draft-error"
+          role={localDraft.loadFailed ? "alert" : "status"}
+          data-testid={localDraft.loadFailed ? "draft-load-error" : undefined}
+        >
+          <span className="ai-draft-error-text">{localDraft.error}</span>
+          {localDraft.loadFailed && (
+            <button
+              type="button"
+              className="btn-triage"
+              data-testid="draft-load-retry"
+              onClick={() => localDraft.retryLoad()}
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
       {localDraft.pendingSend && !isSending && !sent && localDraft.owned && (
@@ -1485,13 +1506,21 @@ export function ReplyDraftCard({
 
       {!localDraft.ready ? (
         <div className="ai-draft-status-bar" role="status">
-          Loading local draft…
+          <span>Loading local draft…</span>
+          <span className="ai-draft-status-bar-spacer" />
+          <button
+            type="button"
+            className="btn-icon"
+            aria-label="Close reply draft"
+            title="Close and keep draft"
+            disabled={isSending}
+            onClick={handleCollapseClose}
+          >
+            <Icon name="close" size={14} />
+          </button>
         </div>
       ) : (
-        <fieldset
-          className="compose-fieldset"
-          disabled={sent || isDiscarding || !localDraft.owned || localDraft.pendingSend}
-        >
+        <>
           <div className="reply-draft-header">
             <div className="reply-draft-header-left">
               <span className="reply-mode-badge" data-mode={mode}>
@@ -1504,7 +1533,13 @@ export function ReplyDraftCard({
                   title="Switch reply mode"
                   className="reply-mode-select"
                   value={mode}
-                  disabled={isSending}
+                  disabled={
+                    isSending ||
+                    sent ||
+                    isDiscarding ||
+                    !localDraft.owned ||
+                    localDraft.pendingSend
+                  }
                   onChange={(e) => changeMode(e.target.value as ReplyMode)}
                 >
                   <option value="reply">Reply</option>
@@ -1556,6 +1591,11 @@ export function ReplyDraftCard({
               </button>
             </div>
           </div>
+
+          <fieldset
+            className="compose-fieldset"
+            disabled={sent || isDiscarding || !localDraft.owned || localDraft.pendingSend}
+          >
 
           <div className="form-row">
             <label className="form-label" htmlFor="reply-From">
@@ -1910,6 +1950,7 @@ export function ReplyDraftCard({
             </div>
           </div>
         </fieldset>
+        </>
       )}
     </section>
   );

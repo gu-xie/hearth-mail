@@ -295,6 +295,10 @@
   box-shadow: var(--specular-top);
 }
 
+.hearth-first-run-topbar[data-windows-chrome="true"] {
+  padding-right: 0;
+}
+
 .hearth-first-run-topbar .hearth-settings-topbar-title {
   font-family: var(--font-display);
   font-size: var(--text-base);
