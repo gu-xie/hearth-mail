@@ -76,7 +76,12 @@ jobs:
 
       - name: Sync Cargo.lock to bumped workspace version
         if: steps.skip_check.outputs.skip != 'true'
-        run: cargo check --workspace --offline
+        run: |
+          # The runner's cargo caches (registry and shared target dir) can be emptied between runs.
+          # Fetch online first, then check offline; if the offline check still fails (e.g. a missing
+          # cached artifact), retry once online.
+          cargo fetch
+          cargo check --workspace --offline || cargo check --workspace
 
       - name: Install frontend dependencies, check bundle identity, typecheck, test, and run clippy
         if: steps.skip_check.outputs.skip != 'true'
@@ -311,20 +316,166 @@ jobs:
         if: steps.skip_check.outputs.skip != 'true'
         env:
           NEXT_TAG: ${{ steps.bump.outputs.tag }}
+          NEXT_VERSION: ${{ steps.bump.outputs.version }}
         run: |
+          # Push the release tag separately first, then bring main up to include the bump commit
+          # via fast-forward or merge (never a rebase). macOS was built from this exact tree and
+          # the Windows and publish jobs check out commit_sha, so rebasing onto a newer main would
+          # make Windows build different code from macOS. Merging the bump commit into origin/main
+          # keeps the tag an ancestor of main so `git describe --tags` finds it on the next release.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          EXISTING_REMOTE_TAG="$(git ls-remote --tags origin "refs/tags/${NEXT_TAG}")"
+          if [ -n "${EXISTING_REMOTE_TAG}" ]; then
+            echo "::error::Tag ${NEXT_TAG} already exists on origin (possibly from a partial earlier release run). Refusing to move or overwrite it." >&2
+            exit 1
+          fi
+
           git add Cargo.toml package.json src-tauri/tauri.conf.json
           if git diff --cached --quiet; then
-            git tag -a "${NEXT_TAG}" -m "Hearth Mail ${NEXT_TAG}"
+            BUMP_SHA="$(git rev-parse HEAD)"
+            git tag -a "${NEXT_TAG}" -m "Hearth Mail ${NEXT_TAG}" "${BUMP_SHA}"
             git push origin "refs/tags/${NEXT_TAG}"
-          else
-            git commit -m "chore(release): ${NEXT_TAG} [skip ci]"
-            git tag -a "${NEXT_TAG}" -m "Hearth Mail ${NEXT_TAG}"
-            git push --atomic origin HEAD:main "refs/tags/${NEXT_TAG}"
+            echo "commit_sha=${BUMP_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+          PARENT_SHA="$(git rev-parse HEAD)"
+          git commit -m "chore(release): ${NEXT_TAG} [skip ci]"
+          BUMP_SHA="$(git rev-parse HEAD)"
+          git tag -a "${NEXT_TAG}" -m "Hearth Mail ${NEXT_TAG}" "${BUMP_SHA}"
+
+          # Push the tag on its own first; tag pushes do not depend on main's tip.
+          git push origin "refs/tags/${NEXT_TAG}"
+
+          MAX_ATTEMPTS=5
+          PUSHED_MAIN=0
+          for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
+            git fetch origin refs/heads/main
+            REMOTE_MAIN_SHA="$(git rev-parse FETCH_HEAD)"
+
+            if git merge-base --is-ancestor "${BUMP_SHA}" "${REMOTE_MAIN_SHA}"; then
+              echo "origin/main (${REMOTE_MAIN_SHA}) already includes ${NEXT_TAG} (${BUMP_SHA})."
+              PUSHED_MAIN=1
+              break
+            fi
+
+            if [ "${REMOTE_MAIN_SHA}" = "${PARENT_SHA}" ]; then
+              echo "Attempt ${attempt}/${MAX_ATTEMPTS}: origin/main unchanged (${REMOTE_MAIN_SHA}); pushing ${BUMP_SHA} to main."
+              if git push origin "${BUMP_SHA}:refs/heads/main"; then
+                PUSHED_MAIN=1
+                break
+              fi
+            else
+              echo "Attempt ${attempt}/${MAX_ATTEMPTS}: origin/main moved (${PARENT_SHA} -> ${REMOTE_MAIN_SHA}); merging ${NEXT_TAG} (${BUMP_SHA}) into origin/main."
+              git checkout --detach "${REMOTE_MAIN_SHA}"
+              if ! git merge --no-ff --no-edit -m "chore(release): merge ${NEXT_TAG} version bump into main [skip ci]" "${BUMP_SHA}"; then
+                UNMERGED="$(git diff --name-only --diff-filter=U)"
+                if [ -z "${UNMERGED}" ]; then
+                  echo "::error::Failed to merge ${NEXT_TAG} (${BUMP_SHA}) into origin/main (${REMOTE_MAIN_SHA}) with no unmerged files reported." >&2
+                  git merge --abort 2>/dev/null || true
+                  exit 1
+                fi
+
+                UNEXPECTED_CONFLICTS=()
+                MANIFEST_CONFLICTS=()
+                LOCK_CONFLICT=0
+                while IFS= read -r conflict_file; do
+                  [ -n "${conflict_file}" ] || continue
+                  case "${conflict_file}" in
+                    Cargo.toml|package.json|src-tauri/tauri.conf.json)
+                      MANIFEST_CONFLICTS+=("${conflict_file}")
+                      ;;
+                    Cargo.lock)
+                      LOCK_CONFLICT=1
+                      ;;
+                    *)
+                      UNEXPECTED_CONFLICTS+=("${conflict_file}")
+                      ;;
+                  esac
+                done <<< "${UNMERGED}"
+
+                if [ "${#UNEXPECTED_CONFLICTS[@]}" -gt 0 ]; then
+                  echo "::error::Unexpected merge conflict(s) while merging ${NEXT_TAG} (${BUMP_SHA}) into origin/main (${REMOTE_MAIN_SHA}): ${UNEXPECTED_CONFLICTS[*]}" >&2
+                  git merge --abort || true
+                  exit 1
+                fi
+
+                if [ "${#MANIFEST_CONFLICTS[@]}" -gt 0 ]; then
+                  for conflict_file in "${MANIFEST_CONFLICTS[@]}"; do
+                    git checkout --ours -- "${conflict_file}"
+                  done
+                  # Keep non-version edits from origin/main while resolving version fields to the released version.
+                  node -e '
+                    const fs = require("node:fs");
+                    const ver = process.env.NEXT_VERSION;
+                    if (!ver) throw new Error("NEXT_VERSION is required");
+                    for (const file of process.argv.slice(1)) {
+                      if (file === "Cargo.toml") {
+                        const raw = fs.readFileSync(file, "utf8");
+                        const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+                        let section = "";
+                        let updated = 0;
+                        const lines = raw.split(/\r?\n/).map((line) => {
+                          const sec = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
+                          if (sec) { section = sec[1].trim(); return line; }
+                          if (section === "workspace.package") {
+                            const m = line.match(/^(\s*version\s*=\s*)"([^"]*)"(.*)$/);
+                            if (m) { updated += 1; return m[1] + "\"" + ver + "\"" + m[3]; }
+                          }
+                          return line;
+                        });
+                        if (updated !== 1) throw new Error("Expected 1 [workspace.package] version in Cargo.toml, found " + updated);
+                        fs.writeFileSync(file, lines.join(eol), "utf8");
+                      } else {
+                        const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+                        if (typeof parsed.version !== "string") throw new Error(file + " lacks string version");
+                        parsed.version = ver;
+                        fs.writeFileSync(file, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+                      }
+                    }
+                  ' "${MANIFEST_CONFLICTS[@]}"
+                  git add -- "${MANIFEST_CONFLICTS[@]}"
+                fi
+
+                if [ "${LOCK_CONFLICT}" -eq 1 ]; then
+                  git checkout --theirs -- Cargo.lock
+                  git add -- Cargo.lock
+                fi
+
+                REMAINING_UNMERGED="$(git diff --name-only --diff-filter=U)"
+                if [ -n "${REMAINING_UNMERGED}" ]; then
+                  echo "::error::Unresolved merge conflicts remain after version-file resolution: ${REMAINING_UNMERGED}" >&2
+                  git merge --abort || true
+                  exit 1
+                fi
+
+                git commit -m "chore(release): merge ${NEXT_TAG} version bump into main [skip ci]"
+              fi
+
+              if git push origin HEAD:refs/heads/main; then
+                PUSHED_MAIN=1
+                break
+              fi
+            fi
+
+            if [ "${attempt}" -lt "${MAX_ATTEMPTS}" ]; then
+              SLEEP_SECS=$((attempt * 2))
+              echo "Push to main rejected on attempt ${attempt}/${MAX_ATTEMPTS}; retrying in ${SLEEP_SECS}s..."
+              sleep "${SLEEP_SECS}"
+            fi
+          done
+
+          if [ "${PUSHED_MAIN}" -ne 1 ]; then
+            echo "::error::Failed to update origin/main with ${NEXT_TAG} (${BUMP_SHA}) after ${MAX_ATTEMPTS} attempts. Tag ${NEXT_TAG} was already pushed at ${BUMP_SHA}." >&2
+            exit 1
+          fi
+
+          if [ "$(git rev-parse HEAD)" != "${BUMP_SHA}" ]; then
+            git checkout --detach "${BUMP_SHA}"
+          fi
+          echo "commit_sha=${BUMP_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Create draft GitHub Release with macOS assets
         if: steps.skip_check.outputs.skip != 'true'
