@@ -296,7 +296,7 @@ Computed strictly from the provider URL (never user-chosen):
 
 `UpdateCheckResult`: `status` (`idle` \| `up_to_date` \| `available` \| `disabled` \| `error`), `current_version`, `available_version?`, `notes?`, `pub_date?`, `checked_at?`, `error?`.
 
-`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `account_id`, `category_id`, and `has_attachments` filters. Results are ordered by last message time and thread ID, both descending. Search includes archived mail and excludes trashed mail; results reflect only messages already synced to the local store. Text and sender filters are case-insensitive substring matches.
+`list_threads` reads only locally stored mail. It accepts optional `before` (the prior page’s final `[last_message_at, id]` pair), `limit` (capped at 100), `text`, `sender`, `recipient`, `subject`, `account_id`, `category_id`, `sub_category_id`, `needs_reply`, `folder`, `is_unread`, `is_starred`, `after` (`YYYY-MM-DD` or RFC3339 inclusive lower bound), `before_date` (`YYYY-MM-DD` or RFC3339 exclusive upper bound), and `has_attachments` filters. Results are ordered by indexed last message time and thread ID, both descending. Search includes archived mail (unless `folder` restricts it) and excludes trashed mail; results reflect only messages already synced to the local store. `text` queries run against the local FTS5 index (HTML-stripped visible body text, subject, snippet, sender, and recipients) supporting multi-term AND, prefix matching, `"quoted phrases"`, `-negation`, and diacritic folding.
 
 ### Events (`HEARTH_EVENTS`)
 | Event Name | Payload Type |

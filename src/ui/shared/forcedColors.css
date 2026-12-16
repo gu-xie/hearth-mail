@@ -586,6 +586,12 @@
     display: none !important;
   }
 
+  :root .mail-search-highlight {
+    background-color: Mark !important;
+    color: MarkText !important;
+    forced-color-adjust: none;
+  }
+
   :root .thread-row,
   :root .draft-row,
   :root .outbox-row,

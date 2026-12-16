@@ -811,6 +811,12 @@ export interface ListThreadsRequest {
   before?: [string, string] | null;
   text?: string | null;
   sender?: string | null;
+  recipient?: string | null;
+  subject?: string | null;
+  is_unread?: boolean | null;
+  is_starred?: boolean | null;
+  after?: string | null;
+  before_date?: string | null;
   has_attachments?: boolean | null;
 }
 
