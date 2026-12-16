@@ -898,9 +898,9 @@ export function VirtualizedThreadList({
     liquidControllerRef.current?.updateBaseHeights(LIQUID_BASE_HEIGHT_PX, rowHeight);
   }, [rowHeight, isLoading, hasThreads]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = containerRef.current;
-    if (!el || selectedIndex < 0) {
+    if (isLoading || !hasThreads || !el || selectedIndex < 0) {
       lastScrolledSelection.current = activeFocusedId;
       return;
     }
@@ -918,7 +918,7 @@ export function VirtualizedThreadList({
       el.scrollTop = nextScrollTop;
       setScrollTop(nextScrollTop);
     }
-  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight]);
+  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight, isLoading, hasThreads]);
 
   const maxScrollTop = Math.max(0, listItems.length * rowHeight - viewportHeight);
   const effectiveScrollTop = viewChanged
@@ -1002,16 +1002,7 @@ export function VirtualizedThreadList({
       }
     }
 
-    const pendingScrollTop =
-      lastScrolledSelection.current !== activeFocusedId
-        ? computeScrollTopForIndex({
-            index: selectedIndex,
-            scrollTop: list.scrollTop,
-            viewportHeight: height,
-            itemHeight: rowHeight,
-          })
-        : null;
-    const targetViewportTop = pendingScrollTop !== null ? pendingScrollTop : list.scrollTop;
+    const targetViewportTop = list.scrollTop;
     const targetViewportBottom = targetViewportTop + height;
 
     const geometryOrSelectionChanged =

@@ -37,9 +37,18 @@
   animation: none;
 }
 
+/*
+ * Symmetrically oversized accent-to-black liquid flow layer (top: -25%, height: 150%)
+ * so transform-only sweep (`scaleY(±1) translate3d(0, pct%, 0)`) keeps full coverage
+ * and anchors the vivid account-accent leading edge visibly inside `overflow: hidden`
+ * while trailing cleanly toward black, flipping symmetrically for up vs down motion.
+ */
 .liquid-selection-flow {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: -25%;
+  height: 150%;
   pointer-events: none;
   transform-origin: 50% 50%;
   will-change: transform, opacity;
@@ -48,20 +57,24 @@
   animation: none;
   background: linear-gradient(
     to bottom,
-    transparent 0%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 16%, transparent) 34%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 38%, transparent) 72%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 54%, transparent) 100%
+    var(--liquid-trail-edge) 0%,
+    var(--liquid-trail-body) 30%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 42%, var(--liquid-trail-mid)) 54%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 78%, var(--liquid-trail-lead)) 76%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 90%, transparent) 90%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 92%, transparent) 100%
   );
 }
 
 [data-theme="light"] .liquid-selection-flow {
   background: linear-gradient(
     to bottom,
-    transparent 0%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 12%, transparent) 34%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 28%, transparent) 72%,
-    color-mix(in srgb, var(--liquid-accent, var(--accent)) 42%, transparent) 100%
+    var(--liquid-trail-edge) 0%,
+    var(--liquid-trail-body) 30%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 44%, var(--liquid-trail-mid)) 54%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 70%, var(--liquid-trail-lead)) 76%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 78%, transparent) 90%,
+    color-mix(in srgb, var(--liquid-accent, var(--accent)) 82%, transparent) 100%
   );
 }
 

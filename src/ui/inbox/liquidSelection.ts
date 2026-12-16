@@ -20,22 +20,22 @@
 export const LIQUID_SPRING_ZETA = 1.0;
 
 /** Leading-edge natural angular frequency (rad/s); stiffness k = omega^2, damping c = 2 * omega (mass = 1). */
-export const LIQUID_LEADING_OMEGA = 65;
+export const LIQUID_LEADING_OMEGA = 82;
 
-/** Trailing-edge natural angular frequency (rad/s); settles 1-5 row moves within ~160-200 ms. */
-export const LIQUID_TRAILING_OMEGA = 46;
+/** Trailing-edge natural angular frequency (rad/s); settles 1-5 row moves within ~160-200 ms with ~29% 1-row stretch. */
+export const LIQUID_TRAILING_OMEGA = 47;
 
-/** Opacity spring angular frequency (rad/s) for off-screen / empty-selection fades. */
+/** Opacity spring angular frequency (rad/s) for empty-selection hide transitions. */
 export const LIQUID_OPACITY_OMEGA = 58;
 
 /** Fixed CSS reference height (px) for the shared highlight element so scaleY preserves sharp gradients. */
 export const LIQUID_BASE_HEIGHT_PX = 100;
 
 /** Sub-pixel settle threshold for edge positions (px). */
-export const LIQUID_SETTLE_EPSILON_PX = 0.45;
+export const LIQUID_SETTLE_EPSILON_PX = 0.4;
 
-/** Sub-pixel settle threshold for edge velocities (px/s; < 0.4 px per 60 Hz frame). */
-export const LIQUID_SETTLE_VELOCITY_EPSILON = 24;
+/** Sub-pixel settle threshold for edge velocities (px/s; ~0.4 px per 60 Hz frame). */
+export const LIQUID_SETTLE_VELOCITY_EPSILON = 25;
 
 /** Opacity settle threshold. */
 export const LIQUID_OPACITY_EPSILON = 0.005;
@@ -95,7 +95,7 @@ export interface LiquidSelectionTarget {
   height: number;
   /** Optional account accent color for the leading-edge colour flow. */
   accentColor?: string | null;
-  /** Explicit visibility flag; `false` fades the highlight out gracefully for off-screen/recycled rows. */
+  /** Optional metadata flag retained for caller compatibility; valid targets stay opaque (`opacity: 1`) and rely on native scroll clipping. */
   visible?: boolean;
 }
 
@@ -200,8 +200,14 @@ export interface LiquidSelectionController {
   destroy(): void;
 }
 
-const FLOW_SWEEP_START_PCT = -20;
-const FLOW_SWEEP_SPAN_PCT = 55;
+/**
+ * Bounded sweep range for the symmetrically oversized (150% height) flow layer:
+ * sweeps from -14% at launch to +4% on arrival so the vivid accent leading edge
+ * rides inside the highlight boundary without clipping or gaps in either direction.
+ */
+export const LIQUID_FLOW_SWEEP_START_PCT = -14;
+export const LIQUID_FLOW_SWEEP_END_PCT = 4;
+const FLOW_SWEEP_SPAN_PCT = LIQUID_FLOW_SWEEP_END_PCT - LIQUID_FLOW_SWEEP_START_PCT;
 const OPACITY_VELOCITY_EPSILON = 0.05;
 const PEAK_VEL_FACTOR = Math.exp(-1);
 
@@ -378,25 +384,42 @@ export function computeLiquidSelectionFrame(
       : 1;
 
   const waveProgress = clamp(0.6 * leadProgress + 0.4 * trailProgress, 0, 1);
-  const flowOffsetPct = FLOW_SWEEP_START_PCT + waveProgress * FLOW_SWEEP_SPAN_PCT;
+  const flowOffsetPct = LIQUID_FLOW_SWEEP_START_PCT + waveProgress * FLOW_SWEEP_SPAN_PCT;
 
   const peakLeadVel = LIQUID_LEADING_OMEGA * travelRef * PEAK_VEL_FACTOR;
   const peakTrailVel = LIQUID_TRAILING_OMEGA * travelRef * PEAK_VEL_FACTOR;
   const leadSpeedNorm = clamp(Math.abs(leadVelocity) / Math.max(1, peakLeadVel), 0, 1);
   const trailSpeedNorm = clamp(Math.abs(trailVelocity) / Math.max(1, peakTrailVel), 0, 1);
   const stretchPx = Math.max(0, height - targetHeight);
-  const stretchNorm = clamp(stretchPx / Math.max(12, targetHeight * 0.25), 0, 1);
+  const stretchNorm = clamp(stretchPx / Math.max(8, targetHeight * 0.16), 0, 1);
 
   const leadRemaining = Math.abs(leadTarget - leadEdge);
   const trailRemaining = Math.abs(trailTarget - trailEdge);
+  const maxRemaining = Math.max(leadRemaining, trailRemaining);
   const geometricActive =
     leadRemaining > LIQUID_SETTLE_EPSILON_PX ||
     trailRemaining > LIQUID_SETTLE_EPSILON_PX ||
     Math.abs(leadVelocity) > LIQUID_SETTLE_VELOCITY_EPSILON ||
     Math.abs(trailVelocity) > LIQUID_SETTLE_VELOCITY_EPSILON;
 
+  const settleRamp = clamp(
+    (maxRemaining - LIQUID_SETTLE_EPSILON_PX) / Math.max(4, targetHeight * 0.06),
+    0,
+    1,
+  );
+  const remainingEnergy = Math.pow(clamp(maxRemaining / travelRef, 0, 1), 0.25);
+
   const flowOpacity = geometricActive
-    ? clamp(Math.max(leadSpeedNorm * 0.95, trailSpeedNorm * 0.85, stretchNorm * 0.9), 0, 1)
+    ? clamp(
+        Math.max(
+          leadSpeedNorm,
+          trailSpeedNorm * 0.95,
+          stretchNorm * 0.95,
+          remainingEnergy * 0.9,
+        ) * Math.sqrt(settleRamp),
+        0,
+        1,
+      )
     : 0;
 
   return {
@@ -457,43 +480,13 @@ export function retargetLiquidSelection(
     state.accentColor = target.accentColor;
   }
 
-  const isTargetVisible =
-    target.visible !== undefined
-      ? target.visible
-      : isRectNearViewport(nextTop, nextBottom, effectiveViewport, nextHeight);
-
+  // Keep opacity strictly at 1 whenever a valid row is selected; native scroll
+  // clipping on `.thread-list` handles off-screen clipping at 60 fps with zero
+  // fade or pop between rows.
   state.hasTarget = true;
-  state.targetVisible = isTargetVisible;
+  state.targetVisible = true;
 
-  // Off-screen target: fade out gracefully (or stay hidden & parked at target).
-  if (!isTargetVisible) {
-    state.targetTop = nextTop;
-    state.targetBottom = nextBottom;
-    state.targetOpacity = 0;
-
-    if (options.snap || !state.hasPosition || state.opacity <= LIQUID_OPACITY_EPSILON) {
-      state.hasPosition = true;
-      state.top = nextTop;
-      state.bottom = nextBottom;
-      state.topVelocity = 0;
-      state.bottomVelocity = 0;
-      state.opacity = 0;
-      state.opacityVelocity = 0;
-      state.direction = 0;
-      state.animating = false;
-      state.settled = true;
-    } else {
-      // Fade out in place without flying across the screen; position parks at target once faded.
-      state.topVelocity = 0;
-      state.bottomVelocity = 0;
-      state.direction = 0;
-      state.animating = true;
-      state.settled = false;
-    }
-    return state;
-  }
-
-  // Visible target: snap if requested, first mount, or currently invisible.
+  // Snap only when explicitly requested, on first mount, or when currently hidden.
   const shouldSnap =
     Boolean(options.snap) || !state.hasPosition || state.opacity <= LIQUID_OPACITY_EPSILON;
 
@@ -517,24 +510,43 @@ export function retargetLiquidSelection(
     return state;
   }
 
-  // If the current highlight position is far outside the viewport while the new
-  // target is inside the viewport, clamp the origin just outside the entering
-  // viewport boundary so huge 10k-list jumps glide in smoothly without extreme stretch.
+  // Ensure no opacity dip persists if returning from a partial clear-selection fade.
+  state.opacity = 1;
+  state.opacityVelocity = 0;
+  state.targetOpacity = 1;
+
+  // Only clamp starting origin near the viewport edge when starting from REST
+  // far off-screen (> 1 viewport away) into a visible target. Never teleport
+  // or zero velocity mid-flight during rapid held keys or scrolling.
   if (
+    !state.animating &&
     effectiveViewport &&
-    effectiveViewport.bottom > effectiveViewport.top &&
-    !isRectNearViewport(state.top, state.bottom, effectiveViewport, nextHeight * 2)
+    effectiveViewport.bottom > effectiveViewport.top
   ) {
     const viewportHeight = effectiveViewport.bottom - effectiveViewport.top;
-    const maxApproachSpan = Math.max(viewportHeight, nextHeight * 6);
-    const comingFromAbove = state.bottom < effectiveViewport.top;
-    const clampedTop = comingFromAbove
-      ? Math.max(effectiveViewport.top - nextHeight, nextTop - maxApproachSpan)
-      : Math.min(effectiveViewport.bottom, nextTop + maxApproachSpan);
-    state.top = clampedTop;
-    state.bottom = clampedTop + nextHeight;
-    state.topVelocity = 0;
-    state.bottomVelocity = 0;
+    const targetInViewport = isRectNearViewport(
+      nextTop,
+      nextBottom,
+      effectiveViewport,
+      nextHeight,
+    );
+    const startFarOffscreen = !isRectNearViewport(
+      state.top,
+      state.bottom,
+      effectiveViewport,
+      viewportHeight,
+    );
+    if (targetInViewport && startFarOffscreen) {
+      const maxApproachSpan = Math.max(viewportHeight, nextHeight * 6);
+      const comingFromAbove = state.bottom < effectiveViewport.top;
+      const clampedTop = comingFromAbove
+        ? Math.max(effectiveViewport.top - nextHeight, nextTop - maxApproachSpan)
+        : Math.min(effectiveViewport.bottom, nextTop + maxApproachSpan);
+      state.top = clampedTop;
+      state.bottom = clampedTop + nextHeight;
+      state.topVelocity = 0;
+      state.bottomVelocity = 0;
+    }
   }
 
   const currentMid = (state.top + state.bottom) * 0.5;
@@ -809,6 +821,7 @@ export function createLiquidSelectionController(
   let latestTarget: LiquidSelectionTarget | null = null;
   let rafId: number | null = null;
   let lastFrameTimeMs: number | null = null;
+  let inTick = false;
   let lastAppliedAccentElement: HTMLElement | null = null;
   let lastAppliedAccentValue: string | null | undefined = undefined;
   let destroyed = false;
@@ -863,34 +876,51 @@ export function createLiquidSelectionController(
     rafId = null;
     if (destroyed) return;
 
-    const forcedColors = forcedColorsFn();
-    if (forcedColors) {
-      if (state.hasTarget) {
-        state.top = state.targetTop;
-        state.bottom = state.targetBottom;
-        state.topVelocity = 0;
-        state.bottomVelocity = 0;
-        state.direction = 0;
+    const isReentrant = inTick;
+    inTick = true;
+    try {
+      const forcedColors = forcedColorsFn();
+      if (forcedColors) {
+        if (state.hasTarget) {
+          state.top = state.targetTop;
+          state.bottom = state.targetBottom;
+          state.topVelocity = 0;
+          state.bottomVelocity = 0;
+          state.direction = 0;
+        }
+        state.animating = false;
+        state.settled = true;
+        applyFrameToDom(computeLiquidSelectionFrame(state), true);
+        return;
       }
-      state.animating = false;
-      state.settled = true;
-      applyFrameToDom(computeLiquidSelectionFrame(state), true);
-      return;
-    }
 
-    const dtSeconds =
-      lastFrameTimeMs === null
-        ? 1 / 60
-        : Math.max(0, (timestampMs - lastFrameTimeMs) / 1000);
-    lastFrameTimeMs = timestampMs;
+      let dtSeconds: number;
+      if (lastFrameTimeMs === null) {
+        dtSeconds = 1 / 60;
+        lastFrameTimeMs = timestampMs;
+      } else if (timestampMs <= lastFrameTimeMs) {
+        // Real async WKWebView vsync arriving <= performance.now() stamp: skip
+        // step to avoid lurching. Synchronous constant-timestamp rAF stubs
+        // (re-entering tick directly) advance by 1/60 so they converge cleanly.
+        dtSeconds = isReentrant ? 1 / 60 : 0;
+      } else {
+        dtSeconds = (timestampMs - lastFrameTimeMs) / 1000;
+        lastFrameTimeMs = timestampMs;
+      }
 
-    const frame = stepLiquidSelection(state, dtSeconds > 0 ? dtSeconds : 1 / 60);
-    applyFrameToDom(frame, false);
+      const frame =
+        dtSeconds > 0
+          ? stepLiquidSelection(state, dtSeconds)
+          : computeLiquidSelectionFrame(state);
+      applyFrameToDom(frame, false);
 
-    if (state.animating && hasAttachedElements()) {
-      rafId = requestFrameFn(tick);
-    } else {
-      lastFrameTimeMs = null;
+      if (state.animating && hasAttachedElements()) {
+        rafId = requestFrameFn(tick);
+      } else {
+        lastFrameTimeMs = null;
+      }
+    } finally {
+      inTick = isReentrant;
     }
   };
 
@@ -1011,30 +1041,6 @@ export function createLiquidSelectionController(
     updateViewport(viewportTop: number, viewportBottom: number) {
       if (destroyed) return;
       viewport = { top: viewportTop, bottom: viewportBottom };
-      if (!latestTarget || latestTarget.visible !== undefined) return;
-
-      const forced = forcedColorsFn();
-      const near = isRectNearViewport(
-        latestTarget.top,
-        latestTarget.top + latestTarget.height,
-        viewport,
-        latestTarget.height,
-      );
-
-      if (near !== state.targetVisible) {
-        retargetLiquidSelection(
-          state,
-          { ...latestTarget, visible: near },
-          { snap: near && state.opacity <= LIQUID_OPACITY_EPSILON },
-          viewport,
-        );
-        applyFrameToDom(computeLiquidSelectionFrame(state), forced);
-        if (state.animating && !forced) {
-          ensureLoopRunning();
-        } else {
-          stopLoop();
-        }
-      }
     },
 
     updateBaseHeights(nextHighlightBaseHeight: number, nextMarkerBaseHeight?: number) {

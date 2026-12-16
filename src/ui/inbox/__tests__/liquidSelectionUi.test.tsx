@@ -174,10 +174,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function pressKey(key: string) {
+interface ParsedFlowTransform {
+  dir: -1 | 1;
+  offsetPct: number;
+}
+
+function parseFlowTransform(transform: string): ParsedFlowTransform {
+  const match =
+    /scaleY\(\s*(-?1)\s*\)\s*translate3d\(\s*0(?:px|%)?\s*,\s*(-?\d+(?:\.\d+)?)%\s*,\s*0(?:px)?\s*\)/.exec(
+      transform,
+    );
+  expect(match, `Expected scaleY(±1) translate3d(0, pct%, 0) in "${transform}"`).not.toBeNull();
+  return {
+    dir: Number(match![1]) < 0 ? -1 : 1,
+    offsetPct: Number(match![2]),
+  };
+}
+
+async function pressKey(key: string, init: KeyboardEventInit = {}) {
   await act(async () => {
     document.dispatchEvent(
-      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
     );
   });
 }
@@ -450,24 +467,50 @@ describe("Liquid selection highlight UI integration", () => {
       expect(marker.style.getPropertyValue("background-position")).toBe("");
       expect(highlight.style.transform).toContain("translate3d(");
       expect(flow.style.transform).toContain("translate3d(");
+      const flowParsed = parseFlowTransform(flow.style.transform);
+      expect(flowParsed.offsetPct).toBeGreaterThanOrEqual(-16);
+      expect(flowParsed.offsetPct).toBeLessThanOrEqual(6);
     }
 
-    // Audit navigationMotion.css and inbox.css selection rules
+    // Audit navigationMotion.css, tokens.css, inbox.css, interactions.css, and useInboxShortcuts.ts
     const navCss = readFileSync("src/ui/inbox/navigationMotion.css", "utf8");
+    const tokensCss = readFileSync("src/ui/shared/tokens.css", "utf8");
     const inboxCss = readFileSync("src/ui/inbox/inbox.css", "utf8");
+    const interactionsCss = readFileSync("src/ui/shared/interactions.css", "utf8");
+    const shortcutsTs = readFileSync("src/ui/inbox/useInboxShortcuts.ts", "utf8");
     expect(navCss).not.toMatch(/background-position/);
     expect(navCss).not.toMatch(/@keyframes/);
     expect(navCss).toMatch(/\.liquid-selection-highlight[\s\S]*?will-change:\s*transform,\s*opacity;/);
     expect(navCss).toMatch(/\.liquid-selection-highlight[\s\S]*?transition:\s*none;/);
+    expect(navCss).toMatch(/\.liquid-selection-flow[\s\S]*?top:\s*-25%;[\s\S]*?height:\s*150%;/);
+    expect(navCss).toMatch(/\.liquid-selection-flow[\s\S]*?transform-origin:\s*50%\s+50%;/);
     expect(navCss).toMatch(/\.liquid-selection-flow[\s\S]*?will-change:\s*transform,\s*opacity;/);
     expect(navCss).toMatch(/\.liquid-selection-flow[\s\S]*?transition:\s*none;/);
+    // Accent-to-black gradient stops present via design tokens in both dark (default) and light themes
+    const darkFlowMatch = /\.liquid-selection-flow\s*\{([\s\S]*?)\}/.exec(navCss);
+    const lightFlowMatch = /\[data-theme="light"\]\s+\.liquid-selection-flow\s*\{([\s\S]*?)\}/.exec(navCss);
+    expect(darkFlowMatch).not.toBeNull();
+    expect(lightFlowMatch).not.toBeNull();
+    expect(darkFlowMatch![1]).toContain("var(--liquid-accent");
+    expect(darkFlowMatch![1]).toContain("var(--liquid-trail-edge)");
+    expect(darkFlowMatch![1]).toContain("var(--liquid-trail-body)");
+    expect(lightFlowMatch![1]).toContain("var(--liquid-accent");
+    expect(lightFlowMatch![1]).toContain("var(--liquid-trail-edge)");
+    expect(lightFlowMatch![1]).toContain("var(--liquid-trail-body)");
+    expect(tokensCss).toMatch(/--liquid-trail-edge:\s*rgba\(\s*0,\s*0,\s*0,/);
+    expect(tokensCss).toMatch(/--liquid-trail-body:\s*rgba\(\s*0,\s*0,\s*0,/);
+    expect(tokensCss).toMatch(/\[data-theme="light"\][\s\S]*?--liquid-trail-edge:\s*rgba\(\s*0,\s*0,\s*0,/);
     expect(navCss).toMatch(/\.thread-list\s+\.virtual-window\s*\{[^}]*z-index:\s*1;/);
     expect(inboxCss).toMatch(/\.thread-row\.selected[\s\S]*?background:\s*transparent;/);
     expect(inboxCss).toMatch(/\.bundle-row\.selected[\s\S]*?background:\s*transparent;/);
     expect(inboxCss).toMatch(/\.thread-row\.bundle-child\.selected[\s\S]*?background:\s*transparent;/);
+    expect(interactionsCss).toMatch(
+      /\.thread-row\.thread-row\.selected\s+\.row-actions-hover\s*\{\s*background:\s*transparent;\s*\}/,
+    );
+    expect(shortcutsTs).not.toContain("noteNavigation");
   });
 
-  it("handles virtualization edge cases: off-screen target fade & restore, mid-flight scroll, density toggle, loading/empty lifecycle, multi-select, bundles, and variable row heights", async () => {
+  it("handles virtualization edge cases: native scroll clipping without fades, mid-flight scroll, density toggle, loading/empty lifecycle, multi-select, bundles, and variable row heights", async () => {
     const raf = installControlledRaf();
     const threads = makeThreads(60);
     const noop = vi.fn();
@@ -503,15 +546,16 @@ describe("Liquid selection highlight UI integration", () => {
     expect(highlight.style.opacity).toBe("1");
     expect(marker.style.height).toBe("76px");
 
-    // 2. Off-screen target: scrolling row 0 far above viewport fades highlight out cleanly
+    // 2. Off-screen target: scrolling row 0 far above viewport relies on native scroll clipping (no opacity fade/pop)
     listEl.scrollTop = 2400;
     await act(async () => {
       listEl.dispatchEvent(new Event("scroll"));
     });
     raf.stepAll(40, 16);
-    expect(highlight.style.opacity).toBe("0");
+    expect(highlight.style.opacity).toBe("1");
+    expect(parseHighlightTransform(highlight.style.transform)).toEqual({ y: 0, scaleY: 0.76 });
 
-    // Scrolling back to top restores highlight cleanly on row 0
+    // Scrolling back to top keeps highlight cleanly positioned on row 0
     listEl.scrollTop = 0;
     await act(async () => {
       listEl.dispatchEvent(new Event("scroll"));
@@ -639,5 +683,68 @@ describe("Liquid selection highlight UI integration", () => {
     expect(parseHighlightTransform(highlight.style.transform)).toEqual({ y: 76, scaleY: 0.76 });
     expect(highlight.style.opacity).toBe("1");
     expect(marker.style.opacity).toBe("1");
+  });
+
+  it("handles sustained held-key repeats (15+ j/k auto-scroll repeats) with continuous mid-flight retargeting, zero opacity fades, and a single rAF loop", async () => {
+    const raf = installControlledRaf();
+    const threads = makeThreads(30);
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const listEl = container.querySelector<HTMLElement>('[data-testid="virtualized-thread-list"]')!;
+    Object.defineProperty(listEl, "clientHeight", { configurable: true, value: 456 }); // 6 rows visible
+    const highlight = container.querySelector<HTMLElement>(
+      '[data-testid="liquid-selection-highlight"]',
+    )!;
+    const flow = container.querySelector<HTMLElement>('[data-testid="liquid-selection-flow"]')!;
+
+    let lastY = 0;
+    // Hold 'j' for 16 steps (~48ms between repeats -> crosses auto-scroll boundary well past row 6)
+    for (let step = 0; step < 16; step += 1) {
+      await pressKey("j", { repeat: step > 0 });
+      expect(raf.pendingCount()).toBe(1);
+      expect(highlight.style.opacity).toBe("1");
+
+      // Advance 3 frames (48ms) per repeat — mid-flight, never settled between repeats
+      for (let f = 0; f < 3; f += 1) {
+        raf.step(16);
+        const current = parseHighlightTransform(highlight.style.transform);
+        expect(highlight.style.opacity).toBe("1");
+        expect(current.y).toBeGreaterThanOrEqual(lastY - 0.01);
+        expect(current.y).toBeLessThanOrEqual((step + 1) * 76 + 0.01);
+        lastY = current.y;
+      }
+      expect(parseFlowTransform(flow.style.transform).dir).toBe(1);
+    }
+
+    // List scrolled cleanly ahead of FLIP measurement
+    expect(listEl.scrollTop).toBeGreaterThan(0);
+
+    // Reverse immediately mid-flight by holding 'k' for 5 repeats (row 16 -> row 11)
+    for (let step = 0; step < 5; step += 1) {
+      await pressKey("k", { repeat: step > 0 });
+      expect(raf.pendingCount()).toBe(1);
+      expect(highlight.style.opacity).toBe("1");
+      raf.step(16);
+      raf.step(16);
+      expect(highlight.style.opacity).toBe("1");
+    }
+    expect(parseFlowTransform(flow.style.transform).dir).toBe(-1);
+
+    // Settle cleanly onto row 11 (11 * 76 = 836)
+    raf.stepAll(45, 16);
+    expect(raf.pendingCount()).toBe(0);
+    expect(highlight.style.opacity).toBe("1");
+    expect(parseHighlightTransform(highlight.style.transform)).toEqual({ y: 11 * 76, scaleY: 0.76 });
+    expect(flow.style.opacity).toBe("0");
   });
 });
