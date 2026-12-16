@@ -990,6 +990,20 @@ mod tests {
     }
 
     #[test]
+    fn ac7_inline_code_and_code_blocks_survive_gmail_mime_send_payload() {
+        let account = test_account();
+        let html = "<p>Run <code>cargo test</code> before merging:</p><pre><code>fn main() {\n    println!(\"ok\");\n}</code></pre>";
+        let plain = "Run cargo test before merging:\nfn main() {\n    println!(\"ok\");\n}";
+        let req = make_send_request(plain, Some(html));
+
+        let encoded = build_raw_send_payload(&account, &req).expect("should build MIME payload");
+        let raw = decode_raw_payload(&encoded);
+
+        assert!(raw.contains("<code>cargo test</code>"));
+        assert!(raw.contains("<pre><code>fn main() {\r\n    println!(\"ok\");\r\n}</code></pre>"));
+    }
+
+    #[test]
     fn build_raw_send_payload_without_body_html_produces_text_plain_only() {
         let account = test_account();
         let req = make_send_request("Plain line one\nPlain line two", None);

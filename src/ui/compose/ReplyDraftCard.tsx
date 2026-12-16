@@ -633,25 +633,48 @@ export function ReplyDraftCard({
     editableNote,
   ]);
 
+  const cardRef = useRef<HTMLElement | null>(null);
+  const editableNoteRef = useRef(editableNote);
+  editableNoteRef.current = editableNote;
+
+  const focusReplyEditor = useCallback(() => {
+    if (collapsed) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (signatureAutoInsertedRef.current && editableNoteRef.current.trim().length === 0) {
+      editor.focus("start");
+    } else {
+      const currentText = editor.getPlainText();
+      const { note } = quotedForwardRef.current
+        ? { note: currentText }
+        : splitForwardBody(currentText, defaultForwardBody, modeRef.current);
+      const caretPos =
+        modeRef.current === "forward" ? note.length : currentText.length;
+      editor.focus(caretPos);
+    }
+  }, [collapsed, defaultForwardBody]);
+
+  const handleEditorReady = useCallback(() => {
+    if (collapsed || !localDraft.ready || !localDraft.owned) return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      cardRef.current?.contains(active)
+    ) {
+      return;
+    }
+    focusReplyEditor();
+  }, [collapsed, localDraft.ready, localDraft.owned, focusReplyEditor]);
+
   useEffect(() => {
     if (!collapsed) {
       const editor = editorRef.current;
       editor?.scrollIntoView?.({ block: "nearest" });
-      if (editor) {
-        if (signatureAutoInsertedRef.current && editableNote.trim().length === 0) {
-          editor.focus("start");
-        } else {
-          const currentText = editor.getPlainText();
-          const { note } = quotedForwardRef.current
-            ? { note: currentText }
-            : splitForwardBody(currentText, defaultForwardBody, modeRef.current);
-          const caretPos =
-            modeRef.current === "forward" ? note.length : currentText.length;
-          editor.focus(caretPos);
-        }
-      }
+      focusReplyEditor();
     }
-  }, [collapsed, threadId, accountId, localDraft.ready, defaultForwardBody]);
+  }, [collapsed, threadId, accountId, localDraft.ready, defaultForwardBody, focusReplyEditor]);
 
   useEffect(() => {
     if (
@@ -753,9 +776,6 @@ export function ReplyDraftCard({
       (toRaw !== formatEmailAddresses(computedEnvelope.to) ||
         ccRaw !== formatEmailAddresses(computedEnvelope.cc)),
   );
-
-  const editableNoteRef = useRef(editableNote);
-  editableNoteRef.current = editableNote;
 
   const handleAcceptGhost = useCallback(
     (nextFullBody: string, nextCaretPos: number, acceptedText: string) => {
@@ -1416,6 +1436,7 @@ export function ReplyDraftCard({
 
   return (
     <section
+      ref={cardRef}
       className="hearth-compose-root ai-draft-card"
       data-reply-mode={mode}
       aria-label="Reply Draft Review"
@@ -1740,6 +1761,7 @@ export function ReplyDraftCard({
           <RichTextEditor
             ref={editorRef}
             ariaLabel="Reply draft body"
+            onEditorReady={handleEditorReady}
             disabled={
               isSending ||
               sent ||
@@ -1840,16 +1862,6 @@ export function ReplyDraftCard({
               <button
                 type="button"
                 className="btn-icon composer-footer-icon-btn"
-                data-testid="composer-attach-btn"
-                aria-label="Attach file"
-                title="Attachments — coming soon"
-                disabled
-              >
-                <Icon name="paperclip" size={14} />
-              </button>
-              <button
-                type="button"
-                className="btn-icon composer-footer-icon-btn"
                 data-testid="composer-signature-btn"
                 aria-label="Insert signature"
                 title={
@@ -1893,16 +1905,6 @@ export function ReplyDraftCard({
                   <Icon name="send" size={14} />
                   <span>{isSending ? "Sending..." : "Send"}</span>
                   <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>
-                </button>
-                <button
-                  type="button"
-                  className="btn-send-more"
-                  data-testid="send-later-btn"
-                  aria-label="Send later — coming soon"
-                  title="Send later — coming soon"
-                  disabled
-                >
-                  <Icon name="chevronDown" size={14} />
                 </button>
               </div>
             </div>

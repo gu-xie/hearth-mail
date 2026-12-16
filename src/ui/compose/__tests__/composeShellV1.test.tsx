@@ -262,7 +262,7 @@ describe("Compose v1 Phase 1 Shell (AC 14, 16–27, 30 & Pending AI Review)", ()
     expect(getEditorText(editor)).toContain("Alex Example");
   });
 
-  it("AC 19, 20, 21, 22: single Cmd+Enter queues send immediately, blocks & pulses during active inline diff, and keeps Phase 1 disabled Send later & Attach buttons", async () => {
+  it("AC 19, 20, 21, 22: single Cmd+Enter queues send immediately, blocks & pulses during active inline diff, and hides deferred Send later & Attach controls in Phase 1", async () => {
     const queuedCalls: QueuedSendRequest[] = [];
     const onQueueSend = vi.fn(async (req: QueuedSendRequest): Promise<QueueSendResult> => {
       queuedCalls.push(req);
@@ -298,13 +298,10 @@ describe("Compose v1 Phase 1 Shell (AC 14, 16–27, 30 & Pending AI Review)", ()
       );
     });
 
-    // AC 22: Send later chevron and Attach paperclip are disabled with tooltips
-    const sendLaterBtn = container.querySelector<HTMLButtonElement>('[data-testid="send-later-btn"]')!;
-    expect(sendLaterBtn.disabled).toBe(true);
-    expect(sendLaterBtn.title).toContain("Send later — coming soon");
-    const attachBtn = container.querySelector<HTMLButtonElement>('[data-testid="composer-attach-btn"]')!;
-    expect(attachBtn.disabled).toBe(true);
-    expect(attachBtn.title).toContain("Attachments — coming soon");
+    // AC 22 / QA Deltas 2 & 4: Send later chevron and Attach paperclip are hidden in Phase 1
+    expect(container.querySelector('[data-testid="send-later-btn"]')).toBeNull();
+    expect(container.querySelector(".btn-send-more")).toBeNull();
+    expect(container.querySelector('[data-testid="composer-attach-btn"]')).toBeNull();
 
     // Start an inline diff via Ask AI
     await act(async () => {
