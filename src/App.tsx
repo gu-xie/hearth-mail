@@ -1607,6 +1607,7 @@ function MainApp() {
     onOpenMainCompose: ({ accountId, draftId, prefill }) => {
       setComposePrefill(prefill);
       setComposeDraftId(draftId);
+      setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(accountId);
       setComposeOpen(true);
     },
@@ -1672,7 +1673,9 @@ function MainApp() {
   const handleResumeLocalDraft = useCallback(
     async (entry: LocalDraftListEntry) => {
       if (entry.kind === "compose") {
-        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id).catch(() => undefined);
+        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id, {
+          timeoutMs: 800,
+        }).catch(() => undefined);
         const subject =
           stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject);
         setComposePrefill({
@@ -1691,12 +1694,15 @@ function MainApp() {
               : null,
         });
         setComposeDraftId(entry.id);
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(entry.accountId);
         setComposeOpen(true);
         return;
       }
 
-      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id).catch(() => undefined);
+      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id, {
+        timeoutMs: 800,
+      }).catch(() => undefined);
       const targetThread = entry.threadId
         ? combinedShownThreads.find((t) => t.id === entry.threadId) ?? null
         : null;
@@ -1754,6 +1760,7 @@ function MainApp() {
       setComposeDraftId(
         showDemoData ? localDraftId(true, entry.accountId) : newComposeId(entry.accountId),
       );
+      setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(entry.accountId);
       setComposeOpen(true);
     },
@@ -2133,6 +2140,7 @@ function MainApp() {
           body: "",
         });
         setComposeDraftId(localDraftId(true, item.account_id));
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(item.account_id);
         setComposeOpen(true);
         return;
@@ -2664,6 +2672,7 @@ function MainApp() {
           setComposePrefill(null);
           // Native drafts can be resumed independently from the command palette.
           setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
+          setComposeMountSeq((seq) => seq + 1);
           setComposeAccountId(sender);
           setComposeOpen(true);
         }}
