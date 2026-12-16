@@ -24,16 +24,16 @@ use hearth_core::{
     restore_canceled_scheduled_send as core_restore_canceled_scheduled_send, retry_failed,
     undo_queued_send as core_undo_queued_send, Account, AccountTabSource, AppConfig,
     BeginSendIntentOutcome, Category, ClassifierProfileKind, ContactIndexState,
-    ContactSearchRequest, ContactSuggestion, DecisionResponse, DraftProvider, DraftRequest,
-    DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus, HearthError,
-    ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset, ImapTlsMode,
-    MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent, OpKind,
-    Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload, SendIntent,
-    SendIntentStatus, SendQueueAttachmentCounts, SendQueueKind, SendQueueRow, SendQueueStatus,
-    SendResult, SenderBundlePref, SenderRule, SenderRuleSource, SyncResult, Thread,
-    ThreadClassificationUpdate, UndoQueuedSendOutcome, UpsertSenderRule, UserInitiatedSend,
-    DEFAULT_CONTACT_BACKFILL_BATCH_SIZE, MAX_ATTACHMENT_COUNT, MAX_ENCODED_MESSAGE_BYTES,
-    SCHEDULED_SEND_MIN_LEAD_SECS,
+    ContactSearchRequest, ContactSuggestion, CreateSpaceRequest, DecisionResponse, DraftProvider,
+    DraftRequest, DraftResponse, EmailAddress, FetchedThread, ForgottenContact, HealthStatus,
+    HearthError, ImapAccountConfig, ImapConnectionParams, ImapConnectionTestResult, ImapPreset,
+    ImapTlsMode, MailProvider, MailProviderKind, NetworkLogEntry, NewQueuedSend, NewSendIntent,
+    OpKind, Operation, PrivacyBadge, ProviderErrorKind, ProviderHealth, QueuedSendPayload,
+    SendIntent, SendIntentStatus, SendQueueAttachmentCounts, SendQueueKind, SendQueueRow,
+    SendQueueStatus, SendResult, SenderBundlePref, SenderRule, SenderRuleSource, Space,
+    SyncResult, Thread, ThreadClassificationUpdate, UndoQueuedSendOutcome, UpdateSpaceRequest,
+    UpsertSenderRule, UserInitiatedSend, DEFAULT_CONTACT_BACKFILL_BATCH_SIZE, MAX_ATTACHMENT_COUNT,
+    MAX_ENCODED_MESSAGE_BYTES, SCHEDULED_SEND_MIN_LEAD_SECS,
 };
 use hearth_mail_gmail::{token_secret_key, GmailOAuthClientKind, GmailProvider};
 use hearth_mail_imap::ImapProvider;
@@ -78,6 +78,8 @@ pub struct AccountTabSourceInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListThreadsRequest {
     pub account_id: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
     pub category_id: Option<String>,
     #[serde(default)]
     pub sub_category_id: Option<String>,
@@ -2505,17 +2507,24 @@ pub struct AccountView {
     pub reconnect_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconnect_reason: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, String> {
     let accounts = state.db.list_accounts().map_err(err_str)?;
+    let account_spaces = state.db.list_account_space_ids().map_err(err_str)?;
     if state.demo_mode {
         return Ok(accounts
             .into_iter()
-            .map(|account| AccountView {
-                account,
-                reconnect_required: false,
-                reconnect_reason: None,
+            .map(|account| {
+                let space_id = account_spaces.get(&account.id).cloned().flatten();
+                AccountView {
+                    account,
+                    reconnect_required: false,
+                    reconnect_reason: None,
+                    space_id,
+                }
             })
             .collect());
     }
@@ -2546,6 +2555,7 @@ pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, St
                     .unwrap_or((false, None)),
                 MailProviderKind::Outlook => (false, None),
             };
+            let space_id = account_spaces.get(&account.id).cloned().flatten();
             AccountView {
                 account,
                 reconnect_required,
@@ -2554,6 +2564,7 @@ pub fn list_accounts_with_state(state: &AppState) -> Result<Vec<AccountView>, St
                 } else {
                     None
                 },
+                space_id,
             }
         })
         .collect())
@@ -3571,6 +3582,7 @@ pub fn list_threads_with_state(
         .db
         .query_threads(hearth_core::db::ThreadQuery {
             account_id: query.account_id.as_deref(),
+            space_id: query.space_id.as_deref(),
             category_id: query.category_id.as_deref(),
             sub_category_id: query.sub_category_id.as_deref(),
             needs_reply: query.needs_reply,
@@ -4832,9 +4844,14 @@ pub async fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<f64, 
 
 pub fn search_contacts_with_state(
     state: &AppState,
-    req: ContactSearchRequest,
+    mut req: ContactSearchRequest,
 ) -> Result<Vec<ContactSuggestion>, String> {
     // Privacy invariant: local SQLite lookup only; never emit network calls or log query/addresses.
+    if req.space_account_ids.is_empty() && !req.from_account_id.trim().is_empty() {
+        if let Ok(peers) = state.db.list_space_peer_account_ids(&req.from_account_id) {
+            req.space_account_ids = peers;
+        }
+    }
     state
         .db
         .search_contacts(&req)
@@ -5109,6 +5126,122 @@ pub async fn set_contact_self_aliases(
 ) -> Result<Vec<String>, String> {
     state.ensure_storage_ready()?;
     set_contact_self_aliases_with_state(&state, aliases)
+}
+
+pub fn list_spaces_with_state(state: &AppState) -> Result<Vec<Space>, String> {
+    state.db.list_spaces().map_err(err_str)
+}
+
+pub fn create_space_with_state(
+    state: &AppState,
+    req: CreateSpaceRequest,
+) -> Result<Space, String> {
+    state
+        .db
+        .create_space(&req.name, req.color_preset, &req.account_ids)
+        .map_err(err_str)
+}
+
+pub fn update_space_with_state(
+    state: &AppState,
+    req: UpdateSpaceRequest,
+) -> Result<Space, String> {
+    state
+        .db
+        .update_space(
+            &req.id,
+            &req.name,
+            req.color_preset,
+            req.account_ids.as_deref(),
+        )
+        .map_err(err_str)
+}
+
+pub fn delete_space_with_state(state: &AppState, space_id: String) -> Result<(), String> {
+    state.db.delete_space(&space_id).map_err(err_str)
+}
+
+pub fn assign_account_space_with_state(
+    state: &AppState,
+    account_id: String,
+    space_id: Option<String>,
+) -> Result<(), String> {
+    state
+        .db
+        .assign_account_space(&account_id, space_id.as_deref())
+        .map_err(err_str)
+}
+
+pub fn get_active_space_with_state(state: &AppState) -> Result<Option<String>, String> {
+    state.db.get_active_space_id().map_err(err_str)
+}
+
+pub fn set_active_space_with_state(
+    state: &AppState,
+    space_id: Option<String>,
+) -> Result<Option<String>, String> {
+    state
+        .db
+        .set_active_space_id(space_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_spaces(state: State<'_, AppState>) -> Result<Vec<Space>, String> {
+    state.ensure_storage_ready()?;
+    list_spaces_with_state(&state)
+}
+
+#[tauri::command]
+pub async fn create_space(
+    state: State<'_, AppState>,
+    req: CreateSpaceRequest,
+) -> Result<Space, String> {
+    state.ensure_storage_ready()?;
+    create_space_with_state(&state, req)
+}
+
+#[tauri::command]
+pub async fn update_space(
+    state: State<'_, AppState>,
+    req: UpdateSpaceRequest,
+) -> Result<Space, String> {
+    state.ensure_storage_ready()?;
+    update_space_with_state(&state, req)
+}
+
+#[tauri::command]
+pub async fn delete_space(
+    state: State<'_, AppState>,
+    space_id: String,
+) -> Result<(), String> {
+    state.ensure_storage_ready()?;
+    delete_space_with_state(&state, space_id)
+}
+
+#[tauri::command]
+pub async fn assign_account_space(
+    state: State<'_, AppState>,
+    account_id: String,
+    space_id: Option<String>,
+) -> Result<(), String> {
+    state.ensure_storage_ready()?;
+    assign_account_space_with_state(&state, account_id, space_id)
+}
+
+#[tauri::command]
+pub async fn get_active_space(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.ensure_storage_ready()?;
+    get_active_space_with_state(&state)
+}
+
+#[tauri::command]
+pub async fn set_active_space(
+    state: State<'_, AppState>,
+    space_id: Option<String>,
+) -> Result<Option<String>, String> {
+    state.ensure_storage_ready()?;
+    set_active_space_with_state(&state, space_id)
 }
 
 #[cfg(test)]
@@ -10377,5 +10510,105 @@ mod tests {
         );
         assert!(guard_provider_secret_key("hearth.jev").is_ok());
         assert!(guard_provider_secret_key("hearth.openai").is_ok());
+    }
+
+    #[test]
+    fn spaces_commands_roundtrip_and_scope_threads() {
+        let dir = std::env::temp_dir().join(format!(
+            "hearth-spaces-cmd-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let state = AppState::in_memory_for_test(secrets, dir.join("config.toml"));
+        let now = Utc::now();
+
+        for (id, email) in [("acc-a", "personal@example.com"), ("acc-b", "work@example.com")] {
+            crate::storage::upsert_account(
+                &state.db,
+                &Account {
+                    id: id.to_string(),
+                    provider: MailProviderKind::Gmail,
+                    email: email.to_string(),
+                    display_name: Some(id.to_string()),
+                    avatar_url: None,
+                    sync_cursor: None,
+                    last_sync_at: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .unwrap();
+        }
+        state
+            .db
+            .with_connection(|conn| {
+                let ts = now.to_rfc3339();
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                     VALUES ('thr-a', 'acc-a', 'thr-a', 'Personal Note', 'hi', '[]', 'cat-primary', 1, 0, 0, 0, ?1, 1, ?1, ?1)",
+                    rusqlite::params![ts],
+                )?;
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                     VALUES ('thr-b', 'acc-b', 'thr-b', 'Work Roadmap', 'plan', '[]', 'cat-primary', 1, 0, 0, 0, ?1, 1, ?1, ?1)",
+                    rusqlite::params![ts],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let created = create_space_with_state(
+            &state,
+            CreateSpaceRequest {
+                name: "Work".to_string(),
+                color_preset: hearth_core::SpaceColorPreset::Cobalt,
+                account_ids: vec!["acc-b".to_string()],
+            },
+        )
+        .unwrap();
+        assert_eq!(created.name, "Work");
+        assert_eq!(created.account_ids, vec!["acc-b"]);
+
+        let views = list_accounts_with_state(&state).unwrap();
+        assert_eq!(
+            views.iter().find(|v| v.account.id == "acc-b").unwrap().space_id.as_deref(),
+            Some(created.id.as_str())
+        );
+        assert_eq!(
+            views.iter().find(|v| v.account.id == "acc-a").unwrap().space_id,
+            None
+        );
+
+        let scoped = list_threads_with_state(
+            &state,
+            ListThreadsRequest {
+                account_id: None,
+                space_id: Some(created.id.clone()),
+                category_id: None,
+                sub_category_id: None,
+                needs_reply: None,
+                folder: None,
+                limit: Some(50),
+                before: None,
+                text: None,
+                sender: None,
+                has_attachments: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].id, "thr-b");
+
+        set_active_space_with_state(&state, Some(created.id.clone())).unwrap();
+        assert_eq!(
+            get_active_space_with_state(&state).unwrap().as_deref(),
+            Some(created.id.as_str())
+        );
+
+        delete_space_with_state(&state, created.id).unwrap();
+        assert_eq!(get_active_space_with_state(&state).unwrap(), None);
+        assert!(list_spaces_with_state(&state).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

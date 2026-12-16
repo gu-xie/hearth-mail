@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Account, FetchedThread, ListThreadsRequest, Thread } from "../../contracts";
+import type { Account, FetchedThread, ListThreadsRequest, Space, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isWindows } from "../shared/platform";
@@ -10,6 +10,8 @@ import "./mailSearch.css";
 interface Props {
   open?: boolean;
   accounts: Account[];
+  activeSpace?: Space | null;
+  spaceAccountIds?: readonly string[] | null;
   threads: Thread[];
   fetched?: Record<string, FetchedThread>;
   search?: (query: ListThreadsRequest) => Promise<Thread[]>;
@@ -96,6 +98,8 @@ function getInitials(label: string): string {
 export function MailSearch({
   open = true,
   accounts,
+  activeSpace = null,
+  spaceAccountIds = null,
   threads,
   fetched,
   search,
@@ -108,6 +112,7 @@ export function MailSearch({
   const [present, setPresent] = useState(open);
   const [rawQuery, setRawQuery] = useState("");
   const [account, setAccount] = useState("");
+  const [spaceScopeId, setSpaceScopeId] = useState<string | null>(() => activeSpace?.id ?? null);
   const [files, setFiles] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -165,7 +170,17 @@ export function MailSearch({
   const effectiveUnread = unreadOnly || parsed.unreadOnly;
   const effectiveStarred = parsed.starredOnly;
   const hasActiveFilters =
-    rawQuery.length > 0 || account !== "" || files || archivedOnly || unreadOnly;
+    rawQuery.length > 0 ||
+    account !== "" ||
+    spaceScopeId !== null ||
+    files ||
+    archivedOnly ||
+    unreadOnly;
+
+  const spaceAccountSet = useMemo(
+    () => (spaceAccountIds ? new Set(spaceAccountIds) : null),
+    [spaceAccountIds],
+  );
 
   const results = useMemo(
     () =>
@@ -184,6 +199,7 @@ export function MailSearch({
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setRawQuery("");
       setAccount("");
+      setSpaceScopeId(activeSpace?.id ?? null);
       setFiles(false);
       setArchivedOnly(false);
       setUnreadOnly(false);
@@ -201,7 +217,7 @@ export function MailSearch({
       }
     }
     wasOpen.current = open;
-  }, [open]);
+  }, [open, activeSpace?.id]);
 
   useLayoutEffect(() => {
     if (open && present) input.current?.focus();
@@ -228,6 +244,7 @@ export function MailSearch({
         text: parsed.text,
         sender: parsed.sender,
         account_id: account || null,
+        space_id: account ? null : spaceScopeId,
         has_attachments: effectiveHasAttachments,
         limit: 100,
         before: null,
@@ -254,6 +271,7 @@ export function MailSearch({
           return (
             !thread.is_trashed &&
             (!account || thread.account_id === account) &&
+            (account || !spaceScopeId || (spaceAccountSet ? spaceAccountSet.has(thread.account_id) : false)) &&
             (!parsed.text || haystack.includes(parsed.text.toLowerCase())) &&
             (!parsed.sender ||
               senderTargets.some((p) =>
@@ -292,6 +310,8 @@ export function MailSearch({
     parsed.text,
     parsed.sender,
     account,
+    spaceScopeId,
+    spaceAccountSet,
     effectiveHasAttachments,
     search,
     demoThreads,
@@ -329,6 +349,7 @@ export function MailSearch({
         text: parsed.text,
         sender: parsed.sender,
         account_id: account || null,
+        space_id: account ? null : spaceScopeId,
         has_attachments: effectiveHasAttachments,
         limit: 100,
         before: [last.last_message_at, last.id],
@@ -352,6 +373,7 @@ export function MailSearch({
   const handleClear = () => {
     setRawQuery("");
     setAccount("");
+    setSpaceScopeId(null);
     setFiles(false);
     setArchivedOnly(false);
     setUnreadOnly(false);
@@ -489,23 +511,47 @@ export function MailSearch({
         </div>
 
         <div className="mail-search-pills" role="group" aria-label="Search filters">
-          {accounts.length > 1 && (
+          {(accounts.length > 1 || activeSpace) && (
             <>
               <button
                 type="button"
                 className="mail-search-pill"
-                aria-pressed={account === ""}
-                onClick={() => setAccount("")}
+                data-testid="mail-search-scope-all"
+                aria-pressed={account === "" && spaceScopeId === null}
+                onClick={() => {
+                  setAccount("");
+                  setSpaceScopeId(null);
+                }}
               >
                 All
               </button>
+              {activeSpace && (
+                <button
+                  type="button"
+                  className={`mail-search-pill mail-search-pill-space space-preset-${activeSpace.color_preset}`}
+                  data-testid="mail-search-scope-space"
+                  aria-pressed={account === "" && spaceScopeId === activeSpace.id}
+                  onClick={() => {
+                    setAccount("");
+                    setSpaceScopeId((prev) =>
+                      prev === activeSpace.id ? null : activeSpace.id,
+                    );
+                  }}
+                >
+                  <span className="mail-search-space-dot" aria-hidden="true" />
+                  <span>{activeSpace.name}</span>
+                </button>
+              )}
               {accounts.map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   className="mail-search-pill"
                   aria-pressed={account === a.id}
-                  onClick={() => setAccount(a.id)}
+                  onClick={() => {
+                    setSpaceScopeId(null);
+                    setAccount(a.id);
+                  }}
                 >
                   {a.display_name ?? a.email}
                 </button>

@@ -8,12 +8,23 @@ import {
   type OpKind,
   type Operation,
   type SenderRule,
+  type Space,
+  type SpaceColorPreset,
   type Thread,
   type UpsertSenderRuleRequest,
 } from "../../contracts";
 
 export const ALL_CATEGORY_ID = "all";
 export const ALL_ACCOUNT_ID = "all";
+export const ALL_SPACE_ID = "all";
+export const SPACE_COLOR_PRESET_LABELS: Record<SpaceColorPreset, string> = {
+  cobalt: "Cobalt",
+  emerald: "Emerald",
+  amber: "Amber",
+  rose: "Rose",
+  violet: "Violet",
+  teal: "Teal",
+};
 export const OTHER_CATEGORY_ID = "__other__";
 export const SPAM_CATEGORY_ID = "cat-spam";
 export const SPAM_CATEGORY_SLUG = "spam";
@@ -635,6 +646,7 @@ export interface AccountFolderCounts {
 export interface InboxState {
   threads: Thread[];
   accountId: string;
+  scopedAccountIds: ReadonlySet<string> | null;
   folder: AccountFolder;
   categoryId: string;
   subCategoryId: string | null;
@@ -689,18 +701,94 @@ export function resolveUpdatesSubCategories(categories: Category[]): Category[] 
   });
 }
 
+export function matchesAccountScope(
+  threadAccountId: string,
+  accountId: string,
+  scopedAccountIds?: ReadonlySet<string> | null,
+): boolean {
+  if (accountId && accountId !== ALL_ACCOUNT_ID) {
+    return threadAccountId === accountId;
+  }
+  if (scopedAccountIds != null) {
+    return scopedAccountIds.has(threadAccountId);
+  }
+  return true;
+}
+
+/**
+ * Returns the accounts assigned to `space` in the canonical `accounts` order.
+ */
+export function getSpaceAccounts(
+  space: Space,
+  accounts: readonly Account[],
+): Account[] {
+  const listedIds = new Set(space.account_ids ?? []);
+  return accounts.filter((acc) => {
+    if (acc.space_id !== undefined) {
+      return acc.space_id === space.id;
+    }
+    return listedIds.has(acc.id);
+  });
+}
+
+/**
+ * Resolves the active Space's account-ID filter set:
+ * - Returns `null` when viewing All (or if the active Space does not exist).
+ * - Returns a `Set<string>` (possibly empty!) when viewing a specific Space.
+ */
+export function resolveScopedAccountIds(
+  activeSpaceId: string | null | undefined,
+  spaces: readonly Space[],
+  accounts: readonly Account[],
+): ReadonlySet<string> | null {
+  if (!activeSpaceId || activeSpaceId === ALL_SPACE_ID) {
+    return null;
+  }
+  const space = spaces.find((s) => s.id === activeSpaceId);
+  if (!space) return null;
+  return new Set(getSpaceAccounts(space, accounts).map((a) => a.id));
+}
+
+/**
+ * Cycles All -> Space 1 -> ... -> Space N -> All.
+ * With 1 Space this is a pure toggle; with 0 Spaces it stays on All.
+ */
+export function getNextSpaceId(
+  activeSpaceId: string | null | undefined,
+  spaces: readonly Space[],
+): string {
+  if (spaces.length === 0) return ALL_SPACE_ID;
+  const order = [ALL_SPACE_ID, ...spaces.map((s) => s.id)];
+  const current = activeSpaceId && order.includes(activeSpaceId) ? activeSpaceId : ALL_SPACE_ID;
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
+
+/**
+ * Resolves the Space ID that owns `accountId`, or `ALL_SPACE_ID` if unassigned.
+ */
+export function resolveSpaceForAccount(
+  accountId: string,
+  spaces: readonly Space[],
+  accounts: readonly Account[],
+): string {
+  const acct = accounts.find((a) => a.id === accountId);
+  if (acct?.space_id && spaces.some((s) => s.id === acct.space_id)) {
+    return acct.space_id;
+  }
+  const byList = spaces.find((s) => (s.account_ids ?? []).includes(accountId));
+  return byList ? byList.id : ALL_SPACE_ID;
+}
+
 export function computeForumsInboxCount(
   threads: Thread[],
   accountId: string,
+  scopedAccountIds?: ReadonlySet<string> | null,
 ): number {
   let count = 0;
   for (const thread of threads) {
     if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) continue;
-    if (
-      accountId &&
-      accountId !== ALL_ACCOUNT_ID &&
-      thread.account_id !== accountId
-    ) {
+    if (!matchesAccountScope(thread.account_id, accountId, scopedAccountIds)) {
       continue;
     }
     if (normalizeCategorySlug(thread.category_id) === FORUMS_CATEGORY_SLUG) {
@@ -717,9 +805,10 @@ export function resolveVisibleTopLevelCategories(
   categories: Category[],
   threads: Thread[],
   accountId: string,
+  scopedAccountIds?: ReadonlySet<string> | null,
 ): Category[] {
   const topLevel = resolveCategories(categories);
-  const hasForums = computeForumsInboxCount(threads, accountId) > 0;
+  const hasForums = computeForumsInboxCount(threads, accountId, scopedAccountIds) > 0;
   if (hasForums) return topLevel;
   return topLevel.filter((c) => !isForumsCategory(c));
 }
@@ -840,6 +929,7 @@ export function filterInboxThreads(
   threads: Thread[],
   options: {
     accountId: string;
+    scopedAccountIds?: ReadonlySet<string> | null;
     categoryId: string;
     subCategoryId?: string | null;
     categories?: Category[];
@@ -854,9 +944,11 @@ export function filterInboxThreads(
   const filtered = threads.filter((thread) => {
     if (thread.is_trashed) return false;
     if (
-      options.accountId &&
-      options.accountId !== ALL_ACCOUNT_ID &&
-      thread.account_id !== options.accountId
+      !matchesAccountScope(
+        thread.account_id,
+        options.accountId,
+        options.scopedAccountIds,
+      )
     ) {
       return false;
     }
@@ -897,6 +989,7 @@ export function filterInboxThreads(
 export function computeAccountFolderCounts(
   threads: Thread[],
   accountId: string,
+  scopedAccountIds?: ReadonlySet<string> | null,
 ): AccountFolderCounts {
   let inbox = 0;
   let sent = 0;
@@ -906,11 +999,7 @@ export function computeAccountFolderCounts(
   let spam = 0;
   for (const thread of threads) {
     if (thread.is_trashed) continue;
-    if (
-      accountId &&
-      accountId !== ALL_ACCOUNT_ID &&
-      thread.account_id !== accountId
-    ) {
+    if (!matchesAccountScope(thread.account_id, accountId, scopedAccountIds)) {
       continue;
     }
     if (isSpamThread(thread)) {
@@ -933,6 +1022,7 @@ export function computeCategoryCounts(
   threads: Thread[],
   categories: Category[],
   accountId: string,
+  scopedAccountIds?: ReadonlySet<string> | null,
 ): Record<string, number> {
   const visible = resolveCategories(categories);
   const counts: Record<string, number> = { [ALL_CATEGORY_ID]: 0 };
@@ -946,11 +1036,7 @@ export function computeCategoryCounts(
 
   for (const thread of threads) {
     if (thread.is_archived || thread.is_trashed || !thread.is_unread || isSpamThread(thread)) continue;
-    if (
-      accountId &&
-      accountId !== ALL_ACCOUNT_ID &&
-      thread.account_id !== accountId
-    ) {
+    if (!matchesAccountScope(thread.account_id, accountId, scopedAccountIds)) {
       continue;
     }
     counts[ALL_CATEGORY_ID] += 1;
@@ -981,6 +1067,7 @@ export function computeUpdatesSubCategoryCounts(
   threads: Thread[],
   categories: Category[],
   accountId: string,
+  scopedAccountIds?: ReadonlySet<string> | null,
 ): { all: number; bySlug: Record<UpdatesSubCategorySlug, number>; byId: Record<string, number> } {
   const subCategories = resolveUpdatesSubCategories(categories);
   const bySlug: Record<UpdatesSubCategorySlug, number> = {
@@ -997,11 +1084,7 @@ export function computeUpdatesSubCategoryCounts(
   let all = 0;
   for (const thread of threads) {
     if (thread.is_archived || thread.is_trashed || isSpamThread(thread)) continue;
-    if (
-      accountId &&
-      accountId !== ALL_ACCOUNT_ID &&
-      thread.account_id !== accountId
-    ) {
+    if (!matchesAccountScope(thread.account_id, accountId, scopedAccountIds)) {
       continue;
     }
     if (!isUpdatesThread(thread)) continue;
@@ -1038,6 +1121,32 @@ export function computeAccountUnreadCounts(
   }
 
   return { totalUnread, byAccount };
+}
+
+/**
+ * Single counting function for Accounts and Spaces:
+ * each Space's unread count is strictly the sum of its currently-connected accounts' counts,
+ * and `totalUnread` equals the All total.
+ */
+export function computeSpaceUnreadCounts(
+  threads: Thread[],
+  accounts: Account[],
+  spaces: readonly Space[],
+): {
+  totalUnread: number;
+  byAccount: Record<string, number>;
+  bySpace: Record<string, number>;
+} {
+  const { totalUnread, byAccount } = computeAccountUnreadCounts(threads, accounts);
+  const bySpace: Record<string, number> = {};
+  for (const space of spaces) {
+    let sum = 0;
+    for (const acc of getSpaceAccounts(space, accounts)) {
+      sum += byAccount[acc.id] ?? 0;
+    }
+    bySpace[space.id] = sum;
+  }
+  return { totalUnread, byAccount, bySpace };
 }
 
 export function resolveCategoryByShortcutDigit(
@@ -1269,6 +1378,12 @@ export type InboxAction =
   | { type: "MOVE_SELECTION"; delta: 1 | -1; categories?: Category[] }
   | { type: "SET_ACCOUNT"; accountId: string; categories?: Category[] }
   | {
+      type: "SET_SPACE_SCOPE";
+      scopedAccountIds: ReadonlySet<string> | null;
+      accountId?: string;
+      categories?: Category[];
+    }
+  | {
       type: "SET_ACCOUNT_FOLDER";
       accountId: string;
       folder: AccountFolder;
@@ -1342,6 +1457,7 @@ export function createInitialInboxState(options: {
   threads: Thread[];
   categories?: Category[];
   initialAccountId?: string;
+  initialScopedAccountIds?: ReadonlySet<string> | null;
   initialFolder?: AccountFolder;
   initialCategoryId?: string;
   initialSubCategoryId?: string | null;
@@ -1350,9 +1466,11 @@ export function createInitialInboxState(options: {
   const rawCategories = options.categories ?? [];
   const categories = resolveCategories(rawCategories);
   const accountId = options.initialAccountId ?? ALL_ACCOUNT_ID;
+  const scopedAccountIds = options.initialScopedAccountIds ?? null;
   const folder: AccountFolder = options.initialFolder ?? "inbox";
   let categoryId =
-    options.initialCategoryId ?? pickLandingCategory(options.threads, accountId, categories);
+    options.initialCategoryId ??
+    pickLandingCategory(options.threads, accountId, categories, scopedAccountIds);
   let subCategoryId: string | null = options.initialSubCategoryId ?? null;
   if (isUpdatesSubCategory(categoryId)) {
     const updatesCat = categories.find((c) => isUpdatesCategory(c));
@@ -1361,6 +1479,7 @@ export function createInitialInboxState(options: {
   }
   const visible = filterInboxThreads(options.threads, {
     accountId,
+    scopedAccountIds,
     categoryId,
     subCategoryId,
     categories,
@@ -1370,6 +1489,7 @@ export function createInitialInboxState(options: {
   return {
     threads: options.threads,
     accountId,
+    scopedAccountIds,
     folder,
     categoryId,
     subCategoryId,
@@ -1383,9 +1503,24 @@ export function createInitialInboxState(options: {
   };
 }
 
-function pickLandingCategory(threads: Thread[], accountId: string, categories: Category[]): string {
-  const visibleTop = resolveVisibleTopLevelCategories(categories, threads, accountId);
-  const inbox = filterInboxThreads(threads, { accountId, categoryId: ALL_CATEGORY_ID, categories: visibleTop });
+function pickLandingCategory(
+  threads: Thread[],
+  accountId: string,
+  categories: Category[],
+  scopedAccountIds?: ReadonlySet<string> | null,
+): string {
+  const visibleTop = resolveVisibleTopLevelCategories(
+    categories,
+    threads,
+    accountId,
+    scopedAccountIds,
+  );
+  const inbox = filterInboxThreads(threads, {
+    accountId,
+    scopedAccountIds,
+    categoryId: ALL_CATEGORY_ID,
+    categories: visibleTop,
+  });
   if (inbox.some((thread) => thread.is_unread && matchesCategory(thread, OTHER_CATEGORY_ID, visibleTop))) return ALL_CATEGORY_ID;
   for (const category of visibleTop) {
     if (category.id !== OTHER_CATEGORY_ID && inbox.some((thread) => thread.is_unread && matchesCategory(thread, category.id, visibleTop))) return category.id;
@@ -1472,11 +1607,12 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       }
       const categoryStillExists = state.categoryId === ALL_CATEGORY_ID || cats.some((cat) => cat.id === state.categoryId || cat.slug === state.categoryId);
       const categoryId = state.landingPending && threads.length > 0
-        ? pickLandingCategory(threads, state.accountId, cats)
+        ? pickLandingCategory(threads, state.accountId, cats, state.scopedAccountIds)
         : categoryStillExists ? state.categoryId : ALL_CATEGORY_ID;
       const subCategoryId = isUpdatesCategory(categoryId) ? state.subCategoryId : null;
       const visible = filterInboxThreads(threads, {
         accountId: state.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId,
         subCategoryId,
         categories: cats,
@@ -1487,7 +1623,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       // Keep it in the reader until the user navigates, without adding a false list row.
       const moved = state.folder === "inbox" && !stillVisible && categoryId === state.categoryId &&
         threads.some((t) => t.id === state.selectedThreadId && !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
-          (state.accountId === ALL_ACCOUNT_ID || state.accountId === t.account_id) &&
+          matchesAccountScope(t.account_id, state.accountId, state.scopedAccountIds) &&
           !matchesCategory(t, categoryId, cats, subCategoryId));
       return {
         ...state,
@@ -1511,6 +1647,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const cats = resolveCategories(action.categories ?? []);
       const visible = filterInboxThreads(state.threads, {
         accountId: state.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId: state.categoryId,
         subCategoryId: state.subCategoryId,
         categories: cats,
@@ -1532,6 +1669,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const cats = resolveCategories(action.categories ?? []);
       const visible = filterInboxThreads(state.threads, {
         accountId: action.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId: state.categoryId,
         subCategoryId: state.subCategoryId,
         categories: cats,
@@ -1548,10 +1686,41 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       };
     }
 
+    case "SET_SPACE_SCOPE": {
+      const cats = resolveCategories(action.categories ?? []);
+      const nextAccountId =
+        action.accountId !== undefined
+          ? action.accountId
+          : state.accountId !== ALL_ACCOUNT_ID &&
+              action.scopedAccountIds !== null &&
+              !action.scopedAccountIds.has(state.accountId)
+            ? ALL_ACCOUNT_ID
+            : state.accountId;
+      const visible = filterInboxThreads(state.threads, {
+        accountId: nextAccountId,
+        scopedAccountIds: action.scopedAccountIds,
+        categoryId: state.categoryId,
+        subCategoryId: state.subCategoryId,
+        categories: cats,
+        folder: state.folder,
+      });
+      const stillVisible = visible.some((t) => t.id === state.selectedThreadId);
+      return {
+        ...state,
+        landingPending: false,
+        scopedAccountIds: action.scopedAccountIds,
+        accountId: nextAccountId,
+        selectedThreadId: stillVisible
+          ? state.selectedThreadId
+          : (visible[0]?.id ?? null),
+      };
+    }
+
     case "SET_ACCOUNT_FOLDER": {
       const cats = resolveCategories(action.categories ?? []);
       const visible = filterInboxThreads(state.threads, {
         accountId: action.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId: state.categoryId,
         subCategoryId: state.subCategoryId,
         categories: cats,
@@ -1587,6 +1756,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       }
       const visible = filterInboxThreads(state.threads, {
         accountId: state.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId: nextCategoryId,
         subCategoryId: nextSubCategoryId,
         categories: cats,
@@ -1617,6 +1787,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         : (updatesCat?.id ?? UPDATES_CATEGORY_SLUG);
       const visible = filterInboxThreads(state.threads, {
         accountId: state.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId: nextCategoryId,
         subCategoryId: nextSub,
         categories: cats,
@@ -1667,6 +1838,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
       const subCats = resolveUpdatesSubCategories(rawCats);
       const visibleBefore = filterInboxThreads(state.threads, {
         accountId: state.accountId,
+        scopedAccountIds: state.scopedAccountIds,
         categoryId: state.categoryId,
         subCategoryId: state.subCategoryId,
         categories: cats,

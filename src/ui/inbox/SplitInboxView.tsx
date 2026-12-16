@@ -11,6 +11,7 @@ import type {
   OutboxItem,
   PrivacyBadge,
   SenderBundlePref,
+  Space,
 } from "../../contracts";
 import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
 import {
@@ -71,9 +72,10 @@ import { CommandPalette } from "./CommandPalette";
 import {
   ALL_ACCOUNT_ID,
   ALL_CATEGORY_ID,
+  ALL_SPACE_ID,
   DEFAULT_SPLIT_CATEGORIES,
-  computeAccountUnreadCounts,
   computeCategoryCounts,
+  computeSpaceUnreadCounts,
   computeUpdatesSubCategoryCounts,
   createInitialInboxState,
   defaultInboxApi,
@@ -82,6 +84,8 @@ import {
   formatOpToastLabel,
   formatSentRecipientsLabel,
   getCategoryShortcutDigit,
+  getNextSpaceId,
+  getSpaceAccounts,
   isNeedsReplyCategory,
   isSentOnlyThread,
   isSentThread,
@@ -93,12 +97,15 @@ import {
   isUpdatesCategory,
   isUpdatesSubCategory,
   isUpdatesThread,
+  matchesAccountScope,
   normalizeCategorySlug,
   type AccountFolder,
   type MoveRuleToastMeta,
   type UndoEntry,
   inboxReducer,
   resolveCategories,
+  resolveScopedAccountIds,
+  resolveSpaceForAccount,
   resolveThreadCategory,
   resolveThreadSubCategory,
   resolveThreadSubCategorySlug,
@@ -149,6 +156,12 @@ export interface SplitInboxViewProps {
   categories: Category[];
   threads: Thread[];
   accounts?: Account[];
+  /** Configured Spaces (account groupings). When empty, sidebar and shortcuts are unchanged. */
+  spaces?: readonly Space[];
+  /** Controlled active Space ID (`"all"` or `null` for All, or a Space ID). */
+  activeSpaceId?: string | null;
+  /** Called whenever the user switches Spaces (sidebar click, Ctrl+`, Cmd+K, or fallback). */
+  onActiveSpaceChange?: (spaceId: string) => void;
   /**
    * Optional pre-fetched full thread map (or single active fetched thread)
    * for tests and controlled hosts.
@@ -377,10 +390,15 @@ function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
   return Boolean(selection && selection.length > 0);
 }
 
+const EMPTY_SPACES: readonly Space[] = [];
+
 export function SplitInboxView({
   categories,
   threads,
   accounts = [],
+  spaces = EMPTY_SPACES,
+  activeSpaceId: controlledActiveSpaceId,
+  onActiveSpaceChange,
   fetchedThreadsById,
   selectedFetchedThread,
   initialAccountId,
@@ -624,12 +642,61 @@ export function SplitInboxView({
   );
   const updatesSubTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
+  const [internalSpaceId, setInternalSpaceId] = useState<string>(
+    () => controlledActiveSpaceId ?? ALL_SPACE_ID,
+  );
+  const [spaceAnnouncement, setSpaceAnnouncement] = useState("");
+  const rawActiveSpaceId =
+    controlledActiveSpaceId !== undefined
+      ? (controlledActiveSpaceId ?? ALL_SPACE_ID)
+      : internalSpaceId;
+  const activeSpace = useMemo(
+    () =>
+      rawActiveSpaceId && rawActiveSpaceId !== ALL_SPACE_ID
+        ? spaces.find((s) => s.id === rawActiveSpaceId) ?? null
+        : null,
+    [rawActiveSpaceId, spaces],
+  );
+  const resolvedActiveSpaceId = activeSpace ? activeSpace.id : ALL_SPACE_ID;
+  const spaceAccounts = useMemo(
+    () => (activeSpace ? getSpaceAccounts(activeSpace, accounts) : accounts),
+    [activeSpace, accounts],
+  );
+  const spaceAccountIdsList = useMemo(
+    () => (activeSpace ? spaceAccounts.map((a) => a.id) : null),
+    [activeSpace, spaceAccounts],
+  );
+  const scopedAccountIds = useMemo(
+    () => resolveScopedAccountIds(resolvedActiveSpaceId, spaces, accounts),
+    [resolvedActiveSpaceId, spaces, accounts],
+  );
+  const scopedAccountIdsKey = useMemo(
+    () => (scopedAccountIds ? Array.from(scopedAccountIds).sort().join("\0") : "__all__"),
+    [scopedAccountIds],
+  );
+
+  // If the previously active Space was deleted, notify controlled host to fall back to All.
+  useEffect(() => {
+    if (
+      rawActiveSpaceId &&
+      rawActiveSpaceId !== ALL_SPACE_ID &&
+      !activeSpace
+    ) {
+      if (controlledActiveSpaceId === undefined) {
+        setInternalSpaceId(ALL_SPACE_ID);
+      }
+      onActiveSpaceChange?.(ALL_SPACE_ID);
+      setSpaceAnnouncement("Switched to All");
+    }
+  }, [rawActiveSpaceId, activeSpace, controlledActiveSpaceId, onActiveSpaceChange]);
+
   const [state, dispatch] = useReducer(
     inboxReducer,
     {
       threads,
       categories: allCategories,
       initialAccountId,
+      initialScopedAccountIds: scopedAccountIds,
       initialFolder,
       initialCategoryId,
       initialSubCategoryId,
@@ -637,6 +704,18 @@ export function SplitInboxView({
     },
     createInitialInboxState,
   );
+
+  // Keep reducer Space scope in sync whenever Spaces or account memberships change.
+  const prevScopedKeyRef = useRef<string>(scopedAccountIdsKey);
+  useEffect(() => {
+    if (prevScopedKeyRef.current === scopedAccountIdsKey) return;
+    prevScopedKeyRef.current = scopedAccountIdsKey;
+    dispatch({
+      type: "SET_SPACE_SCOPE",
+      scopedAccountIds,
+      categories: allCategories,
+    });
+  }, [scopedAccountIdsKey, scopedAccountIds, allCategories]);
 
   const [loadedFetchedMap, setLoadedFetchedMap] = useState<
     Record<string, FetchedThread>
@@ -737,6 +816,7 @@ export function SplitInboxView({
     () =>
       filterInboxThreads(state.threads, {
         accountId: state.accountId,
+        scopedAccountIds,
         categoryId: state.categoryId,
         subCategoryId: state.subCategoryId,
         categories: allCategories,
@@ -745,6 +825,7 @@ export function SplitInboxView({
     [
       state.threads,
       state.accountId,
+      scopedAccountIds,
       state.categoryId,
       state.subCategoryId,
       allCategories,
@@ -774,7 +855,7 @@ export function SplitInboxView({
     return (
       state.threads.find((t) => {
         if (t.id !== state.selectedThreadId || t.is_trashed) return false;
-        if (state.accountId !== ALL_ACCOUNT_ID && t.account_id !== state.accountId) {
+        if (!matchesAccountScope(t.account_id, state.accountId, scopedAccountIds)) {
           return false;
         }
         if (state.folder === "spam") {
@@ -795,6 +876,7 @@ export function SplitInboxView({
     state.selectedThreadId,
     state.threads,
     state.accountId,
+    scopedAccountIds,
     state.folder,
     searchOpen,
     searchSelection,
@@ -812,13 +894,24 @@ export function SplitInboxView({
 
   const categoryCounts = useMemo(
     () =>
-      computeCategoryCounts(state.threads, allCategories, state.accountId),
-    [state.threads, allCategories, state.accountId],
+      computeCategoryCounts(
+        state.threads,
+        allCategories,
+        state.accountId,
+        scopedAccountIds,
+      ),
+    [state.threads, allCategories, state.accountId, scopedAccountIds],
   );
 
   const visibleTopLevelCategories = useMemo(
-    () => resolveVisibleTopLevelCategories(allCategories, state.threads, state.accountId),
-    [allCategories, state.threads, state.accountId],
+    () =>
+      resolveVisibleTopLevelCategories(
+        allCategories,
+        state.threads,
+        state.accountId,
+        scopedAccountIds,
+      ),
+    [allCategories, state.threads, state.accountId, scopedAccountIds],
   );
 
   const sidebarCategories = useMemo(
@@ -839,8 +932,14 @@ export function SplitInboxView({
     state.folder === "inbox" && isUpdatesCategory(state.categoryId);
 
   const updatesSubCounts = useMemo(
-    () => computeUpdatesSubCategoryCounts(state.threads, allCategories, state.accountId),
-    [state.threads, allCategories, state.accountId],
+    () =>
+      computeUpdatesSubCategoryCounts(
+        state.threads,
+        allCategories,
+        state.accountId,
+        scopedAccountIds,
+      ),
+    [state.threads, allCategories, state.accountId, scopedAccountIds],
   );
 
   const updatesSubCycleIds = useMemo(
@@ -911,9 +1010,15 @@ export function SplitInboxView({
     [accounts],
   );
 
+  const accountShortcutIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    accounts.forEach((acc, idx) => map.set(acc.id, idx));
+    return map;
+  }, [accounts]);
+
   const accountUnread = useMemo(
-    () => computeAccountUnreadCounts(state.threads, accounts),
-    [state.threads, accounts],
+    () => computeSpaceUnreadCounts(state.threads, accounts, spaces),
+    [state.threads, accounts, spaces],
   );
 
   // Load full thread messages when selectedThread changes and getThread is provided
@@ -1529,6 +1634,24 @@ export function SplitInboxView({
       return;
     }
     lastHandledOpenSeqRef.current = openThreadRequest.seq;
+    let effectiveScoped = scopedAccountIds;
+    if (scopedAccountIds !== null && !scopedAccountIds.has(target.account_id)) {
+      const owningSpaceId = resolveSpaceForAccount(target.account_id, spaces, accounts);
+      effectiveScoped = resolveScopedAccountIds(owningSpaceId, spaces, accounts);
+      if (controlledActiveSpaceId === undefined) {
+        setInternalSpaceId(owningSpaceId);
+      }
+      onActiveSpaceChange?.(owningSpaceId);
+      prevScopedKeyRef.current = effectiveScoped
+        ? Array.from(effectiveScoped).sort().join("\0")
+        : "__all__";
+      dispatch({
+        type: "SET_SPACE_SCOPE",
+        scopedAccountIds: effectiveScoped,
+        accountId: ALL_ACCOUNT_ID,
+        categories: allCategories,
+      });
+    }
     const targetFolder: AccountFolder = target.is_archived
       ? "archived"
       : isSpamThread(target)
@@ -1555,6 +1678,7 @@ export function SplitInboxView({
         state.folder === "inbox" &&
         filterInboxThreads([target], {
           accountId: nextAccountId,
+          scopedAccountIds: effectiveScoped,
           categoryId: state.categoryId,
           subCategoryId: state.subCategoryId,
           categories: allCategories,
@@ -2163,10 +2287,85 @@ export function SplitInboxView({
     [handleCycleUpdatesSubCategory],
   );
 
+  const handleSwitchSpace = useCallback(
+    (nextSpaceId: string) => {
+      const targetSpace =
+        nextSpaceId !== ALL_SPACE_ID
+          ? spaces.find((s) => s.id === nextSpaceId) ?? null
+          : null;
+      const targetId = targetSpace ? targetSpace.id : ALL_SPACE_ID;
+      const nextScoped = resolveScopedAccountIds(targetId, spaces, accounts);
+      flushReaderBurst(true);
+      manuallyMarkedUnreadRef.current = null;
+      if (controlledActiveSpaceId === undefined) {
+        setInternalSpaceId(targetId);
+      }
+      onActiveSpaceChange?.(targetId);
+      prevScopedKeyRef.current = nextScoped
+        ? Array.from(nextScoped).sort().join("\0")
+        : "__all__";
+      dispatch({
+        type: "SET_SPACE_SCOPE",
+        scopedAccountIds: nextScoped,
+        accountId: ALL_ACCOUNT_ID,
+        categories: resolvedCategories,
+      });
+      setSpaceAnnouncement(
+        targetSpace ? `Switched to ${targetSpace.name} space` : "Switched to All",
+      );
+      onFolderChange?.(state.folder, ALL_ACCOUNT_ID);
+    },
+    [
+      spaces,
+      accounts,
+      controlledActiveSpaceId,
+      onActiveSpaceChange,
+      resolvedCategories,
+      state.folder,
+      onFolderChange,
+      flushReaderBurst,
+    ],
+  );
+
+  const handleCycleSpace = useCallback(() => {
+    if (spaces.length === 0) return;
+    handleSwitchSpace(getNextSpaceId(resolvedActiveSpaceId, spaces));
+  }, [spaces, resolvedActiveSpaceId, handleSwitchSpace]);
+
   const handleSwitchAccount = useCallback(
     (accountId: string) => {
       flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
+      if (
+        accountId !== ALL_ACCOUNT_ID &&
+        scopedAccountIds !== null &&
+        !scopedAccountIds.has(accountId)
+      ) {
+        const owningSpaceId = resolveSpaceForAccount(accountId, spaces, accounts);
+        const nextScoped = resolveScopedAccountIds(owningSpaceId, spaces, accounts);
+        if (controlledActiveSpaceId === undefined) {
+          setInternalSpaceId(owningSpaceId);
+        }
+        onActiveSpaceChange?.(owningSpaceId);
+        prevScopedKeyRef.current = nextScoped
+          ? Array.from(nextScoped).sort().join("\0")
+          : "__all__";
+        dispatch({
+          type: "SET_SPACE_SCOPE",
+          scopedAccountIds: nextScoped,
+          accountId,
+          categories: resolvedCategories,
+        });
+        const owningSpace =
+          owningSpaceId !== ALL_SPACE_ID
+            ? spaces.find((s) => s.id === owningSpaceId) ?? null
+            : null;
+        setSpaceAnnouncement(
+          owningSpace ? `Switched to ${owningSpace.name} space` : "Switched to All",
+        );
+        onFolderChange?.(state.folder, accountId);
+        return;
+      }
       dispatch({
         type: "SET_ACCOUNT",
         accountId,
@@ -2174,7 +2373,17 @@ export function SplitInboxView({
       });
       onFolderChange?.(state.folder, accountId);
     },
-    [resolvedCategories, state.folder, onFolderChange, flushReaderBurst],
+    [
+      scopedAccountIds,
+      spaces,
+      accounts,
+      controlledActiveSpaceId,
+      onActiveSpaceChange,
+      resolvedCategories,
+      state.folder,
+      onFolderChange,
+      flushReaderBurst,
+    ],
   );
 
   const handleSelectFolder = useCallback(
@@ -2313,6 +2522,12 @@ export function SplitInboxView({
     return () => { active = false; };
   }, [nativeWindow, enableTauriEvents, state.paletteOpen, accounts]);
 
+  const defaultComposeAccountId = useMemo(() => {
+    if (state.accountId !== ALL_ACCOUNT_ID) return state.accountId;
+    if (activeSpace) return spaceAccounts[0]?.id ?? null;
+    return null;
+  }, [state.accountId, activeSpace, spaceAccounts]);
+
   const handlePopout = useCallback((thread: Thread) => {
     void openPopout({ kind: "thread", id: thread.id }).catch(() => setPopoutError(true));
   }, []);
@@ -2329,7 +2544,7 @@ export function SplitInboxView({
           if (selectedThread) void openPopout({ kind: "reply", id: selectedThread.id, accountId: selectedThread.account_id })
             .catch(() => setPopoutError(true));
         } else {
-          const accountId = state.accountId === ALL_ACCOUNT_ID ? accounts[0]?.id : state.accountId;
+          const accountId = defaultComposeAccountId ?? accounts[0]?.id;
           if (accountId) void openPopout({ kind: "compose", id: newComposeId(accountId), accountId })
             .catch(() => setPopoutError(true));
         }
@@ -2338,11 +2553,11 @@ export function SplitInboxView({
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (event.repeat) return;
-        const accountId = state.accountId === ALL_ACCOUNT_ID ? accounts[0]?.id : state.accountId;
+        const accountId = defaultComposeAccountId ?? accounts[0]?.id;
         if (event.shiftKey && accountId) {
           void openPopout({ kind: "compose", id: newComposeId(accountId), accountId })
             .catch(() => setPopoutError(true));
-        } else onCompose?.(accountId ?? null);
+        } else onCompose?.(defaultComposeAccountId);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "o" && selectedThread && !(event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable=true]"))) {
@@ -2351,7 +2566,7 @@ export function SplitInboxView({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [nativeWindow, enableTauriEvents, shortcutsEnabled, state.paletteOpen, searchOpen, movePickerOpen, shortcutsHudOpen, selectedThread, handlePopout, accounts, state.accountId, onCompose]);
+  }, [nativeWindow, enableTauriEvents, shortcutsEnabled, state.paletteOpen, searchOpen, movePickerOpen, shortcutsHudOpen, selectedThread, handlePopout, accounts, defaultComposeAccountId, onCompose]);
 
   const selectThreadForReply = useCallback(
     (thread: Thread) => {
@@ -2390,8 +2605,8 @@ export function SplitInboxView({
   );
 
   const handleCompose = useCallback(() => {
-    onCompose?.(state.accountId === ALL_ACCOUNT_ID ? null : state.accountId);
-  }, [onCompose, state.accountId]);
+    onCompose?.(defaultComposeAccountId);
+  }, [onCompose, defaultComposeAccountId]);
 
   const handleOpenSettings = useCallback(() => {
     onOpenSettings?.();
@@ -2417,6 +2632,7 @@ export function SplitInboxView({
     draftsViewActive: state.folder === "drafts",
     categories: visibleTopLevelCategories,
     accounts,
+    hasSpaces: spaces.length > 0,
     selectedThread,
     updatesSubCategoriesActive: isUpdatesView,
     onMoveSelection: handleMoveSelection,
@@ -2473,6 +2689,7 @@ export function SplitInboxView({
     onPrevCategory: handlePrevCategory,
     onNextCategory: handleNextCategory,
     onSwitchAccount: handleSwitchAccount,
+    onCycleSpace: handleCycleSpace,
     onGoInbox: () => handleSwitchCategory(ALL_CATEGORY_ID),
     onGoDrafts: () => handleSelectFolder("drafts"),
     onGoArchived: () => handleSelectFolder("archived"),
@@ -2503,6 +2720,7 @@ export function SplitInboxView({
       categories: visibleTopLevelCategories,
       updatesSubCategories,
       accounts,
+      spaces,
       canUndo: state.undoStack.length > 0,
       onArchive: (thread) => {
         if (selectedThreadsForBulk.length > 0) handleBulkArchive(selectedThreadsForBulk);
@@ -2545,6 +2763,8 @@ export function SplitInboxView({
       onPrevCategory: handlePrevCategory,
       onNextCategory: handleNextCategory,
       onSwitchAccount: handleSwitchAccount,
+      onSwitchSpace: handleSwitchSpace,
+      onCycleSpace: handleCycleSpace,
       onOpenSettings: handleOpenSettings,
       onToggleTheme: handleToggleTheme,
       onToggleOriginalColors: () => {
@@ -2558,7 +2778,7 @@ export function SplitInboxView({
     });
     const windows: CommandPaletteActionExtra[] = [];
     if (nativeWindow && enableTauriEvents) {
-      const accountId = state.accountId === ALL_ACCOUNT_ID ? accounts[0]?.id : state.accountId;
+      const accountId = defaultComposeAccountId ?? accounts[0]?.id;
       windows.push({
         id: "popout-thread", label: "Open in New Window", group: "Navigation", hint: formatShortcut({ mod: true, shift: true, key: "O" }),
         disabled: !selectedThread, run: () => { if (selectedThread) handlePopout(selectedThread); },
@@ -2605,6 +2825,8 @@ export function SplitInboxView({
     visibleTopLevelCategories,
     updatesSubCategories,
     accounts,
+    spaces,
+    defaultComposeAccountId,
     state.undoStack.length,
     selectedThreadsForBulk,
     handleArchive,
@@ -2631,6 +2853,8 @@ export function SplitInboxView({
     handlePrevCategory,
     handleNextCategory,
     handleSwitchAccount,
+    handleSwitchSpace,
+    handleCycleSpace,
     handleOpenSettings,
     handleToggleTheme,
     activeDarkEmailState.canToggle,
@@ -2648,7 +2872,9 @@ export function SplitInboxView({
   const activeAccount = accounts.find((a) => a.id === state.accountId) ?? null;
   const activeAccountTitle = activeAccount
     ? activeAccount.display_name ?? activeAccount.email
-    : "All Accounts";
+    : activeSpace
+      ? activeSpace.name
+      : "All Accounts";
 
   const activeCategory =
     resolvedCategories.find(
@@ -2741,10 +2967,10 @@ export function SplitInboxView({
   const resolvedTheme = onThemeChange ? initialTheme : state.theme;
   const scopedAccounts = useMemo(
     () =>
-      accounts.filter(
-        (account) => state.accountId === ALL_ACCOUNT_ID || state.accountId === account.id,
+      accounts.filter((account) =>
+        matchesAccountScope(account.id, state.accountId, scopedAccountIds),
       ),
-    [accounts, state.accountId],
+    [accounts, state.accountId, scopedAccountIds],
   );
   const scopedAccountIssues = useMemo(
     () =>
@@ -2761,10 +2987,10 @@ export function SplitInboxView({
   );
   const scopedUnresolvedOps = useMemo(
     () =>
-      unresolvedOps.filter(
-        (op) => state.accountId === ALL_ACCOUNT_ID || op.account_id === state.accountId,
+      unresolvedOps.filter((op) =>
+        matchesAccountScope(op.account_id, state.accountId, scopedAccountIds),
       ),
-    [unresolvedOps, state.accountId],
+    [unresolvedOps, state.accountId, scopedAccountIds],
   );
   const scopedFailedOps = useMemo(
     () => scopedUnresolvedOps.filter((op) => op.status === "failed"),
@@ -2893,24 +3119,26 @@ export function SplitInboxView({
       (item) =>
         !item.scheduled &&
         activeStatuses.has(item.status) &&
-        (state.accountId === ALL_ACCOUNT_ID || item.account_id === state.accountId),
+        matchesAccountScope(item.account_id, state.accountId, scopedAccountIds),
     );
-  }, [outboxItems, state.accountId]);
+  }, [outboxItems, state.accountId, scopedAccountIds]);
   const scopedOutboxCount = scopedOutboxItems.length;
 
   const scopedScheduledSends = useMemo(() => {
-    if (state.accountId === ALL_ACCOUNT_ID) return scheduledSends;
-    return scheduledSends.filter((item) => item.account_id === state.accountId);
-  }, [scheduledSends, state.accountId]);
+    return scheduledSends.filter((item) =>
+      matchesAccountScope(item.account_id, state.accountId, scopedAccountIds),
+    );
+  }, [scheduledSends, state.accountId, scopedAccountIds]);
 
   const scopedDrafts = useMemo(() => {
     if (!localDrafts) return [];
-    if (state.accountId === ALL_ACCOUNT_ID) return localDrafts;
-    return localDrafts.filter((entry) => entry.accountId === state.accountId);
-  }, [localDrafts, state.accountId]);
+    return localDrafts.filter((entry) =>
+      matchesAccountScope(entry.accountId, state.accountId, scopedAccountIds),
+    );
+  }, [localDrafts, state.accountId, scopedAccountIds]);
   const effectiveDraftsCount =
     (localDrafts !== undefined
-      ? state.accountId === ALL_ACCOUNT_ID
+      ? state.accountId === ALL_ACCOUNT_ID && scopedAccountIds === null
         ? (draftsCount ?? localDrafts.length)
         : scopedDrafts.length
       : (draftsCount ?? 0)) + scopedScheduledSends.length;
@@ -2959,7 +3187,10 @@ export function SplitInboxView({
   const hasWindowsChrome = showWindowControls && isWindowsCustomChromeActive();
 
   return (
-    <div className="app-shell" data-theme={resolvedTheme}
+    <div
+      className={`app-shell${activeSpace ? ` has-active-space space-preset-${activeSpace.color_preset}` : ""}`}
+      data-theme={resolvedTheme}
+      data-active-space={activeSpace ? activeSpace.id : undefined}
       data-sidebar={sidebar} data-list-hidden={layout.listHidden || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
       data-windows-chrome={hasWindowsChrome ? "true" : undefined}
       style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}
@@ -2968,6 +3199,15 @@ export function SplitInboxView({
           event.preventDefault();
         }
       }}>
+      <div
+        className="space-sr-live"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="space-live-announcement"
+      >
+        {spaceAnnouncement}
+      </div>
       {hasWindowsChrome && <WindowControls overlay className="inbox-window-controls" />}
       {/* Left Translucent Smoked-Glass Sidebar — strictly Accounts, Split Inbox, and footer controls */}
       <aside
@@ -3184,6 +3424,66 @@ export function SplitInboxView({
             </div>
           </nav>
 
+          {spaces.length > 0 && (
+            <>
+              <div className="nav-label">Spaces</div>
+              <nav className="nav-spaces-list" aria-label="Spaces">
+                <button
+                  type="button"
+                  className={`nav-item nav-space-item ${activeSpace === null ? "active" : ""}`}
+                  aria-pressed={activeSpace === null}
+                  data-testid="sidebar-space-all"
+                  onClick={() => handleSwitchSpace(ALL_SPACE_ID)}
+                  title={`All (${formatShortcut({ ctrl: true, key: "`" })} to cycle)`}
+                >
+                  <span className="nav-item-left">
+                    <span className="space-dot-all" aria-hidden="true" />
+                    <span className="space-name truncate">All</span>
+                  </span>
+                  <span className="nav-item-right">
+                    {ctrlHeld ? (
+                      <KeyboardHint subtle className="kbd-compact">
+                        {formatShortcut({ ctrl: true, key: "`" })}
+                      </KeyboardHint>
+                    ) : (
+                      <span className="count-pill tabular" data-testid="sidebar-space-count-all">
+                        {accountUnread.totalUnread || ""}
+                      </span>
+                    )}
+                  </span>
+                </button>
+                {spaces.map((space) => {
+                  const active = activeSpace?.id === space.id;
+                  const unread = accountUnread.bySpace[space.id] ?? 0;
+                  return (
+                    <button
+                      key={space.id}
+                      type="button"
+                      className={`nav-item nav-space-item space-preset-${space.color_preset} ${active ? "active" : ""}`}
+                      aria-pressed={active}
+                      data-testid={`sidebar-space-${space.id}`}
+                      onClick={() => handleSwitchSpace(space.id)}
+                      title={`${space.name}${unread > 0 ? ` · ${unread} unread` : ""}`}
+                    >
+                      <span className="nav-item-left">
+                        <span className="space-dot" aria-hidden="true" />
+                        <span className="space-name truncate">{space.name}</span>
+                      </span>
+                      <span className="nav-item-right">
+                        <span
+                          className="count-pill tabular"
+                          data-testid={`sidebar-space-count-${space.id}`}
+                        >
+                          {unread || ""}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </>
+          )}
+
           <div className="nav-label">Accounts</div>
           <nav className="nav-accounts-list" aria-label="Accounts">
             <button
@@ -3192,7 +3492,7 @@ export function SplitInboxView({
               aria-pressed={state.accountId === ALL_ACCOUNT_ID}
               data-testid="sidebar-account-all"
               onClick={() => handleSwitchAccount(ALL_ACCOUNT_ID)}
-              title={`All Accounts (${formatAccountShortcut(0)})`}
+              title={`${activeSpace ? `All in ${activeSpace.name}` : "All Accounts"} (${formatAccountShortcut(0)})`}
             >
               <span className="nav-item-left">
                 <span
@@ -3201,7 +3501,9 @@ export function SplitInboxView({
                 >
                   <Icon name="sparkle" size={14} />
                 </span>
-                <span className="truncate">All Accounts</span>
+                <span className="truncate">
+                  {activeSpace ? `All in ${activeSpace.name}` : "All Accounts"}
+                </span>
               </span>
               <span className="nav-item-right">
                 {ctrlHeld ? (
@@ -3210,19 +3512,23 @@ export function SplitInboxView({
                   </KeyboardHint>
                 ) : (
                   <span className="count-pill tabular">
-                    {accountUnread.totalUnread || ""}
+                    {(activeSpace
+                      ? accountUnread.bySpace[activeSpace.id] ?? 0
+                      : accountUnread.totalUnread) || ""}
                   </span>
                 )}
               </span>
             </button>
 
-            {accounts.map((account, idx) => {
-              const color = accountColorMap.get(account.id) ?? getAccountColor(account, idx);
+            {spaceAccounts.map((account) => {
+              const globalIdx = accountShortcutIndexMap.get(account.id) ?? 0;
+              const color = accountColorMap.get(account.id) ?? getAccountColor(account, globalIdx);
               const active = state.accountId === account.id;
               const unread = accountUnread.byAccount[account.id] ?? 0;
               const label = account.display_name ?? account.email;
-              const shortcut = idx < 9 ? formatAccountShortcut(idx + 1) : null;
-              const compactShortcut = idx < 9 ? formatCompactAccountShortcut(idx + 1) : null;
+              const shortcut = globalIdx < 9 ? formatAccountShortcut(globalIdx + 1) : null;
+              const compactShortcut =
+                globalIdx < 9 ? formatCompactAccountShortcut(globalIdx + 1) : null;
 
               return (
                 <button
@@ -3414,6 +3720,16 @@ export function SplitInboxView({
               >
                 {listTitle}
               </span>
+              {activeSpace && (
+                <span
+                  className={`space-topbar-tag space-preset-${activeSpace.color_preset}`}
+                  data-testid="space-topbar-indicator"
+                  title={`Active Space: ${activeSpace.name}`}
+                >
+                  <span className="space-dot" aria-hidden="true" />
+                  <span className="space-topbar-tag-name">{activeSpace.name}</span>
+                </span>
+              )}
               <span
                 className="badge badge-neutral tabular"
                 title={threadCountLabel}
@@ -3729,7 +4045,7 @@ export function SplitInboxView({
           )}
 
           {popoutError && <div role="alert">Could not open a new window. <button type="button" onClick={() => setPopoutError(false)}>Dismiss</button></div>}
-          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
+          <MailSearch open={searchOpen} onPopout={nativeWindow && enableTauriEvents ? handlePopout : undefined} accounts={accounts} activeSpace={activeSpace} spaceAccountIds={spaceAccountIdsList} threads={threads} fetched={fetchedThreadsById} search={searchThreads} incomplete={dataIncomplete || syncIncomplete || isSyncing || hasAnySyncFailure} selectedId={searchSelection?.id ?? null} onSelect={(thread) => { if (manuallyMarkedUnreadRef.current && manuallyMarkedUnreadRef.current !== thread.id) { manuallyMarkedUnreadRef.current = null; } selectedThreadIdRef.current = thread.id; setSearchSelection(thread); autoMarkThreadRead(thread); if (narrow) { setReading(true); requestAnimationFrame(() => readerRef.current?.focus()); } onOpenThread?.(thread); loadThreadDetails(thread); }} onClose={() => { setSearchOpen(false); setSearchSelection(null); }} />
           {selectedThreadsForBulk.length > 0 && !isLoadingList && (
             <div className="bulk-triage-bar" role="toolbar" aria-label="Bulk triage actions">
               <span className="bulk-triage-count tabular">
@@ -3854,13 +4170,13 @@ export function SplitInboxView({
             onLoadOlderThreads={onLoadOlderThreads}
             inboxEmpty={state.folder === "inbox" && !isSyncing && !hasOlderThreads && !dataIncomplete && !syncIncomplete && !hasAnySyncFailure &&
               !state.threads.some((t) => !t.is_archived && !t.is_trashed && !isSpamThread(t) &&
-                (state.accountId === ALL_ACCOUNT_ID || t.account_id === state.accountId))}
+                matchesAccountScope(t.account_id, state.accountId, scopedAccountIds))}
             categories={allCategories}
             accounts={accounts}
             selectedThreadId={selectedThread?.id ?? null}
             selectedThreadIds={selectedThreadIds}
             activeCategoryName={activeCategoryName}
-            listViewKey={`${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}`}
+            listViewKey={`${resolvedActiveSpaceId}:${state.accountId}:${state.folder}:${state.categoryId}:${state.subCategoryId ?? "all"}`}
             showCategoryPills={
               (state.folder !== "inbox" && state.folder !== "spam" && state.folder !== "sent") ||
               state.categoryId === ALL_CATEGORY_ID ||

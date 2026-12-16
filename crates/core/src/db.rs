@@ -13,7 +13,8 @@ use crate::types::{
     normalize_sender_key, Account, AccountTabSource, Category, CategoryKind, EmailAddress,
     ImapAccountConfig, ImapPreset, ImapTlsMode, MailProviderKind, NetworkLogEntry,
     NetworkLogPurpose, SenderBundlePref, SenderRule, SenderRuleSource, SiblingThreadSnapshot,
-    Thread, ThreadClassificationUpdate, UpsertSenderRule, UpsertSenderRuleOutcome,
+    Space, SpaceColorPreset, Thread, ThreadClassificationUpdate, UpsertSenderRule,
+    UpsertSenderRuleOutcome,
     CLASSIFICATION_SOURCE_FALLBACK, CLASSIFICATION_SOURCE_GMAIL_CATEGORY,
     CLASSIFICATION_SOURCE_GMAIL_SPAM, CLASSIFICATION_SOURCE_MANUAL,
     CLASSIFICATION_SOURCE_SENDER_RULE, FORUMS_CATEGORY_ID, IMPORTANT_CATEGORY_ID,
@@ -35,6 +36,8 @@ pub const METADATA_SNIPPET_CLEANUP_V2: &str = "snippet_cleanup_v2_done";
 pub const METADATA_SENT_BACKFILL_DONE_PREFIX: &str = "sent_backfill_done:";
 /// `app_metadata` one-way latch recording completion of the Phase 4 draft sync privacy disclosure (AC 108/109).
 pub const METADATA_DRAFT_SYNC_DISCLOSURE_SHOWN: &str = "draft_sync_disclosure_shown";
+/// `app_metadata` key recording the user's currently active Space ID across relaunches.
+pub const METADATA_ACTIVE_SPACE_ID: &str = "active_space_id";
 
 /// Returns the canonical `app_metadata` key recording Sent backfill completion for `account_id`.
 pub fn sent_backfill_metadata_key(account_id: &str) -> String {
@@ -42,7 +45,7 @@ pub fn sent_backfill_metadata_key(account_id: &str) -> String {
 }
 
 /// Highest SQLite migration version supported by this build of `hearth-core`.
-pub const LATEST_MIGRATION_VERSION: i64 = 13;
+pub const LATEST_MIGRATION_VERSION: i64 = 14;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Migration {
@@ -407,6 +410,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0013_draft_sync",
         sql: include_str!("../migrations/0013_draft_sync.sql"),
     },
+    Migration {
+        version: 14,
+        name: "0014_spaces",
+        sql: include_str!("../migrations/0014_spaces.sql"),
+    },
 ];
 
 /// Returns the highest applied migration version recorded in `schema_migrations`,
@@ -442,6 +450,7 @@ pub struct Database {
 #[derive(Default)]
 pub struct ThreadQuery<'a> {
     pub account_id: Option<&'a str>,
+    pub space_id: Option<&'a str>,
     pub category_id: Option<&'a str>,
     pub sub_category_id: Option<&'a str>,
     pub needs_reply: Option<bool>,
@@ -1234,6 +1243,7 @@ impl Database {
                           ELSE '000000000' END AS sort_fraction
                    FROM threads) t
              WHERE (?1 IS NULL OR t.account_id = ?1)
+               AND (?12 IS NULL OR EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.space_id = ?12))
                AND (?2 IS NULL OR t.category_id = ?2)
                AND (?10 IS NULL OR t.sub_category_id = ?10)
                AND (?11 IS NULL OR t.needs_reply = ?11)
@@ -1266,6 +1276,7 @@ impl Database {
                 before.as_ref().map(|v| v.2),
                 effective_sub_category_param,
                 needs_reply_param,
+                query.space_id.map(str::trim).filter(|s| !s.is_empty()),
             ],
             |row| {
                 let participants_raw: String = row.get(5)?;
@@ -1668,6 +1679,289 @@ impl Database {
         self.with_connection(|conn| {
             conn.execute("DELETE FROM app_metadata WHERE key = ?1", params![key])?;
             Ok(())
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Spaces (account groupings)
+    // -------------------------------------------------------------------------
+
+    /// Lists all configured Spaces in stable `sort_order ASC, created_at ASC, id ASC` order,
+    /// each populated with its assigned `account_ids` in `accounts.created_at ASC` order.
+    pub fn list_spaces(&self) -> Result<Vec<Space>> {
+        self.with_connection(list_spaces_conn)
+    }
+
+    /// Loads a single Space by ID, or `None` if it does not exist.
+    pub fn get_space(&self, space_id: &str) -> Result<Option<Space>> {
+        self.with_connection(|conn| get_space_conn(conn, space_id))
+    }
+
+    /// Returns a map of `account_id -> Option<space_id>` for all accounts.
+    pub fn list_account_space_ids(&self) -> Result<HashMap<String, Option<String>>> {
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare("SELECT id, space_id FROM accounts")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            let mut out = HashMap::new();
+            for row in rows {
+                let (id, space_id) = row?;
+                out.insert(id, space_id);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Returns peer account IDs that share the same non-null Space as `account_id`
+    /// (excluding `account_id` itself). Returns empty when `account_id` is unassigned.
+    pub fn list_space_peer_account_ids(&self, account_id: &str) -> Result<Vec<String>> {
+        self.with_connection(|conn| {
+            let space_id: Option<String> = conn
+                .query_row(
+                    "SELECT space_id FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let Some(space_id) = space_id else {
+                return Ok(Vec::new());
+            };
+            let mut stmt = conn.prepare(
+                "SELECT id FROM accounts WHERE space_id = ?1 AND id <> ?2 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![space_id, account_id], |row| row.get::<_, String>(0))?;
+            let mut peers = Vec::new();
+            for row in rows {
+                peers.push(row?);
+            }
+            Ok(peers)
+        })
+    }
+
+    /// Creates a new Space and optionally assigns accounts to it (moving any assigned account
+    /// out of its previous Space atomically).
+    pub fn create_space(
+        &self,
+        name: &str,
+        color_preset: SpaceColorPreset,
+        account_ids: &[String],
+    ) -> Result<Space> {
+        let trimmed_name = validate_space_name(name)?;
+        let id = format!("space-{}", Uuid::new_v4());
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let color_str = color_preset.as_str();
+
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let next_sort: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM spaces",
+                [],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO spaces (id, name, color_preset, sort_order, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, trimmed_name, color_str, next_sort, now_str],
+            )?;
+            for acc_id in account_ids {
+                let acc_trimmed = acc_id.trim();
+                if acc_trimmed.is_empty() {
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE accounts SET space_id = ?1 WHERE id = ?2",
+                    params![id, acc_trimmed],
+                )?;
+            }
+            let created = get_space_conn(&tx, &id)?.ok_or_else(|| {
+                HearthError::NotFound(format!("space '{id}' not found after insert"))
+            })?;
+            tx.commit()?;
+            Ok(created)
+        })
+    }
+
+    /// Renames a Space, updates its color preset, and when `account_ids` is `Some`,
+    /// replaces its account membership atomically (moving newly assigned accounts from any
+    /// previous Space and unassigning removed accounts).
+    pub fn update_space(
+        &self,
+        space_id: &str,
+        name: &str,
+        color_preset: SpaceColorPreset,
+        account_ids: Option<&[String]>,
+    ) -> Result<Space> {
+        let trimmed_id = space_id.trim();
+        let trimmed_name = validate_space_name(name)?;
+        let color_str = color_preset.as_str();
+
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let affected = tx.execute(
+                "UPDATE spaces SET name = ?2, color_preset = ?3 WHERE id = ?1",
+                params![trimmed_id, trimmed_name, color_str],
+            )?;
+            if affected == 0 {
+                return Err(HearthError::NotFound(format!(
+                    "space '{trimmed_id}' not found"
+                )));
+            }
+            if let Some(ids) = account_ids {
+                tx.execute(
+                    "UPDATE accounts SET space_id = NULL WHERE space_id = ?1",
+                    params![trimmed_id],
+                )?;
+                for acc_id in ids {
+                    let acc_trimmed = acc_id.trim();
+                    if acc_trimmed.is_empty() {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE accounts SET space_id = ?1 WHERE id = ?2",
+                        params![trimmed_id, acc_trimmed],
+                    )?;
+                }
+            }
+            let updated = get_space_conn(&tx, trimmed_id)?.ok_or_else(|| {
+                HearthError::NotFound(format!("space '{trimmed_id}' not found"))
+            })?;
+            tx.commit()?;
+            Ok(updated)
+        })
+    }
+
+    /// Deletes a Space. Assigned accounts have `space_id` set to NULL via `ON DELETE SET NULL`,
+    /// no threads or messages are touched, and `active_space_id` metadata is cleared if it
+    /// pointed to the deleted Space.
+    pub fn delete_space(&self, space_id: &str) -> Result<()> {
+        let trimmed_id = space_id.trim();
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let affected = tx.execute("DELETE FROM spaces WHERE id = ?1", params![trimmed_id])?;
+            if affected == 0 {
+                return Err(HearthError::NotFound(format!(
+                    "space '{trimmed_id}' not found"
+                )));
+            }
+            tx.execute(
+                "DELETE FROM app_metadata WHERE key = ?1 AND value = ?2",
+                params![METADATA_ACTIVE_SPACE_ID, trimmed_id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Assigns an account to `space_id` (or unassigns it when `None`). Moving an account to
+    /// Space B automatically removes it from Space A.
+    pub fn assign_account_space(
+        &self,
+        account_id: &str,
+        space_id: Option<&str>,
+    ) -> Result<()> {
+        let acc_trimmed = account_id.trim();
+        let next_space = space_id.map(str::trim).filter(|s| !s.is_empty());
+        self.with_connection(|conn| {
+            if let Some(sid) = next_space {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM spaces WHERE id = ?1",
+                        params![sid],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(HearthError::NotFound(format!("space '{sid}' not found")));
+                }
+            }
+            let affected = conn.execute(
+                "UPDATE accounts SET space_id = ?2 WHERE id = ?1",
+                params![acc_trimmed, next_space],
+            )?;
+            if affected == 0 {
+                return Err(HearthError::NotFound(format!(
+                    "account '{acc_trimmed}' not found"
+                )));
+            }
+            Ok(())
+        })
+    }
+
+    /// Reads the persisted active Space ID from `app_metadata`.
+    /// Returns `None` ("All") when unset or if the previously active Space was deleted.
+    pub fn get_active_space_id(&self) -> Result<Option<String>> {
+        self.with_connection(|conn| {
+            let saved: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(space_id) = saved.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                return Ok(None);
+            };
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM spaces WHERE id = ?1",
+                    params![space_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                Ok(Some(space_id))
+            } else {
+                // Fall back to All and clean up stale metadata.
+                let _ = conn.execute(
+                    "DELETE FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                );
+                Ok(None)
+            }
+        })
+    }
+
+    /// Persists the active Space ID (or clears it for "All" when `None` or `"all"`).
+    /// If the requested Space no longer exists, clears the preference and returns `None`.
+    pub fn set_active_space_id(&self, space_id: Option<&str>) -> Result<Option<String>> {
+        let normalized = space_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let now = Utc::now().to_rfc3339();
+        self.with_connection(|conn| {
+            let Some(sid) = normalized else {
+                conn.execute(
+                    "DELETE FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                )?;
+                return Ok(None);
+            };
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM spaces WHERE id = ?1",
+                    params![sid],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                conn.execute(
+                    "DELETE FROM app_metadata WHERE key = ?1",
+                    params![METADATA_ACTIVE_SPACE_ID],
+                )?;
+                return Ok(None);
+            }
+            conn.execute(
+                "INSERT INTO app_metadata (key, value, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at",
+                params![METADATA_ACTIVE_SPACE_ID, sid, now],
+            )?;
+            Ok(Some(sid.to_string()))
         })
     }
 
@@ -3269,6 +3563,102 @@ fn map_imap_account_config_row(
     })
 }
 
+const MAX_SPACE_NAME_CHARS: usize = 64;
+
+fn validate_space_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HearthError::Config("space name cannot be empty".to_string()));
+    }
+    if trimmed.eq_ignore_ascii_case("all") {
+        return Err(HearthError::Config(
+            "space name 'All' is reserved for the All view".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > MAX_SPACE_NAME_CHARS {
+        return Err(HearthError::Config(format!(
+            "space name must be at most {MAX_SPACE_NAME_CHARS} characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn map_space_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Space> {
+    let color_str: String = row.get(2)?;
+    let color_preset = SpaceColorPreset::parse(&color_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            format!("unknown space color_preset '{color_str}'").into(),
+        )
+    })?;
+    let created_at_str: String = row.get(4)?;
+    Ok(Space {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        color_preset,
+        sort_order: row.get(3)?,
+        created_at: parse_rfc3339(&created_at_str)?,
+        account_ids: Vec::new(),
+    })
+}
+
+fn list_spaces_conn(conn: &Connection) -> Result<Vec<Space>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, color_preset, sort_order, created_at
+         FROM spaces
+         ORDER BY sort_order ASC, created_at ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], map_space_row)?;
+    let mut spaces = Vec::new();
+    for row in rows {
+        spaces.push(row?);
+    }
+    drop(stmt);
+
+    if !spaces.is_empty() {
+        let mut by_space: HashMap<String, Vec<String>> = HashMap::new();
+        let mut acct_stmt = conn.prepare(
+            "SELECT id, space_id FROM accounts WHERE space_id IS NOT NULL ORDER BY created_at ASC",
+        )?;
+        let acct_rows = acct_stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in acct_rows {
+            let (account_id, space_id) = row?;
+            by_space.entry(space_id).or_default().push(account_id);
+        }
+        for space in &mut spaces {
+            if let Some(ids) = by_space.remove(&space.id) {
+                space.account_ids = ids;
+            }
+        }
+    }
+    Ok(spaces)
+}
+
+fn get_space_conn(conn: &Connection, space_id: &str) -> Result<Option<Space>> {
+    let mut space = conn
+        .query_row(
+            "SELECT id, name, color_preset, sort_order, created_at
+             FROM spaces
+             WHERE id = ?1",
+            params![space_id],
+            map_space_row,
+        )
+        .optional()?;
+    if let Some(ref mut s) = space {
+        let mut acct_stmt = conn.prepare(
+            "SELECT id FROM accounts WHERE space_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let acct_rows = acct_stmt.query_map(params![&s.id], |row| row.get::<_, String>(0))?;
+        for row in acct_rows {
+            s.account_ids.push(row?);
+        }
+    }
+    Ok(space)
+}
+
 fn parse_rfc3339(value: &str) -> std::result::Result<DateTime<Utc>, rusqlite::Error> {
     DateTime::parse_from_rfc3339(value)
         .map(|dt| dt.with_timezone(&Utc))
@@ -3350,7 +3740,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open in-memory db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
         assert!(!db.needs_v4_reclassify().unwrap());
         assert!(!db.needs_v6_reclassify().unwrap());
@@ -3378,6 +3768,7 @@ mod tests {
             "send_queue_attachments",
             "sender_bundle_prefs",
             "sender_rules",
+            "spaces",
             "thread_labels",
             "threads",
         ] {
@@ -3394,7 +3785,7 @@ mod tests {
         db.run_migrations().expect("re-run migrations idempotently");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
 
         let categories = db.list_categories().unwrap();
@@ -3849,7 +4240,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v3 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
         assert!(db.needs_v4_reclassify().unwrap());
         assert!(db.needs_v6_reclassify().unwrap());
@@ -4157,7 +4548,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v4 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
 
         // Existing Gmail OAuth account and child rows survive intact.
@@ -4427,7 +4818,7 @@ mod tests {
         let db = Database::init(conn, false).expect("upgrade v5 -> latest cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
         assert!(db.needs_v6_reclassify().unwrap());
 
@@ -4919,7 +5310,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open fresh db");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
 
         let allowlist_count: i64 = db
@@ -5058,7 +5449,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v7 -> v8 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
 
         // 1. Zero allowlist rows remain (seeded + user-added all deleted).
@@ -5128,7 +5519,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent run_migrations on reopen");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
         assert_eq!(reopened.list_sender_rules(None, None).unwrap(), rules);
         assert_eq!(read_nr(&reopened, "thr-allow-1"), (false, None));
@@ -5483,7 +5874,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v9 -> v10 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
         assert!(db.table_names().unwrap().contains(&"send_queue".to_string()));
 
@@ -5548,7 +5939,7 @@ mod tests {
         reopened.run_migrations().expect("idempotent migrations");
         assert_eq!(
             reopened.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -5818,7 +6209,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v11 -> v12 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
 
         let row = crate::send_queue::get_queued_send(&db, "sq-v11")
@@ -5956,7 +6347,7 @@ mod tests {
         let db = Database::open_file(&db_path).expect("upgrade v12 -> v13 cleanly");
         assert_eq!(
             db.applied_migration_versions().unwrap(),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
         assert!(!crate::draft_sync::is_draft_sync_disclosure_shown(&db).unwrap());
 
@@ -6003,5 +6394,214 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn migration_14_upgrades_v13_database_and_is_idempotent() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("hearth-migration-v14-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("hearth.db");
+        let now = "2026-04-16T10:00:00Z";
+
+        // 1. Build a v13 database with two existing accounts and threads.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            for m in MIGRATIONS.iter().filter(|m| m.version <= 13) {
+                let rebuilds = m.version == 5 || m.version == 12;
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                }
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute_batch(m.sql).unwrap();
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    params![m.version, m.name, now],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                if rebuilds {
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                }
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-personal', 'gmail', 'personal@example.com', 'Personal', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, provider, email, display_name, created_at, updated_at)
+                 VALUES ('acc-work', 'gmail', 'work@example.com', 'Work', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+        }
+
+        // 2. Open with Database::open_file -> applies migration 14 cleanly (AC 1).
+        let db = Database::open_file(&db_path).expect("upgrade v13 -> v14 cleanly");
+        assert_eq!(
+            db.applied_migration_versions().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        );
+        assert!(db.list_spaces().unwrap().is_empty());
+        assert_eq!(db.get_active_space_id().unwrap(), None);
+        let space_map = db.list_account_space_ids().unwrap();
+        assert_eq!(space_map.get("acc-personal"), Some(&None));
+        assert_eq!(space_map.get("acc-work"), Some(&None));
+
+        // 3. Running migrations a second time applies migration 14 once (AC 2).
+        db.run_migrations().expect("idempotent second migration pass");
+        let v14_count: i64 = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM schema_migrations WHERE version = 14",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(v14_count, 1);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn spaces_crud_reassignment_delete_preserves_threads_and_empty_space_survives() {
+        let db = Database::open_in_memory().expect("open in-memory db");
+        let now = "2026-04-16T10:00:00Z";
+        db.with_connection(|conn| {
+            for (id, email) in [
+                ("acc-1", "alice@example.com"),
+                ("acc-2", "work1@example.com"),
+                ("acc-3", "work2@example.com"),
+            ] {
+                conn.execute(
+                    "INSERT INTO accounts (id, provider, email, created_at, updated_at)
+                     VALUES (?1, 'gmail', ?2, ?3, ?3)",
+                    params![id, email, now],
+                )?;
+            }
+            for (tid, aid, subj) in [
+                ("thr-1", "acc-1", "Personal dinner"),
+                ("thr-2", "acc-2", "Work Q4 review"),
+                ("thr-3", "acc-3", "Work sprint plan"),
+            ] {
+                conn.execute(
+                    "INSERT INTO threads (id, account_id, provider_thread_id, subject, snippet, participants_json, category_id, is_unread, is_starred, is_archived, is_trashed, last_message_at, message_count, created_at, updated_at)
+                     VALUES (?1, ?2, ?1, ?3, 'snippet', '[]', 'cat-primary', 1, 0, 0, 0, ?4, 1, ?4, ?4)",
+                    params![tid, aid, subj, now],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // Reject blank or reserved "All" space names.
+        assert!(db.create_space("   ", SpaceColorPreset::Cobalt, &[]).is_err());
+        assert!(db.create_space("All", SpaceColorPreset::Cobalt, &[]).is_err());
+
+        // Create Space A ("Personal") and Space B ("Work").
+        let personal = db
+            .create_space(
+                "Personal",
+                SpaceColorPreset::Emerald,
+                &["acc-1".to_string()],
+            )
+            .unwrap();
+        let work = db
+            .create_space(
+                "Work",
+                SpaceColorPreset::Cobalt,
+                &["acc-2".to_string(), "acc-3".to_string()],
+            )
+            .unwrap();
+        assert_eq!(personal.account_ids, vec!["acc-1"]);
+        assert_eq!(work.account_ids, vec!["acc-2", "acc-3"]);
+
+        // Space peers for contact ranking.
+        assert_eq!(
+            db.list_space_peer_account_ids("acc-2").unwrap(),
+            vec!["acc-3"]
+        );
+        assert!(db.list_space_peer_account_ids("acc-1").unwrap().is_empty());
+
+        // Query threads scoped by space_id (AC 11).
+        let work_threads = db
+            .query_threads(ThreadQuery {
+                space_id: Some(&work.id),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        let work_ids: Vec<&str> = work_threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(work_ids.len(), 2);
+        assert!(work_ids.contains(&"thr-2"));
+        assert!(work_ids.contains(&"thr-3"));
+        assert!(!work_ids.contains(&"thr-1"));
+
+        // Moving acc-2 from Work to Personal removes it from Work (AC 5).
+        db.assign_account_space("acc-2", Some(&personal.id)).unwrap();
+        assert_eq!(
+            db.get_space(&personal.id).unwrap().unwrap().account_ids,
+            vec!["acc-1", "acc-2"]
+        );
+        assert_eq!(
+            db.get_space(&work.id).unwrap().unwrap().account_ids,
+            vec!["acc-3"]
+        );
+
+        // Rename + change color preset + persist active space (AC 3).
+        let renamed_work = db
+            .update_space(&work.id, "Client Work", SpaceColorPreset::Violet, None)
+            .unwrap();
+        assert_eq!(renamed_work.name, "Client Work");
+        assert_eq!(renamed_work.color_preset, SpaceColorPreset::Violet);
+        assert_eq!(renamed_work.account_ids, vec!["acc-3"]);
+
+        assert_eq!(
+            db.set_active_space_id(Some(&work.id)).unwrap(),
+            Some(work.id.clone())
+        );
+        assert_eq!(db.get_active_space_id().unwrap(), Some(work.id.clone()));
+
+        // Removing the last account in Work leaves Work empty, with 0 accounts (AC 15).
+        db.with_connection(|conn| {
+            conn.execute("DELETE FROM accounts WHERE id = 'acc-3'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let empty_work = db.get_space(&work.id).unwrap().expect("empty space stays");
+        assert!(empty_work.account_ids.is_empty());
+        let empty_work_threads = db
+            .query_threads(ThreadQuery {
+                space_id: Some(&work.id),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(empty_work_threads.is_empty());
+
+        // Deleting Personal unassigns acc-1 & acc-2, deletes NO threads, and clears active Space if active (AC 4).
+        db.set_active_space_id(Some(&personal.id)).unwrap();
+        db.delete_space(&personal.id).unwrap();
+        assert_eq!(db.get_active_space_id().unwrap(), None);
+        let map = db.list_account_space_ids().unwrap();
+        assert_eq!(map.get("acc-1"), Some(&None));
+        assert_eq!(map.get("acc-2"), Some(&None));
+        let remaining_threads = db.list_threads(None, None, 50).unwrap();
+        let remaining_ids: Vec<&str> = remaining_threads.iter().map(|t| t.id.as_str()).collect();
+        assert!(remaining_ids.contains(&"thr-1"));
+        assert!(remaining_ids.contains(&"thr-2"));
     }
 }

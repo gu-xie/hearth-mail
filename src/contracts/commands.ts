@@ -24,6 +24,7 @@ import type {
   ContactSearchRequest,
   ContactSourcesStatus,
   ContactSuggestion,
+  CreateSpaceRequest,
   DecisionResponse,
   DefaultMailAppStatus,
   DisconnectAccountResult,
@@ -72,6 +73,7 @@ import type {
   SendMessageRequest,
   SendQueuedNowResult,
   SendResult,
+  Space,
   StorageStatus,
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
@@ -80,6 +82,7 @@ import type {
   UndoQueuedSendResult,
   UpdateCheckResult,
   UpdateDraftAttachmentRequest,
+  UpdateSpaceRequest,
   UpsertSenderRuleRequest,
   WhatsNewState,
 } from "./types";
@@ -89,6 +92,13 @@ export const HEARTH_COMMANDS = {
   OPEN_POPOUT: "open_popout",
   OPEN_MAIN_SETTINGS: "open_main_settings",
   LIST_ACCOUNTS: "list_accounts",
+  LIST_SPACES: "list_spaces",
+  CREATE_SPACE: "create_space",
+  UPDATE_SPACE: "update_space",
+  DELETE_SPACE: "delete_space",
+  ASSIGN_ACCOUNT_SPACE: "assign_account_space",
+  GET_ACTIVE_SPACE: "get_active_space",
+  SET_ACTIVE_SPACE: "set_active_space",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
@@ -886,4 +896,43 @@ export const hearthApi = {
     gmailDraftId: string,
   ): Promise<boolean> =>
     invoke(HEARTH_COMMANDS.DELETE_GMAIL_DRAFT, { accountId, gmailDraftId }),
+
+  /** Lists all local Spaces in stable order, each with its assigned account IDs. */
+  listSpaces: (): Promise<Space[]> => invoke(HEARTH_COMMANDS.LIST_SPACES),
+
+  /** Creates a Space with a preset color and optional initial account assignments. */
+  createSpace: (req: CreateSpaceRequest): Promise<Space> =>
+    invoke(HEARTH_COMMANDS.CREATE_SPACE, {
+      req: {
+        name: req.name,
+        color_preset: req.color_preset,
+        account_ids: req.account_ids ?? [],
+      },
+    }),
+
+  /** Renames a Space, updates its color preset, and optionally replaces its assigned accounts. */
+  updateSpace: (req: UpdateSpaceRequest): Promise<Space> =>
+    invoke(HEARTH_COMMANDS.UPDATE_SPACE, { req }),
+
+  /** Deletes a Space, unassigning its accounts without deleting any mail. */
+  deleteSpace: (spaceId: string): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DELETE_SPACE, { spaceId }),
+
+  /** Assigns an account to a Space (moving it out of any previous Space) or unassigns it when null. */
+  assignAccountSpace: (
+    accountId: string,
+    spaceId: string | null,
+  ): Promise<void> =>
+    invoke(HEARTH_COMMANDS.ASSIGN_ACCOUNT_SPACE, {
+      accountId,
+      spaceId,
+    }),
+
+  /** Reads the persisted active Space ID (or null for All if unset or deleted). */
+  getActiveSpace: (): Promise<string | null> =>
+    invoke(HEARTH_COMMANDS.GET_ACTIVE_SPACE),
+
+  /** Persists the active Space ID (or clears it to All when null). */
+  setActiveSpace: (spaceId: string | null): Promise<string | null> =>
+    invoke(HEARTH_COMMANDS.SET_ACTIVE_SPACE, { spaceId }),
 };

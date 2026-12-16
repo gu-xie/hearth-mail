@@ -60,7 +60,8 @@ export type InboxShortcutAction =
   | { type: "next_updates_sub_category" }
   | { type: "prev_category" }
   | { type: "next_category" }
-  | { type: "switch_account"; accountId: string };
+  | { type: "switch_account"; accountId: string }
+  | { type: "cycle_space" };
 
 interface ElementLike {
   tagName?: string;
@@ -189,6 +190,7 @@ export interface ResolveShortcutContext {
   paletteOpen: boolean;
   categories: Category[];
   accounts: Account[];
+  hasSpaces?: boolean;
   updatesSubCategoriesActive?: boolean;
   activeElement?: EventTarget | null;
   pendingChord?: PendingShortcutChord;
@@ -383,6 +385,18 @@ export function resolveInboxShortcut(
     return { type: "open_search" };
   }
 
+  // Ctrl+` cycles Spaces (All -> Space 1 -> ... -> All); does nothing when no Spaces exist.
+  if (
+    event.ctrlKey &&
+    !event.metaKey &&
+    !hasAlt &&
+    !hasShift &&
+    (key === "`" || event.code === "Backquote")
+  ) {
+    if (!ctx.hasSpaces) return null;
+    return { type: "cycle_space" };
+  }
+
   // Superhuman-style Ctrl+0..Ctrl+9 account switching (must not conflict with Cmd+... or bare 0..5).
   // On Windows, Ctrl+Numpad0 and Ctrl+Shift+0 are reserved for Actual Size zoom reset.
   const isWindowsZoomResetChord =
@@ -526,6 +540,7 @@ export interface UseInboxShortcutsOptions {
   draftsViewActive?: boolean;
   categories: Category[];
   accounts: Account[];
+  hasSpaces?: boolean;
   selectedThread: Thread | null;
   updatesSubCategoriesActive?: boolean;
   onMoveSelection: (delta: 1 | -1) => void;
@@ -556,6 +571,7 @@ export interface UseInboxShortcutsOptions {
   onPrevCategory?: () => void;
   onNextCategory?: () => void;
   onSwitchAccount: (accountId: string) => void;
+  onCycleSpace?: () => void;
   onTogglePalette: () => void;
   onClosePalette: () => void;
   onOpenSearch?: () => void;
@@ -573,6 +589,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     draftsViewActive = false,
     categories,
     accounts,
+    hasSpaces = false,
     selectedThread,
     updatesSubCategoriesActive = false,
     onMoveSelection,
@@ -603,6 +620,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onPrevCategory,
     onNextCategory,
     onSwitchAccount,
+    onCycleSpace,
     onTogglePalette,
     onClosePalette,
     onOpenSearch,
@@ -692,6 +710,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           paletteOpen,
           categories,
           accounts,
+          hasSpaces,
           updatesSubCategoriesActive,
           activeElement: document.activeElement,
         },
@@ -887,6 +906,10 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
           event.preventDefault();
           onSwitchAccount(action.accountId);
           break;
+        case "cycle_space":
+          event.preventDefault();
+          onCycleSpace?.();
+          break;
       }
     };
 
@@ -898,6 +921,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     draftsViewActive,
     categories,
     accounts,
+    hasSpaces,
     selectedThread,
     updatesSubCategoriesActive,
     onMoveSelection,
@@ -928,6 +952,7 @@ export function useInboxShortcuts(options: UseInboxShortcutsOptions): void {
     onPrevCategory,
     onNextCategory,
     onSwitchAccount,
+    onCycleSpace,
     onTogglePalette,
     onClosePalette,
     onOpenSearch,
