@@ -1401,7 +1401,7 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use chrono::Duration;
+    use chrono::{Duration, SubsecRound};
 
     use super::*;
     use crate::outbox::{
@@ -2004,6 +2004,10 @@ mod tests {
         assert_eq!(remaining_blobs, 0);
     }
 
+    fn now_micros() -> DateTime<Utc> {
+        Utc::now().trunc_subsecs(6)
+    }
+
     fn sample_scheduled(
         id: &str,
         key: &str,
@@ -2030,7 +2034,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         seed_account(&db, "acc-1", "sender@example.com");
 
-        let now = Utc::now();
+        let now = now_micros();
         // 11h59m late scheduled send -> still eligible to claim!
         enqueue_send(
             &db,
@@ -2102,7 +2106,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         seed_account(&db, "acc-1", "sender@example.com");
 
-        let scheduled_at = Utc::now() - Duration::hours(11);
+        let scheduled_at = now_micros() - Duration::hours(11);
         enqueue_send(
             &db,
             sample_scheduled("q-bo", "k-bo", "acc-1", scheduled_at, vec![]),
@@ -2181,7 +2185,7 @@ mod tests {
         )
         .unwrap();
 
-        let now = Utc::now();
+        let now = now_micros();
         let initial_time = now - Duration::hours(13);
         enqueue_send(
             &db,
@@ -2307,7 +2311,7 @@ mod tests {
         seed_account(&db, "acc-1", "one@example.com");
         seed_account(&db, "acc-2", "two@example.com");
 
-        let now = Utc::now();
+        let now = now_micros();
         // Undo-window row (scheduled = 0) on acc-1 (already due).
         enqueue_send(
             &db,

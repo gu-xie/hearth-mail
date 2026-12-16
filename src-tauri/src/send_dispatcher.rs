@@ -2071,7 +2071,7 @@ mod tests {
         cfg.sending.delay_seconds = 0;
         state.update_config(cfg).unwrap();
 
-        let now = Utc::now();
+        let now = chrono::Timelike::with_nanosecond(&Utc::now(), 0).unwrap();
 
         // Validation: < 1 minute rejected with exact AC 59 copy.
         let mut too_soon = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "Too soon", true);
