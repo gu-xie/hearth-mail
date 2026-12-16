@@ -104,6 +104,7 @@ it("auto-saves unsaved compose draft locally on close without blocking on window
     expect(confirm).not.toHaveBeenCalled();
     expect(closeEvent.preventDefault).not.toHaveBeenCalled();
     expect(hearthApi.sendMessage).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain("Loading local draft");
 
     const resumed = await acquireDraft<{ bodyText: string }>(draftId, "other-window");
     expect(resumed.acquired).toBe(true);
@@ -111,6 +112,30 @@ it("auto-saves unsaved compose draft locally on close without blocking on window
   } finally {
     await act(async () => root.unmount());
     confirm.mockRestore();
+  }
+});
+
+it("allows closing a compose popout cleanly when local draft storage fails to load (#182)", async () => {
+  vi.stubGlobal("indexedDB", undefined);
+  const draftId = newComposeId(BROWSER_DEMO_ACCOUNTS[0].id);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+
+  try {
+    await act(async () => {
+      root.render(<PopoutHost route={{ kind: "compose", id: draftId, accountId: BROWSER_DEMO_ACCOUNTS[0].id }} />);
+    });
+    await settle();
+
+    expect(host.textContent).toContain("Couldn't open draft");
+    expect(host.querySelector('[data-testid="draft-load-retry"]')).not.toBeNull();
+
+    const onClose = closeHandlers[0];
+    const closeEvent = { preventDefault: vi.fn() };
+    await act(async () => { await onClose(closeEvent); });
+    expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
   }
 });
 
