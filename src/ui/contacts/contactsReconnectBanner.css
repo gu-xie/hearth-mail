@@ -13,8 +13,8 @@
   padding: var(--space-2) var(--space-4);
   border-top: var(--hairline) solid var(--border-hairline);
   background: var(--surface-overlay);
-  backdrop-filter: var(--surface-overlay-backdrop);
-  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
+  backdrop-filter: blur(var(--surface-overlay-blur));
+  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
   box-shadow: var(--specular-top);
   color: var(--text-secondary);
   font-family: var(--font-sans);

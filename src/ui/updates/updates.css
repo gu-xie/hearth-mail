@@ -17,8 +17,8 @@
   border: var(--hairline) solid var(--border-strong);
   border-radius: var(--radius-pill);
   background: var(--surface-overlay);
-  backdrop-filter: var(--surface-overlay-backdrop);
-  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
+  backdrop-filter: blur(var(--surface-overlay-blur));
+  -webkit-backdrop-filter: blur(var(--surface-overlay-blur));
   box-shadow: var(--specular-top), var(--shadow-popover);
   color: var(--text-primary);
   font-family: var(--font-sans);

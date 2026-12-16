@@ -105,7 +105,7 @@ const SAMPLE_DRAFT: LocalDraftListEntry = {
   hasConflict: false,
 };
 
-describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary button contrast", () => {
+describe("Issue #208: Windows solid overlay tokens (macOS unchanged) and Drafts primary button contrast", () => {
   let tokensCss = "";
   let componentsCss = "";
   let interactionsCss = "";
@@ -113,6 +113,7 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
   let draftsCss = "";
   let inboxCss = "";
   let rootTokens: Record<string, string> = {};
+  let winRootTokens: Record<string, string> = {};
   let darkMacTokens: Record<string, string> = {};
   let lightMacTokens: Record<string, string> = {};
   let darkWinTokens: Record<string, string> = {};
@@ -130,6 +131,7 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
       ]);
 
     rootTokens = extractCssDecls(tokensCss, ":root");
+    winRootTokens = extractCssDecls(tokensCss, ':root[data-platform="windows"]');
     darkMacTokens = {
       ...rootTokens,
       ...extractCssDecls(tokensCss, ':root,\n[data-theme="dark"]'),
@@ -140,6 +142,7 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
     };
     darkWinTokens = {
       ...darkMacTokens,
+      ...winRootTokens,
       ...extractCssDecls(
         tokensCss,
         ':root[data-platform="windows"],\n:root[data-platform="windows"][data-theme="dark"],\n[data-platform="windows"] [data-theme="dark"]',
@@ -147,6 +150,7 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
     };
     lightWinTokens = {
       ...lightMacTokens,
+      ...winRootTokens,
       ...extractCssDecls(
         tokensCss,
         ':root[data-platform="windows"][data-theme="light"],\n[data-platform="windows"] [data-theme="light"]',
@@ -154,23 +158,29 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
     };
   });
 
-  it("keeps --surface-overlay alpha within 0.88–0.94 with modest blur across light, dark, macOS, and Windows", () => {
-    const glassBlurPx = Number.parseFloat(rootTokens["--glass-blur"]);
-    const overlayBlurPx = Number.parseFloat(rootTokens["--surface-overlay-blur"]);
-    expect(overlayBlurPx).toBeGreaterThanOrEqual(8);
-    expect(overlayBlurPx).toBeLessThanOrEqual(18);
-    expect(overlayBlurPx).toBeLessThan(glassBlurPx);
-    expect(rootTokens["--surface-overlay-backdrop"]).toContain("var(--surface-overlay-blur)");
+  it("preserves original macOS overlay opacity, 28px blur, and scrim values while making Windows overlays solid (0.94, 14px blur, lighter scrim)", () => {
+    // macOS / base values stay identical to main
+    expect(rootTokens["--glass-blur"]).toBe("28px");
+    expect(rootTokens["--surface-overlay-blur"]).toBe("28px");
+    expect(rootTokens["--surface-overlay-saturate"]).toBe("140%");
+    expect(darkMacTokens["--surface-overlay"]).toBe("rgba(22, 24, 29, 0.70)");
+    expect(darkMacTokens["--overlay-scrim"]).toBe("rgba(8, 10, 13, 0.60)");
+    expect(lightMacTokens["--surface-overlay"]).toBe("rgba(248, 249, 251, 0.74)");
+    expect(lightMacTokens["--overlay-scrim"]).toBe("rgba(18, 22, 30, 0.32)");
 
-    for (const [label, tokens, isLight] of [
-      ["macOS dark", darkMacTokens, false],
-      ["macOS light", lightMacTokens, true],
-      ["Windows dark", darkWinTokens, false],
-      ["Windows light", lightWinTokens, true],
+    // Windows-only overrides: solid 0.94 opacity, modest 14px blur, lighter scrim
+    expect(winRootTokens["--surface-overlay-blur"]).toBe("14px");
+    expect(winRootTokens["--surface-overlay-saturate"]).toBe("120%");
+    expect(winRootTokens["--surface-overlay-backdrop"]).toContain("var(--surface-overlay-blur)");
+
+    for (const [label, tokens, isLight, expectedScrimAlpha] of [
+      ["Windows dark", darkWinTokens, false, 0.52],
+      ["Windows light", lightWinTokens, true, 0.28],
     ] as const) {
       const overlay = parseRgba(tokens["--surface-overlay"]);
       expect(overlay[3], `${label} --surface-overlay alpha >= 0.88`).toBeGreaterThanOrEqual(0.88);
       expect(overlay[3], `${label} --surface-overlay alpha <= 0.94`).toBeLessThanOrEqual(0.94);
+      expect(overlay[3], `${label} --surface-overlay alpha is 0.94`).toBe(0.94);
 
       if (isLight) {
         expect(overlay[0], `${label} light panel should be near white (R)`).toBeGreaterThanOrEqual(248);
@@ -183,17 +193,14 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
       }
 
       const scrim = parseRgba(tokens["--overlay-scrim"]);
-      expect(scrim[3], `${label} retains modal scrim`).toBeGreaterThan(0);
-      expect(scrim[3], `${label} modal scrim remains translucent`).toBeLessThan(0.7);
+      expect(scrim[3], `${label} lighter scrim`).toBe(expectedScrimAlpha);
     }
   });
 
-  it("meets WCAG AA (>= 4.5:1) for overlay body text over worst-case backdrops in light, dark, macOS, and Windows", () => {
+  it("meets WCAG AA (>= 4.5:1) for Windows overlay body text over worst-case backdrops in dark and light mode", () => {
     const worstCaseBackdrops: Array<[string, Rgb]> = [
       ["pure black (#000000)", [0, 0, 0]],
       ["pure white (#ffffff)", [255, 255, 255]],
-      ["macOS dark vibrancy (#14161a)", [20, 22, 26]],
-      ["macOS light vibrancy (#e8ecf2)", [232, 236, 242]],
       ["Windows 11 dark Mica (#202020)", [32, 32, 32]],
       ["Windows 11 light Mica (#f3f3f3)", [243, 243, 243]],
       ["Windows 10 dark solid fallback (#0c0d0f)", [12, 13, 15]],
@@ -203,8 +210,6 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
     const bodyTextTokens = ["--text-primary", "--text-secondary", "--text-muted"] as const;
 
     for (const [variant, tokens] of [
-      ["macOS dark", darkMacTokens],
-      ["macOS light", lightMacTokens],
       ["Windows dark", darkWinTokens],
       ["Windows light", lightWinTokens],
     ] as const) {
@@ -225,23 +230,33 @@ describe("Issue #208: overlay opacity tokens, contrast, and Drafts primary butto
   });
 
   it("routes floating overlay surfaces to --surface-overlay while keeping main layout panes translucent and forced-colors opaque", async () => {
-    const overlayFiles = [
+    const backdropOverlayFiles = [
       "src/ui/shared/components.css",
       "src/ui/inbox/commandPalette.css",
       "src/ui/inbox/mailSearch.css",
-      "src/ui/inbox/threadContextMenu.css",
       "src/ui/inbox/inbox.css",
       "src/ui/inbox/mailArrivals.css",
+    ];
+    for (const file of backdropOverlayFiles) {
+      const css = await readCss(file);
+      expect(css, `${file} should use --surface-overlay`).toContain("var(--surface-overlay)");
+      expect(css, `${file} should use --surface-overlay-backdrop`).toContain(
+        "var(--surface-overlay-backdrop)",
+      );
+    }
+
+    const blurOverlayFiles = [
+      "src/ui/inbox/threadContextMenu.css",
       "src/ui/updates/updates.css",
       "src/ui/popout/popout.css",
       "src/ui/contacts/contactsReconnectBanner.css",
       "src/ui/onboarding/onboarding.css",
     ];
-    for (const file of overlayFiles) {
+    for (const file of blurOverlayFiles) {
       const css = await readCss(file);
       expect(css, `${file} should use --surface-overlay`).toContain("var(--surface-overlay)");
-      expect(css, `${file} should use --surface-overlay-backdrop`).toContain(
-        "var(--surface-overlay-backdrop)",
+      expect(css, `${file} should use --surface-overlay-blur`).toContain(
+        "var(--surface-overlay-blur)",
       );
     }
 

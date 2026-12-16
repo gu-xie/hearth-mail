@@ -1593,10 +1593,8 @@
   padding: var(--space-5);
   border-radius: var(--radius-lg);
   border: var(--hairline) solid var(--border-strong);
-  background: var(--surface-overlay);
-  backdrop-filter: var(--surface-overlay-backdrop);
-  -webkit-backdrop-filter: var(--surface-overlay-backdrop);
-  box-shadow: var(--specular-top), var(--shadow-popover);
+  background: var(--bg-elevated);
+  box-shadow: var(--specular-top);
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
