@@ -125,6 +125,7 @@ export interface BuildPaletteItemsOptions {
   onToggleOriginalColors?: () => void;
   canToggleOriginalColors?: boolean;
   showingOriginalColors?: boolean;
+  onSummarizeThread?: () => void;
   onToggleShortcutsHud?: () => void;
   onSyncNow?: () => void;
   onResetZoom?: () => void;
@@ -242,6 +243,18 @@ export function buildCommandPaletteItems(
             group: "Triage" as const,
             keywords: "needs reply flag waiting follow up",
             run: () => opts.onToggleNeedsReply?.(selectedThread),
+          },
+        ]
+      : []),
+    ...(opts.onSummarizeThread
+      ? [
+          {
+            id: "summarize-thread",
+            label: "Summarize Selected Thread (TL;DR & Action Items)",
+            group: "Triage" as const,
+            keywords: "ai summary tldr recap action items quick reply",
+            disabled: !selectedThread,
+            run: () => opts.onSummarizeThread?.(),
           },
         ]
       : []),

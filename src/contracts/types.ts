@@ -465,6 +465,25 @@ export interface DraftResponse {
   leaves_device: boolean;
 }
 
+export interface QuickReplySuggestion {
+  label: string;
+  body: string;
+}
+
+export interface ThreadSummaryResponse {
+  thread_id: string;
+  summary: string;
+  key_points: string[];
+  action_items: string[];
+  quick_replies: QuickReplySuggestion[];
+  provider_id: string;
+  model: string;
+  latency_ms: number;
+  leaves_device: boolean;
+  privacy_badge: PrivacyBadge;
+  cached: boolean;
+}
+
 export type NetworkLogPurpose =
   | "mail_sync"
   | "mail_mutation"

@@ -41,7 +41,9 @@ import {
 import "./thread.css";
 import "./readerFeedback.css";
 import { AttachmentSection } from "./AttachmentSection";
+import { ThreadSummaryCard } from "./ThreadSummaryCard";
 import type { ReplyMode } from "../compose/helpers";
+import type { QuickReplySuggestion, ThreadSummaryResponse } from "../../contracts";
 
 export const ThreadMessageActionContext = createContext<
   ((thread: Thread, message: Message, mode: ReplyMode) => void) | undefined
@@ -99,6 +101,17 @@ export interface ThreadViewProps {
   shortcutsEnabled?: boolean;
   /** Imperative handle populated with a toggle callback for Command Palette integration. */
   toggleOriginalRef?: MutableRefObject<(() => boolean) | null>;
+  /** Imperative handle populated with a summarize trigger for Command Palette integration. */
+  summarizeRef?: MutableRefObject<(() => void) | null>;
+  /** Optional local-first thread summarizer (`summarize_thread`). */
+  onSummarizeThread?: (
+    thread: Thread,
+    forceRefresh: boolean,
+  ) => Promise<ThreadSummaryResponse>;
+  /** Opens the inline Reply composer pre-filled with a quick reply draft (Manual Send Only). */
+  onUseQuickReply?: (thread: Thread, suggestion: QuickReplySuggestion) => void;
+  /** Optional privacy badge shown on the Summarize trigger before invocation. */
+  summaryPrivacyBadge?: PrivacyBadge | null;
   /** Reports whether the currently active message can toggle dark/original colors. */
   onActiveDarkEmailStateChange?: (state: {
     canToggle: boolean;
@@ -230,6 +243,10 @@ export function ThreadView({
   onSetDarkEmailSenderPref,
   shortcutsEnabled = true,
   toggleOriginalRef,
+  summarizeRef,
+  onSummarizeThread,
+  onUseQuickReply,
+  summaryPrivacyBadge = null,
   onActiveDarkEmailStateChange,
   renderReplySlot,
 }: ThreadViewProps) {
@@ -253,6 +270,49 @@ export function ThreadView({
   const [darkStatusByMsgId, setDarkStatusByMsgId] = useState<
     Record<string, DarkEmailResult>
   >({});
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryData, setSummaryData] = useState<ThreadSummaryResponse | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const summaryRequestSeqRef = useRef(0);
+
+  useEffect(() => {
+    summaryRequestSeqRef.current += 1;
+    setSummaryOpen(false);
+    setSummaryLoading(false);
+    setSummaryData(null);
+    setSummaryError(null);
+  }, [threadId]);
+
+  const runSummarize = useCallback(
+    (forceRefresh = false) => {
+      if (!activeThread || !onSummarizeThread) return;
+      const reqId = ++summaryRequestSeqRef.current;
+      setSummaryOpen(true);
+      setSummaryLoading(true);
+      setSummaryError(null);
+      void onSummarizeThread(activeThread, forceRefresh)
+        .then((res) => {
+          if (reqId !== summaryRequestSeqRef.current) return;
+          setSummaryData(res);
+          setSummaryLoading(false);
+        })
+        .catch((err) => {
+          if (reqId !== summaryRequestSeqRef.current) return;
+          setSummaryError(err instanceof Error ? err.message : String(err));
+          setSummaryLoading(false);
+        });
+    },
+    [activeThread, onSummarizeThread],
+  );
+
+  useEffect(() => {
+    if (!summarizeRef) return;
+    summarizeRef.current = onSummarizeThread ? () => runSummarize(false) : null;
+    return () => {
+      summarizeRef.current = null;
+    };
+  }, [summarizeRef, onSummarizeThread, runSummarize]);
   const [pendingPromptByMsgId, setPendingPromptByMsgId] = useState<
     Record<string, DarkEmailSenderPref>
   >({});
@@ -1029,7 +1089,45 @@ export function ThreadView({
                   Needs Reply
                 </span>
               )}
+              {onSummarizeThread && !isSpamThread && (
+                <button
+                  type="button"
+                  className="thread-summary-trigger"
+                  data-testid="thread-summarize-btn"
+                  disabled={summaryLoading}
+                  title={
+                    summaryPrivacyBadge
+                      ? `Summarize thread · ${summaryPrivacyBadge.label}`
+                      : "Summarize thread (TL;DR & action items)"
+                  }
+                  onClick={() => {
+                    if (summaryOpen && summaryData) {
+                      setSummaryOpen(false);
+                    } else {
+                      runSummarize(false);
+                    }
+                  }}
+                >
+                  <Icon name="sparkle" size={12} />
+                  <span>{summaryLoading ? "Summarizing…" : summaryOpen && summaryData ? "Hide summary" : "Summarize"}</span>
+                </button>
+              )}
             </div>
+
+            {summaryOpen && onSummarizeThread && (
+              <ThreadSummaryCard
+                summary={summaryData}
+                loading={summaryLoading}
+                error={summaryError}
+                onRefresh={() => runSummarize(true)}
+                onDismiss={() => setSummaryOpen(false)}
+                onUseQuickReply={
+                  onUseQuickReply
+                    ? (suggestion) => onUseQuickReply(activeThread, suggestion)
+                    : undefined
+                }
+              />
+            )}
 
             <div className="thread-meta-bar">
               <span className="tabular">
