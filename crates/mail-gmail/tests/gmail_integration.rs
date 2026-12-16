@@ -4324,3 +4324,364 @@ async fn gmail_send_selects_json_under_4mb_and_multipart_upload_over_4mb() {
     assert!(reqs[1].body.contains("Content-Type: message/rfc822\r\n\r\n"));
     assert!(reqs[1].body.contains("Content-Disposition: attachment; filename=\"archive.bin\""));
 }
+
+#[tokio::test]
+async fn phase4_gmail_drafts_create_update_multipart_get_list_delete_and_network_log() {
+    use hearth_core::OutgoingAttachment;
+    use hearth_mail_gmail::{GmailDraftWriteInput, InMemoryNetworkLogSink};
+
+    let server = MockHttpServer::start(|req| match (req.method.as_str(), req.target.as_str()) {
+        ("GET", "/gmail/v1/users/me/drafts?maxResults=100") => (
+            200,
+            json!({
+                "drafts": [
+                    { "id": "r-draft-1", "message": { "id": "m-draft-1", "threadId": "thr-1" } },
+                    { "id": "r-draft-2", "message": { "id": "m-draft-2" } }
+                ],
+                "nextPageToken": "page-2"
+            })
+            .to_string(),
+        ),
+        ("GET", "/gmail/v1/users/me/drafts?maxResults=100&pageToken=page-2") => (
+            200,
+            json!({
+                "drafts": [
+                    { "id": "r-draft-2", "message": { "id": "m-draft-2" } },
+                    { "id": "r-draft-3", "message": { "id": "m-draft-3", "threadId": "thr-3" } }
+                ]
+            })
+            .to_string(),
+        ),
+        ("GET", "/gmail/v1/users/me/drafts/r-draft-1?format=full") => {
+            let html = r#"<p>Hello <img src="cid:img-inline@hearth.local"></p>"#;
+            (
+                200,
+                json!({
+                    "id": "r-draft-1",
+                    "message": {
+                        "id": "m-draft-1",
+                        "threadId": "thr-1",
+                        "internalDate": "1734200000000",
+                        "payload": {
+                            "mimeType": "multipart/mixed",
+                            "headers": [
+                                { "name": "To", "value": "Sam <sam@example.com>" },
+                                { "name": "Cc", "value": "cc@example.com" },
+                                { "name": "Bcc", "value": "bcc@example.com" },
+                                { "name": "Subject", "value": "Draft sync check" },
+                                { "name": "In-Reply-To", "value": "<msg-parent@example.com>" },
+                                { "name": "References", "value": "<msg-root@example.com> <msg-parent@example.com>" }
+                            ],
+                            "parts": [
+                                {
+                                    "partId": "0",
+                                    "mimeType": "multipart/related",
+                                    "parts": [
+                                        {
+                                            "partId": "0.0",
+                                            "mimeType": "multipart/alternative",
+                                            "parts": [
+                                                {
+                                                    "partId": "0.0.0",
+                                                    "mimeType": "text/plain",
+                                                    "body": { "data": base64url_encode_no_pad(b"Hello plain") }
+                                                },
+                                                {
+                                                    "partId": "0.0.1",
+                                                    "mimeType": "text/html",
+                                                    "body": { "data": base64url_encode_no_pad(html.as_bytes()) }
+                                                }
+                                            ]
+                                        },
+                                        {
+                                            "partId": "0.1",
+                                            "mimeType": "image/png",
+                                            "filename": "inline.png",
+                                            "headers": [
+                                                { "name": "Content-ID", "value": "<img-inline@hearth.local>" },
+                                                { "name": "Content-Disposition", "value": "inline; filename=\"inline.png\"" }
+                                            ],
+                                            "body": { "data": base64url_encode_no_pad(b"INLINE-PNG-RAW"), "size": 14 }
+                                        }
+                                    ]
+                                },
+                                {
+                                    "partId": "1",
+                                    "mimeType": "application/pdf",
+                                    "filename": "brief.pdf",
+                                    "headers": [
+                                        { "name": "Content-Disposition", "value": "attachment; filename=\"brief.pdf\"" }
+                                    ],
+                                    "body": { "attachmentId": "att-brief-1", "size": 15 }
+                                }
+                            ]
+                        }
+                    }
+                })
+                .to_string(),
+            )
+        }
+        ("GET", "/gmail/v1/users/me/messages/m-draft-1/attachments/att-brief-1") => (
+            200,
+            json!({ "data": base64url_encode_no_pad(b"%PDF-1.4-draft!") }).to_string(),
+        ),
+        ("POST", "/gmail/v1/users/me/drafts") => (
+            200,
+            json!({
+                "id": "r-created-1",
+                "message": { "id": "m-created-1", "threadId": "thr-1" }
+            })
+            .to_string(),
+        ),
+        ("POST", "/upload/gmail/v1/users/me/drafts?uploadType=multipart") => (
+            200,
+            json!({
+                "id": "r-created-big",
+                "message": { "id": "m-created-big", "threadId": "thr-big" }
+            })
+            .to_string(),
+        ),
+        ("PUT", "/gmail/v1/users/me/drafts/r-created-1") => (
+            200,
+            json!({
+                "id": "r-created-1",
+                "message": { "id": "m-updated-1", "threadId": "thr-1" }
+            })
+            .to_string(),
+        ),
+        ("PUT", "/upload/gmail/v1/users/me/drafts/r-created-big?uploadType=multipart") => (
+            200,
+            json!({
+                "id": "r-created-big",
+                "message": { "id": "m-updated-big", "threadId": "thr-big" }
+            })
+            .to_string(),
+        ),
+        ("PUT", "/gmail/v1/users/me/drafts/r-gone") => (
+            404,
+            json!({ "error": { "code": 404, "message": "Requested entity was not found." } })
+                .to_string(),
+        ),
+        ("DELETE", "/gmail/v1/users/me/drafts/r-created-1") => (204, String::new()),
+        ("DELETE", "/gmail/v1/users/me/drafts/r-already-deleted") => (
+            404,
+            json!({ "error": { "code": 404, "message": "Not found" } }).to_string(),
+        ),
+        (m, t) => (404, json!({ "unexpected": format!("{m} {t}") }).to_string()),
+    })
+    .await;
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let tokens = OAuthTokens {
+        access_token: "synthetic-drafts-access-token".to_string(),
+        refresh_token: None,
+        token_type: "Bearer".to_string(),
+        scope: Some(GMAIL_MODIFY_SCOPE.to_string()),
+        expires_at: Some(Utc::now() + ChronoDuration::hours(1)),
+        client_kind: GmailOAuthClientKind::BringYourOwn,
+    };
+    hearth_mail_gmail::oauth::save_tokens(secrets.as_ref(), "acc-gmail-1", &tokens).unwrap();
+
+    let net_log = Arc::new(InMemoryNetworkLogSink::new());
+    let provider = GmailProvider::with_dependencies(
+        GmailConfig {
+            api_base_url: server.base_url.clone(),
+            ..Default::default()
+        },
+        secrets,
+        Arc::clone(&net_log) as Arc<dyn hearth_mail_gmail::GmailNetworkLogSink>,
+    );
+    let account = sample_account(None);
+
+    // 1. list_drafts paginates and deduplicates across pages.
+    let listed = provider.list_drafts(&account).await.unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[0].draft_id, "r-draft-1");
+    assert_eq!(listed[0].message_id, "m-draft-1");
+    assert_eq!(listed[0].thread_id.as_deref(), Some("thr-1"));
+    assert_eq!(listed[2].draft_id, "r-draft-3");
+
+    // 2. get_draft parses headers, bodies, internalDate -> updated_at_ms, and parts;
+    //    fetch_draft_part_bytes decodes inline data with 0 HTTP calls and fetches attachmentId.
+    let detail = provider.get_draft(&account, "r-draft-1").await.unwrap();
+    assert_eq!(detail.subject, "Draft sync check");
+    assert_eq!(detail.to[0].email, "sam@example.com");
+    assert_eq!(detail.cc[0].email, "cc@example.com");
+    assert_eq!(detail.bcc[0].email, "bcc@example.com");
+    assert_eq!(
+        detail.in_reply_to.as_deref(),
+        Some("<msg-parent@example.com>")
+    );
+    assert_eq!(
+        detail.references,
+        vec!["<msg-root@example.com>", "<msg-parent@example.com>"]
+    );
+    assert_eq!(detail.body_text, "Hello plain");
+    assert_eq!(detail.updated_at_ms, 1_734_200_000_000);
+    assert_eq!(detail.parts.len(), 2);
+
+    let req_count_before_inline = server.requests().len();
+    let inline_bytes = provider
+        .fetch_draft_part_bytes(&account, &detail.message_id, &detail.parts[0])
+        .await
+        .unwrap();
+    assert_eq!(inline_bytes, b"INLINE-PNG-RAW");
+    assert_eq!(
+        server.requests().len(),
+        req_count_before_inline,
+        "inline base64 part must require 0 extra HTTP requests"
+    );
+
+    let ext_bytes = provider
+        .fetch_draft_part_bytes(&account, &detail.message_id, &detail.parts[1])
+        .await
+        .unwrap();
+    assert_eq!(ext_bytes, b"%PDF-1.4-draft!");
+
+    // 3. create_draft (<= 4 MiB JSON, allows empty recipients, preserves Bcc + threadId).
+    let small_input = GmailDraftWriteInput {
+        bcc: vec![EmailAddress {
+            name: None,
+            email: "secret-bcc@example.com".to_string(),
+        }],
+        subject: "Empty To draft".to_string(),
+        body_text: "Work in progress".to_string(),
+        thread_id: Some("acc-gmail-1:thr-1".to_string()),
+        ..Default::default()
+    };
+    let created = provider.create_draft(&account, &small_input).await.unwrap();
+    assert_eq!(created.draft_id, "r-created-1");
+    assert_eq!(created.message_id, "m-created-1");
+    assert!(created.encoded_size_bytes > 0);
+
+    // 4. create_draft (> 4 MiB) uses /upload/gmail/v1/users/me/drafts?uploadType=multipart
+    //    with {"message":{"threadId":"thr-big"}}.
+    let big_input = GmailDraftWriteInput {
+        subject: "Large draft".to_string(),
+        body_text: "Has big file".to_string(),
+        thread_id: Some("acc-gmail-1:thr-big".to_string()),
+        attachments: vec![OutgoingAttachment {
+            id: "att-big".to_string(),
+            filename: "deck.bin".to_string(),
+            mime_type: "application/octet-stream".to_string(),
+            bytes: vec![0x42u8; 3_500_000],
+            is_inline: false,
+            content_id: None,
+        }],
+        ..Default::default()
+    };
+    let created_big = provider.create_draft(&account, &big_input).await.unwrap();
+    assert_eq!(created_big.draft_id, "r-created-big");
+
+    // 5. update_draft (<= 4 MiB JSON, > 4 MiB multipart, and 404 -> NotFound for AC 112).
+    let updated = provider
+        .update_draft(&account, "r-created-1", &small_input)
+        .await
+        .unwrap();
+    assert_eq!(updated.message_id, "m-updated-1");
+
+    let updated_big = provider
+        .update_draft(&account, "r-created-big", &big_input)
+        .await
+        .unwrap();
+    assert_eq!(updated_big.message_id, "m-updated-big");
+
+    let missing_update = provider
+        .update_draft(&account, "r-gone", &small_input)
+        .await
+        .expect_err("404 update must return NotFound");
+    assert!(matches!(missing_update, HearthError::NotFound(_)));
+
+    // 6. > 25 MiB draft fails locally with MessageTooLarge and ZERO HTTP requests!
+    let req_count_before_huge = server.requests().len();
+    let huge_input = GmailDraftWriteInput {
+        subject: "Too big".to_string(),
+        attachments: vec![OutgoingAttachment {
+            id: "att-huge".to_string(),
+            filename: "huge.bin".to_string(),
+            mime_type: "application/octet-stream".to_string(),
+            bytes: vec![0x01u8; 19 * 1024 * 1024],
+            is_inline: false,
+            content_id: None,
+        }],
+        ..Default::default()
+    };
+    let too_big_err = provider
+        .create_draft(&account, &huge_input)
+        .await
+        .expect_err("draft > 25 MiB must fail");
+    assert!(matches!(too_big_err, HearthError::MessageTooLarge { .. }));
+    assert_eq!(
+        server.requests().len(),
+        req_count_before_huge,
+        "oversized draft must emit 0 HTTP requests"
+    );
+
+    // 7. delete_draft treats both 204 and 404 as Ok(()).
+    provider
+        .delete_draft(&account, "r-created-1")
+        .await
+        .unwrap();
+    provider
+        .delete_draft(&account, "r-already-deleted")
+        .await
+        .unwrap();
+
+    // 8. Verify exact wire payloads on recorded requests + network_log entries.
+    let reqs = server.requests();
+    let create_small_req = reqs
+        .iter()
+        .find(|r| r.method == "POST" && r.target == "/gmail/v1/users/me/drafts")
+        .expect("POST drafts");
+    let create_small_json: Value = serde_json::from_str(&create_small_req.body).unwrap();
+    assert_eq!(create_small_json["message"]["threadId"], "thr-1");
+    let decoded_rfc822 = String::from_utf8(
+        base64_decode_lenient(create_small_json["message"]["raw"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert!(decoded_rfc822.contains("Bcc: secret-bcc@example.com\r\n"));
+    assert!(!decoded_rfc822.contains("\r\nTo:"));
+
+    let create_big_req = reqs
+        .iter()
+        .find(|r| {
+            r.method == "POST"
+                && r.target == "/upload/gmail/v1/users/me/drafts?uploadType=multipart"
+        })
+        .expect("POST multipart draft");
+    assert!(create_big_req
+        .body
+        .contains("{\"message\":{\"threadId\":\"thr-big\"}}"));
+    assert!(create_big_req
+        .body
+        .contains("Content-Type: message/rfc822\r\n\r\n"));
+
+    let update_big_req = reqs
+        .iter()
+        .find(|r| {
+            r.method == "PUT"
+                && r.target == "/upload/gmail/v1/users/me/drafts/r-created-big?uploadType=multipart"
+        })
+        .expect("PUT multipart draft");
+    assert!(update_big_req
+        .body
+        .contains("{\"id\":\"r-created-big\",\"message\":{\"threadId\":\"thr-big\"}}"));
+
+    let entries = net_log.entries();
+    assert_eq!(entries.len(), reqs.len());
+    assert!(entries.iter().any(|e| {
+        e.purpose == NetworkLogPurpose::MailMutation && e.path == "/gmail/v1/users/me/drafts"
+    }));
+    assert!(entries.iter().any(|e| {
+        e.purpose == NetworkLogPurpose::MailSync && e.path == "/gmail/v1/users/me/drafts"
+    }));
+    for entry in &entries {
+        assert!(entry.error.as_deref().is_none_or(|e| !e.contains("synthetic-drafts-access-token")));
+    }
+
+    // 9. Confirm ZERO new OAuth scopes were introduced (drafts use existing gmail.modify).
+    assert!(DEFAULT_GMAIL_SCOPES.contains(&GMAIL_MODIFY_SCOPE));
+    assert!(HEARTH_GMAIL_SCOPES.contains(&GMAIL_MODIFY_SCOPE));
+    assert!(!DEFAULT_GMAIL_SCOPES.iter().any(|s| s.contains("compose") || s.contains("draft")));
+    assert!(!HEARTH_GMAIL_SCOPES.iter().any(|s| s.contains("compose") || s.contains("draft")));
+}

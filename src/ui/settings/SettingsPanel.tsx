@@ -24,14 +24,19 @@ import {
   type Account,
   type AccountTabSource,
   type AppConfig,
+  type BackgroundSendHelperStatus,
   type Category,
   type ClassifyBacklogResult,
+  type DraftSyncState,
   type NetworkLogEntry,
   type SenderRule,
   type UpdateCheckResult,
 } from "../../contracts";
 import { NetworkLogView } from "../privacy/NetworkLogView";
-import { AccountsConnectionsSettings } from "./AccountsConnectionsSettings";
+import {
+  AccountsConnectionsSettings,
+  type DraftSyncSettingsApi,
+} from "./AccountsConnectionsSettings";
 import { mergeNetworkLogEntry } from "../privacy/networkLogUtils";
 import {
   ClassifierBackfillContext,
@@ -47,7 +52,10 @@ import { LayoutSettings } from "./LayoutSettings";
 import { NotificationsSettings } from "./NotificationsSettings";
 import { PrivacyControlsSettings } from "./PrivacyControlsSettings";
 import { SelfAliasesSettings } from "./SelfAliasesSettings";
-import { SendingSettings } from "./SendingSettings";
+import {
+  SendingSettings,
+  type BackgroundSendHelperApi,
+} from "./SendingSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
 import {
   DEFAULT_APP_CONFIG,
@@ -173,6 +181,16 @@ export interface SettingsPanelProps {
   onDeleteSenderRule?: (ruleId: string) => Promise<void>;
   /** Optional contacts API override for tests or custom environments. */
   contactsApi?: ContactsSettingsApi;
+  /** Optional background send helper API override (tests / demo). */
+  backgroundHelperApi?: BackgroundSendHelperApi;
+  /** Called whenever background send helper status refreshes or changes. */
+  onBackgroundHelperStatusChange?: (status: BackgroundSendHelperStatus) => void;
+  /** Optional draft sync settings API override (manager integration / tests). */
+  draftSyncApi?: DraftSyncSettingsApi;
+  /** Optional draft sync state snapshot. */
+  draftSyncState?: DraftSyncState | null;
+  /** Called whenever draft sync state updates from Settings → Accounts & Connections. */
+  onDraftSyncStateChange?: (next: DraftSyncState) => void;
 }
 
 export function SettingsPanel({
@@ -209,6 +227,11 @@ export function SettingsPanel({
   senderRules,
   onDeleteSenderRule,
   contactsApi,
+  backgroundHelperApi,
+  onBackgroundHelperStatusChange,
+  draftSyncApi,
+  draftSyncState,
+  onDraftSyncStateChange,
 }: SettingsPanelProps) {
   const initialNormalized = normalizeSettingsTab(initialTab);
   const [activeTab, setActiveTab] = useState<NormalizedSettingsTabId>(
@@ -717,6 +740,9 @@ export function SettingsPanel({
                 onRerunSetup={onRerunSetup}
                 initialReconnectAccountId={initialReconnectAccountId}
                 aliasesSection={<SelfAliasesSettings />}
+                draftSyncApi={draftSyncApi}
+                initialDraftSyncState={draftSyncState ?? null}
+                onDraftSyncStateChange={onDraftSyncStateChange}
               />
             )}
 
@@ -732,6 +758,8 @@ export function SettingsPanel({
                 config={config}
                 accounts={accounts}
                 onChange={handleConfigChange}
+                backgroundHelperApi={backgroundHelperApi}
+                onBackgroundHelperStatusChange={onBackgroundHelperStatusChange}
               />
             )}
 

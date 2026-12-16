@@ -1,22 +1,42 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import type { Account, PrivacyBadge } from "../../contracts";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type {
+  Account,
+  DraftSyncState,
+  EmailAddress,
+  OutboxItem,
+  PrivacyBadge,
+} from "../../contracts";
 import type {
   DraftConflictChoice,
   DraftOrigin,
   LocalDraftListEntry,
 } from "../compose/localDraftStore";
 import { PrivacyBadgePill } from "../compose/PrivacyBadgePill";
+import { SendLaterMenu } from "../compose/SendLaterMenu";
+import {
+  formatScheduledBannerTime,
+  formatScheduledChipTime,
+  formatScheduledClockTime,
+  formatScheduledShortDate,
+  useDeviceTimeZone,
+} from "../compose/sendLaterTime";
 import { formatAttachmentSize } from "../shared/AttachmentPreviewLightbox";
-import { enterKeyLabel } from "../shared/platform";
+import { deviceNoun, enterKeyLabel, savedOnDeviceLabel } from "../shared/platform";
 import { Icon, type IconName } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
 import "./drafts.css";
 
-export type DraftOriginFilter = "all" | DraftOrigin;
+export type DraftOriginFilter = "all" | DraftOrigin | "scheduled";
 
 export interface DraftsViewProps {
   drafts: LocalDraftListEntry[];
+  scheduledSends?: OutboxItem[];
+  busyScheduledIds?: ReadonlySet<string>;
+  helperActive?: boolean;
+  /** Optional deep-link target from clicking a background-send notification (AC 104). */
+  focusScheduledId?: string | null;
+  focusScheduledSeq?: number;
   accounts: Account[];
   privacyBadge?: PrivacyBadge | null;
   aiOffline?: boolean;
@@ -25,8 +45,23 @@ export interface DraftsViewProps {
   onResumeDraft: (entry: LocalDraftListEntry) => void;
   onDeleteDraft: (entry: LocalDraftListEntry) => void;
   onResolveConflict: (entry: LocalDraftListEntry, choice: DraftConflictChoice) => void;
+  onRescheduleScheduled?: (item: OutboxItem, newSendAtIso: string) => Promise<void> | void;
+  onCancelScheduled?: (
+    item: OutboxItem,
+    options?: { openEditor?: boolean },
+  ) => Promise<void> | void;
+  onSendScheduledNow?: (item: OutboxItem) => Promise<void> | void;
+  onReconnectAccount?: (account: Account) => void;
   onUndoDelete?: () => void;
   canUndoDelete?: boolean;
+  /** Phase 4 Gmail draft sync state (used for notices, footer status, and auth errors). */
+  draftSyncState?: DraftSyncState | null;
+  /** Per-account draft sync auth error messages (quiet notice in Drafts). */
+  draftSyncAuthErrors?: Record<string, string>;
+  /** Navigate to Settings → Accounts & Connections from a draft sync notice. */
+  onOpenDraftSyncSettings?: () => void;
+  /** Dismiss a newly-connected Gmail account's one-time draft sync notice (AC 111). */
+  onDismissAccountDraftSyncNotice?: (accountId: string) => void;
   /** Optional leading toolbar control (e.g. sidebar toggle in SplitInboxView). */
   leadingToolbar?: ReactNode;
   /** Optional trailing toolbar controls (e.g. Command Palette button). */
@@ -34,6 +69,12 @@ export interface DraftsViewProps {
   /** Whether Drafts list keyboard shortcuts (J/K/Enter/#/Z) are active. Defaults to true. */
   shortcutsEnabled?: boolean;
 }
+
+type SelectedItemRef =
+  | { kind: "scheduled"; id: string }
+  | { kind: "draft"; id: string };
+
+const EMPTY_SCHEDULED_SENDS: OutboxItem[] = [];
 
 export function formatDraftEditedTime(updatedAt: number, nowMs: number = Date.now()): string {
   if (!updatedAt || !Number.isFinite(updatedAt) || updatedAt <= 0) {
@@ -78,6 +119,125 @@ function formatDraftRecipients(entry: LocalDraftListEntry): string {
     .map((raw) => raw.trim())
     .filter(Boolean);
   return parts.join(", ");
+}
+
+function formatAddressList(addrs: readonly EmailAddress[]): string {
+  return addrs
+    .map((addr) => {
+      const name = addr.name?.trim();
+      const email = addr.email?.trim();
+      if (name && email && name.toLowerCase() !== email.toLowerCase()) {
+        return `${name} <${email}>`;
+      }
+      return name || email || "";
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+function formatScheduledRowRecipients(item: OutboxItem): string {
+  const list =
+    item.to.length > 0 ? item.to : item.cc.length > 0 ? item.cc : item.bcc;
+  return list
+    .map((addr) => addr.name?.trim() || addr.email?.trim() || "")
+    .filter(Boolean)
+    .join(", ");
+}
+
+function makeScheduledSnippet(item: OutboxItem): string {
+  const raw = item.body_text?.replace(/\s+/g, " ").trim() ?? "";
+  if (!raw) return "";
+  return raw.length > 140 ? `${raw.slice(0, 140)}…` : raw;
+}
+
+function isAuthFailure(item: OutboxItem): boolean {
+  const code = item.error_code?.trim().toLowerCase();
+  if (code === "auth" || code === "auth_expired") return true;
+  const err = item.last_error?.toLowerCase() ?? "";
+  return (
+    err.includes("sign in") ||
+    err.includes("reconnect") ||
+    err.includes("re-authenticate") ||
+    err.includes("unauthorized") ||
+    err.includes("token expired")
+  );
+}
+
+function isMissingAttachmentFailure(item: OutboxItem): boolean {
+  const code = item.error_code?.trim().toLowerCase();
+  if (code === "missing_attachment") return true;
+  const err = item.last_error?.toLowerCase() ?? "";
+  return err.includes("missing attachment") || err.includes("attachment is missing");
+}
+
+function getScheduledChipMeta(
+  item: OutboxItem,
+  now: Date,
+  timeZone: string,
+): { label: string; icon: IconName; className: string } {
+  if (item.status === "missed") {
+    return {
+      label: "Not sent · scheduled time passed",
+      icon: "warning",
+      className: "sched-chip is-late",
+    };
+  }
+  if (item.status === "failed") {
+    if (isAuthFailure(item)) {
+      return {
+        label: "Not sent · sign-in needed",
+        icon: "alertCircle",
+        className: "sched-chip is-fail",
+      };
+    }
+    if (isMissingAttachmentFailure(item)) {
+      return {
+        label: "Not sent · missing attachment",
+        icon: "alertCircle",
+        className: "sched-chip is-fail",
+      };
+    }
+    return {
+      label: "Not sent · failed",
+      icon: "alertCircle",
+      className: "sched-chip is-fail",
+    };
+  }
+  if (item.status === "sending") {
+    return {
+      label: "Sending…",
+      icon: "send",
+      className: "sched-chip is-sending",
+    };
+  }
+  if (item.status === "unknown") {
+    return {
+      label: "Checking Sent…",
+      icon: "clock",
+      className: "sched-chip",
+    };
+  }
+
+  const detail = item.status_detail?.trim().toLowerCase() ?? "";
+  if (detail === "waiting_connection" || detail.includes("connection") || detail.includes("offline")) {
+    return {
+      label: "Waiting for connection",
+      icon: "wifiOff",
+      className: "sched-chip",
+    };
+  }
+  if (detail === "waiting_quota" || detail.includes("quota")) {
+    return {
+      label: "Waiting for quota",
+      icon: "clock",
+      className: "sched-chip",
+    };
+  }
+  return {
+    label: formatScheduledChipTime(item.send_at, now, timeZone),
+    icon: "clock",
+    className: "sched-chip",
+  };
 }
 
 function getOriginMeta(origin: DraftOrigin): {
@@ -129,7 +289,7 @@ function isFocusedInteractiveControlOutsideRow(target: EventTarget | null | unde
   const el = target as { closest?: (selector: string) => unknown };
   if (typeof el.closest !== "function") return false;
   try {
-    if (el.closest("[data-draft-id]")) return false;
+    if (el.closest("[data-draft-id]") || el.closest("[data-scheduled-id]")) return false;
     return Boolean(el.closest('button, a[href], summary, [role="button"]'));
   } catch {
     return false;
@@ -138,6 +298,11 @@ function isFocusedInteractiveControlOutsideRow(target: EventTarget | null | unde
 
 export function DraftsView({
   drafts,
+  scheduledSends = EMPTY_SCHEDULED_SENDS,
+  busyScheduledIds,
+  helperActive = true,
+  focusScheduledId = null,
+  focusScheduledSeq = 0,
   accounts,
   privacyBadge = null,
   aiOffline = false,
@@ -146,17 +311,35 @@ export function DraftsView({
   onResumeDraft,
   onDeleteDraft,
   onResolveConflict,
+  onRescheduleScheduled,
+  onCancelScheduled,
+  onSendScheduledNow,
+  onReconnectAccount,
   onUndoDelete,
   canUndoDelete = false,
+  draftSyncState = null,
+  draftSyncAuthErrors,
+  onOpenDraftSyncSettings,
+  onDismissAccountDraftSyncNotice,
   leadingToolbar,
   trailingToolbar,
   shortcutsEnabled = true,
 }: DraftsViewProps) {
   const filterSelectId = useId();
+  const tz = useDeviceTimeZone();
   const [filter, setFilter] = useState<DraftOriginFilter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<SelectedItemRef | null>(null);
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const rescheduleAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const lastFocusedSeqRef = useRef<number>(0);
+
+  const visibleScheduledSends = useMemo(() => {
+    if (filter !== "all" && filter !== "scheduled") return EMPTY_SCHEDULED_SENDS;
+    return scheduledSends;
+  }, [scheduledSends, filter]);
 
   const filteredDrafts = useMemo(() => {
+    if (filter === "scheduled") return [];
     if (filter === "all") return drafts;
     return drafts.filter((entry) => entry.origin === filter);
   }, [drafts, filter]);
@@ -171,28 +354,75 @@ export function DraftsView({
     [filteredDrafts],
   );
 
-  const orderedVisibleDrafts = useMemo(
-    () => [...pendingAiReplies, ...userDrafts],
-    [pendingAiReplies, userDrafts],
+  const orderedVisibleItems = useMemo<SelectedItemRef[]>(
+    () => [
+      ...visibleScheduledSends.map((item) => ({ kind: "scheduled" as const, id: item.id })),
+      ...pendingAiReplies.map((entry) => ({ kind: "draft" as const, id: entry.id })),
+      ...userDrafts.map((entry) => ({ kind: "draft" as const, id: entry.id })),
+    ],
+    [visibleScheduledSends, pendingAiReplies, userDrafts],
   );
 
+  // Handle notification deep-link focus requests (AC 104)
+  useEffect(() => {
+    if (!focusScheduledId) return;
+    const isNewSeq = focusScheduledSeq !== lastFocusedSeqRef.current;
+    const exists = scheduledSends.some((item) => item.id === focusScheduledId);
+    if (!isNewSeq && !exists) return;
+    if (exists) {
+      lastFocusedSeqRef.current = focusScheduledSeq;
+      if (filter !== "all" && filter !== "scheduled") {
+        setFilter("all");
+      }
+      setSelected({ kind: "scheduled", id: focusScheduledId });
+    }
+  }, [focusScheduledId, focusScheduledSeq, scheduledSends, filter]);
+
+  const selectedScheduled = useMemo(() => {
+    if (selected?.kind === "scheduled") {
+      const found = visibleScheduledSends.find((item) => item.id === selected.id);
+      if (found) return found;
+    }
+    if (selected?.kind === "draft") {
+      if (
+        pendingAiReplies.some((d) => d.id === selected.id) ||
+        userDrafts.some((d) => d.id === selected.id)
+      ) {
+        return null;
+      }
+    }
+    return visibleScheduledSends[0] ?? null;
+  }, [selected, visibleScheduledSends, pendingAiReplies, userDrafts]);
+
   const selectedDraft = useMemo(() => {
-    if (orderedVisibleDrafts.length === 0) return null;
-    return (
-      orderedVisibleDrafts.find((entry) => entry.id === selectedId) ??
-      orderedVisibleDrafts[0]
-    );
-  }, [orderedVisibleDrafts, selectedId]);
+    if (selectedScheduled) return null;
+    const orderedDrafts = [...pendingAiReplies, ...userDrafts];
+    if (orderedDrafts.length === 0) return null;
+    if (selected?.kind === "draft") {
+      return orderedDrafts.find((entry) => entry.id === selected.id) ?? orderedDrafts[0];
+    }
+    return orderedDrafts[0];
+  }, [selectedScheduled, selected, pendingAiReplies, userDrafts]);
 
   useEffect(() => {
-    if (orderedVisibleDrafts.length === 0) {
-      if (selectedId !== null) setSelectedId(null);
+    if (orderedVisibleItems.length === 0) {
+      if (selected !== null) setSelected(null);
       return;
     }
-    if (!selectedId || !orderedVisibleDrafts.some((entry) => entry.id === selectedId)) {
-      setSelectedId(orderedVisibleDrafts[0].id);
+    if (
+      !selected ||
+      !orderedVisibleItems.some(
+        (item) => item.kind === selected.kind && item.id === selected.id,
+      )
+    ) {
+      setSelected(orderedVisibleItems[0]);
     }
-  }, [orderedVisibleDrafts, selectedId]);
+  }, [orderedVisibleItems, selected]);
+
+  // Close reschedule popover whenever the active scheduled item changes
+  useEffect(() => {
+    setRescheduleOpen(false);
+  }, [selectedScheduled?.id]);
 
   useEffect(() => {
     if (!shortcutsEnabled || typeof document === "undefined") return;
@@ -214,27 +444,41 @@ export function DraftsView({
       }
 
       const lower = event.key.toLowerCase();
+      const activeRef: SelectedItemRef | null = selectedScheduled
+        ? { kind: "scheduled", id: selectedScheduled.id }
+        : selectedDraft
+          ? { kind: "draft", id: selectedDraft.id }
+          : null;
 
       if (!event.shiftKey && (lower === "j" || event.key === "ArrowDown")) {
-        if (orderedVisibleDrafts.length === 0) return;
+        if (orderedVisibleItems.length === 0) return;
         event.preventDefault();
-        const idx = orderedVisibleDrafts.findIndex((d) => d.id === selectedDraft?.id);
-        const nextIdx = idx < 0 ? 0 : Math.min(orderedVisibleDrafts.length - 1, idx + 1);
-        setSelectedId(orderedVisibleDrafts[nextIdx].id);
+        const idx = activeRef
+          ? orderedVisibleItems.findIndex(
+              (item) => item.kind === activeRef.kind && item.id === activeRef.id,
+            )
+          : -1;
+        const nextIdx = idx < 0 ? 0 : Math.min(orderedVisibleItems.length - 1, idx + 1);
+        setSelected(orderedVisibleItems[nextIdx]);
         return;
       }
 
       if (!event.shiftKey && (lower === "k" || event.key === "ArrowUp")) {
-        if (orderedVisibleDrafts.length === 0) return;
+        if (orderedVisibleItems.length === 0) return;
         event.preventDefault();
-        const idx = orderedVisibleDrafts.findIndex((d) => d.id === selectedDraft?.id);
+        const idx = activeRef
+          ? orderedVisibleItems.findIndex(
+              (item) => item.kind === activeRef.kind && item.id === activeRef.id,
+            )
+          : -1;
         const prevIdx = idx < 0 ? 0 : Math.max(0, idx - 1);
-        setSelectedId(orderedVisibleDrafts[prevIdx].id);
+        setSelected(orderedVisibleItems[prevIdx]);
         return;
       }
 
       if (!event.shiftKey && event.key === "Enter") {
-        if (!selectedDraft) return;
+        // AC 63: Scheduled messages are strictly read-only — Enter never opens an editable composer.
+        if (selectedScheduled || !selectedDraft) return;
         if (
           isFocusedInteractiveControlOutsideRow(event.target) ||
           isFocusedInteractiveControlOutsideRow(document.activeElement)
@@ -247,7 +491,8 @@ export function DraftsView({
       }
 
       if (event.key === "#") {
-        if (!selectedDraft) return;
+        // AC 63: # never deletes a scheduled message.
+        if (selectedScheduled || !selectedDraft) return;
         event.preventDefault();
         onDeleteDraft(selectedDraft);
         return;
@@ -265,7 +510,8 @@ export function DraftsView({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [
     shortcutsEnabled,
-    orderedVisibleDrafts,
+    orderedVisibleItems,
+    selectedScheduled,
     selectedDraft,
     onResumeDraft,
     onDeleteDraft,
@@ -273,8 +519,82 @@ export function DraftsView({
     canUndoDelete,
   ]);
 
+  const now = new Date();
+  const totalCount = drafts.length + scheduledSends.length;
+
+  const renderScheduledRow = (item: OutboxItem) => {
+    const isActive = selectedScheduled?.id === item.id;
+    const recipients = formatScheduledRowRecipients(item);
+    const hasSubject = Boolean(item.subject?.trim());
+    const displaySubject = hasSubject ? item.subject.trim() : "(No subject)";
+    const snippet = makeScheduledSnippet(item);
+    const shortDate = formatScheduledShortDate(item.send_at, now, tz.iana);
+    const chip = getScheduledChipMeta(item, now, tz.iana);
+    const attachCount =
+      (item.attachments?.length ?? 0) ||
+      (item.attachment_count ?? 0) + (item.inline_image_count ?? 0);
+    const rowToneClass =
+      item.status === "missed"
+        ? " is-scheduled-late"
+        : item.status === "failed"
+          ? " is-scheduled-fail"
+          : "";
+
+    return (
+      <div
+        key={item.id}
+        role="option"
+        aria-selected={isActive}
+        tabIndex={0}
+        className={`draft-row${isActive ? " is-active" : ""}${rowToneClass}`}
+        data-testid={`scheduled-row-${item.id}`}
+        data-scheduled-id={item.id}
+        data-scheduled-status={item.status}
+        data-draft-group="scheduled"
+        onClick={() => setSelected({ kind: "scheduled", id: item.id })}
+        onKeyDown={(event) => {
+          if (event.key === " ") {
+            event.preventDefault();
+            setSelected({ kind: "scheduled", id: item.id });
+          }
+        }}
+      >
+        <div className="draft-row-top">
+          <span className={`draft-row-recipients${recipients ? "" : " is-empty"}`}>
+            {recipients ? `To: ${recipients}` : "(No recipients)"}
+          </span>
+          <span className="draft-row-date">{shortDate}</span>
+        </div>
+        <div className={`draft-row-subject${hasSubject ? "" : " is-empty"}`}>
+          {displaySubject}
+        </div>
+        {snippet ? <div className="draft-row-snippet">{snippet}</div> : null}
+        <div className="draft-row-badges">
+          <span
+            className={chip.className}
+            data-testid={`scheduled-chip-${item.id}`}
+            data-scheduled-chip-status={item.status}
+          >
+            <Icon name={chip.icon} size={12} />
+            <span className="sched-chip-label">{chip.label}</span>
+          </span>
+          {attachCount > 0 ? (
+            <span
+              className="draft-row-attach"
+              data-testid={`scheduled-row-attach-${item.id}`}
+              title={`${attachCount} attachment${attachCount === 1 ? "" : "s"}`}
+              aria-label="Has attachments"
+            >
+              <Icon name="paperclip" size={12} />
+            </span>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
   const renderDraftRow = (entry: LocalDraftListEntry) => {
-    const isActive = selectedDraft?.id === entry.id;
+    const isActive = !selectedScheduled && selectedDraft?.id === entry.id;
     const recipients = formatDraftRecipients(entry);
     const hasSubject = Boolean(entry.subject && entry.subject !== "(No subject)");
     const displaySubject = hasSubject ? entry.subject : "(No subject)";
@@ -290,12 +610,12 @@ export function DraftsView({
         data-testid={`draft-row-${entry.id}`}
         data-draft-id={entry.id}
         data-draft-group={entry.pendingAiReply ? "pending-ai" : "your-drafts"}
-        onClick={() => setSelectedId(entry.id)}
+        onClick={() => setSelected({ kind: "draft", id: entry.id })}
         onDoubleClick={() => onResumeDraft(entry)}
         onKeyDown={(event) => {
           if (event.key === " ") {
             event.preventDefault();
-            setSelectedId(entry.id);
+            setSelected({ kind: "draft", id: entry.id });
           }
         }}
       >
@@ -323,6 +643,15 @@ export function DraftsView({
               <Icon name="paperclip" size={12} />
             </span>
           ) : null}
+          {entry.syncStatus === "too_large" ? (
+            <span
+              className="draft-sync-note is-warn"
+              data-testid={`draft-too-large-note-${entry.id}`}
+            >
+              <Icon name="warning" size={12} />
+              <span>Too large to sync to Gmail</span>
+            </span>
+          ) : null}
           {entry.hasConflict ? (
             <span
               className="draft-conflict-badge"
@@ -344,6 +673,370 @@ export function DraftsView({
     return text.split(/\n{2,}/);
   }, [selectedDraft]);
 
+  const scheduledBodyParagraphs = useMemo(() => {
+    if (!selectedScheduled) return [];
+    const text = selectedScheduled.body_text?.trim() ?? "";
+    if (!text) return [];
+    return text.split(/\n{2,}/);
+  }, [selectedScheduled]);
+
+  const renderScheduledPreview = (item: OutboxItem) => {
+    const isBusy = Boolean(busyScheduledIds?.has(item.id)) || item.status === "sending";
+    const bannerTime = formatScheduledBannerTime(item.send_at, now, tz.iana);
+    const clockTime = formatScheduledClockTime(item.send_at, tz.iana);
+    const detail = item.status_detail?.trim().toLowerCase() ?? "";
+    const authErr = item.status === "failed" && isAuthFailure(item);
+    const missingAttachErr =
+      item.status === "failed" && !authErr && isMissingAttachmentFailure(item);
+    const itemAccount = accounts.find((a) => a.id === item.account_id);
+
+    let bannerClass = "sched-banner";
+    let bannerRole: "status" | "alert" = "status";
+    let bannerIcon: IconName = "clock";
+    let bannerText = `Scheduled for ${bannerTime}`;
+
+    if (item.status === "missed") {
+      bannerClass = "sched-banner is-late";
+      bannerRole = "alert";
+      bannerIcon = "warning";
+      bannerText = `Not sent · scheduled time passed (${bannerTime})`;
+    } else if (item.status === "failed") {
+      bannerClass = "sched-banner is-fail";
+      bannerRole = "alert";
+      bannerIcon = "alertCircle";
+      if (authErr) {
+        bannerText = `Couldn't send at ${clockTime}: the account needs you to sign in again.`;
+      } else if (missingAttachErr) {
+        bannerText = "An attachment is missing.";
+      } else {
+        bannerText = `Couldn't send at ${clockTime}: ${item.last_error?.trim() || "the message could not be sent."}`;
+      }
+    } else if (item.status === "sending") {
+      bannerIcon = "send";
+      bannerText = "Sending…";
+    } else if (item.status === "unknown") {
+      bannerIcon = "clock";
+      bannerText = `Checking Sent… · Scheduled for ${bannerTime}`;
+    } else if (
+      detail === "waiting_connection" ||
+      detail.includes("connection") ||
+      detail.includes("offline")
+    ) {
+      bannerIcon = "wifiOff";
+      bannerText = `Waiting for connection · Scheduled for ${bannerTime}`;
+    } else if (detail === "waiting_quota" || detail.includes("quota")) {
+      bannerIcon = "clock";
+      bannerText = `Waiting for quota · Scheduled for ${bannerTime}`;
+    }
+
+    const canReschedule =
+      item.status === "queued" ||
+      item.status === "missed" ||
+      (item.status === "failed" && !missingAttachErr);
+    const canCancel =
+      item.status === "queued" || item.status === "missed" || item.status === "failed";
+
+    const toLabel = formatAddressList(item.to);
+    const ccLabel = formatAddressList(item.cc);
+    const bccLabel = formatAddressList(item.bcc);
+    const updatedMs = Date.parse(item.updated_at || item.created_at);
+
+    const footerStatus =
+      item.status === "missed" || item.status === "failed"
+        ? "Not sent · kept until you decide"
+        : item.status === "sending"
+          ? "Sending…"
+          : "Read-only while scheduled";
+
+    return (
+      <div
+        className="drafts-preview-inner"
+        data-testid="scheduled-preview-pane"
+        data-scheduled-preview-id={item.id}
+      >
+        <div className="draft-preview-head">
+          <h1 className="draft-preview-title">
+            {item.subject?.trim() || "(No subject)"}
+          </h1>
+        </div>
+
+        <div className="draft-preview-meta">
+          <span>
+            {Number.isFinite(updatedMs)
+              ? `Last edited ${formatDraftEditedTime(updatedMs)}`
+              : "Scheduled"}
+          </span>
+          <span aria-hidden="true">·</span>
+          <PrivacyBadgePill
+            badge={privacyBadge}
+            compact
+            offline={aiOffline}
+            onOpenAiSettings={onOpenAiSettings}
+          />
+        </div>
+
+        <div
+          className={bannerClass}
+          role={bannerRole}
+          data-testid="scheduled-banner"
+          data-scheduled-banner-status={item.status}
+        >
+          <Icon name={bannerIcon} size={14} />
+          <span className="sched-banner-text">{bannerText}</span>
+          {item.status !== "sending" && (
+            <div className="sched-banner-actions">
+              {item.status === "missed" && (
+                <button
+                  type="button"
+                  className="draft-btn draft-btn-primary"
+                  data-testid="scheduled-action-send-now"
+                  disabled={isBusy}
+                  onClick={() => void onSendScheduledNow?.(item)}
+                >
+                  Send now
+                </button>
+              )}
+
+              {item.status === "failed" && authErr && (
+                <button
+                  type="button"
+                  className="draft-btn draft-btn-primary"
+                  data-testid="scheduled-action-sign-in"
+                  disabled={isBusy || !itemAccount || !onReconnectAccount}
+                  onClick={() => {
+                    if (itemAccount) {
+                      onReconnectAccount?.(itemAccount);
+                    }
+                  }}
+                >
+                  Sign in
+                </button>
+              )}
+
+              {item.status === "failed" && !authErr && (
+                <button
+                  type="button"
+                  className="draft-btn draft-btn-primary"
+                  data-testid="scheduled-action-edit"
+                  disabled={isBusy}
+                  onClick={() => void onCancelScheduled?.(item, { openEditor: true })}
+                >
+                  Edit
+                </button>
+              )}
+
+              {canReschedule && (
+                <span className="sched-banner-reschedule-anchor">
+                  <button
+                    ref={rescheduleAnchorRef}
+                    type="button"
+                    className="draft-btn"
+                    data-testid="scheduled-action-reschedule"
+                    aria-haspopup="menu"
+                    aria-expanded={rescheduleOpen}
+                    disabled={isBusy}
+                    onClick={() => setRescheduleOpen((prev) => !prev)}
+                  >
+                    Reschedule
+                  </button>
+                  <SendLaterMenu
+                    open={rescheduleOpen}
+                    mode="reschedule"
+                    placement="below"
+                    anchorRef={rescheduleAnchorRef}
+                    helperActive={helperActive}
+                    initialSendAt={item.send_at}
+                    onSelectTime={(newSendAtIso) => {
+                      setRescheduleOpen(false);
+                      void onRescheduleScheduled?.(item, newSendAtIso);
+                    }}
+                    onClose={() => setRescheduleOpen(false)}
+                  />
+                </span>
+              )}
+
+              {canCancel && (
+                <button
+                  type="button"
+                  className="draft-btn"
+                  data-testid="scheduled-action-cancel"
+                  disabled={isBusy}
+                  onClick={() => void onCancelScheduled?.(item, { openEditor: false })}
+                >
+                  Cancel schedule
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="draft-preview-card">
+          <div className="draft-preview-fields">
+            <div className="draft-preview-field-row">
+              <span className="draft-preview-field-label">From</span>
+              <span className="draft-preview-field-value draft-preview-field-mono">
+                {formatFromAccount(item.account_id, accounts)}
+              </span>
+            </div>
+            <div className="draft-preview-field-row">
+              <span className="draft-preview-field-label">To</span>
+              <span className="draft-preview-field-value">
+                {toLabel || "(No recipients)"}
+              </span>
+            </div>
+            {ccLabel ? (
+              <div className="draft-preview-field-row">
+                <span className="draft-preview-field-label">Cc</span>
+                <span className="draft-preview-field-value">{ccLabel}</span>
+              </div>
+            ) : null}
+            {bccLabel ? (
+              <div className="draft-preview-field-row">
+                <span className="draft-preview-field-label">Bcc</span>
+                <span className="draft-preview-field-value">{bccLabel}</span>
+              </div>
+            ) : null}
+            <div className="draft-preview-field-row">
+              <span className="draft-preview-field-label">Subject</span>
+              <span className="draft-preview-field-value">
+                {item.subject?.trim() || "(No subject)"}
+              </span>
+            </div>
+          </div>
+
+          <div className="draft-preview-body" data-testid="scheduled-preview-body">
+            {scheduledBodyParagraphs.length > 0 ? (
+              scheduledBodyParagraphs.map((paragraph, idx) => (
+                <p key={idx}>{paragraph}</p>
+              ))
+            ) : (
+              <p className="draft-preview-body-empty">Empty message</p>
+            )}
+          </div>
+
+          {item.attachments && item.attachments.length > 0 && (
+            <div
+              className="draft-preview-attachments"
+              data-testid="scheduled-preview-attachments"
+            >
+              {item.attachments.map((att) => (
+                <span
+                  key={att.id}
+                  className="draft-preview-attach-chip"
+                  data-testid={`scheduled-attach-chip-${att.id}`}
+                  title={att.file_name}
+                >
+                  <Icon name={att.is_inline ? "image" : "fileText"} size={12} />
+                  <span className="draft-preview-attach-name">{att.file_name}</span>
+                  <span className="draft-preview-attach-size tabular">
+                    {att.is_inline
+                      ? `Inline · ${formatAttachmentSize(att.size)}`
+                      : formatAttachmentSize(att.size)}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="draft-preview-foot">
+            <span
+              className="draft-preview-status"
+              data-testid="scheduled-preview-footer-status"
+            >
+              {footerStatus}
+            </span>
+            <span className="drafts-pane-spacer" />
+            {canCancel && (
+              <button
+                type="button"
+                className="draft-btn"
+                data-testid="scheduled-action-cancel-and-edit"
+                disabled={isBusy}
+                onClick={() => void onCancelScheduled?.(item, { openEditor: true })}
+              >
+                <Icon name="pen" size={14} />
+                <span>Cancel schedule and edit</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const newAccountNotices = useMemo(() => {
+    if (!draftSyncState?.disclosure_shown) return [];
+    return draftSyncState.accounts.filter(
+      (acct) => acct.supported && acct.provider === "gmail" && acct.enabled && !acct.notice_seen,
+    );
+  }, [draftSyncState]);
+
+  const authErrorNotices = useMemo(() => {
+    const map = new Map<string, { accountId: string; email: string; message: string }>();
+    if (draftSyncAuthErrors) {
+      for (const [accountId, message] of Object.entries(draftSyncAuthErrors)) {
+        if (!message) continue;
+        const acct = accounts.find((a) => a.id === accountId);
+        const setting = draftSyncState?.accounts.find((a) => a.account_id === accountId);
+        map.set(accountId, {
+          accountId,
+          email: acct?.email ?? setting?.email ?? accountId,
+          message,
+        });
+      }
+    }
+    for (const entry of drafts) {
+      if (entry.syncStatus === "auth_error" && !map.has(entry.accountId)) {
+        const acct = accounts.find((a) => a.id === entry.accountId);
+        const setting = draftSyncState?.accounts.find((a) => a.account_id === entry.accountId);
+        map.set(entry.accountId, {
+          accountId: entry.accountId,
+          email: acct?.email ?? setting?.email ?? entry.accountId,
+          message: entry.syncError || "Sign in again to resume syncing drafts with Gmail.",
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [draftSyncAuthErrors, drafts, accounts, draftSyncState]);
+
+  const selectedDraftFooterStatus = useMemo(() => {
+    if (!selectedDraft) return null;
+    if (selectedDraft.pendingAiReply) {
+      return {
+        text: "Nothing is sent until you review and press Send.",
+        warn: false,
+      };
+    }
+    if (selectedDraft.syncStatus === "too_large") {
+      return {
+        text: "Too large to sync to Gmail",
+        warn: true,
+      };
+    }
+    const setting = draftSyncState?.accounts.find(
+      (a) => a.account_id === selectedDraft.accountId,
+    );
+    const gmailSyncActive = Boolean(
+      draftSyncState?.disclosure_shown &&
+        setting?.supported &&
+        setting.provider === "gmail" &&
+        setting.enabled,
+    );
+    if (
+      selectedDraft.syncStatus === "synced" &&
+      (gmailSyncActive || (!draftSyncState && Boolean(selectedDraft.gmailDraftId)))
+    ) {
+      return {
+        text: "Saved to Gmail",
+        warn: false,
+      };
+    }
+    return {
+      text: savedOnDeviceLabel(),
+      warn: false,
+    };
+  }, [selectedDraft, draftSyncState]);
+
   return (
     <div className="drafts-view" data-testid="drafts-view">
       <section className="drafts-list-pane" aria-label="Drafts list pane">
@@ -354,7 +1047,7 @@ export function DraftsView({
             className="badge badge-neutral drafts-pane-count tabular"
             data-testid="drafts-list-count"
           >
-            {drafts.length}
+            {totalCount}
           </span>
           <span className="drafts-pane-spacer" />
           <span className="drafts-pane-shortcut" aria-hidden="true">
@@ -377,12 +1070,10 @@ export function DraftsView({
             onChange={(event) => setFilter(event.target.value as DraftOriginFilter)}
           >
             <option value="all">All</option>
+            <option value="scheduled">Scheduled</option>
             <option value="ai-drafted">AI-drafted</option>
             <option value="ai-assisted">AI-assisted</option>
             <option value="hand-written">Hand-written</option>
-            <option value="scheduled" disabled title="Send later — coming in Phase 3">
-              Scheduled (Phase 3)
-            </option>
           </select>
         </div>
 
@@ -392,6 +1083,22 @@ export function DraftsView({
           aria-label="Drafts"
           data-testid="drafts-list-scroll"
         >
+          {visibleScheduledSends.length > 0 && (
+            <div
+              className="drafts-group"
+              data-testid="drafts-group-scheduled"
+            >
+              <div className="drafts-group-header drafts-group-header-scheduled">
+                <Icon name="clock" size={12} />
+                <span>Scheduled</span>
+                <span className="drafts-group-count">
+                  {visibleScheduledSends.length}
+                </span>
+              </div>
+              {visibleScheduledSends.map(renderScheduledRow)}
+            </div>
+          )}
+
           {pendingAiReplies.length > 0 && (
             <div
               className="drafts-group"
@@ -419,15 +1126,19 @@ export function DraftsView({
             </div>
           )}
 
-          {drafts.length === 0 && (
+          {totalCount === 0 && (
             <div className="drafts-list-empty" data-testid="drafts-list-empty">
-              No drafts
+              {filter === "scheduled" ? "No scheduled messages" : "No drafts"}
             </div>
           )}
 
-          {drafts.length > 0 && orderedVisibleDrafts.length === 0 && (
+          {totalCount > 0 && orderedVisibleItems.length === 0 && (
             <div className="drafts-list-empty" data-testid="drafts-filter-empty">
-              <span>No drafts match this filter.</span>
+              <span>
+                {filter === "scheduled"
+                  ? "No scheduled messages"
+                  : "No drafts match this filter."}
+              </span>
               <button
                 type="button"
                 className="draft-btn"
@@ -442,7 +1153,77 @@ export function DraftsView({
       </section>
 
       <section className="drafts-preview-pane" aria-label="Draft preview">
-        {drafts.length === 0 ? (
+        {(newAccountNotices.length > 0 || authErrorNotices.length > 0) && (
+          <div className="drafts-sync-notices">
+            {newAccountNotices.map((acct) => (
+              <div
+                key={acct.account_id}
+                className="drafts-sync-notice"
+                role="status"
+                data-testid="drafts-new-account-sync-notice"
+                data-account-id={acct.account_id}
+              >
+                <span className="drafts-sync-notice-icon" aria-hidden="true">
+                  <Icon name="sync" size={14} />
+                </span>
+                <span className="drafts-sync-notice-text">
+                  {`Drafts for ${acct.email} sync to Gmail · `}
+                  <button
+                    type="button"
+                    className="drafts-sync-notice-link"
+                    data-testid={`drafts-new-account-sync-settings-${acct.account_id}`}
+                    onClick={() => onOpenDraftSyncSettings?.()}
+                  >
+                    Settings
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  className="drafts-sync-notice-dismiss"
+                  aria-label={`Dismiss draft sync notice for ${acct.email}`}
+                  data-testid={`drafts-new-account-sync-dismiss-${acct.account_id}`}
+                  onClick={() => onDismissAccountDraftSyncNotice?.(acct.account_id)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+            ))}
+            {authErrorNotices.map((notice) => {
+              const targetAcct = accounts.find((a) => a.id === notice.accountId);
+              return (
+                <div
+                  key={notice.accountId}
+                  className="drafts-sync-notice is-warn"
+                  role="status"
+                  data-testid="drafts-sync-auth-notice"
+                  data-account-id={notice.accountId}
+                >
+                  <span className="drafts-sync-notice-icon" aria-hidden="true">
+                    <Icon name="warning" size={14} />
+                  </span>
+                  <span className="drafts-sync-notice-text">
+                    {`Draft sync paused for ${notice.email}: ${notice.message} `}
+                    <button
+                      type="button"
+                      className="drafts-sync-notice-link"
+                      data-testid={`drafts-sync-auth-action-${notice.accountId}`}
+                      onClick={() => {
+                        if (targetAcct && onReconnectAccount) {
+                          onReconnectAccount(targetAcct);
+                        } else {
+                          onOpenDraftSyncSettings?.();
+                        }
+                      }}
+                    >
+                      {targetAcct && onReconnectAccount ? "Reconnect" : "Settings"}
+                    </button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {totalCount === 0 ? (
           <div className="drafts-empty-state" data-testid="drafts-empty-state">
             <div className="drafts-empty-inner">
               <div className="drafts-empty-icon" aria-hidden="true">
@@ -464,12 +1245,27 @@ export function DraftsView({
               </button>
             </div>
           </div>
+        ) : selectedScheduled ? (
+          renderScheduledPreview(selectedScheduled)
         ) : !selectedDraft ? (
-          <div className="drafts-empty-state" data-testid="drafts-preview-filter-empty">
+          <div
+            className="drafts-empty-state"
+            data-testid={
+              filter === "scheduled"
+                ? "drafts-scheduled-empty"
+                : "drafts-preview-filter-empty"
+            }
+          >
             <div className="drafts-empty-inner">
-              <h2 className="drafts-empty-title">No matching drafts</h2>
+              <h2 className="drafts-empty-title">
+                {filter === "scheduled"
+                  ? "No scheduled messages"
+                  : "No matching drafts"}
+              </h2>
               <p className="drafts-empty-copy">
-                Try switching the Show filter back to All to see your saved drafts.
+                {filter === "scheduled"
+                  ? "Messages you schedule with Send later appear here until they are sent."
+                  : "Try switching the Show filter back to All to see your saved drafts."}
               </p>
               <button
                 type="button"
@@ -510,89 +1306,120 @@ export function DraftsView({
               />
             </div>
 
-            {selectedDraft.hasConflict && (
-              <div
-                className="draft-conflict-panel"
-                role="region"
-                aria-label="Draft conflict resolution"
-                data-testid="draft-conflict-panel"
-              >
-                <h2 className="draft-conflict-title">
-                  <Icon name="warning" size={14} />
-                  <span>
-                    {selectedDraft.conflictSnapshot
-                      ? "This draft was edited elsewhere"
-                      : "This draft is open in another window"}
-                  </span>
-                </h2>
-                <p className="draft-conflict-desc">
-                  Choose which version to keep, or keep both as separate drafts. Nothing is
-                  overwritten without your choice.
-                </p>
+            {selectedDraft.hasConflict && (() => {
+              const gmailConflict = selectedDraft.gmailConflict;
+              const isGmailConflict = Boolean(gmailConflict);
+              const localAttachCount = selectedDraft.attachments?.length ?? 0;
+              const remoteAttachCount = gmailConflict?.attachments?.length ?? 0;
+              return (
+                <div
+                  className="draft-conflict-panel"
+                  role="region"
+                  aria-label="Draft conflict resolution"
+                  data-testid="draft-conflict-panel"
+                  data-gmail-conflict={isGmailConflict ? "true" : undefined}
+                >
+                  <h2 className="draft-conflict-title">
+                    <Icon name="warning" size={14} />
+                    <span>
+                      {isGmailConflict
+                        ? "This draft was changed in Gmail"
+                        : selectedDraft.conflictSnapshot
+                          ? "This draft was edited elsewhere"
+                          : "This draft is open in another window"}
+                    </span>
+                  </h2>
+                  <p className="draft-conflict-desc">
+                    Choose which version to keep, or keep both as separate drafts. Nothing is
+                    overwritten without your choice.
+                  </p>
 
-                <div className="draft-conflict-versions">
-                  <div className="draft-conflict-version">
-                    <div className="draft-conflict-version-head">
-                      <span>This version</span>
-                      <span className="draft-conflict-version-time">
-                        {formatDraftEditedTime(selectedDraft.updatedAt)}
-                      </span>
+                  <div className="draft-conflict-versions">
+                    <div className="draft-conflict-version">
+                      <div className="draft-conflict-version-head">
+                        <span>{isGmailConflict ? `This ${deviceNoun()}` : "This version"}</span>
+                        <span className="draft-conflict-version-time">
+                          {formatDraftEditedTime(selectedDraft.updatedAt)}
+                        </span>
+                      </div>
+                      <div className="draft-conflict-version-body">
+                        {selectedDraft.bodyText.trim() || "(Empty draft)"}
+                      </div>
+                      {isGmailConflict && localAttachCount > 0 && (
+                        <span className="draft-conflict-version-meta">
+                          <Icon name="paperclip" size={12} />
+                          <span>
+                            {localAttachCount} attachment{localAttachCount === 1 ? "" : "s"}
+                          </span>
+                        </span>
+                      )}
+                      <div>
+                        <button
+                          type="button"
+                          className="draft-btn"
+                          data-testid="conflict-keep-this"
+                          onClick={() => onResolveConflict(selectedDraft, "keep_this")}
+                        >
+                          Keep this version
+                        </button>
+                      </div>
                     </div>
-                    <div className="draft-conflict-version-body">
-                      {selectedDraft.bodyText.trim() || "(Empty draft)"}
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        className="draft-btn"
-                        data-testid="conflict-keep-this"
-                        onClick={() => onResolveConflict(selectedDraft, "keep_this")}
-                      >
-                        Keep this version
-                      </button>
+
+                    <div className="draft-conflict-version">
+                      <div className="draft-conflict-version-head">
+                        <span>
+                          {isGmailConflict
+                            ? "Gmail"
+                            : selectedDraft.conflictSnapshot?.sourceLabel || "Other window"}
+                        </span>
+                        <span className="draft-conflict-version-time">
+                          {gmailConflict
+                            ? formatDraftEditedTime(gmailConflict.updatedAtMs)
+                            : selectedDraft.conflictSnapshot
+                              ? formatDraftEditedTime(selectedDraft.conflictSnapshot.updatedAt)
+                              : "Open now"}
+                        </span>
+                      </div>
+                      <div className="draft-conflict-version-body">
+                        {gmailConflict
+                          ? gmailConflict.bodyText.trim() || "(Empty draft)"
+                          : selectedDraft.conflictSnapshot?.bodyText.trim() ||
+                            "This draft is currently open in another window. Choose Keep other version to preserve that copy."}
+                      </div>
+                      {isGmailConflict && remoteAttachCount > 0 && (
+                        <span className="draft-conflict-version-meta">
+                          <Icon name="paperclip" size={12} />
+                          <span>
+                            {remoteAttachCount} attachment{remoteAttachCount === 1 ? "" : "s"}
+                          </span>
+                        </span>
+                      )}
+                      <div>
+                        <button
+                          type="button"
+                          className="draft-btn draft-btn-primary"
+                          data-testid="conflict-keep-other"
+                          onClick={() => onResolveConflict(selectedDraft, "keep_other")}
+                        >
+                          {isGmailConflict ? "Keep Gmail version" : "Keep other version"}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="draft-conflict-version">
-                    <div className="draft-conflict-version-head">
-                      <span>
-                        {selectedDraft.conflictSnapshot?.sourceLabel || "Other window"}
-                      </span>
-                      <span className="draft-conflict-version-time">
-                        {selectedDraft.conflictSnapshot
-                          ? formatDraftEditedTime(selectedDraft.conflictSnapshot.updatedAt)
-                          : "Open now"}
-                      </span>
-                    </div>
-                    <div className="draft-conflict-version-body">
-                      {selectedDraft.conflictSnapshot?.bodyText.trim() ||
-                        "This draft is currently open in another window. Choose Keep other version to preserve that copy."}
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        className="draft-btn draft-btn-primary"
-                        data-testid="conflict-keep-other"
-                        onClick={() => onResolveConflict(selectedDraft, "keep_other")}
-                      >
-                        Keep other version
-                      </button>
-                    </div>
+                  <div className="draft-conflict-both-row">
+                    <button
+                      type="button"
+                      className="draft-btn"
+                      data-testid="conflict-keep-both"
+                      onClick={() => onResolveConflict(selectedDraft, "keep_both")}
+                    >
+                      Keep both
+                    </button>
                   </div>
                 </div>
-
-                <div className="draft-conflict-both-row">
-                  <button
-                    type="button"
-                    className="draft-btn"
-                    data-testid="conflict-keep-both"
-                    onClick={() => onResolveConflict(selectedDraft, "keep_both")}
-                  >
-                    Keep both
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {selectedDraft.sendFailureNotice && (
               <div
@@ -676,10 +1503,11 @@ export function DraftsView({
               )}
 
               <div className="draft-preview-foot">
-                <span className="draft-preview-status">
-                  {selectedDraft.pendingAiReply
-                    ? "Nothing is sent until you review and press Send."
-                    : "Saved locally"}
+                <span
+                  className={`draft-preview-status${selectedDraftFooterStatus?.warn ? " is-warn" : ""}`}
+                  data-testid="draft-preview-footer-status"
+                >
+                  {selectedDraftFooterStatus?.text ?? savedOnDeviceLabel()}
                 </span>
                 <span className="drafts-pane-spacer" />
                 <button

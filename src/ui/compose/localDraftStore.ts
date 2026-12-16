@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type {
   DraftAttachmentItem,
   DraftTone,
+  EmailAddress,
+  PulledGmailDraft,
   UndoQueuedSendResult,
 } from "../../contracts/types";
 import {
@@ -15,6 +17,7 @@ import { extractQuotedForwardFromHtml } from "./composeHtml";
 import {
   DEFAULT_DRAFT_TONE,
   formatEmailAddresses,
+  parseRecipientList,
   type ReplyMode,
 } from "./helpers";
 import {
@@ -27,12 +30,47 @@ export type { DraftAttachmentMeta };
 
 export type DraftOrigin = "ai-drafted" | "ai-assisted" | "hand-written";
 export type DraftSaveStatus = "idle" | "saving" | "saved" | "error";
+export type DraftSyncStatus =
+  | "idle"
+  | "syncing"
+  | "synced"
+  | "offline"
+  | "too_large"
+  | "auth_error"
+  | "error";
 
 export interface DraftConflictSnapshot {
   updatedAt: number;
   bodyText: string;
   bodyHtml?: string;
   sourceLabel?: string;
+}
+
+/** Remote Gmail draft conflict snapshot stored in IndexedDB (metadata only, ZERO attachment bytes). */
+export interface GmailDraftConflictSnapshot {
+  gmailDraftId: string;
+  gmailMessageId: string;
+  toRaw: string;
+  ccRaw: string;
+  bccRaw: string;
+  subject: string;
+  bodyText: string;
+  bodyHtml?: string;
+  attachments?: DraftAttachmentMeta[];
+  remoteDraftStorageId?: string;
+  updatedAtMs: number;
+  detectedAtMs: number;
+}
+
+export interface LocalDraftSyncMeta {
+  gmailDraftId?: string;
+  lastSyncedGmailMessageId?: string;
+  lastSyncedAtMs?: number;
+  lastSyncedContentHash?: string;
+  localDirtySinceSync?: boolean;
+  syncStatus: DraftSyncStatus;
+  syncError?: string;
+  gmailConflict?: GmailDraftConflictSnapshot;
 }
 
 /** Persisted compose modal draft record (backward-compatible; no IDB schema bump). */
@@ -55,6 +93,14 @@ export interface ComposeLocalDraft {
   mailtoNotice?: string;
   sendFailureNotice?: string;
   attachments?: DraftAttachmentMeta[];
+  gmailDraftId?: string;
+  lastSyncedGmailMessageId?: string;
+  lastSyncedAtMs?: number;
+  lastSyncedContentHash?: string;
+  localDirtySinceSync?: boolean;
+  syncStatus?: DraftSyncStatus;
+  syncError?: string;
+  gmailConflict?: GmailDraftConflictSnapshot;
 }
 
 /** Persisted reply/reply-all/forward draft record (backward-compatible; no IDB schema bump). */
@@ -80,6 +126,14 @@ export interface ReplyLocalDraft {
   conflictSnapshot?: DraftConflictSnapshot;
   sendFailureNotice?: string;
   attachments?: DraftAttachmentMeta[];
+  gmailDraftId?: string;
+  lastSyncedGmailMessageId?: string;
+  lastSyncedAtMs?: number;
+  lastSyncedContentHash?: string;
+  localDirtySinceSync?: boolean;
+  syncStatus?: DraftSyncStatus;
+  syncError?: string;
+  gmailConflict?: GmailDraftConflictSnapshot;
 }
 
 export interface LocalDraftListEntry {
@@ -101,6 +155,13 @@ export interface LocalDraftListEntry {
   replyMode?: ReplyMode;
   hasConflict: boolean;
   conflictSnapshot?: DraftConflictSnapshot;
+  gmailConflict?: GmailDraftConflictSnapshot;
+  gmailDraftId?: string;
+  lastSyncedGmailMessageId?: string;
+  lastSyncedAtMs?: number;
+  localDirtySinceSync?: boolean;
+  syncStatus?: DraftSyncStatus;
+  syncError?: string;
   attachments?: DraftAttachmentMeta[];
   attachmentCount?: number;
   hasAttachments?: boolean;
@@ -401,16 +462,467 @@ export function acquireDraft<T>(id: string, owner: string, timeoutMs = IDB_TRANS
     timeoutMs,
   );
 }
+const DRAFT_SYNC_STATUS_VALUES: ReadonlySet<string> = new Set([
+  "idle",
+  "syncing",
+  "synced",
+  "offline",
+  "too_large",
+  "auth_error",
+  "error",
+]);
+
+function isValidDraftSyncStatus(value: unknown): value is DraftSyncStatus {
+  return typeof value === "string" && DRAFT_SYNC_STATUS_VALUES.has(value);
+}
+
+function isValidGmailConflictSnapshot(
+  value: unknown,
+): value is GmailDraftConflictSnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const c = value as Partial<GmailDraftConflictSnapshot>;
+  return (
+    typeof c.gmailDraftId === "string" &&
+    c.gmailDraftId.length > 0 &&
+    typeof c.gmailMessageId === "string" &&
+    c.gmailMessageId.length > 0 &&
+    typeof c.subject === "string" &&
+    typeof c.bodyText === "string" &&
+    typeof c.updatedAtMs === "number" &&
+    Number.isFinite(c.updatedAtMs)
+  );
+}
+
+export interface NormalizedDraftHashAttachmentInput {
+  id?: string;
+  sha256?: string | null;
+  filename?: string;
+  file_name?: string;
+  inline?: boolean;
+  is_inline?: boolean;
+  sizeBytes?: number;
+  size?: number;
+}
+
+export interface NormalizedDraftHashInput {
+  toRaw?: string;
+  to?: string | EmailAddress[];
+  ccRaw?: string;
+  cc?: string | EmailAddress[];
+  bccRaw?: string;
+  bcc?: string | EmailAddress[];
+  subject?: string;
+  bodyText?: string;
+  body?: string;
+  bodyHtml?: string | null;
+  quotedForwardHtml?: string | null;
+  attachments?: readonly (
+    | DraftAttachmentMeta
+    | DraftAttachmentItem
+    | NormalizedDraftHashAttachmentInput
+  )[];
+}
+
+export interface ComputeNormalizedDraftHashOptions {
+  /** Optional map of attachment ID -> sha256 hex digest when comparing against remote attachments. */
+  attachmentSha256ById?: Record<string, string>;
+  /** When false, ignores sha256 on attachments (used when one side lacks sha256 metadata). */
+  includeSha256?: boolean;
+}
+
+function normalizeRecipientField(
+  rawOrAddrs: string | EmailAddress[] | undefined,
+): string {
+  if (!rawOrAddrs) return "";
+  if (Array.isArray(rawOrAddrs)) {
+    const unique = new Set<string>();
+    for (const addr of rawOrAddrs) {
+      const email = addr?.email?.trim().toLowerCase();
+      if (email) unique.add(email);
+    }
+    return Array.from(unique).sort().join(",");
+  }
+  const trimmed = rawOrAddrs.trim();
+  if (!trimmed) return "";
+  const parsed = parseRecipientList(trimmed);
+  const tokens = new Set<string>();
+  for (const addr of parsed.addresses) {
+    tokens.add(addr.email.trim().toLowerCase());
+  }
+  for (const invalid of parsed.invalid) {
+    const clean = invalid.trim().toLowerCase();
+    if (clean) tokens.add(`!${clean}`);
+  }
+  return Array.from(tokens).sort().join(",");
+}
+
+function normalizePlainTextForHash(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .join("\n")
+    .trim();
+}
+
+const RICH_HTML_TAG_PATTERN =
+  /<(b|strong|i|em|u|s|del|strike|a|ul|ol|li|blockquote|h[1-6]|code|pre|img|table|thead|tbody|tr|td|th|hr)\b/i;
+const RICH_HTML_STYLE_PATTERN =
+  /\bstyle\s*=\s*["'][^"']*(?:font-weight|font-style|text-decoration|color|background|font-size|font-family|text-align)/i;
+
+function normalizeInlineImgTag(fullTag: string): string {
+  const attr = (name: string): string => {
+    const re = new RegExp(
+      `\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+      "i",
+    );
+    const match = fullTag.match(re);
+    return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+  };
+  const rawCid = attr("data-hearth-cid");
+  const rawSrc = attr("src");
+  let cid = rawCid.replace(/^<|>$/g, "").toLowerCase();
+  if (!cid && /^cid:/i.test(rawSrc)) {
+    cid = rawSrc.slice(4).replace(/^<|>$/g, "").trim().toLowerCase();
+  }
+  const alt = attr("alt").replace(/\s+/g, " ");
+  const width = attr("width");
+  const filename = attr("data-hearth-filename").toLowerCase();
+  return `<img cid="${cid}" alt="${alt}" width="${width}" fn="${filename}">`;
+}
+
+function normalizeBodyForHash(
+  bodyText: string,
+  bodyHtml?: string | null,
+  quotedForwardHtml?: string | null,
+): string {
+  const normalizedPlain = normalizePlainTextForHash(bodyText);
+  const combinedHtml = [bodyHtml ?? "", quotedForwardHtml ?? ""]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join("\n");
+
+  if (!combinedHtml) {
+    return `txt:${normalizedPlain}`;
+  }
+
+  // If HTML contains no meaningful rich formatting or inline images (e.g. plain text
+  // wrapped in <div> or <p> by Gmail vs TipTap), compare on normalized plain text
+  // so identical edits on both sides resolve silently (AC 78).
+  if (
+    !RICH_HTML_TAG_PATTERN.test(combinedHtml) &&
+    !RICH_HTML_STYLE_PATTERN.test(combinedHtml)
+  ) {
+    return `txt:${normalizedPlain}`;
+  }
+
+  const normalizedHtml = combinedHtml
+    .replace(/\r\n?/g, "\n")
+    .replace(/<img\b[^>]*>/gi, normalizeInlineImgTag)
+    .replace(/<(\/?)b\b([^>]*)>/gi, "<$1strong$2>")
+    .replace(/<(\/?)i\b([^>]*)>/gi, "<$1em$2>")
+    .replace(/<br\s*\/?>/gi, "<br>")
+    .replace(/\s+\b(?:class|dir|data-hearth-attachment-id|data-hearth-natural-width|data-hearth-natural-height|data-hearth-size-preset)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/>\s+</g, "><")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+
+  return `html:${normalizedHtml}|txt:${normalizedPlain}`;
+}
+
+function fnv1a32(input: string, seed: number): string {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * Computes a deterministic, synchronous normalized content hash for a local or remote draft.
+ * Normalizes recipients (lowercased, trimmed, sorted), subject, body HTML/plain text,
+ * and sorted attachment SHA-256s / filenames / inline flags (AC 78).
+ */
+export function computeNormalizedDraftContentHash(
+  draft: NormalizedDraftHashInput,
+  options?: ComputeNormalizedDraftHashOptions,
+): string {
+  const toNorm = normalizeRecipientField(
+    draft.toRaw !== undefined ? draft.toRaw : draft.to,
+  );
+  const ccNorm = normalizeRecipientField(
+    draft.ccRaw !== undefined ? draft.ccRaw : draft.cc,
+  );
+  const bccNorm = normalizeRecipientField(
+    draft.bccRaw !== undefined ? draft.bccRaw : draft.bcc,
+  );
+  const subjectNorm = (draft.subject ?? "").trim().replace(/\s+/g, " ");
+  const bodyNorm = normalizeBodyForHash(
+    draft.bodyText ?? draft.body ?? "",
+    draft.bodyHtml,
+    draft.quotedForwardHtml,
+  );
+
+  const includeSha = options?.includeSha256 !== false;
+  const shaMap = options?.attachmentSha256ById;
+  const attachmentParts: string[] = [];
+  if (Array.isArray(draft.attachments)) {
+    for (const raw of draft.attachments) {
+      const item = raw as NormalizedDraftHashAttachmentInput;
+      const inline = Boolean(item.inline ?? item.is_inline) ? "1" : "0";
+      const filename = (item.filename ?? item.file_name ?? "")
+        .trim()
+        .toLowerCase();
+      const size =
+        typeof item.sizeBytes === "number"
+          ? item.sizeBytes
+          : typeof item.size === "number"
+            ? item.size
+            : 0;
+      const rawSha =
+        (typeof item.sha256 === "string" && item.sha256.trim()) ||
+        (item.id && shaMap?.[item.id]?.trim()) ||
+        "";
+      const shaPart = includeSha && rawSha ? rawSha.toLowerCase() : "";
+      attachmentParts.push(`${inline}:${filename}:${size}:${shaPart}`);
+    }
+  }
+  attachmentParts.sort();
+
+  const canonical = JSON.stringify([
+    toNorm,
+    ccNorm,
+    bccNorm,
+    subjectNorm,
+    bodyNorm,
+    attachmentParts,
+  ]);
+  return `${fnv1a32(canonical, 0x811c9dc5)}${fnv1a32(canonical, 0x9e3779b1)}`;
+}
+
+/** Alias matching architecture doc naming. */
+export const computeDraftContentHash = computeNormalizedDraftContentHash;
+
+/**
+ * Compares two drafts for normalized content equivalence (AC 78 / AC 109 dedup).
+ * Uses attachment SHA-256 digests when both sides have them; otherwise falls back to
+ * inline flag + normalized filename + byte size so metadata-only local drafts match
+ * pulled Gmail drafts cleanly.
+ */
+export function areDraftContentsEquivalent(
+  left: NormalizedDraftHashInput,
+  right: NormalizedDraftHashInput,
+  options?: {
+    leftSha256ById?: Record<string, string>;
+    rightSha256ById?: Record<string, string>;
+  },
+): boolean {
+  const leftAtts = left.attachments ?? [];
+  const rightAtts = right.attachments ?? [];
+  if (leftAtts.length !== rightAtts.length) return false;
+
+  const hasAllSha = (
+    atts: readonly (
+      | DraftAttachmentMeta
+      | DraftAttachmentItem
+      | NormalizedDraftHashAttachmentInput
+    )[],
+    map?: Record<string, string>,
+  ): boolean =>
+    atts.every((raw) => {
+      const item = raw as NormalizedDraftHashAttachmentInput;
+      return Boolean(
+        (typeof item.sha256 === "string" && item.sha256.trim()) ||
+          (item.id && map?.[item.id]?.trim()),
+      );
+    });
+
+  const compareSha =
+    leftAtts.length > 0 &&
+    hasAllSha(leftAtts, options?.leftSha256ById) &&
+    hasAllSha(rightAtts, options?.rightSha256ById);
+
+  const leftHash = computeNormalizedDraftContentHash(left, {
+    attachmentSha256ById: options?.leftSha256ById,
+    includeSha256: compareSha,
+  });
+  const rightHash = computeNormalizedDraftContentHash(right, {
+    attachmentSha256ById: options?.rightSha256ById,
+    includeSha256: compareSha,
+  });
+  return leftHash === rightHash;
+}
+
+const SYNC_METADATA_KEYS = [
+  "gmailDraftId",
+  "lastSyncedGmailMessageId",
+  "lastSyncedAtMs",
+  "lastSyncedContentHash",
+  "localDirtySinceSync",
+  "syncStatus",
+  "syncError",
+  "gmailConflict",
+] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasAnySyncMetadata(record: unknown): boolean {
+  if (!isPlainObject(record)) return false;
+  return SYNC_METADATA_KEYS.some((key) => record[key] !== undefined);
+}
+
+function extractSyncMetaFromRecord(record: unknown): LocalDraftSyncMeta {
+  if (!isPlainObject(record)) {
+    return { syncStatus: "idle" };
+  }
+  const syncStatus = isValidDraftSyncStatus(record.syncStatus)
+    ? record.syncStatus
+    : "idle";
+  const gmailDraftId =
+    typeof record.gmailDraftId === "string" && record.gmailDraftId.trim().length > 0
+      ? record.gmailDraftId
+      : undefined;
+  const lastSyncedGmailMessageId =
+    typeof record.lastSyncedGmailMessageId === "string" &&
+    record.lastSyncedGmailMessageId.trim().length > 0
+      ? record.lastSyncedGmailMessageId
+      : undefined;
+  const lastSyncedAtMs =
+    typeof record.lastSyncedAtMs === "number" &&
+    Number.isFinite(record.lastSyncedAtMs)
+      ? record.lastSyncedAtMs
+      : undefined;
+  const lastSyncedContentHash =
+    typeof record.lastSyncedContentHash === "string" &&
+    record.lastSyncedContentHash.length > 0
+      ? record.lastSyncedContentHash
+      : undefined;
+  const localDirtySinceSync =
+    typeof record.localDirtySinceSync === "boolean"
+      ? record.localDirtySinceSync
+      : undefined;
+  const syncError =
+    typeof record.syncError === "string" && record.syncError.trim().length > 0
+      ? record.syncError
+      : undefined;
+  const gmailConflict = isValidGmailConflictSnapshot(record.gmailConflict)
+    ? record.gmailConflict
+    : undefined;
+  return {
+    ...(gmailDraftId !== undefined ? { gmailDraftId } : {}),
+    ...(lastSyncedGmailMessageId !== undefined
+      ? { lastSyncedGmailMessageId }
+      : {}),
+    ...(lastSyncedAtMs !== undefined ? { lastSyncedAtMs } : {}),
+    ...(lastSyncedContentHash !== undefined ? { lastSyncedContentHash } : {}),
+    ...(localDirtySinceSync !== undefined ? { localDirtySinceSync } : {}),
+    syncStatus,
+    ...(syncError !== undefined ? { syncError } : {}),
+    ...(gmailConflict !== undefined ? { gmailConflict } : {}),
+  };
+}
+
+function syncMetaEquals(a: LocalDraftSyncMeta, b: LocalDraftSyncMeta): boolean {
+  return (
+    a.gmailDraftId === b.gmailDraftId &&
+    a.lastSyncedGmailMessageId === b.lastSyncedGmailMessageId &&
+    a.lastSyncedAtMs === b.lastSyncedAtMs &&
+    a.lastSyncedContentHash === b.lastSyncedContentHash &&
+    a.localDirtySinceSync === b.localDirtySinceSync &&
+    a.syncStatus === b.syncStatus &&
+    a.syncError === b.syncError &&
+    JSON.stringify(a.gmailConflict ?? null) ===
+      JSON.stringify(b.gmailConflict ?? null)
+  );
+}
+
+function mergeSyncMetadataForEditorWrite<T>(existing: unknown, incoming: T): T {
+  if (!isPlainObject(incoming)) return incoming;
+  const existingHasSync = hasAnySyncMetadata(existing);
+  const incomingHasSync = hasAnySyncMetadata(incoming);
+  if (!existingHasSync && !incomingHasSync) {
+    return incoming;
+  }
+
+  const merged: Record<string, unknown> = { ...incoming };
+  if (isPlainObject(existing)) {
+    for (const key of SYNC_METADATA_KEYS) {
+      if (merged[key] === undefined && existing[key] !== undefined) {
+        merged[key] = existing[key];
+      }
+    }
+  }
+
+  const nextHash = computeNormalizedDraftContentHash(
+    merged as NormalizedDraftHashInput,
+  );
+  if (merged.pendingAiReply === true) {
+    merged.localDirtySinceSync = false;
+  } else if (typeof incoming.localDirtySinceSync === "boolean") {
+    merged.localDirtySinceSync = incoming.localDirtySinceSync;
+  } else if (
+    typeof merged.lastSyncedContentHash === "string" &&
+    merged.lastSyncedContentHash.length > 0
+  ) {
+    merged.localDirtySinceSync = nextHash !== merged.lastSyncedContentHash;
+  } else {
+    merged.localDirtySinceSync = true;
+  }
+
+  // If the user edited a previously too-large draft, allow re-evaluation on next push.
+  if (merged.localDirtySinceSync === true && merged.syncStatus === "too_large") {
+    merged.syncStatus = "idle";
+    delete merged.syncError;
+  }
+
+  return merged as T;
+}
+
+function stripSyncMetadataForAccountMigration<T>(
+  sourceExisting: unknown,
+  incoming: T,
+): T {
+  if (!isPlainObject(incoming)) return incoming;
+  const hadSync =
+    hasAnySyncMetadata(sourceExisting) || hasAnySyncMetadata(incoming);
+  if (!hadSync) return incoming;
+  const cleaned: Record<string, unknown> = { ...incoming };
+  for (const key of SYNC_METADATA_KEYS) {
+    delete cleaned[key];
+  }
+  cleaned.localDirtySinceSync = true;
+  return cleaned as T;
+}
+
 export async function mutateOwnedDraft<T>(id: string, owner: string, value: T | undefined, action: "write" | "delete" | "renew" | "release") {
   const ok = await transaction<boolean>("readwrite", (s, done) => {
     const r = s.get(leaseKey(id));
     r.onsuccess = () => {
       if (!valid(r.result as Lease | undefined, owner)) { done(false); return; }
-      if (action === "release") s.delete(leaseKey(id));
-      else {
-        s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(id));
-        if (action === "write") s.put(value, id);
-        if (action === "delete") { s.delete(id); s.delete(sendKey(id)); }
+      if (action === "release") {
+        s.delete(leaseKey(id));
+        done(true);
+        return;
+      }
+      s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(id));
+      if (action === "write") {
+        const existingReq = s.get(id);
+        existingReq.onsuccess = () => {
+          const merged = mergeSyncMetadataForEditorWrite(
+            existingReq.result,
+            value,
+          );
+          s.put(merged, id);
+          done(true);
+        };
+        return;
+      }
+      if (action === "delete") {
+        s.delete(id);
+        s.delete(sendKey(id));
       }
       done(true);
     };
@@ -429,10 +941,13 @@ export async function beginOwnedSend<T>(id: string, owner: string, value: T) {
       const pending = s.get(sendKey(id));
       pending.onsuccess = () => {
         if (pending.result) { done(false); return; }
-        s.put(value, id);
-        s.put(true, sendKey(id));
-        s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(id));
-        done(true);
+        const existingReq = s.get(id);
+        existingReq.onsuccess = () => {
+          s.put(mergeSyncMetadataForEditorWrite(existingReq.result, value), id);
+          s.put(true, sendKey(id));
+          s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(id));
+          done(true);
+        };
       };
     };
   });
@@ -449,28 +964,88 @@ export function recoverOwnedSend(id: string, owner: string) {
     };
   });
 }
-export async function migrateOwnedDraft<T>(source: string, destination: string, owner: string, value: T, persist: boolean) {
-  const ok = await transaction<boolean>("readwrite", (s, done) => {
+
+export interface MigrateOwnedDraftResult {
+  ok: boolean;
+  previousGmailDraft?: {
+    accountId: string;
+    gmailDraftId: string;
+  };
+}
+
+/**
+ * Atomically moves a compose draft to another account, stripping any Gmail sync
+ * linkage from the previous account and returning `previousGmailDraft` if the
+ * caller should clean up the orphaned remote Gmail draft on the old account.
+ */
+export async function migrateOwnedDraftWithMeta<T>(
+  source: string,
+  destination: string,
+  owner: string,
+  value: T,
+  persist: boolean,
+): Promise<MigrateOwnedDraftResult> {
+  const res = await transaction<MigrateOwnedDraftResult>("readwrite", (s, done) => {
     const lock = s.get(leaseKey(source));
     lock.onsuccess = () => {
-      if (!valid(lock.result as Lease | undefined, owner)) { done(false); return; }
+      if (!valid(lock.result as Lease | undefined, owner)) { done({ ok: false }); return; }
       const targetLock = s.get(leaseKey(destination));
       targetLock.onsuccess = () => {
         const lease = targetLock.result as Lease | undefined;
-        if (lease && lease.expires > Date.now() && lease.owner !== owner) { done(false); return; }
+        if (lease && lease.expires > Date.now() && lease.owner !== owner) { done({ ok: false }); return; }
         const target = s.get(destination);
         target.onsuccess = () => {
-          if (target.result !== undefined) { done(false); return; }
-          if (persist) s.put(value, destination);
-          s.delete(source); s.delete(leaseKey(source));
-          s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(destination));
-          done(true);
+          if (target.result !== undefined) { done({ ok: false }); return; }
+          const sourceRead = s.get(source);
+          sourceRead.onsuccess = () => {
+            const sourceExisting = sourceRead.result;
+            let previousGmailDraft:
+              | { accountId: string; gmailDraftId: string }
+              | undefined;
+            if (
+              isPlainObject(sourceExisting) &&
+              typeof sourceExisting.gmailDraftId === "string" &&
+              sourceExisting.gmailDraftId.trim().length > 0
+            ) {
+              const sourceParts = parseDraftKeyParts(source);
+              const prevAccountId =
+                sourceParts?.[1] ||
+                (typeof sourceExisting.accountId === "string"
+                  ? sourceExisting.accountId
+                  : "");
+              if (prevAccountId) {
+                previousGmailDraft = {
+                  accountId: prevAccountId,
+                  gmailDraftId: sourceExisting.gmailDraftId,
+                };
+              }
+            }
+            if (persist) {
+              const cleaned = stripSyncMetadataForAccountMigration(
+                sourceExisting,
+                value,
+              );
+              s.put(cleaned, destination);
+            }
+            s.delete(source);
+            s.delete(leaseKey(source));
+            s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(destination));
+            done({
+              ok: true,
+              ...(previousGmailDraft ? { previousGmailDraft } : {}),
+            });
+          };
         };
       };
     };
   });
-  if (ok) notifyLocalDraftsChanged();
-  return ok;
+  if (res.ok) notifyLocalDraftsChanged();
+  return res;
+}
+
+export async function migrateOwnedDraft<T>(source: string, destination: string, owner: string, value: T, persist: boolean) {
+  const res = await migrateOwnedDraftWithMeta(source, destination, owner, value, persist);
+  return res.ok;
 }
 
 type DraftSession = {
@@ -527,6 +1102,14 @@ export function useLocalDraft<T>(
   const [saveStatus, setSaveStatus] = useState<DraftSaveStatus>("idle");
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [conflictDetected, setConflictDetected] = useState(false);
+  const [syncMeta, setSyncMeta] = useState<LocalDraftSyncMeta>({ syncStatus: "idle" });
+  const syncMetaRef = useRef<LocalDraftSyncMeta>({ syncStatus: "idle" });
+  const updateSyncMeta = (next: LocalDraftSyncMeta) => {
+    if (!syncMetaEquals(syncMetaRef.current, next)) {
+      syncMetaRef.current = next;
+      setSyncMeta(next);
+    }
+  };
   const pendingRef = useRef(false);
   const busyRef = useRef(false);
   const latestValue = useRef(value);
@@ -566,6 +1149,7 @@ export function useLocalDraft<T>(
       setError(null);
       setLoadFailed(false);
       setConflictDetected(false);
+      updateSyncMeta({ syncStatus: "idle" });
       setReady(true);
       return () => {
         inactiveSession.alive = false;
@@ -589,6 +1173,7 @@ export function useLocalDraft<T>(
     busyRef.current = false; setBusy(false);
     pendingRef.current = false; setPendingSend(false);
     setSaveStatus("idle"); setLastSavedAt(null); setConflictDetected(false); setLoadFailed(false);
+    updateSyncMeta({ syncStatus: "idle" });
     baseline.current = JSON.stringify(latestValue.current); persisted.current = false;
     initialContentRef.current = initialContent; skipValue.current = null;
     if (!id) {
@@ -704,6 +1289,7 @@ export function useLocalDraft<T>(
             setLastSavedAt(restoredUpdatedAt);
             setSaveStatus("saved");
           }
+          updateSyncMeta(extractSyncMetaFromRecord(result.value));
           restoreRef.current(result.value);
         }
         usable.current = true;
@@ -762,6 +1348,9 @@ export function useLocalDraft<T>(
       resolveAttempt("error");
       currentSession.alive = false; active.current = false; usable.current = false; clearInterval(timer);
       localActiveOwners.delete(owner);
+      if (currentSession.alive) {
+        updateSyncMeta({ syncStatus: "idle" });
+      }
       if (!currentSession.released && (currentSession.acquired || currentSession.acquire)) {
         // Queue release immediately, but resolve the key after any pending migration.
         void transaction<void>("readwrite", (store) => {
@@ -773,6 +1362,25 @@ export function useLocalDraft<T>(
       }
     };
   }, [id, owner, isActive, retrySeq, loadTimeoutMs]);
+  useEffect(() => {
+    if (!isActive || !id) return;
+    let cancelled = false;
+    const refreshSyncMeta = () => {
+      const key = currentId.current;
+      if (!key || !active.current) return;
+      void readLocalDraft<unknown>(key)
+        .then((record) => {
+          if (cancelled || !active.current || currentId.current !== key) return;
+          updateSyncMeta(extractSyncMetaFromRecord(record));
+        })
+        .catch(() => {});
+    };
+    const unsubscribe = subscribeLocalDraftsChanged(refreshSyncMeta);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [id, isActive]);
   useEffect(() => {
     const key = currentId.current;
     if (!key || !ready || !owned || !usable.current || cleared.current || busy || pendingRef.current) return;
@@ -946,7 +1554,17 @@ export function useLocalDraft<T>(
         lock.onsuccess = () => {
           if (!valid(lock.result, owner)) { done(false); return; }
           if (shouldWrite) {
-            store.put(withUpdatedAt(currentVal, Date.now()), key);
+            const existingReq = store.get(key);
+            existingReq.onsuccess = () => {
+              const merged = mergeSyncMetadataForEditorWrite(
+                existingReq.result,
+                withUpdatedAt(currentVal, Date.now()),
+              );
+              store.put(merged, key);
+              store.delete(leaseKey(key));
+              done(true);
+            };
+            return;
           }
           store.delete(leaseKey(key));
           done(true);
@@ -1109,6 +1727,7 @@ export function useLocalDraft<T>(
     lastSavedAt,
     saveNow,
     conflictDetected,
+    syncMeta,
   };
 }
 
@@ -1283,8 +1902,12 @@ export function listAllLocalDrafts(
           const conflictSnapshot = isValidConflictSnapshot(val.conflictSnapshot)
             ? val.conflictSnapshot
             : undefined;
+          const syncMeta = extractSyncMetaFromRecord(val);
+          const gmailConflict = syncMeta.gmailConflict;
           const hasConflict =
-            Boolean(conflictSnapshot) || activeExternalLeases.has(record.id);
+            Boolean(conflictSnapshot) ||
+            Boolean(gmailConflict) ||
+            activeExternalLeases.has(record.id);
           const rawAttachments = Array.isArray(val.attachments)
             ? val.attachments
                 .filter(isValidDraftAttachmentMeta)
@@ -1317,6 +1940,25 @@ export function listAllLocalDrafts(
             ...(replyMode !== undefined ? { replyMode } : {}),
             hasConflict,
             ...(conflictSnapshot !== undefined ? { conflictSnapshot } : {}),
+            ...(gmailConflict !== undefined ? { gmailConflict } : {}),
+            ...(syncMeta.gmailDraftId !== undefined
+              ? { gmailDraftId: syncMeta.gmailDraftId }
+              : {}),
+            ...(syncMeta.lastSyncedGmailMessageId !== undefined
+              ? { lastSyncedGmailMessageId: syncMeta.lastSyncedGmailMessageId }
+              : {}),
+            ...(syncMeta.lastSyncedAtMs !== undefined
+              ? { lastSyncedAtMs: syncMeta.lastSyncedAtMs }
+              : {}),
+            ...(syncMeta.localDirtySinceSync !== undefined
+              ? { localDirtySinceSync: syncMeta.localDirtySinceSync }
+              : {}),
+            ...(val.syncStatus !== undefined && isValidDraftSyncStatus(val.syncStatus)
+              ? { syncStatus: val.syncStatus }
+              : {}),
+            ...(syncMeta.syncError !== undefined
+              ? { syncError: syncMeta.syncError }
+              : {}),
             ...(hasAttachments ? { attachments: rawAttachments } : {}),
             attachmentCount,
             hasAttachments,
@@ -1443,7 +2085,7 @@ function stripConflictField<T extends ComposeLocalDraft | ReplyLocalDraft>(
   draft: T,
   updatedAtFallback: number,
 ): T {
-  const { conflictSnapshot: _removed, ...rest } = draft;
+  const { conflictSnapshot: _removed, gmailConflict: _removedGmail, ...rest } = draft;
   return {
     ...rest,
     updatedAt:
@@ -1451,6 +2093,93 @@ function stripConflictField<T extends ComposeLocalDraft | ReplyLocalDraft>(
         ? draft.updatedAt
         : updatedAtFallback,
   } as T;
+}
+
+function applyGmailConflictSnapshotToDraft(
+  base: ComposeLocalDraft | ReplyLocalDraft,
+  conflict: GmailDraftConflictSnapshot,
+): ComposeLocalDraft | ReplyLocalDraft {
+  const cleaned = stripConflictField(base, conflict.updatedAtMs);
+  const remoteAttachments = Array.isArray(conflict.attachments)
+    ? conflict.attachments.map(sanitizeDraftAttachmentMeta)
+    : [];
+  const nextBodyHtml =
+    typeof conflict.bodyHtml === "string" && conflict.bodyHtml.trim().length > 0
+      ? conflict.bodyHtml
+      : undefined;
+
+  if (isComposeDraftRecord(cleaned)) {
+    const next: ComposeLocalDraft = {
+      ...cleaned,
+      toRaw: conflict.toRaw,
+      ccRaw: conflict.ccRaw,
+      bccRaw: conflict.bccRaw,
+      subject: conflict.subject,
+      bodyText: conflict.bodyText,
+      updatedAt: conflict.updatedAtMs,
+      gmailDraftId: conflict.gmailDraftId,
+      lastSyncedGmailMessageId: conflict.gmailMessageId,
+      lastSyncedAtMs: conflict.updatedAtMs,
+      localDirtySinceSync: false,
+      syncStatus: "synced",
+    };
+    delete next.syncError;
+    if (nextBodyHtml !== undefined) {
+      next.bodyHtml = nextBodyHtml;
+    } else {
+      delete next.bodyHtml;
+    }
+    if (remoteAttachments.length > 0) {
+      next.attachments = remoteAttachments;
+    } else {
+      delete next.attachments;
+    }
+    next.lastSyncedContentHash = computeNormalizedDraftContentHash(next);
+    return next;
+  }
+
+  const next: ReplyLocalDraft = {
+    ...cleaned,
+    to: conflict.toRaw,
+    cc: conflict.ccRaw,
+    bcc: conflict.bccRaw,
+    subject: conflict.subject,
+    body: conflict.bodyText,
+    updatedAt: conflict.updatedAtMs,
+    gmailDraftId: conflict.gmailDraftId,
+    lastSyncedGmailMessageId: conflict.gmailMessageId,
+    lastSyncedAtMs: conflict.updatedAtMs,
+    localDirtySinceSync: false,
+    syncStatus: "synced",
+  };
+  delete next.syncError;
+  if (nextBodyHtml !== undefined) {
+    next.bodyHtml = nextBodyHtml;
+  } else {
+    delete next.bodyHtml;
+  }
+  if (remoteAttachments.length > 0) {
+    next.attachments = remoteAttachments;
+  } else {
+    delete next.attachments;
+  }
+  next.lastSyncedContentHash = computeNormalizedDraftContentHash(next);
+  return next;
+}
+
+export interface ResolveDraftConflictResult {
+  keptId: string;
+  copyId?: string;
+  /** True when this conflict was a Gmail sync conflict. */
+  wasGmailConflict?: boolean;
+  /** Remote temp attachment storage ID to release (on `keep_this`). */
+  discardedRemoteStorageId?: string;
+  /** Remote temp attachment storage ID whose attachments should be adopted into `keptId` (on `keep_other`). */
+  adoptRemoteStorageId?: string;
+  /** Remote temp attachment storage ID whose attachments should be adopted into `copyId` (on `keep_both`). */
+  copyAdoptRemoteStorageId?: string;
+  /** Remote attachment metadata on the adopted remote version (for attachment ID remapping). */
+  remoteAttachments?: DraftAttachmentMeta[];
 }
 
 function applyConflictSnapshotToDraft(
@@ -1542,14 +2271,105 @@ export async function resolveDraftConflict(
     thisVersion?: ComposeLocalDraft | ReplyLocalDraft;
     otherVersion?: ComposeLocalDraft | ReplyLocalDraft;
   },
-): Promise<{ keptId: string; copyId?: string }> {
+): Promise<ResolveDraftConflictResult> {
   const now = Date.now();
-  const result = await transaction<{ keptId: string; copyId?: string }>(
+  const result = await transaction<ResolveDraftConflictResult>(
     "readwrite",
     (store, done) => {
       const read = store.get(id);
       read.onsuccess = () => {
         const existing = read.result as ComposeLocalDraft | ReplyLocalDraft | undefined;
+        const gmailConflict = existing?.gmailConflict;
+
+        if (gmailConflict) {
+          const cleanLocal = stripConflictField(options?.thisVersion ?? existing!, now);
+          const remoteAttachments = Array.isArray(gmailConflict.attachments)
+            ? gmailConflict.attachments.map(sanitizeDraftAttachmentMeta)
+            : [];
+
+          if (choice === "keep_this") {
+            const nextLocal: ComposeLocalDraft | ReplyLocalDraft = {
+              ...cleanLocal,
+              updatedAt: now,
+              gmailDraftId: gmailConflict.gmailDraftId,
+              lastSyncedGmailMessageId: gmailConflict.gmailMessageId,
+              localDirtySinceSync: true,
+              syncStatus: "idle",
+            };
+            delete nextLocal.syncError;
+            store.put(nextLocal, id);
+            done({
+              keptId: id,
+              wasGmailConflict: true,
+              ...(gmailConflict.remoteDraftStorageId
+                ? { discardedRemoteStorageId: gmailConflict.remoteDraftStorageId }
+                : {}),
+            });
+            return;
+          }
+
+          if (choice === "keep_other") {
+            const appliedRemote = applyGmailConflictSnapshotToDraft(
+              existing!,
+              gmailConflict,
+            );
+            store.put(appliedRemote, id);
+            done({
+              keptId: id,
+              wasGmailConflict: true,
+              ...(gmailConflict.remoteDraftStorageId
+                ? { adoptRemoteStorageId: gmailConflict.remoteDraftStorageId }
+                : {}),
+              ...(remoteAttachments.length > 0 ? { remoteAttachments } : {}),
+            });
+            return;
+          }
+
+          // keep_both: local version keeps `id` as an unlinked draft (will push as a NEW Gmail draft),
+          // while the Gmail version is saved under `copyId` linked to the existing Gmail draft.
+          const unlinkedLocal: ComposeLocalDraft | ReplyLocalDraft = {
+            ...cleanLocal,
+            updatedAt: now,
+            localDirtySinceSync: true,
+            syncStatus: "idle",
+          };
+          delete unlinkedLocal.gmailDraftId;
+          delete unlinkedLocal.lastSyncedGmailMessageId;
+          delete unlinkedLocal.lastSyncedAtMs;
+          delete unlinkedLocal.lastSyncedContentHash;
+          delete unlinkedLocal.syncError;
+          store.put(unlinkedLocal, id);
+
+          const appliedRemote = applyGmailConflictSnapshotToDraft(
+            existing!,
+            gmailConflict,
+          );
+          const fallbackAccount = isComposeDraftRecord(appliedRemote)
+            ? appliedRemote.accountId
+            : (appliedRemote.accountId ?? "");
+          const copyId = createCopyDraftId(id, fallbackAccount);
+          const copyValue = toComposeCopy(appliedRemote, fallbackAccount, now);
+          copyValue.gmailDraftId = gmailConflict.gmailDraftId;
+          copyValue.lastSyncedGmailMessageId = gmailConflict.gmailMessageId;
+          copyValue.lastSyncedAtMs = gmailConflict.updatedAtMs;
+          copyValue.lastSyncedContentHash =
+            computeNormalizedDraftContentHash(copyValue);
+          copyValue.localDirtySinceSync = false;
+          copyValue.syncStatus = "synced";
+          delete copyValue.syncError;
+          store.put(copyValue, copyId);
+          done({
+            keptId: id,
+            copyId,
+            wasGmailConflict: true,
+            ...(gmailConflict.remoteDraftStorageId
+              ? { copyAdoptRemoteStorageId: gmailConflict.remoteDraftStorageId }
+              : {}),
+            ...(remoteAttachments.length > 0 ? { remoteAttachments } : {}),
+          });
+          return;
+        }
+
         const baseThis = options?.thisVersion ?? existing;
         const baseOther =
           options?.otherVersion ??
@@ -1856,6 +2676,13 @@ export async function restoreQueuedSendToLocalDraft(
   const failureNotice =
     options?.sendFailureNotice?.trim() || undone.last_error?.trim() || undefined;
 
+  // Preserve `gmailDraftId` on undo-send (non-scheduled) so the live Gmail draft is updated
+  // rather than duplicated; strip it on canceled scheduled sends (AC 80).
+  const preservedGmailDraftId =
+    !undone.scheduled && undone.request.gmail_draft_id?.trim()
+      ? undone.request.gmail_draft_id.trim()
+      : undefined;
+
   const now = Date.now();
   const composeDraft: ComposeLocalDraft = {
     accountId: undone.account_id,
@@ -1869,6 +2696,8 @@ export async function restoreQueuedSendToLocalDraft(
     tone: DEFAULT_DRAFT_TONE,
     instruction: "",
     updatedAt: now,
+    ...(preservedGmailDraftId ? { gmailDraftId: preservedGmailDraftId } : {}),
+    localDirtySinceSync: true,
     ...(restoredAttachments.length > 0 ? { attachments: restoredAttachments } : {}),
     ...(failureNotice ? { sendFailureNotice: failureNotice } : {}),
   };
@@ -1886,6 +2715,8 @@ export async function restoreQueuedSendToLocalDraft(
     accountId: undone.account_id,
     subject: undone.request.subject,
     updatedAt: now,
+    ...(preservedGmailDraftId ? { gmailDraftId: preservedGmailDraftId } : {}),
+    localDirtySinceSync: true,
     ...(restoredAttachments.length > 0 ? { attachments: restoredAttachments } : {}),
     ...(failureNotice ? { sendFailureNotice: failureNotice } : {}),
   };
@@ -1903,4 +2734,654 @@ export async function restoreQueuedSendToLocalDraft(
     composeDraft,
     replyDraft,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: Atomic Gmail Draft Sync Store Helpers
+// ---------------------------------------------------------------------------
+
+export interface LocalDraftRecordEntry {
+  id: string;
+  accountId: string;
+  kind: "compose" | "reply";
+  threadId: string | null;
+  value: ComposeLocalDraft | ReplyLocalDraft;
+}
+
+/** Lists raw local draft records for a single account (used by `draftSyncManager`). */
+export function listAccountLocalDraftRecords(
+  accountId: string,
+  options?: { demo?: boolean },
+): Promise<LocalDraftRecordEntry[]> {
+  if (!globalThis.indexedDB || !accountId) {
+    return Promise.resolve([]);
+  }
+  const targetScope = options?.demo ? "demo" : "live";
+  return transaction<LocalDraftRecordEntry[]>("readonly", (store, done) => {
+    const rows: LocalDraftRecordEntry[] = [];
+    const cursor = store.openCursor();
+    cursor.onsuccess = () => {
+      const item = cursor.result;
+      if (!item) {
+        done(rows);
+        return;
+      }
+      if (typeof item.key === "string") {
+        const parts = parseDraftKeyParts(item.key);
+        if (
+          parts &&
+          parts[0] === targetScope &&
+          parts[1] === accountId &&
+          isPlainObject(item.value)
+        ) {
+          rows.push({
+            id: item.key,
+            accountId: parts[1],
+            kind: parts[2],
+            threadId: parts[2] === "reply" ? parts[3] : null,
+            value: item.value as unknown as ComposeLocalDraft | ReplyLocalDraft,
+          });
+        }
+      }
+      item.continue();
+    };
+  });
+}
+
+export interface PatchLocalDraftSyncStateInput {
+  gmailDraftId?: string | null;
+  lastSyncedGmailMessageId?: string | null;
+  lastSyncedAtMs?: number | null;
+  lastSyncedContentHash?: string | null;
+  localDirtySinceSync?: boolean;
+  syncStatus?: DraftSyncStatus;
+  syncError?: string | null;
+  gmailConflict?: GmailDraftConflictSnapshot | null;
+}
+
+/**
+ * Atomically patches Gmail sync metadata on a local draft without clobbering concurrent
+ * user edits. If `expectedContentHash` is provided and the current draft content diverged
+ * while a push was in flight, preserves `localDirtySinceSync: true`.
+ */
+export async function patchLocalDraftSyncState(
+  id: string,
+  patch: PatchLocalDraftSyncStateInput,
+  options?: { expectedContentHash?: string },
+): Promise<boolean> {
+  if (!globalThis.indexedDB || !id) return false;
+  const updated = await transaction<boolean>("readwrite", (store, done) => {
+    const req = store.get(id);
+    req.onsuccess = () => {
+      const existing = req.result;
+      if (!isPlainObject(existing)) {
+        done(false);
+        return;
+      }
+      const next: Record<string, unknown> = { ...existing };
+
+      if (patch.gmailDraftId !== undefined) {
+        if (patch.gmailDraftId) next.gmailDraftId = patch.gmailDraftId;
+        else delete next.gmailDraftId;
+      }
+      if (patch.lastSyncedGmailMessageId !== undefined) {
+        if (patch.lastSyncedGmailMessageId) {
+          next.lastSyncedGmailMessageId = patch.lastSyncedGmailMessageId;
+        } else {
+          delete next.lastSyncedGmailMessageId;
+        }
+      }
+      if (patch.lastSyncedAtMs !== undefined) {
+        if (
+          typeof patch.lastSyncedAtMs === "number" &&
+          Number.isFinite(patch.lastSyncedAtMs)
+        ) {
+          next.lastSyncedAtMs = patch.lastSyncedAtMs;
+        } else {
+          delete next.lastSyncedAtMs;
+        }
+      }
+      if (patch.lastSyncedContentHash !== undefined) {
+        if (patch.lastSyncedContentHash) {
+          next.lastSyncedContentHash = patch.lastSyncedContentHash;
+        } else {
+          delete next.lastSyncedContentHash;
+        }
+      }
+      if (patch.syncStatus !== undefined) {
+        next.syncStatus = patch.syncStatus;
+      }
+      if (patch.syncError !== undefined) {
+        if (patch.syncError) next.syncError = patch.syncError;
+        else delete next.syncError;
+      }
+      if (patch.gmailConflict !== undefined) {
+        if (patch.gmailConflict) next.gmailConflict = patch.gmailConflict;
+        else delete next.gmailConflict;
+      }
+      if (patch.localDirtySinceSync !== undefined) {
+        next.localDirtySinceSync = patch.localDirtySinceSync;
+      }
+
+      // Guard against marking a draft clean if the user typed while a push was in flight.
+      if (options?.expectedContentHash) {
+        const currentHash = computeNormalizedDraftContentHash(
+          next as NormalizedDraftHashInput,
+        );
+        if (currentHash !== options.expectedContentHash) {
+          next.localDirtySinceSync = true;
+          if (next.syncStatus === "synced") {
+            next.syncStatus = "idle";
+          }
+        }
+      }
+
+      store.put(next, id);
+      done(true);
+    };
+  });
+  if (updated) {
+    notifyLocalDraftsChanged();
+  }
+  return updated;
+}
+
+function isRecordDirtySinceSync(
+  record: ComposeLocalDraft | ReplyLocalDraft,
+): boolean {
+  if (record.localDirtySinceSync === true) return true;
+  if (record.localDirtySinceSync === false) return false;
+  if (typeof record.lastSyncedContentHash === "string" && record.lastSyncedContentHash) {
+    return computeNormalizedDraftContentHash(record) !== record.lastSyncedContentHash;
+  }
+  return !record.gmailDraftId;
+}
+
+export interface UpsertPulledGmailDraftResult {
+  action:
+    | "inserted"
+    | "updated"
+    | "conflict"
+    | "resolved_silently"
+    | "linked_existing"
+    | "noop";
+  draftId: string;
+  /** Pulled `storage_draft_id` whose encrypted attachments should be adopted into `draftId`. */
+  adoptStorageDraftId?: string;
+  /** Pulled or replaced temporary `storage_draft_id` that can be released. */
+  releaseStorageDraftId?: string;
+  /** True when silent update replaced existing local draft content/attachments. */
+  replacedLocalAttachments?: boolean;
+  /** Remote attachment metadata written to the local draft (for attachment ID remapping). */
+  remoteAttachments?: DraftAttachmentMeta[];
+}
+
+/**
+ * Atomically reconciles a pulled remote Gmail draft against IndexedDB:
+ * - Linked draft unchanged locally -> silently updates local draft.
+ * - Linked draft edited locally with identical normalized content -> resolves silently (AC 78).
+ * - Linked draft edited locally with divergent content -> records `gmailConflict` (AC 77).
+ * - Unlinked remote draft matching an unlinked local draft's content -> links silently (AC 109).
+ * - Otherwise -> inserts a new local draft (reply when `local_thread_id` matches and is free, else compose).
+ */
+export async function upsertPulledGmailDraft(
+  accountId: string,
+  pulled: PulledGmailDraft,
+  options?: {
+    demo?: boolean;
+    localAttachmentSha256ByDraftId?: Record<string, Record<string, string>>;
+  },
+): Promise<UpsertPulledGmailDraftResult> {
+  const demo = Boolean(options?.demo);
+  const targetScope = demo ? "demo" : "live";
+
+  const toRaw = formatEmailAddresses(pulled.to ?? []);
+  const ccRaw = formatEmailAddresses(pulled.cc ?? []);
+  const bccRaw = formatEmailAddresses(pulled.bcc ?? []);
+  const subject = pulled.subject ?? "";
+  const bodyText = pulled.body_text ?? "";
+  const remoteAttachments: DraftAttachmentMeta[] = Array.isArray(pulled.attachments)
+    ? pulled.attachments.map((item) =>
+        sanitizeDraftAttachmentMeta(draftAttachmentItemToMeta(item)),
+      )
+    : [];
+  const remoteSha256ById: Record<string, string> = {};
+  for (const item of pulled.attachments ?? []) {
+    if (item.id && item.sha256) {
+      remoteSha256ById[item.id] = item.sha256;
+    }
+  }
+  const rawHtml =
+    typeof pulled.body_html === "string" && pulled.body_html.trim().length > 0
+      ? pulled.body_html
+      : undefined;
+  const bodyHtml =
+    rawHtml !== undefined
+      ? rewriteCidImagesToDraftAttrs(rawHtml, remoteAttachments)
+      : undefined;
+
+  const remoteHashInput: NormalizedDraftHashInput = {
+    toRaw,
+    ccRaw,
+    bccRaw,
+    subject,
+    bodyText,
+    ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+    ...(remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
+  };
+  const remoteBaseHash = computeNormalizedDraftContentHash(remoteHashInput);
+
+  const result = await transaction<UpsertPulledGmailDraftResult>(
+    "readwrite",
+    (store, done) => {
+      const accountDrafts: LocalDraftRecordEntry[] = [];
+      const cursor = store.openCursor();
+      cursor.onsuccess = () => {
+        const item = cursor.result;
+        if (item) {
+          if (typeof item.key === "string") {
+            const parts = parseDraftKeyParts(item.key);
+            if (
+              parts &&
+              parts[0] === targetScope &&
+              parts[1] === accountId &&
+              isPlainObject(item.value)
+            ) {
+              accountDrafts.push({
+                id: item.key,
+                accountId: parts[1],
+                kind: parts[2],
+                threadId: parts[2] === "reply" ? parts[3] : null,
+                value: item.value as unknown as ComposeLocalDraft | ReplyLocalDraft,
+              });
+            }
+          }
+          item.continue();
+          return;
+        }
+
+        // 1. Check for an existing linked local draft.
+        const linked = accountDrafts.find(
+          (entry) => entry.value.gmailDraftId === pulled.gmail_draft_id,
+        );
+        if (linked) {
+          if (
+            linked.value.lastSyncedGmailMessageId === pulled.gmail_message_id &&
+            !linked.value.gmailConflict
+          ) {
+            done({
+              action: "noop",
+              draftId: linked.id,
+              ...(pulled.storage_draft_id
+                ? { releaseStorageDraftId: pulled.storage_draft_id }
+                : {}),
+            });
+            return;
+          }
+
+          const dirty = isRecordDirtySinceSync(linked.value);
+          if (!dirty) {
+            const updatedRecord: ComposeLocalDraft | ReplyLocalDraft =
+              isComposeDraftRecord(linked.value)
+                ? {
+                    ...linked.value,
+                    toRaw,
+                    ccRaw,
+                    bccRaw,
+                    subject,
+                    bodyText,
+                    ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+                    ...(remoteAttachments.length > 0
+                      ? { attachments: remoteAttachments }
+                      : {}),
+                    updatedAt: Math.max(
+                      linked.value.updatedAt ?? 0,
+                      pulled.updated_at_ms,
+                    ),
+                    gmailDraftId: pulled.gmail_draft_id,
+                    lastSyncedGmailMessageId: pulled.gmail_message_id,
+                    lastSyncedAtMs: pulled.updated_at_ms,
+                    lastSyncedContentHash: remoteBaseHash,
+                    localDirtySinceSync: false,
+                    syncStatus: "synced",
+                  }
+                : {
+                    ...linked.value,
+                    to: toRaw,
+                    cc: ccRaw,
+                    bcc: bccRaw,
+                    subject,
+                    body: bodyText,
+                    ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+                    ...(remoteAttachments.length > 0
+                      ? { attachments: remoteAttachments }
+                      : {}),
+                    updatedAt: Math.max(
+                      linked.value.updatedAt ?? 0,
+                      pulled.updated_at_ms,
+                    ),
+                    gmailDraftId: pulled.gmail_draft_id,
+                    lastSyncedGmailMessageId: pulled.gmail_message_id,
+                    lastSyncedAtMs: pulled.updated_at_ms,
+                    lastSyncedContentHash: remoteBaseHash,
+                    localDirtySinceSync: false,
+                    syncStatus: "synced",
+                  };
+            if (bodyHtml === undefined) delete updatedRecord.bodyHtml;
+            if (remoteAttachments.length === 0) delete updatedRecord.attachments;
+            delete updatedRecord.gmailConflict;
+            delete updatedRecord.syncError;
+            store.put(updatedRecord, linked.id);
+            done({
+              action: "updated",
+              draftId: linked.id,
+              ...(pulled.storage_draft_id
+                ? { adoptStorageDraftId: pulled.storage_draft_id }
+                : {}),
+              replacedLocalAttachments: true,
+              ...(remoteAttachments.length > 0 ? { remoteAttachments } : {}),
+            });
+            return;
+          }
+
+          // Local draft was edited since last sync -> check for identical normalized content (AC 78).
+          const localShaMap =
+            options?.localAttachmentSha256ByDraftId?.[linked.id];
+          if (
+            areDraftContentsEquivalent(linked.value, remoteHashInput, {
+              leftSha256ById: localShaMap,
+              rightSha256ById: remoteSha256ById,
+            })
+          ) {
+            const resolvedRecord: ComposeLocalDraft | ReplyLocalDraft = {
+              ...linked.value,
+              gmailDraftId: pulled.gmail_draft_id,
+              lastSyncedGmailMessageId: pulled.gmail_message_id,
+              lastSyncedAtMs: pulled.updated_at_ms,
+              lastSyncedContentHash: computeNormalizedDraftContentHash(
+                linked.value,
+              ),
+              localDirtySinceSync: false,
+              syncStatus: "synced",
+            };
+            delete resolvedRecord.gmailConflict;
+            delete resolvedRecord.syncError;
+            store.put(resolvedRecord, linked.id);
+            done({
+              action: "resolved_silently",
+              draftId: linked.id,
+              ...(pulled.storage_draft_id
+                ? { releaseStorageDraftId: pulled.storage_draft_id }
+                : {}),
+            });
+            return;
+          }
+
+          // Divergent edits on both sides -> record Gmail conflict without overwriting local edits (AC 77).
+          const previousRemoteStorageId =
+            linked.value.gmailConflict?.remoteDraftStorageId &&
+            linked.value.gmailConflict.remoteDraftStorageId !==
+              pulled.storage_draft_id
+              ? linked.value.gmailConflict.remoteDraftStorageId
+              : undefined;
+          const gmailConflict: GmailDraftConflictSnapshot = {
+            gmailDraftId: pulled.gmail_draft_id,
+            gmailMessageId: pulled.gmail_message_id,
+            toRaw,
+            ccRaw,
+            bccRaw,
+            subject,
+            bodyText,
+            ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+            ...(remoteAttachments.length > 0
+              ? { attachments: remoteAttachments }
+              : {}),
+            ...(pulled.storage_draft_id
+              ? { remoteDraftStorageId: pulled.storage_draft_id }
+              : {}),
+            updatedAtMs: pulled.updated_at_ms,
+            detectedAtMs: Date.now(),
+          };
+          const conflictedRecord: ComposeLocalDraft | ReplyLocalDraft = {
+            ...linked.value,
+            gmailConflict,
+            localDirtySinceSync: true,
+          };
+          store.put(conflictedRecord, linked.id);
+          done({
+            action: "conflict",
+            draftId: linked.id,
+            ...(previousRemoteStorageId
+              ? { releaseStorageDraftId: previousRemoteStorageId }
+              : {}),
+          });
+          return;
+        }
+
+        // 2. Unlinked remote draft -> check for an unlinked local draft with identical content (AC 109 dedup).
+        const matchingUnlinked = accountDrafts.find((entry) => {
+          if (entry.value.gmailDraftId) return false;
+          if (!isComposeDraftRecord(entry.value) && entry.value.pendingAiReply) {
+            return false;
+          }
+          const localShaMap =
+            options?.localAttachmentSha256ByDraftId?.[entry.id];
+          return areDraftContentsEquivalent(entry.value, remoteHashInput, {
+            leftSha256ById: localShaMap,
+            rightSha256ById: remoteSha256ById,
+          });
+        });
+
+        if (matchingUnlinked) {
+          const linkedRecord: ComposeLocalDraft | ReplyLocalDraft = {
+            ...matchingUnlinked.value,
+            gmailDraftId: pulled.gmail_draft_id,
+            lastSyncedGmailMessageId: pulled.gmail_message_id,
+            lastSyncedAtMs: pulled.updated_at_ms,
+            lastSyncedContentHash: computeNormalizedDraftContentHash(
+              matchingUnlinked.value,
+            ),
+            localDirtySinceSync: false,
+            syncStatus: "synced",
+          };
+          delete linkedRecord.syncError;
+          delete linkedRecord.gmailConflict;
+          store.put(linkedRecord, matchingUnlinked.id);
+          done({
+            action: "linked_existing",
+            draftId: matchingUnlinked.id,
+            ...(pulled.storage_draft_id
+              ? { releaseStorageDraftId: pulled.storage_draft_id }
+              : {}),
+          });
+          return;
+        }
+
+        // 3. Insert a brand-new local draft for this pulled Gmail draft.
+        const localThreadId = pulled.local_thread_id?.trim() || null;
+        const candidateReplyId = localThreadId
+          ? localDraftId(demo, accountId, localThreadId)
+          : null;
+        const replySlotOccupied = candidateReplyId
+          ? accountDrafts.some((entry) => entry.id === candidateReplyId)
+          : true;
+
+        if (candidateReplyId && !replySlotOccupied) {
+          const replyRecord: ReplyLocalDraft = {
+            body: bodyText,
+            ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+            to: toRaw,
+            cc: ccRaw,
+            bcc: bccRaw,
+            mode: (pulled.cc?.length ?? 0) > 0 ? "replyAll" : "reply",
+            tone: DEFAULT_DRAFT_TONE,
+            instruction: "",
+            accountId,
+            ...(pulled.in_reply_to ? { messageId: pulled.in_reply_to } : {}),
+            subject,
+            updatedAt: pulled.updated_at_ms,
+            origin: "hand-written",
+            ...(remoteAttachments.length > 0
+              ? { attachments: remoteAttachments }
+              : {}),
+            gmailDraftId: pulled.gmail_draft_id,
+            lastSyncedGmailMessageId: pulled.gmail_message_id,
+            lastSyncedAtMs: pulled.updated_at_ms,
+            lastSyncedContentHash: remoteBaseHash,
+            localDirtySinceSync: false,
+            syncStatus: "synced",
+          };
+          store.put(replyRecord, candidateReplyId);
+          done({
+            action: "inserted",
+            draftId: candidateReplyId,
+            ...(pulled.storage_draft_id
+              ? { adoptStorageDraftId: pulled.storage_draft_id }
+              : {}),
+            ...(remoteAttachments.length > 0 ? { remoteAttachments } : {}),
+          });
+          return;
+        }
+
+        const newId = JSON.stringify([
+          targetScope,
+          accountId,
+          "compose",
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
+        ]);
+        const composeRecord: ComposeLocalDraft = {
+          accountId,
+          toRaw,
+          ccRaw,
+          bccRaw,
+          subject,
+          bodyText,
+          ...(bodyHtml !== undefined ? { bodyHtml } : {}),
+          tone: DEFAULT_DRAFT_TONE,
+          instruction: "",
+          updatedAt: pulled.updated_at_ms,
+          origin: "hand-written",
+          ...(remoteAttachments.length > 0
+            ? { attachments: remoteAttachments }
+            : {}),
+          gmailDraftId: pulled.gmail_draft_id,
+          lastSyncedGmailMessageId: pulled.gmail_message_id,
+          lastSyncedAtMs: pulled.updated_at_ms,
+          lastSyncedContentHash: remoteBaseHash,
+          localDirtySinceSync: false,
+          syncStatus: "synced",
+        };
+        store.put(composeRecord, newId);
+        done({
+          action: "inserted",
+          draftId: newId,
+          ...(pulled.storage_draft_id
+            ? { adoptStorageDraftId: pulled.storage_draft_id }
+            : {}),
+          ...(remoteAttachments.length > 0 ? { remoteAttachments } : {}),
+        });
+      };
+    },
+  );
+
+  if (result.action !== "noop") {
+    notifyLocalDraftsChanged();
+  }
+  return result;
+}
+
+export interface RemoveDraftDeletedInGmailResult {
+  deletedSnapshot: DeletedDraftSnapshot | null;
+  shouldReupload: boolean;
+}
+
+/**
+ * Atomically handles a linked local draft whose `gmailDraftId` disappeared on Gmail (AC 112):
+ * - If unchanged locally: deletes the local draft and returns a `DeletedDraftSnapshot` for Undo.
+ * - If edited locally since last sync: keeps the local draft, clears stale Gmail link fields,
+ *   marks `localDirtySinceSync = true`, and returns `shouldReupload: true`.
+ */
+export async function removeDraftDeletedInGmail(
+  draftId: string,
+): Promise<RemoveDraftDeletedInGmailResult> {
+  if (!globalThis.indexedDB || !draftId) {
+    return { deletedSnapshot: null, shouldReupload: false };
+  }
+  const outcome = await transaction<RemoveDraftDeletedInGmailResult>(
+    "readwrite",
+    (store, done) => {
+      const read = store.get(draftId);
+      read.onsuccess = () => {
+        const record = read.result as ComposeLocalDraft | ReplyLocalDraft | undefined;
+        if (!record || !isPlainObject(record)) {
+          done({ deletedSnapshot: null, shouldReupload: false });
+          return;
+        }
+        if (isRecordDirtySinceSync(record)) {
+          const next: ComposeLocalDraft | ReplyLocalDraft = {
+            ...record,
+            localDirtySinceSync: true,
+            syncStatus: "idle",
+          };
+          delete next.gmailDraftId;
+          delete next.lastSyncedGmailMessageId;
+          delete next.lastSyncedAtMs;
+          delete next.lastSyncedContentHash;
+          delete next.gmailConflict;
+          delete next.syncError;
+          store.put(next, draftId);
+          done({ deletedSnapshot: null, shouldReupload: true });
+          return;
+        }
+        store.delete(draftId);
+        store.delete(leaseKey(draftId));
+        store.delete(sendKey(draftId));
+        done({
+          deletedSnapshot: { id: draftId, value: record },
+          shouldReupload: false,
+        });
+      };
+    },
+  );
+  if (outcome.deletedSnapshot || outcome.shouldReupload) {
+    notifyLocalDraftsChanged();
+  }
+  return outcome;
+}
+
+/**
+ * Restores a draft deleted in Gmail (AC 112 "Draft deleted in Gmail · Undo") or discarded locally
+ * (AC 81 discard-undo), stripping stale Gmail draft links and marking `localDirtySinceSync: true`
+ * so the sync manager immediately re-uploads it as a fresh Gmail draft.
+ */
+export async function restoreDeletedGmailDraft(
+  snapshot: DeletedDraftSnapshot,
+): Promise<boolean> {
+  if (!globalThis.indexedDB || !snapshot?.id || !isPlainObject(snapshot.value)) {
+    return false;
+  }
+  try {
+    const restored: ComposeLocalDraft | ReplyLocalDraft = {
+      ...snapshot.value,
+      updatedAt: Date.now(),
+      localDirtySinceSync: true,
+      syncStatus: "idle",
+    };
+    delete restored.gmailDraftId;
+    delete restored.lastSyncedGmailMessageId;
+    delete restored.lastSyncedAtMs;
+    delete restored.lastSyncedContentHash;
+    delete restored.gmailConflict;
+    delete restored.syncError;
+    await transaction<void>("readwrite", (store, done) => {
+      store.put(restored, snapshot.id);
+      done(undefined);
+    });
+    notifyLocalDraftsChanged();
+    return true;
+  } catch {
+    return false;
+  }
 }

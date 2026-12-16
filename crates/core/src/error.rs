@@ -62,6 +62,12 @@ pub enum HearthError {
     #[error("explicit user send confirmation required")]
     ExplicitSendConfirmationRequired,
 
+    #[error("Message encoded size ({encoded_bytes} bytes) exceeds the 25 MB limit ({limit_bytes} bytes)")]
+    MessageTooLarge {
+        encoded_bytes: usize,
+        limit_bytes: usize,
+    },
+
     #[error("unsupported operation: {0}")]
     Unsupported(String),
 

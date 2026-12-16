@@ -209,6 +209,11 @@ export function staysOnDeviceLabel(): string {
   return isWindows() ? "Stays on this PC" : "Stays on this Mac";
 }
 
+/** "Saved on this Mac" on macOS, "Saved on this PC" on Windows. */
+export function savedOnDeviceLabel(): "Saved on this Mac" | "Saved on this PC" {
+  return isWindows() ? "Saved on this PC" : "Saved on this Mac";
+}
+
 /**
  * Checks whether a KeyboardEvent carries the platform's primary command modifier
  * (metaKey without ctrlKey on macOS; ctrlKey without metaKey on Windows).

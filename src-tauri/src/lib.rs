@@ -1,6 +1,7 @@
 pub mod ai_discovery;
 pub mod attachment_validation;
 pub mod attachments;
+pub mod background_send;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
@@ -8,6 +9,7 @@ pub mod contact_sources;
 pub mod data_migration;
 pub mod default_mail;
 pub mod draft_attachments;
+pub mod draft_sync;
 pub mod events;
 pub mod fake_provider;
 pub mod image_processing;
@@ -19,6 +21,8 @@ pub mod onboarding;
 pub mod popout;
 pub mod repair;
 pub mod send_dispatcher;
+pub mod send_helper;
+pub mod send_lock;
 pub mod smoke;
 pub mod state;
 pub mod storage;
@@ -74,6 +78,13 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "sweep_orphan_draft_attachments",
     "clone_draft_attachments",
     "migrate_draft_attachments_account",
+    "get_draft_sync_state",
+    "complete_draft_sync_disclosure",
+    "set_account_draft_sync",
+    "dismiss_account_draft_sync_notice",
+    "push_gmail_draft",
+    "pull_gmail_drafts",
+    "delete_gmail_draft",
     "enqueue_op",
     "undo_op",
     "list_unresolved_ops",
@@ -84,6 +95,14 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "list_pending_send_intents",
     "queue_send",
     "list_outbox",
+    "list_scheduled_sends",
+    "reschedule_queued_send",
+    "cancel_scheduled_send",
+    "restore_canceled_scheduled_send",
+    "get_background_send_helper_status",
+    "set_background_send_helper_enabled",
+    "open_background_helper_os_settings",
+    "take_pending_scheduled_notification",
     "undo_queued_send",
     "edit_queued_send",
     "send_queued_now",
@@ -574,7 +593,8 @@ fn evaluate_quit_guard(app_handle: &tauri::AppHandle) -> lifecycle::QuitDecision
             }
             let intents_in_flight = hearth_core::count_in_flight_send_intents(&s.db).unwrap_or(0);
             let queue_sending = hearth_core::count_sending_sends(&s.db).unwrap_or(0);
-            let queue_queued = hearth_core::count_queued_sends(&s.db).unwrap_or(0);
+            // AC 68: Scheduled messages are excluded from the quit prompt; only undo-window sends prompt.
+            let queue_queued = hearth_core::count_undo_window_queued_sends(&s.db).unwrap_or(0);
             (
                 intents_in_flight + queue_sending,
                 queue_queued,
@@ -612,6 +632,10 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     // Phase 2 (AC 49): prune stale send_queue_attachments pins, released unpinned rows, and 0-ref blobs.
     let _ = hearth_core::sweep_startup_orphans(&state.db);
     state.sync_account_recovery_manifest();
+    state.sync_scheduled_send_hint();
+
+    // Phase 3 (AC 99, 105): sync OS background send helper with config and warn once if OS disabled it.
+    sync_background_send_helper_on_startup(&state);
 
     let sink: Arc<dyn commands::HearthEventSink> =
         Arc::new(commands::TauriEventSink::new(app_handle.clone()));
@@ -673,6 +697,40 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     }
 }
 
+fn sync_background_send_helper_on_startup(state: &AppState) {
+    let enabled = state
+        .read_config()
+        .map(|cfg| cfg.sending.background_send_helper_enabled)
+        .unwrap_or(true);
+    let status = state.send_helper.sync_with_config(enabled);
+    match status.state {
+        send_helper::BackgroundSendHelperState::DisabledInOs => {
+            let already_notified = state
+                .db
+                .get_metadata(send_helper::METADATA_SEND_HELPER_DISABLED_NOTIFIED)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+            if !already_notified {
+                if !state.demo_mode {
+                    let spec = notifications::build_helper_os_disabled_notification();
+                    let _ = notifications::deliver_scheduled_notification(&spec, false);
+                }
+                let _ = state
+                    .db
+                    .set_metadata(send_helper::METADATA_SEND_HELPER_DISABLED_NOTIFIED, "1");
+            }
+        }
+        send_helper::BackgroundSendHelperState::Registered => {
+            let _ = state
+                .db
+                .set_metadata(send_helper::METADATA_SEND_HELPER_DISABLED_NOTIFIED, "0");
+        }
+        _ => {}
+    }
+}
+
 /// Evaluates the quit guard for an explicit quit request (e.g. Windows File -> Exit or tray Quit).
 ///
 /// - `AllowQuit`: destroys pop-out windows, purges ephemeral preview files, and exits cleanly.
@@ -681,6 +739,9 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
 pub(crate) fn request_quit_with_guard(app_handle: &tauri::AppHandle) {
     match evaluate_quit_guard(app_handle) {
         lifecycle::QuitDecision::AllowQuit => {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.prepare_clean_quit();
+            }
             lifecycle::cleanup_on_quit();
             for (label, window) in app_handle.webview_windows() {
                 if label != "main" {
@@ -714,6 +775,13 @@ pub(crate) fn request_quit_with_guard(app_handle: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Phase 3 (AC 97, 100): Dispatch `--background-send` BEFORE QuitCleanupGuard, AppState,
+    // Tauri Builder, windows, Dock icon, tray icon, or Windows single-instance plugin.
+    if background_send::is_background_send_requested() {
+        let code = background_send::run_cli_main();
+        std::process::exit(code);
+    }
+
     let _quit_cleanup_guard = QuitCleanupGuard;
 
     if is_smoke_test_requested() {
@@ -752,11 +820,16 @@ pub fn run() {
     }
 
     let app_state = AppState::from_env().expect("failed to initialize Hearth Mail state");
+    app_state.acquire_full_app_lock();
     let scheduler_state = app_state.clone();
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        // Belt-and-suspenders: never focus or activate the app if a `--background-send` launch arrives.
+        if background_send::args_request_background_send(&argv) {
+            return;
+        }
         if !notifications::handle_single_instance_notification_args(app, &argv) {
             mailto::handle_single_instance_args(app, &argv);
         }
@@ -775,7 +848,13 @@ pub fn run() {
         .manage(LastFocusedWindow::default())
         .manage(window_menu::WindowMenuState::default())
         .manage(mailto::MailtoQueueState::default())
+        .manage(notifications::PendingScheduledNotificationState::default())
         .setup(move |app| {
+            let startup_args: Vec<String> = std::env::args().collect();
+            let _ = notifications::handle_startup_scheduled_notification_args(
+                app.handle(),
+                &startup_args,
+            );
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
 
@@ -898,8 +977,11 @@ pub fn run() {
                         // quits the app while honoring the pending/queued send interlock.
                         match evaluate_quit_guard(window.app_handle()) {
                             lifecycle::QuitDecision::AllowQuit => {
-                                lifecycle::cleanup_on_quit();
                                 let app_handle = window.app_handle();
+                                if let Some(state) = app_handle.try_state::<AppState>() {
+                                    state.prepare_clean_quit();
+                                }
+                                lifecycle::cleanup_on_quit();
                                 for (label, other) in app_handle.webview_windows() {
                                     if label != window.label() {
                                         let _ = other.destroy();
@@ -996,6 +1078,13 @@ pub fn run() {
             draft_attachments::sweep_orphan_draft_attachments,
             draft_attachments::clone_draft_attachments,
             draft_attachments::migrate_draft_attachments_account,
+            draft_sync::get_draft_sync_state,
+            draft_sync::complete_draft_sync_disclosure,
+            draft_sync::set_account_draft_sync,
+            draft_sync::dismiss_account_draft_sync_notice,
+            draft_sync::push_gmail_draft,
+            draft_sync::pull_gmail_drafts,
+            draft_sync::delete_gmail_draft,
             commands::enqueue_op,
             commands::undo_op,
             commands::list_unresolved_ops,
@@ -1006,6 +1095,14 @@ pub fn run() {
             commands::list_pending_send_intents,
             commands::queue_send,
             commands::list_outbox,
+            commands::list_scheduled_sends,
+            commands::reschedule_queued_send,
+            commands::cancel_scheduled_send,
+            commands::restore_canceled_scheduled_send,
+            commands::get_background_send_helper_status,
+            commands::set_background_send_helper_enabled,
+            commands::open_background_helper_os_settings,
+            notifications::take_pending_scheduled_notification,
             commands::undo_queued_send,
             commands::edit_queued_send,
             commands::send_queued_now,
@@ -1092,6 +1189,9 @@ pub fn run() {
                 if code.is_none() {
                     match evaluate_quit_guard(app_handle) {
                         lifecycle::QuitDecision::AllowQuit => {
+                            if let Some(state) = app_handle.try_state::<AppState>() {
+                                state.prepare_clean_quit();
+                            }
                             lifecycle::cleanup_on_quit();
                         }
                         lifecycle::QuitDecision::WarnPendingSends {
@@ -1120,6 +1220,9 @@ pub fn run() {
                 }
             }
             if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.prepare_clean_quit();
+                }
                 lifecycle::cleanup_on_quit();
             }
         });
@@ -1154,6 +1257,7 @@ mod tests {
             thread_id: None,
             user_confirmed_send: false,
             attachment_ids: vec![],
+            gmail_draft_id: None,
         };
         assert!(matches!(
             validate_send_request(req),
@@ -1220,6 +1324,7 @@ mod tests {
             events::EVENT_OAUTH_COMPLETE,
             events::EVENT_ACCOUNT_AUTH_CHANGED,
             events::EVENT_NOTIFICATION_OPEN_THREAD,
+            events::EVENT_NOTIFICATION_OPEN_SCHEDULED,
             events::EVENT_CONTACT_SOURCES_UPDATED,
             events::EVENT_SEND_QUEUE_CHANGED,
             events::EVENT_QUIT_REQUESTED_WITH_QUEUED,

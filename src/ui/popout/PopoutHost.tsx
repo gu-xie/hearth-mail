@@ -18,12 +18,15 @@ import {
   BROWSER_DEMO_CATEGORIES,
   BROWSER_DEMO_CONFIG,
   BROWSER_DEMO_FETCHED,
+  browserFallbackBackgroundHelperApi,
   browserFallbackCancelDraftRequest,
   browserFallbackGenerateDraft,
+  browserFallbackQueueSend,
   browserFallbackSendMessage,
   createBrowserFallbackInboxApi,
 } from "../../demoFallback";
 import { ComposeModal, ReplyDraftCard } from "../compose";
+import { draftSyncManager, useDraftSyncState } from "../compose/draftSyncManager";
 import { localDraftId } from "../compose/localDraftStore";
 import { buildQuotedReplyPayload, messageHeader, replyEnvelope } from "../compose/helpers";
 import { ThreadView } from "../thread";
@@ -133,6 +136,7 @@ export function PopoutHost({
     return profile ? getDraftProfilePrivacyBadge(profile) : null;
   });
   const [configLoaded, setConfigLoaded] = useState(browserDemo);
+  const [helperActive, setHelperActive] = useState<boolean>(true);
   const [zoom, setZoom] = useState(() => readStoredZoomFactor());
   const zoomDeduperRef = useRef(createZoomActionDeduper());
   const applyZoomAction = useCallback((action: ZoomAction, source: ZoomEventSource) => {
@@ -176,6 +180,30 @@ export function PopoutHost({
   const unknownCategoryIdsRef = useRef(new Set<string>());
   const light = useSyncExternalStore(watchAppearance, () => !!systemLight?.matches, () => false);
   const resolvedTheme = themeMode === "system" ? (light ? "light" : "dark") : themeMode;
+  const draftSync = useDraftSyncState();
+
+  useEffect(() => {
+    draftSyncManager.setDemoMode(browserDemo || isDemoFallback);
+  }, [browserDemo, isDemoFallback]);
+
+  useEffect(() => {
+    if (browserDemo || isDemoFallback) return;
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void draftSyncManager.refreshState();
+    void listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED, (next) => {
+      if (active) draftSyncManager.setState(next);
+    })
+      .then((fn) => {
+        if (active) dispose = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, [browserDemo, isDemoFallback]);
 
   useLayoutEffect(() => {
     if (typeof document === "undefined") return;
@@ -396,6 +424,18 @@ export function PopoutHost({
       if (!saved) {
         event.preventDefault();
         setError("Draft is busy or could not be saved. Please retry.");
+        return;
+      }
+      if (!isDemoFallbackRef.current) {
+        const closingDraftId =
+          route.kind === "compose"
+            ? route.id
+            : route.accountId
+              ? localDraftId(false, route.accountId, route.id)
+              : null;
+        if (closingDraftId) {
+          await draftSyncManager.flushPushOnWindowClose(closingDraftId);
+        }
       }
     }).then((fn) => { if (active) dispose = fn; else fn(); });
     return () => { active = false; dispose?.(); };
@@ -603,6 +643,54 @@ export function PopoutHost({
   const effectiveSendDelaySeconds = isDemoFallback
     ? 0
     : resolveSendingDelaySeconds(effectiveConfig);
+  const configHelperEnabled =
+    effectiveConfig?.sending?.background_send_helper_enabled ?? true;
+  useEffect(() => {
+    let active = true;
+    const refreshHelperStatus = () => {
+      if (isDemoFallback || browserDemo) {
+        void browserFallbackBackgroundHelperApi
+          .getStatus()
+          .then((status) => {
+            if (active) {
+              setHelperActive(
+                configHelperEnabled && status.enabled && status.registered && !status.os_disabled,
+              );
+            }
+          })
+          .catch(() => {
+            if (active) setHelperActive(configHelperEnabled);
+          });
+        return;
+      }
+      if (typeof hearthApi.getBackgroundSendHelperStatus !== "function") {
+        setHelperActive(configHelperEnabled);
+        return;
+      }
+      void hearthApi
+        .getBackgroundSendHelperStatus()
+        .then((status) => {
+          if (active) {
+            setHelperActive(
+              configHelperEnabled && status.enabled && status.registered && !status.os_disabled,
+            );
+          }
+        })
+        .catch(() => {
+          if (active) setHelperActive(configHelperEnabled);
+        });
+    };
+    refreshHelperStatus();
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", refreshHelperStatus);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", refreshHelperStatus);
+      }
+    };
+  }, [browserDemo, isDemoFallback, configHelperEnabled]);
   const activeDraftProfile = effectiveConfig
     ? effectiveConfig.drafting.profiles[effectiveConfig.drafting.active]
     : undefined;
@@ -674,7 +762,8 @@ export function PopoutHost({
         onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
         onSendWithIdempotency={isDemoFallback ? browserFallbackSendMessage : undefined}
         sendDelaySeconds={effectiveSendDelaySeconds}
-        onQueueSend={isDemoFallback ? undefined : hearthApi.queueSend}
+        helperActive={helperActive}
+        onQueueSend={isDemoFallback ? browserFallbackQueueSend : hearthApi.queueSend}
         onQueued={() => { sent.current = true; close(); }}
         onCheckSent={isDemoFallback ? async (idempotency_key) => ({
           idempotency_key,
@@ -685,6 +774,21 @@ export function PopoutHost({
         }) : undefined}
         onClose={close}
         onSent={() => { sent.current = true; close(); }}
+        draftSyncState={isDemoFallback ? null : draftSync.state}
+        onScheduleDraftSyncPush={(id) => draftSyncManager.schedulePush(id, "edit")}
+        onFlushDraftSyncPush={(id, trigger) => {
+          if (trigger === "close") {
+            void draftSyncManager.flushPushOnWindowClose(id);
+          } else {
+            draftSyncManager.flushPush(id, trigger ?? "save_now");
+          }
+        }}
+        onDeleteRemoteGmailDraft={(acctId, gId) => {
+          void draftSyncManager.deleteRemoteDraftOnWindowClose(acctId, gId);
+        }}
+        onResolveGmailConflict={async (id, choice) => {
+          await draftSyncManager.resolveGmailDraftConflict(id, choice);
+        }}
       />
     </div>
   </div>;
@@ -739,11 +843,27 @@ export function PopoutHost({
             onCancelDraftRequest={isDemoFallback ? browserFallbackCancelDraftRequest : undefined}
             onSend={isDemoFallback ? browserFallbackSendMessage : undefined}
             sendDelaySeconds={effectiveSendDelaySeconds}
-            onQueueSend={isDemoFallback ? undefined : hearthApi.queueSend}
+            helperActive={helperActive}
+            onQueueSend={isDemoFallback ? browserFallbackQueueSend : hearthApi.queueSend}
             onQueued={() => { sent.current = true; close(); }}
             onCollapse={close}
             onDiscard={() => { sent.current = true; close(); }}
             onSent={() => { sent.current = true; close(); }}
+            draftSyncState={isDemoFallback ? null : draftSync.state}
+            onScheduleDraftSyncPush={(id) => draftSyncManager.schedulePush(id, "edit")}
+            onFlushDraftSyncPush={(id, trigger) => {
+              if (trigger === "close") {
+                void draftSyncManager.flushPushOnWindowClose(id);
+              } else {
+                draftSyncManager.flushPush(id, trigger ?? "save_now");
+              }
+            }}
+            onDeleteRemoteGmailDraft={(acctId, gId) => {
+              void draftSyncManager.deleteRemoteDraftOnWindowClose(acctId, gId);
+            }}
+            onResolveGmailConflict={async (id, choice) => {
+              await draftSyncManager.resolveGmailDraftConflict(id, choice);
+            }}
           />
         ) : (
           <div className="popout-state" role="status" aria-live="polite">

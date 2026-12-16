@@ -18,6 +18,64 @@ pub struct FakeSyncDetails {
     pub fetched_threads: Vec<FetchedThread>,
 }
 
+/// In-memory attachment or inline image part stored on a [`FakeGmailDraft`] in demo mode.
+#[derive(Clone)]
+pub struct FakeGmailDraftAttachment {
+    pub part_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub is_inline: bool,
+    pub content_id: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for FakeGmailDraftAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeGmailDraftAttachment")
+            .field("part_id", &self.part_id)
+            .field("filename", &self.filename)
+            .field("mime_type", &self.mime_type)
+            .field("is_inline", &self.is_inline)
+            .field("content_id", &self.content_id)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// In-memory Gmail draft record used by `HEARTH_DEMO_MODE=1` with zero network requests.
+#[derive(Debug, Clone)]
+pub struct FakeGmailDraft {
+    pub account_id: String,
+    pub draft_id: String,
+    pub message_id: String,
+    pub thread_id: Option<String>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub subject: String,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    pub body_text: String,
+    pub body_html: Option<String>,
+    pub updated_at_ms: i64,
+    pub attachments: Vec<FakeGmailDraftAttachment>,
+}
+
+/// Input payload for creating or updating a [`FakeGmailDraft`] in demo mode.
+#[derive(Debug, Clone)]
+pub struct FakeGmailDraftInput {
+    pub thread_id: Option<String>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub bcc: Vec<EmailAddress>,
+    pub subject: String,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    pub body_text: String,
+    pub body_html: Option<String>,
+    pub attachments: Vec<FakeGmailDraftAttachment>,
+}
+
 /// Synthetic `MailProvider` used when `HEARTH_DEMO_MODE=1` or in integration smoke tests.
 ///
 /// HARD RULE #1: `send_message` requires `UserInitiatedSend::is_user_confirmed() == true`.
@@ -30,6 +88,7 @@ pub struct FakeMailProvider {
     sent_messages: Arc<Mutex<Vec<SendResult>>>,
     sent_requests: Arc<Mutex<Vec<UserInitiatedSend>>>,
     next_send_error: Arc<Mutex<Option<HearthError>>>,
+    drafts_by_key: Arc<Mutex<HashMap<(String, String), FakeGmailDraft>>>,
 }
 
 impl Default for FakeMailProvider {
@@ -78,6 +137,7 @@ impl FakeMailProvider {
             sent_messages: Arc::new(Mutex::new(Vec::new())),
             sent_requests: Arc::new(Mutex::new(Vec::new())),
             next_send_error: Arc::new(Mutex::new(None)),
+            drafts_by_key: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -141,6 +201,104 @@ impl FakeMailProvider {
         if let Ok(mut guard) = self.next_send_error.lock() {
             *guard = err;
         }
+    }
+
+    pub fn list_drafts(&self, account_id: &str) -> Vec<FakeGmailDraft> {
+        let mut items: Vec<FakeGmailDraft> = self
+            .drafts_by_key
+            .lock()
+            .map(|g| {
+                g.values()
+                    .filter(|d| d.account_id == account_id)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.draft_id.cmp(&b.draft_id))
+        });
+        items
+    }
+
+    pub fn get_draft(&self, account_id: &str, draft_id: &str) -> Option<FakeGmailDraft> {
+        self.drafts_by_key
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&(account_id.to_string(), draft_id.to_string())).cloned())
+    }
+
+    pub fn seed_draft(&self, draft: FakeGmailDraft) {
+        if let Ok(mut guard) = self.drafts_by_key.lock() {
+            guard.insert(
+                (draft.account_id.clone(), draft.draft_id.clone()),
+                draft,
+            );
+        }
+    }
+
+    pub fn create_draft(&self, account_id: &str, input: FakeGmailDraftInput) -> FakeGmailDraft {
+        let draft_id = format!("demo-draft-{}", Uuid::new_v4());
+        let message_id = format!("demo-draft-msg-{}", Uuid::new_v4());
+        let draft = FakeGmailDraft {
+            account_id: account_id.to_string(),
+            draft_id: draft_id.clone(),
+            message_id,
+            thread_id: input.thread_id,
+            to: input.to,
+            cc: input.cc,
+            bcc: input.bcc,
+            subject: input.subject,
+            in_reply_to: input.in_reply_to,
+            references: input.references,
+            body_text: input.body_text,
+            body_html: input.body_html,
+            updated_at_ms: Utc::now().timestamp_millis(),
+            attachments: input.attachments,
+        };
+        if let Ok(mut guard) = self.drafts_by_key.lock() {
+            guard.insert((account_id.to_string(), draft_id), draft.clone());
+        }
+        draft
+    }
+
+    pub fn update_draft(
+        &self,
+        account_id: &str,
+        draft_id: &str,
+        input: FakeGmailDraftInput,
+    ) -> Option<FakeGmailDraft> {
+        let mut guard = self.drafts_by_key.lock().ok()?;
+        let key = (account_id.to_string(), draft_id.to_string());
+        if !guard.contains_key(&key) {
+            return None;
+        }
+        let updated = FakeGmailDraft {
+            account_id: account_id.to_string(),
+            draft_id: draft_id.to_string(),
+            message_id: format!("demo-draft-msg-{}", Uuid::new_v4()),
+            thread_id: input.thread_id,
+            to: input.to,
+            cc: input.cc,
+            bcc: input.bcc,
+            subject: input.subject,
+            in_reply_to: input.in_reply_to,
+            references: input.references,
+            body_text: input.body_text,
+            body_html: input.body_html,
+            updated_at_ms: Utc::now().timestamp_millis(),
+            attachments: input.attachments,
+        };
+        guard.insert(key, updated.clone());
+        Some(updated)
+    }
+
+    pub fn delete_draft(&self, account_id: &str, draft_id: &str) -> bool {
+        if let Ok(mut guard) = self.drafts_by_key.lock() {
+            guard.remove(&(account_id.to_string(), draft_id.to_string()));
+        }
+        true
     }
 }
 

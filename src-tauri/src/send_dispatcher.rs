@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hearth_core::{
-    claim_due_send, count_active_outbox, list_due_queued_one_per_account, list_unknown_sends,
+    claim_due_send_ex, count_active_outbox, list_due_queued_one_per_account, list_unknown_sends,
     mark_failed, mark_sent, mark_unknown, reconcile_sending_on_launch, requeue_with_backoff,
-    LaunchReconcileSummary, SendIntentStatus, SendQueueRow, SendQueueStatus, SendQueueStatusDetail,
+    ClaimDueSendOutcome, LaunchReconcileSummary, SendIntentStatus, SendQueueRow, SendQueueStatus,
+    SendQueueStatusDetail,
 };
 use tokio::sync::Notify;
 
@@ -20,6 +21,10 @@ use crate::commands::{
     HearthEventSink, SendExecutionOutcome, SendMessageRequest, SendQueuedNowResult,
 };
 use crate::events::SendQueueChangedEvent;
+use crate::notifications::{
+    build_scheduled_failed_notification, build_scheduled_missed_notification,
+};
+use crate::send_lock::try_acquire_dispatcher_lock;
 use crate::state::AppState;
 
 /// Poll interval for the background send dispatcher (<= 1 s so due sends fire promptly).
@@ -84,17 +89,40 @@ pub fn emit_send_queue_changed(
     queue_id: Option<&str>,
     reason: &str,
 ) {
-    emit_send_queue_changed_with_schedule(state, sink, account_id, queue_id, reason, None, None);
+    emit_send_queue_changed_for_kind(state, sink, account_id, queue_id, reason, false);
+}
+
+/// Emits a `hearth://send-queue-changed` event tagged with whether the affected row is scheduled.
+pub fn emit_send_queue_changed_for_kind(
+    state: &AppState,
+    sink: &dyn HearthEventSink,
+    account_id: Option<&str>,
+    queue_id: Option<&str>,
+    reason: &str,
+    scheduled: bool,
+) {
+    emit_send_queue_changed_with_schedule(
+        state,
+        sink,
+        account_id,
+        queue_id,
+        reason,
+        scheduled,
+        None,
+        None,
+    );
 }
 
 /// Emits a `hearth://send-queue-changed` event with optional schedule metadata (`delay_seconds`, `send_at`),
 /// populated on `reason == "queued"` so main windows can show the Undo toast for pop-out sends.
+#[allow(clippy::too_many_arguments)]
 pub fn emit_send_queue_changed_with_schedule(
     state: &AppState,
     sink: &dyn HearthEventSink,
     account_id: Option<&str>,
     queue_id: Option<&str>,
     reason: &str,
+    scheduled: bool,
     delay_seconds: Option<u32>,
     send_at: Option<DateTime<Utc>>,
 ) {
@@ -104,6 +132,7 @@ pub fn emit_send_queue_changed_with_schedule(
         queue_id: queue_id.map(ToString::to_string),
         reason: reason.to_string(),
         active_count,
+        scheduled,
         delay_seconds,
         send_at,
         error: None,
@@ -112,13 +141,15 @@ pub fn emit_send_queue_changed_with_schedule(
 }
 
 /// Emits a `hearth://send-queue-changed` event with failure details (`error`, `error_code`)
-/// so the frontend can return rejected sends back to Drafts (AC 54).
+/// so the frontend can return rejected sends back to Drafts (AC 54) without evicting scheduled rows (AC 71).
+#[allow(clippy::too_many_arguments)]
 pub fn emit_send_queue_changed_with_error(
     state: &AppState,
     sink: &dyn HearthEventSink,
     account_id: Option<&str>,
     queue_id: Option<&str>,
     reason: &str,
+    scheduled: bool,
     error: Option<String>,
     error_code: Option<String>,
 ) {
@@ -128,6 +159,7 @@ pub fn emit_send_queue_changed_with_error(
         queue_id: queue_id.map(ToString::to_string),
         reason: reason.to_string(),
         active_count,
+        scheduled,
         delay_seconds: None,
         send_at: None,
         error,
@@ -152,7 +184,33 @@ impl SendDispatcher {
         let loop_notify = Arc::clone(&notify);
 
         tauri::async_runtime::spawn(async move {
+            // Acquire single-sender OS lock asynchronously before reconciling or dispatching so
+            // an in-progress `--background-send` helper finishes cleanly and hands over (AC 66, 100).
+            if !state.demo_mode {
+                if let Some(lock_dir) = state.lock_dir() {
+                    loop {
+                        match try_acquire_dispatcher_lock(&lock_dir) {
+                            Ok(Some(lock)) => {
+                                state.set_dispatcher_lock(Some(lock));
+                                break;
+                            }
+                            Ok(None) => {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    "Could not acquire send-dispatcher.lock; continuing with DB claim guard"
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
             let _ = reconcile_on_launch(&state, sink.as_ref()).await;
+            state.sync_scheduled_send_hint();
 
             let mut last_wall = Utc::now();
             let mut last_unknown_check = last_wall;
@@ -238,7 +296,31 @@ pub async fn resolve_unknown_send_row(
         Ok(res) => match res.status {
             SendIntentStatus::Sent => {
                 let _ = mark_sent(&state.db, &row.id);
-                emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "sent");
+                if let Ok(payload) = row.parse_payload() {
+                    if let Some(ref draft_id) = payload.gmail_draft_id {
+                        if let Ok(account) = crate::storage::get_account(&state.db, &row.account_id)
+                        {
+                            crate::draft_sync::cleanup_sent_gmail_draft_best_effort(
+                                state,
+                                sink,
+                                &account,
+                                Some(draft_id.as_str()),
+                            )
+                            .await;
+                        }
+                    }
+                }
+                emit_send_queue_changed_for_kind(
+                    state,
+                    sink,
+                    Some(&row.account_id),
+                    Some(&row.id),
+                    "sent",
+                    row.scheduled,
+                );
+                if row.scheduled {
+                    state.sync_scheduled_send_hint();
+                }
                 state.trigger_account_sync_nonblocking(&row.account_id);
                 SendQueueStatus::Sent
             }
@@ -255,9 +337,26 @@ pub async fn resolve_unknown_send_row(
                     Some(&row.account_id),
                     Some(&row.id),
                     "failed",
+                    row.scheduled,
                     Some(err_msg.to_string()),
                     Some(code),
                 );
+                if row.scheduled {
+                    state.sync_scheduled_send_hint();
+                    if !state.demo_mode {
+                        let subject = row
+                            .parse_payload()
+                            .map(|p| p.subject)
+                            .unwrap_or_default();
+                        let spec = build_scheduled_failed_notification(
+                            &row.id,
+                            &row.account_id,
+                            &subject,
+                            err_msg,
+                        );
+                        sink.deliver_scheduled_notification(spec);
+                    }
+                }
                 SendQueueStatus::Failed
             }
             SendIntentStatus::Pending | SendIntentStatus::Unknown => SendQueueStatus::Unknown,
@@ -292,18 +391,45 @@ pub async fn dispatch_due_sends(
 
         let mut claimed_any = false;
         for candidate in candidates {
-            let claimed = match claim_due_send(&state.db, &candidate.id, now) {
-                Ok(Some(row)) => row,
-                Ok(None) => continue,
-                Err(_) => continue,
+            let claimed = match claim_due_send_ex(&state.db, &candidate.id, now, false) {
+                Ok(ClaimDueSendOutcome::Claimed(row)) => row,
+                Ok(ClaimDueSendOutcome::MarkedMissed(missed_row)) => {
+                    claimed_any = true;
+                    emit_send_queue_changed_with_schedule(
+                        state,
+                        sink,
+                        Some(&missed_row.account_id),
+                        Some(&missed_row.id),
+                        "missed",
+                        missed_row.scheduled,
+                        None,
+                        Some(missed_row.send_at),
+                    );
+                    state.sync_scheduled_send_hint();
+                    if !state.demo_mode {
+                        let subject = missed_row
+                            .parse_payload()
+                            .map(|p| p.subject)
+                            .unwrap_or_default();
+                        let spec = build_scheduled_missed_notification(
+                            &missed_row.id,
+                            &missed_row.account_id,
+                            &subject,
+                        );
+                        sink.deliver_scheduled_notification(spec);
+                    }
+                    continue;
+                }
+                Ok(ClaimDueSendOutcome::NotEligible) | Err(_) => continue,
             };
             claimed_any = true;
-            emit_send_queue_changed(
+            emit_send_queue_changed_for_kind(
                 state,
                 sink,
                 Some(&claimed.account_id),
                 Some(&claimed.id),
                 "sending",
+                claimed.scheduled,
             );
             let _ = dispatch_claimed_row(state, sink, claimed).await;
             dispatched += 1;
@@ -328,7 +454,19 @@ pub async fn dispatch_claimed_row(
         Err(err) => {
             let msg = format!("Invalid queued send payload: {err}");
             let _ = mark_failed(&state.db, &row.id, &msg);
-            emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "failed");
+            emit_send_queue_changed_with_error(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "failed",
+                row.scheduled,
+                Some(msg.clone()),
+                Some("other".to_string()),
+            );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             return SendQueuedNowResult {
                 id: row.id,
                 idempotency_key: row.idempotency_key,
@@ -343,7 +481,19 @@ pub async fn dispatch_claimed_row(
     if !payload.user_confirmed_send {
         let msg = hearth_core::HearthError::ExplicitSendConfirmationRequired.to_string();
         let _ = mark_failed(&state.db, &row.id, &msg);
-        emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "failed");
+        emit_send_queue_changed_with_error(
+            state,
+            sink,
+            Some(&row.account_id),
+            Some(&row.id),
+            "failed",
+            row.scheduled,
+            Some(msg.clone()),
+            Some("other".to_string()),
+        );
+        if row.scheduled {
+            state.sync_scheduled_send_hint();
+        }
         return SendQueuedNowResult {
             id: row.id,
             idempotency_key: row.idempotency_key,
@@ -365,13 +515,17 @@ pub async fn dispatch_claimed_row(
                     SendQueueStatusDetail::WaitingQuota,
                     Some(&msg),
                 );
-                emit_send_queue_changed(
+                emit_send_queue_changed_for_kind(
                     state,
                     sink,
                     Some(&row.account_id),
                     Some(&row.id),
                     "backoff",
+                    row.scheduled,
                 );
+                if row.scheduled {
+                    state.sync_scheduled_send_hint();
+                }
                 return SendQueuedNowResult {
                     id: row.id,
                     idempotency_key: row.idempotency_key,
@@ -383,6 +537,7 @@ pub async fn dispatch_claimed_row(
         }
     }
 
+    let subject_for_notification = payload.subject.clone();
     let req = SendMessageRequest {
         account_id: payload.account_id,
         to: payload.to,
@@ -395,13 +550,24 @@ pub async fn dispatch_claimed_row(
         thread_id: payload.thread_id,
         user_confirmed_send: payload.user_confirmed_send,
         attachment_ids: payload.attachment_ids,
+        gmail_draft_id: payload.gmail_draft_id,
     };
 
     match send_message_with_sink_detailed(state, sink, req, Some(row.idempotency_key.clone())).await
     {
         SendExecutionOutcome::Sent(result) => {
             let _ = mark_sent(&state.db, &row.id);
-            emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "sent");
+            emit_send_queue_changed_for_kind(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "sent",
+                row.scheduled,
+            );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             state.trigger_account_sync_nonblocking(&row.account_id);
             SendQueuedNowResult {
                 id: row.id,
@@ -430,7 +596,17 @@ pub async fn dispatch_claimed_row(
                 SendQueueStatusDetail::WaitingQuota,
                 Some(&message),
             );
-            emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "backoff");
+            emit_send_queue_changed_for_kind(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "backoff",
+                row.scheduled,
+            );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             SendQueuedNowResult {
                 id: row.id,
                 idempotency_key: row.idempotency_key,
@@ -448,7 +624,17 @@ pub async fn dispatch_claimed_row(
                 SendQueueStatusDetail::WaitingConnection,
                 Some(&message),
             );
-            emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "backoff");
+            emit_send_queue_changed_for_kind(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "backoff",
+                row.scheduled,
+            );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             SendQueuedNowResult {
                 id: row.id,
                 idempotency_key: row.idempotency_key,
@@ -460,7 +646,17 @@ pub async fn dispatch_claimed_row(
         SendExecutionOutcome::Unknown { message }
         | SendExecutionOutcome::AlreadyInFlightOrUnknown { message } => {
             let _ = mark_unknown(&state.db, &row.id, Some(&message));
-            emit_send_queue_changed(state, sink, Some(&row.account_id), Some(&row.id), "unknown");
+            emit_send_queue_changed_for_kind(
+                state,
+                sink,
+                Some(&row.account_id),
+                Some(&row.id),
+                "unknown",
+                row.scheduled,
+            );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+            }
             let resolved = resolve_unknown_send_row(state, sink, &row).await;
             let error = if resolved == SendQueueStatus::Sent {
                 None
@@ -486,9 +682,22 @@ pub async fn dispatch_claimed_row(
                 Some(&row.account_id),
                 Some(&row.id),
                 "failed",
+                row.scheduled,
                 Some(message.clone()),
                 error_code,
             );
+            if row.scheduled {
+                state.sync_scheduled_send_hint();
+                if !state.demo_mode {
+                    let spec = build_scheduled_failed_notification(
+                        &row.id,
+                        &row.account_id,
+                        &subject_for_notification,
+                        &message,
+                    );
+                    sink.deliver_scheduled_notification(spec);
+                }
+            }
             SendQueuedNowResult {
                 id: row.id,
                 idempotency_key: row.idempotency_key,
@@ -619,10 +828,13 @@ mod tests {
                 thread_id: None,
                 user_confirmed_send: confirmed,
                 attachment_ids: vec![],
+                gmail_draft_id: None,
             },
             idempotency_key: None,
             draft_id: Some("draft-test-1".to_string()),
             kind: Some("new".to_string()),
+            scheduled: false,
+            send_at: None,
         }
     }
 
@@ -1049,8 +1261,10 @@ mod tests {
                             in_reply_to_message_id: None,
                             user_confirmed_send: true,
                             attachment_ids: vec![],
+                            gmail_draft_id: None,
                         },
                         send_at: now - ChronoDuration::seconds(5),
+                        scheduled: false,
                     },
                 )
                 .unwrap();
@@ -1631,6 +1845,8 @@ mod tests {
                 idempotency_key: Some("idem-rich-undone-old".to_string()),
                 draft_id: undone.draft_id.clone(),
                 kind: Some(undone.kind.clone()),
+                scheduled: false,
+                send_at: None,
             },
         )
         .await
@@ -1646,6 +1862,8 @@ mod tests {
                 idempotency_key: Some("idem-rich-requeue-edit".to_string()),
                 draft_id: undone.draft_id.clone(),
                 kind: Some("forward".to_string()),
+                scheduled: false,
+                send_at: None,
             },
         )
         .await
@@ -1663,6 +1881,8 @@ mod tests {
                 idempotency_key: Some("idem-rich-requeue-final".to_string()),
                 draft_id: edited.draft_id,
                 kind: Some(edited.kind),
+                scheduled: false,
+                send_at: None,
             },
         )
         .await
@@ -1767,6 +1987,8 @@ mod tests {
                 idempotency_key: Some("idem-fail-size-1".to_string()),
                 draft_id: undone.draft_id,
                 kind: Some(undone.kind),
+                scheduled: false,
+                send_at: None,
             },
         )
         .await
@@ -1811,6 +2033,8 @@ mod tests {
                 idempotency_key: Some("idem-deliver-att-1".to_string()),
                 draft_id: reclaimed.draft_id,
                 kind: Some(reclaimed.kind),
+                scheduled: false,
+                send_at: None,
             },
         )
         .await
@@ -1838,6 +2062,171 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn scheduled_send_commands_cover_validation_reschedule_cancel_restore_missed_and_quit_isolation()
+    {
+        use crate::commands::{
+            cancel_scheduled_send_with_sink, get_background_send_helper_status_with_state,
+            list_scheduled_sends_with_state, open_background_helper_os_settings_with_state,
+            reschedule_queued_send_with_sink, restore_canceled_scheduled_send_with_sink,
+            send_all_queued_now_with_sink, set_background_send_helper_enabled_with_sink,
+        };
+        use crate::send_helper::{BackgroundSendHelperState, MockSendHelperRegistration};
+
+        let dir = temp_dir("hearth-send-later-cmds");
+        let mock_helper = Arc::new(MockSendHelperRegistration::new_for_platform("macos", true));
+        let state = AppState::in_memory_demo_for_test(dir.join("config.toml"))
+            .with_send_helper(mock_helper.clone());
+        let sink = TestSink::default();
+
+        // Set undo-send delay to 0 s to prove scheduled sends NEVER short-circuit or add delay (AC 65).
+        let mut cfg = state.read_config().unwrap();
+        cfg.sending.delay_seconds = 0;
+        state.update_config(cfg).unwrap();
+
+        let now = chrono::Timelike::with_nanosecond(&Utc::now(), 0).unwrap();
+
+        // Validation: < 1 minute rejected with exact AC 59 copy.
+        let mut too_soon = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "Too soon", true);
+        too_soon.scheduled = true;
+        too_soon.send_at = Some(now + ChronoDuration::seconds(30));
+        let err_soon = queue_send_with_sink(&state, &sink, too_soon)
+            .await
+            .expect_err("<1m must be rejected");
+        assert_eq!(err_soon, "Pick a time at least 1 minute from now.");
+
+        // Validation: > 1 year rejected.
+        let mut too_far = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "Too far", true);
+        too_far.scheduled = true;
+        too_far.send_at = Some(now + ChronoDuration::days(400));
+        let err_far = queue_send_with_sink(&state, &sink, too_far)
+            .await
+            .expect_err(">1y must be rejected");
+        assert_eq!(err_far, "Pick a time within 1 year from now.");
+
+        // Valid scheduled send with an attachment.
+        let att = hearth_core::insert_draft_attachment(
+            &state.db,
+            hearth_core::DraftAttachmentInsert {
+                id: None,
+                draft_id: "draft-sched-1".to_string(),
+                account_id: DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                file_name: "agenda.pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                bytes: b"%PDF-1.7-SCHEDULED".to_vec(),
+                is_inline: false,
+                content_id: None,
+                display_width: None,
+                alt_text: None,
+                width: None,
+                height: None,
+                original_bytes: None,
+                original_width: None,
+                original_height: None,
+                use_original_size: false,
+            },
+        )
+        .unwrap();
+
+        let chosen_time = now + ChronoDuration::hours(2);
+        let mut req = sample_queue_req(DEMO_PERSONAL_ACCOUNT_ID, "Scheduled agenda", true);
+        req.draft_id = Some("draft-sched-1".to_string());
+        req.scheduled = true;
+        req.send_at = Some(chosen_time);
+        req.message.attachment_ids = vec![att.id.clone()];
+
+        let queued = queue_send_with_sink(&state, &sink, req).await.unwrap();
+        assert_eq!(queued.status, "queued");
+        assert!(queued.scheduled);
+        assert_eq!(queued.delay_seconds, 0);
+        assert_eq!(queued.send_at, Some(chosen_time));
+        let qid = queued.id.unwrap();
+
+        // list_scheduled_sends populates preview body + attachments + scheduled=true.
+        let listed = list_scheduled_sends_with_state(&state, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].scheduled);
+        assert_eq!(
+            listed[0].body_text.as_deref(),
+            Some("Synthetic example.com body text")
+        );
+        assert_eq!(listed[0].attachments.len(), 1);
+        assert_eq!(listed[0].attachments[0].file_name, "agenda.pdf");
+
+        // AC 68: undo-window quit count & send_all_queued_now ignore scheduled rows.
+        assert_eq!(
+            hearth_core::count_undo_window_queued_sends(&state.db).unwrap(),
+            0
+        );
+        let drain_summary = send_all_queued_now_with_sink(&state, &sink).await.unwrap();
+        assert_eq!(drain_summary.attempted, 0);
+        assert_eq!(state.fake_provider.sent_count(), 0);
+
+        // Reschedule atomically updates send_at (AC 64).
+        let rescheduled_time = now + ChronoDuration::hours(5);
+        let rescheduled =
+            reschedule_queued_send_with_sink(&state, &sink, qid.clone(), rescheduled_time).unwrap();
+        assert_eq!(rescheduled.send_at, rescheduled_time);
+        assert!(rescheduled.scheduled);
+
+        // Cancel returns payload + attachments, then Restore re-pins them (8s Undo, AC 64).
+        let canceled = cancel_scheduled_send_with_sink(&state, &sink, qid.clone()).unwrap();
+        assert!(canceled.scheduled);
+        assert_eq!(canceled.send_at, Some(rescheduled_time));
+        assert_eq!(canceled.attachments.len(), 1);
+        assert!(list_scheduled_sends_with_state(&state, None)
+            .unwrap()
+            .is_empty());
+
+        let restored =
+            restore_canceled_scheduled_send_with_sink(&state, &sink, qid.clone(), None).unwrap();
+        assert_eq!(restored.status, "queued");
+        assert_eq!(restored.send_at, rescheduled_time);
+        assert_eq!(restored.attachments.len(), 1);
+
+        // AC 67: Dispatching >= 12 hours late marks row `missed`, never auto-sends, and `send_queued_now` works on it.
+        let way_late = rescheduled_time + ChronoDuration::hours(13);
+        assert_eq!(dispatch_due_sends(&state, &sink, way_late).await, 0);
+        assert_eq!(state.fake_provider.sent_count(), 0);
+        let missed_list = list_scheduled_sends_with_state(&state, None).unwrap();
+        assert_eq!(missed_list.len(), 1);
+        assert_eq!(missed_list[0].status, "missed");
+        assert!(missed_list[0].missed_at.is_some());
+
+        let sent_now = send_queued_now_with_sink(&state, &sink, qid.clone())
+            .await
+            .unwrap();
+        assert_eq!(sent_now.status, "sent");
+        assert_eq!(state.fake_provider.sent_count(), 1);
+
+        // Missing attachment failure code classification (AC 71).
+        assert_eq!(
+            classify_send_failure_code(None, "An attachment is missing."),
+            "missing_attachment"
+        );
+
+        // Background send helper status / toggle / OS settings commands (AC 99, 105).
+        let status_on = get_background_send_helper_status_with_state(&state).unwrap();
+        assert_eq!(status_on.state, BackgroundSendHelperState::Registered);
+        assert!(status_on.registered);
+
+        let status_off = set_background_send_helper_enabled_with_sink(&state, &sink, false).unwrap();
+        assert_eq!(status_off.state, BackgroundSendHelperState::DisabledByUser);
+        assert!(!status_off.enabled);
+        assert_eq!(mock_helper.unregister_calls(), 1);
+
+        mock_helper.set_os_disabled(true);
+        let status_os_off =
+            set_background_send_helper_enabled_with_sink(&state, &sink, true).unwrap();
+        assert_eq!(status_os_off.state, BackgroundSendHelperState::DisabledInOs);
+        assert!(status_os_off.os_disabled);
+
+        open_background_helper_os_settings_with_state(&state).unwrap();
+        assert_eq!(mock_helper.open_settings_calls(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

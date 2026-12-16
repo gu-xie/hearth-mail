@@ -336,6 +336,8 @@ export interface SendMessageRequest {
   in_reply_to_message_id?: string | null;
   thread_id?: string | null;
   attachment_ids?: string[];
+  /** Optional linked Gmail draft ID to delete on confirmed send (Phase 4). */
+  gmail_draft_id?: string | null;
   /** HARD RULE #1: Must be true only when user explicitly clicks Send. */
   user_confirmed_send: true;
 }
@@ -604,6 +606,10 @@ export interface OnboardingConfig {
 export interface SendingConfig {
   /** Delay in seconds before sending queued mail (0 = Off, 5, 10, 30, 60, 300). Default: 10. */
   delay_seconds: number;
+  /** Whether the OS background helper sends scheduled messages while Hearth is closed. Default: true. */
+  background_send_helper_enabled?: boolean;
+  /** Set once the user has seen the one-time background-sending notice on their first scheduled send. Default: false. */
+  scheduled_send_notice_seen?: boolean;
 }
 
 export interface WindowConfig {
@@ -901,7 +907,12 @@ export interface SendIntentCheckResult {
 
 export type SendQueueKind = "new" | "reply" | "forward";
 
-export type OutboxItemStatus = "queued" | "sending" | "failed" | "unknown";
+export type OutboxItemStatus =
+  | "queued"
+  | "sending"
+  | "failed"
+  | "unknown"
+  | "missed";
 
 export type OutboxStatusDetail = "waiting_connection" | "waiting_quota";
 
@@ -909,7 +920,14 @@ export interface QueuedSendRequest extends SendMessageRequest {
   idempotency_key?: string | null;
   draft_id?: string | null;
   kind?: SendQueueKind | null;
+  /** True for Send Later scheduled sends; false or omitted for undo-window sends. */
+  scheduled?: boolean;
+  /** RFC 3339 UTC timestamp when a scheduled send should be dispatched. */
+  send_at?: string | null;
 }
+
+/** Alias matching Rust `QueueSendRequest` wire struct naming. */
+export type QueueSendRequest = QueuedSendRequest;
 
 export interface QueueSendResult {
   id?: string | null;
@@ -918,6 +936,7 @@ export interface QueueSendResult {
   delay_seconds: number;
   send_at?: string | null;
   send_result?: SendResult | null;
+  scheduled?: boolean;
 }
 
 export interface OutboxItem {
@@ -931,11 +950,18 @@ export interface OutboxItem {
   bcc: EmailAddress[];
   subject: string;
   thread_id?: string | null;
+  in_reply_to_message_id?: string | null;
   status: OutboxItemStatus;
   status_detail?: OutboxStatusDetail | string | null;
   send_at: string;
+  scheduled?: boolean;
+  missed_at?: string | null;
+  body_text?: string | null;
+  body_html?: string | null;
+  attachments?: DraftAttachmentItem[];
   attempts: number;
   last_error?: string | null;
+  error_code?: string | null;
   attachment_count?: number;
   inline_image_count?: number;
   created_at: string;
@@ -950,6 +976,26 @@ export interface UndoQueuedSendResult {
   request: SendMessageRequest;
   attachments?: DraftAttachmentItem[];
   last_error?: string | null;
+  scheduled?: boolean;
+  send_at?: string | null;
+}
+
+export type BackgroundSendHelperPlatform = "macos" | "windows" | "other";
+
+export type BackgroundSendHelperState =
+  | "registered"
+  | "disabled_by_user"
+  | "disabled_in_os"
+  | "unsupported"
+  | "error";
+
+export interface BackgroundSendHelperStatus {
+  platform: BackgroundSendHelperPlatform;
+  enabled: boolean;
+  state: BackgroundSendHelperState;
+  registered: boolean;
+  os_disabled: boolean;
+  detail?: string | null;
 }
 
 export interface SendQueuedNowResult {
@@ -1213,4 +1259,103 @@ export interface UpdateDraftAttachmentRequest {
   display_width?: number | null;
   alt_text?: string | null;
   use_original_size?: boolean | null;
+}
+
+/** Per-account draft sync preference & capability state (Phase 4). */
+export interface AccountDraftSyncSetting {
+  account_id: string;
+  email: string;
+  provider: MailProviderKind;
+  supported: boolean;
+  enabled: boolean;
+  notice_seen: boolean;
+  updated_at: string;
+}
+
+/** Snapshot of one-time disclosure status and per-account draft sync settings. */
+export interface DraftSyncState {
+  disclosure_shown: boolean;
+  accounts: AccountDraftSyncSetting[];
+}
+
+/** Per-account toggle choice submitted when completing the one-time draft sync disclosure. */
+export interface AccountDraftSyncOverride {
+  account_id: string;
+  enabled: boolean;
+}
+
+/** Request payload to create or update a Gmail draft via the Rust backend. */
+export interface PushGmailDraftRequest {
+  account_id: string;
+  local_draft_id: string;
+  gmail_draft_id?: string | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  body_text: string;
+  body_html?: string | null;
+  in_reply_to_message_id?: string | null;
+  references?: string[];
+  thread_id?: string | null;
+  attachment_ids: string[];
+}
+
+export type PushGmailDraftErrorCode =
+  | "disclosure_pending"
+  | "unsupported_provider"
+  | "sync_disabled"
+  | "too_large"
+  | "missing_attachment"
+  | "offline"
+  | "auth_error"
+  | "rate_limited"
+  | "error";
+
+export interface PushGmailDraftResult {
+  ok: boolean;
+  skipped: boolean;
+  gmail_draft_id?: string | null;
+  gmail_message_id?: string | null;
+  gmail_thread_id?: string | null;
+  recreated: boolean;
+  synced_at_ms?: number | null;
+  encoded_size_bytes?: number | null;
+  error_code?: PushGmailDraftErrorCode | null;
+  error_message?: string | null;
+}
+
+/** Request payload to pull remote Gmail drafts for an account (incremental via known message IDs). */
+export interface PullGmailDraftsRequest {
+  account_id: string;
+  known_draft_message_ids: Record<string, string>;
+}
+
+/** Remote Gmail draft returned by `pull_gmail_drafts`; attachments live in SQLCipher under `storage_draft_id`. */
+export interface PulledGmailDraft {
+  gmail_draft_id: string;
+  gmail_message_id: string;
+  gmail_thread_id?: string | null;
+  local_thread_id?: string | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  in_reply_to?: string | null;
+  references?: string[];
+  body_text: string;
+  body_html?: string | null;
+  updated_at_ms: number;
+  storage_draft_id: string;
+  attachments: DraftAttachmentItem[];
+}
+
+export interface PullGmailDraftsResult {
+  ok: boolean;
+  skipped: boolean;
+  account_id: string;
+  remote_draft_ids: string[];
+  updated_drafts: PulledGmailDraft[];
+  error_code?: string | null;
+  error_message?: string | null;
 }

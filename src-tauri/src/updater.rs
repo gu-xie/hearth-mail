@@ -1226,7 +1226,8 @@ pub fn prepare_relaunch_with_state(
     }
     let in_flight = hearth_core::count_in_flight_send_intents(&state.db).unwrap_or(0)
         + hearth_core::count_sending_sends(&state.db).unwrap_or(0);
-    let queued = hearth_core::count_queued_sends(&state.db).unwrap_or(0);
+    // AC 68: Scheduled sends do not block quit or update restart; only undo-window sends do.
+    let queued = hearth_core::count_undo_window_queued_sends(&state.db).unwrap_or(0);
 
     if allow_queued == Some(true) && in_flight == 0 {
         state.set_allow_quit_with_queued(true);
@@ -1258,6 +1259,7 @@ pub async fn relaunch_app(
     allow_queued: Option<bool>,
 ) -> Result<(), String> {
     prepare_relaunch_with_state(&state, allow_queued)?;
+    state.prepare_clean_quit();
     crate::lifecycle::cleanup_on_quit();
 
     #[cfg(target_os = "macos")]
@@ -2110,7 +2112,40 @@ mod tests {
         assert!(prepare_relaunch_with_state(&state, None).is_ok());
         assert!(!state.allow_quit_with_queued());
 
-        // Enqueue a delayed send.
+        // Scheduled row alone must NOT block relaunch (AC 68).
+        let _scheduled = hearth_core::enqueue_send(
+            &state.db,
+            hearth_core::NewQueuedSend {
+                id: None,
+                idempotency_key: "relaunch-scheduled-only".to_string(),
+                account_id: crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                draft_id: None,
+                kind: hearth_core::SendQueueKind::New,
+                payload: hearth_core::QueuedSendPayload {
+                    account_id: crate::fake_provider::DEMO_PERSONAL_ACCOUNT_ID.to_string(),
+                    to: vec![hearth_core::EmailAddress {
+                        name: None,
+                        email: "recipient@example.com".to_string(),
+                    }],
+                    cc: vec![],
+                    bcc: vec![],
+                    subject: "Scheduled later".to_string(),
+                    body_text: "Synthetic body".to_string(),
+                    body_html: None,
+                    thread_id: None,
+                    in_reply_to_message_id: None,
+                    user_confirmed_send: true,
+                    attachment_ids: vec![],
+                    gmail_draft_id: None,
+                },
+                send_at: now + chrono::Duration::hours(2),
+                scheduled: true,
+            },
+        )
+        .unwrap();
+        assert!(prepare_relaunch_with_state(&state, None).is_ok());
+
+        // Enqueue a delayed undo-window send.
         let row = hearth_core::enqueue_send(
             &state.db,
             hearth_core::NewQueuedSend {
@@ -2134,8 +2169,10 @@ mod tests {
                     in_reply_to_message_id: None,
                     user_confirmed_send: true,
                     attachment_ids: vec![],
+                    gmail_draft_id: None,
                 },
                 send_at: now + chrono::Duration::seconds(30),
+                scheduled: false,
             },
         )
         .unwrap();

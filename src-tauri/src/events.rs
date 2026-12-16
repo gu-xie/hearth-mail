@@ -20,6 +20,8 @@ pub const EVENT_OAUTH_COMPLETE: &str = "hearth://oauth-complete";
 pub const EVENT_ACCOUNT_AUTH_CHANGED: &str = "hearth://account-auth-changed";
 /// Payload: [`NotificationOpenThreadEvent`], emitted when the user clicks a local macOS notification.
 pub const EVENT_NOTIFICATION_OPEN_THREAD: &str = "hearth://notification-open-thread";
+/// Payload: [`NotificationOpenScheduledEvent`], emitted when the user clicks a scheduled-send notification (AC 104).
+pub const EVENT_NOTIFICATION_OPEN_SCHEDULED: &str = "hearth://notification-open-scheduled";
 /// Payload: [`crate::contact_sources::ContactSourcesStatus`], emitted when background contact-source imports finish or update status.
 pub const EVENT_CONTACT_SOURCES_UPDATED: &str = "hearth://contact-sources-updated";
 /// Payload: [`SendQueueChangedEvent`], emitted whenever any send_queue row is added, claimed, sent, failed, unknown, undone, or retried.
@@ -34,6 +36,10 @@ pub const EVENT_MAILTO_OPEN: &str = "hearth://mailto-open";
 pub const EVENT_STORAGE_STATUS: &str = "hearth://storage-status";
 /// Payload: [`DraftAttachmentProgressEvent`], emitted while copying/processing/downloading a draft attachment or inline image.
 pub const EVENT_DRAFT_ATTACHMENT_PROGRESS: &str = "hearth://draft-attachment-progress";
+/// Payload: [`DraftSyncRequestedEvent`], emitted after a Gmail account sync completes when draft sync is active.
+pub const EVENT_DRAFT_SYNC_REQUESTED: &str = "hearth://draft-sync-requested";
+/// Payload: `hearth_core::DraftSyncState`, emitted whenever draft sync disclosure or per-account settings change.
+pub const EVENT_DRAFT_SYNC_STATE_CHANGED: &str = "hearth://draft-sync-state-changed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -130,7 +136,15 @@ pub struct NotificationOpenThreadEvent {
     pub account_id: Option<String>,
 }
 
-/// Emitted whenever the durable `send_queue` changes state (enqueue, claim, send, undo, retry, reconcile, backoff).
+/// Emitted when the user clicks a scheduled-send notification to open Drafts -> Scheduled on that item (AC 104).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationOpenScheduledEvent {
+    pub queue_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+}
+
+/// Emitted whenever the durable `send_queue` changes state (enqueue, claim, send, undo, retry, reconcile, backoff, missed, rescheduled, canceled, restored).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendQueueChangedEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +153,8 @@ pub struct SendQueueChangedEvent {
     pub queue_id: Option<String>,
     pub reason: String,
     pub active_count: usize,
+    #[serde(default)]
+    pub scheduled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,6 +177,14 @@ pub struct DraftAttachmentProgressEvent {
     pub bytes_processed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
+}
+
+/// Emitted when an account sync finishes for an active Gmail draft-sync account so the frontend pulls remote drafts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftSyncRequestedEvent {
+    pub account_id: String,
+    pub reason: String,
+    pub requested_at: DateTime<Utc>,
 }
 
 /// Emitted when the user requests Quit while delayed sends remain `queued` (and none are actively in flight).

@@ -144,7 +144,7 @@ describe("Compose v1 QA follow-up: deltas 1-6, Windows parity, and verify list (
     vi.unstubAllGlobals();
   });
 
-  it("Delta 2 & 4: hides Send-later chevron and disabled paperclip in both ReplyDraftCard and ComposeModal, and shows Windows Ctrl labels", async () => {
+  it("Delta 2 & 4: renders Send-later chevron and Attach paperclip in both ReplyDraftCard and ComposeModal with Windows Ctrl labels", async () => {
     setNavigatorPlatform("Win32");
 
     await act(async () => {
@@ -172,9 +172,15 @@ describe("Compose v1 QA follow-up: deltas 1-6, Windows parity, and verify list (
       );
     });
 
-    // Neither composer renders the deferred Send-later chevron; Phase 2 enables the paperclip button with Windows Ctrl+Shift+A
-    expect(container.querySelectorAll(".btn-send-more")).toHaveLength(0);
-    expect(container.querySelectorAll('[data-testid="send-later-btn"]')).toHaveLength(0);
+    // Phase 3 enables Send-later chevron with Windows Ctrl+Shift+Enter; Phase 2 enables paperclip with Ctrl+Shift+A
+    const sendLaterBtns = [
+      ...container.querySelectorAll<HTMLButtonElement>('[data-testid="send-later-btn"]'),
+    ];
+    expect(sendLaterBtns).toHaveLength(2);
+    for (const btn of sendLaterBtns) {
+      expect(btn.classList.contains("btn-send-more")).toBe(true);
+      expect(btn.title).toContain("Ctrl+Shift+Enter");
+    }
     const attachBtns = [
       ...container.querySelectorAll<HTMLButtonElement>('[data-testid="composer-attach-btn"]'),
     ];

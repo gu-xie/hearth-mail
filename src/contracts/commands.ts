@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountConnectionCheck,
+  AccountDraftSyncOverride,
   AccountTabSourceInfo,
   AddDraftAttachmentFromBytesRequest,
   AddDraftAttachmentFromPathRequest,
@@ -11,6 +12,7 @@ import type {
   AttachmentInfo,
   AttachmentPreviewResult,
   AttachmentSaveResult,
+  BackgroundSendHelperStatus,
   Category,
   ClassifyBacklogRequest,
   ClassifyBacklogResult,
@@ -28,6 +30,7 @@ import type {
   DraftAttachmentItem,
   DraftRequest,
   DraftResponse,
+  DraftSyncState,
   EnqueueOpRequest,
   FetchedThread,
   ForgottenContact,
@@ -49,6 +52,10 @@ import type {
   OutboxItem,
   PrivacyBadge,
   ProviderHealth,
+  PullGmailDraftsRequest,
+  PullGmailDraftsResult,
+  PushGmailDraftRequest,
+  PushGmailDraftResult,
   QueuedSendRequest,
   QueueSendResult,
   QuitWithQueuedChoice,
@@ -76,6 +83,7 @@ import type {
   UpsertSenderRuleRequest,
   WhatsNewState,
 } from "./types";
+import type { NotificationOpenScheduledEvent } from "./events";
 
 export const HEARTH_COMMANDS = {
   OPEN_POPOUT: "open_popout",
@@ -101,6 +109,14 @@ export const HEARTH_COMMANDS = {
   SEND_MESSAGE: "send_message",
   QUEUE_SEND: "queue_send",
   LIST_OUTBOX: "list_outbox",
+  LIST_SCHEDULED_SENDS: "list_scheduled_sends",
+  RESCHEDULE_QUEUED_SEND: "reschedule_queued_send",
+  CANCEL_SCHEDULED_SEND: "cancel_scheduled_send",
+  RESTORE_CANCELED_SCHEDULED_SEND: "restore_canceled_scheduled_send",
+  GET_BACKGROUND_SEND_HELPER_STATUS: "get_background_send_helper_status",
+  SET_BACKGROUND_SEND_HELPER_ENABLED: "set_background_send_helper_enabled",
+  OPEN_BACKGROUND_HELPER_OS_SETTINGS: "open_background_helper_os_settings",
+  TAKE_PENDING_SCHEDULED_NOTIFICATION: "take_pending_scheduled_notification",
   UNDO_QUEUED_SEND: "undo_queued_send",
   EDIT_QUEUED_SEND: "edit_queued_send",
   SEND_QUEUED_NOW: "send_queued_now",
@@ -191,6 +207,13 @@ export const HEARTH_COMMANDS = {
   SWEEP_ORPHAN_DRAFT_ATTACHMENTS: "sweep_orphan_draft_attachments",
   CLONE_DRAFT_ATTACHMENTS: "clone_draft_attachments",
   MIGRATE_DRAFT_ATTACHMENTS_ACCOUNT: "migrate_draft_attachments_account",
+  GET_DRAFT_SYNC_STATE: "get_draft_sync_state",
+  COMPLETE_DRAFT_SYNC_DISCLOSURE: "complete_draft_sync_disclosure",
+  SET_ACCOUNT_DRAFT_SYNC: "set_account_draft_sync",
+  DISMISS_ACCOUNT_DRAFT_SYNC_NOTICE: "dismiss_account_draft_sync_notice",
+  PUSH_GMAIL_DRAFT: "push_gmail_draft",
+  PULL_GMAIL_DRAFTS: "pull_gmail_drafts",
+  DELETE_GMAIL_DRAFT: "delete_gmail_draft",
 } as const;
 
 export const hearthApi = {
@@ -333,6 +356,41 @@ export const hearthApi = {
 
   listOutbox: (accountId?: string | null): Promise<OutboxItem[]> =>
     invoke(HEARTH_COMMANDS.LIST_OUTBOX, { accountId: accountId ?? null }),
+
+  listScheduledSends: (accountId?: string | null): Promise<OutboxItem[]> =>
+    invoke(HEARTH_COMMANDS.LIST_SCHEDULED_SENDS, {
+      accountId: accountId ?? null,
+    }),
+
+  rescheduleQueuedSend: (id: string, sendAt: string): Promise<OutboxItem> =>
+    invoke(HEARTH_COMMANDS.RESCHEDULE_QUEUED_SEND, { id, sendAt }),
+
+  cancelScheduledSend: (id: string): Promise<UndoQueuedSendResult> =>
+    invoke(HEARTH_COMMANDS.CANCEL_SCHEDULED_SEND, { id }),
+
+  restoreCanceledScheduledSend: (
+    id: string,
+    sendAt?: string | null,
+  ): Promise<OutboxItem> =>
+    invoke(HEARTH_COMMANDS.RESTORE_CANCELED_SCHEDULED_SEND, {
+      id,
+      sendAt: sendAt ?? null,
+    }),
+
+  getBackgroundSendHelperStatus: (): Promise<BackgroundSendHelperStatus> =>
+    invoke(HEARTH_COMMANDS.GET_BACKGROUND_SEND_HELPER_STATUS),
+
+  setBackgroundSendHelperEnabled: (
+    enabled: boolean,
+  ): Promise<BackgroundSendHelperStatus> =>
+    invoke(HEARTH_COMMANDS.SET_BACKGROUND_SEND_HELPER_ENABLED, { enabled }),
+
+  openBackgroundHelperOsSettings: (): Promise<void> =>
+    invoke(HEARTH_COMMANDS.OPEN_BACKGROUND_HELPER_OS_SETTINGS),
+
+  takePendingScheduledNotification:
+    (): Promise<NotificationOpenScheduledEvent | null> =>
+      invoke(HEARTH_COMMANDS.TAKE_PENDING_SCHEDULED_NOTIFICATION),
 
   undoQueuedSend: (id: string): Promise<UndoQueuedSendResult> =>
     invoke(HEARTH_COMMANDS.UNDO_QUEUED_SEND, { id }),
@@ -788,4 +846,44 @@ export const hearthApi = {
       targetAccountId,
       targetDraftId,
     }),
+
+  /** Reads one-time draft sync disclosure status and per-account sync preferences. */
+  getDraftSyncState: (): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.GET_DRAFT_SYNC_STATE),
+
+  /** Records one-time draft sync disclosure acknowledgment and optional per-account overrides. */
+  completeDraftSyncDisclosure: (
+    accountOverrides: AccountDraftSyncOverride[],
+  ): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.COMPLETE_DRAFT_SYNC_DISCLOSURE, {
+      accountOverrides,
+    }),
+
+  /** Enables or disables Gmail draft sync for a single account. */
+  setAccountDraftSync: (
+    accountId: string,
+    enabled: boolean,
+  ): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.SET_ACCOUNT_DRAFT_SYNC, { accountId, enabled }),
+
+  /** Dismisses the quiet one-time notice for a newly connected Gmail account in Drafts. */
+  dismissAccountDraftSyncNotice: (accountId: string): Promise<DraftSyncState> =>
+    invoke(HEARTH_COMMANDS.DISMISS_ACCOUNT_DRAFT_SYNC_NOTICE, { accountId }),
+
+  /** Creates or updates a draft in Gmail Drafts (enforcing disclosure, toggle, provider, and 25 MB limit). */
+  pushGmailDraft: (req: PushGmailDraftRequest): Promise<PushGmailDraftResult> =>
+    invoke(HEARTH_COMMANDS.PUSH_GMAIL_DRAFT, { req }),
+
+  /** Pulls changed remote Gmail drafts and current remote draft IDs for a Gmail account. */
+  pullGmailDrafts: (
+    req: PullGmailDraftsRequest,
+  ): Promise<PullGmailDraftsResult> =>
+    invoke(HEARTH_COMMANDS.PULL_GMAIL_DRAFTS, { req }),
+
+  /** Deletes a draft from Gmail Drafts (e.g. on discard or schedule). */
+  deleteGmailDraft: (
+    accountId: string,
+    gmailDraftId: string,
+  ): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.DELETE_GMAIL_DRAFT, { accountId, gmailDraftId }),
 };
