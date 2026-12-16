@@ -966,6 +966,10 @@
     border: 1px solid CanvasText;
   }
 
+  :root .hearth-dist-seg.other {
+    background-color: GrayText;
+  }
+
   :root .hearth-dist-seg.empty {
     background-color: Canvas;
     border: 0;
