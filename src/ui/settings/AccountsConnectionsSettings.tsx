@@ -27,6 +27,8 @@ import {
   AiServerDiscovery,
   GOOGLE_APP_PASSWORDS_URL,
   GmailClientSetup,
+  GoogleSignInButton,
+  GoogleSignInDisclosure,
   GoogleWorkspaceAuthFallback,
   IMAP_PROVIDER_PRESETS,
   ImapAccountForm,
@@ -468,21 +470,6 @@ export function AccountsConnectionsSettings({
         <div className="hearth-section-head">
           <span className="hearth-section-title">Mail accounts</span>
           <div className="hearth-accounts-head-actions">
-            {hearthOAuthAvailable && (
-              <button
-                type="button"
-                className="hearth-btn small primary"
-                data-testid="settings-hearth-google-signin-btn"
-                disabled={gmailSigningIn}
-                onClick={() => void gmail.connect("hearth")}
-              >
-                {gmail.phase === "starting" && gmail.clientKind === "hearth"
-                  ? "Opening Google…"
-                  : gmail.phase === "waiting" && gmail.clientKind === "hearth"
-                    ? "Waiting for Google…"
-                    : "Sign in with Google"}
-              </button>
-            )}
             <button
               type="button"
               className={`hearth-btn small${hearthOAuthAvailable ? "" : " primary"}`}
@@ -507,6 +494,30 @@ export function AccountsConnectionsSettings({
             )}
           </div>
         </div>
+
+        {hearthOAuthAvailable && (
+          <div
+            className="hearth-google-signin-box"
+            data-testid="settings-google-signin-box"
+          >
+            <GoogleSignInDisclosure
+              onOpenExternalUrl={(url) => gmailSetupApi.openUrl(url)}
+              testId="settings-google-signin-disclosure"
+            />
+            <GoogleSignInButton
+              testId="settings-hearth-google-signin-btn"
+              disabled={gmailSigningIn}
+              label={
+                gmail.phase === "starting" && gmail.clientKind === "hearth"
+                  ? "Opening Google…"
+                  : gmail.phase === "waiting" && gmail.clientKind === "hearth"
+                    ? "Waiting for Google…"
+                    : "Sign in with Google"
+              }
+              onClick={() => void gmail.connect("hearth")}
+            />
+          </div>
+        )}
 
         {addImapOpen && (
           <div className="hearth-account-inline-panel" data-testid="settings-add-imap-panel">

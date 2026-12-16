@@ -31,12 +31,13 @@
     <div class="container-prose">
       <div class="prose-header">
         <h1>Privacy Policy</h1>
-        <p class="prose-meta">Effective date: December 15, 2026 &middot; Applies to Hearth Mail (macOS) and hearthmail.app</p>
+        <p class="prose-meta">Effective date: December 15, 2026 &middot; Applies to Hearth Mail (macOS and Windows) and hearthmail.app</p>
       </div>
 
       <p>
-        Hearth Mail is a local-first, open-source macOS email client. It connects directly from
-        your Mac to Google's APIs so you can read, organize, search, and send email locally.
+        Hearth Mail is a local-first, open-source macOS and Windows email client. It connects
+        directly from your computer to Google's APIs so you can read, organize, search, and send
+        email locally.
         <strong>Hearth operates no servers that receive, proxy, store, or process your email,
         contacts, or OAuth tokens, and hosts no AI classifier.</strong> We do not collect
         telemetry, run analytics, show ads, or sell user data.
@@ -44,7 +45,7 @@
 
       <div class="callout callout-limited-use" id="google-limited-use">
         <p>
-          Hearth Mail's use and transfer of information received from Google APIs to any other app will adhere to <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.
+          Hearth Mail's use and transfer of information received from Google APIs to any other app will adhere to <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. The use of information received from Google Workspace scopes will adhere to the Google User Data Policy, including the Limited Use requirements.
         </p>
       </div>
 
@@ -55,6 +56,7 @@
           <li><a href="#how-used">How data is used</a></li>
           <li><a href="#storage">Where data is stored</a></li>
           <li><a href="#ai-providers">AI providers &amp; what they receive</a></li>
+          <li><a href="#human-access-ai">Human access and AI</a></li>
           <li><a href="#sharing">Data sharing &amp; no-selling commitment</a></li>
           <li><a href="#other-connections">Other outbound connections</a></li>
           <li><a href="#deletion">Retention, revocation &amp; deletion</a></li>
@@ -65,41 +67,43 @@
 
       <h2 id="google-data">1. Google user data accessed</h2>
       <p>
-        When you connect a Gmail account to Hearth Mail using Google OAuth 2.0 (with loopback
-        redirect and PKCE), Hearth Mail requests only the Google API scopes needed for the
-        features you use:
+        When you sign in with Google using Hearth Mail's official sign-in, Hearth Mail requests
+        these Google API scopes:
       </p>
       <ul>
         <li>
-          <code>https://www.googleapis.com/auth/gmail.modify</code> — Required for mail sync.
-          Allows Hearth Mail to fetch your messages, threads, labels, and attachments, and to sync
-          actions you take such as archiving, marking read or unread, starring, applying or removing
-          labels, and moving messages to Trash or Spam.
+          <code>https://www.googleapis.com/auth/gmail.modify</code>: read, organize and send mail.
+          Hearth Mail uses it to list and fetch your threads, messages, labels and attachments; to
+          apply your own actions (archive, mark read or unread, star, report spam, move to Trash or
+          back, apply or remove labels) in Gmail; and to send messages you write, only when you
+          click Send. It never permanently deletes mail.
         </li>
         <li>
-          <code>https://www.googleapis.com/auth/gmail.send</code> — Required to send email. Allows
-          Hearth Mail to send messages only when you explicitly click <strong>Send</strong> or
-          confirm the send keyboard shortcut. Hearth Mail never sends mail automatically.
+          <code>https://www.googleapis.com/auth/contacts.readonly</code>: optional. Reads the names
+          and email addresses of your saved contacts for recipient autocomplete.
         </li>
         <li>
-          <code>https://www.googleapis.com/auth/contacts.readonly</code> and
-          <code>https://www.googleapis.com/auth/contacts.other.readonly</code> —
-          <strong>Optional (read-only).</strong> Requested at Google sign-in to look up saved
-          contacts and people you have emailed for recipient autocomplete. You can decline either or
-          both contacts permissions on Google's consent screen and still use Hearth Mail, or turn
-          Google contacts off at any time in Settings. Imported Google contacts are stored locally
-          on your Mac only.
+          <code>https://www.googleapis.com/auth/contacts.other.readonly</code>: optional. Reads the
+          names and email addresses of your "Other contacts" (people you have emailed) for
+          recipient autocomplete.
         </li>
       </ul>
+      <p>
+        You can decline either contacts permission on Google's consent screen and still use Hearth
+        Mail. If you instead connect with your own Google Cloud OAuth client (Settings, Accounts
+        &amp; Connections, Advanced), that client may also request
+        <code>https://www.googleapis.com/auth/gmail.send</code>, under your own Google Cloud
+        project.
+      </p>
 
       <h2 id="how-used">2. How Hearth Mail uses Google user data</h2>
-      <p>Hearth Mail uses the Google user data it accesses solely to provide email client features on your Mac:</p>
+      <p>Hearth Mail uses the Google user data it accesses solely to provide email client features on your computer:</p>
       <ul>
         <li>Displaying your inbox, threads, messages, labels, and attachments.</li>
-        <li>Indexing your synced mail locally on your Mac for fast offline search.</li>
+        <li>Indexing your synced mail locally on your computer for fast offline search.</li>
         <li>Reading Gmail's category labels (Primary, Social, Promotions, Updates, and Forums) into your local database to display split-inbox tabs. Hearth Mail never writes category changes back to Gmail.</li>
         <li>Syncing your triage actions (archive, trash, spam, star, read/unread) and outgoing emails you explicitly send back to Gmail.</li>
-        <li>Sorting Updates threads into sub-labels (Receipts, Shipping, Security, and Notifications), detecting threads that need a reply (Needs Reply), and assisting with review-only reply drafts locally on your Mac by default, using the AI configuration you control (detailed below).</li>
+        <li>Sorting Updates threads into sub-labels (Receipts, Shipping, Security, and Notifications), detecting threads that need a reply (Needs Reply), and assisting with review-only reply drafts locally on your computer by default, using the AI configuration you control (detailed below).</li>
         <li>Optionally providing recipient autocomplete when you enable Google Contacts.</li>
       </ul>
       <p>
@@ -114,24 +118,28 @@
           <strong>Local SQLite database:</strong> Synced account metadata, threads, messages,
           Gmail category labels, local Updates sub-label and Needs Reply assignments, pending
           offline triage operations, and the local outbound network audit log are stored on your
-          Mac at <code>~/Library/Application Support/Hearth Mail/hearth.db</code>. Category changes
-          stay local and are never written back to Gmail.
+          computer in <code>~/Library/Application Support/Hearth Mail/</code> on macOS, or
+          <code>%APPDATA%\Hearth Mail\</code> on Windows (in <code>hearth.db</code>). Category
+          changes stay local and are never written back to Gmail.
         </li>
         <li>
-          <strong>macOS Keychain:</strong> Google OAuth access and refresh tokens, any
-          user-supplied OAuth client credentials, and any optional AI provider API keys are stored
-          exclusively in the macOS Keychain under service name <code>com.hearthmail.app</code>.
-          Secrets are never stored in SQLite or <code>config.toml</code>.
+          <strong>macOS Keychain, or Windows Credential Manager on Windows:</strong> Google OAuth
+          access and refresh tokens, any user-supplied OAuth client credentials, and any optional
+          AI provider API keys are stored exclusively in macOS Keychain, or Windows Credential
+          Manager on Windows, under service name <code>com.hearthmail.app</code>. Secrets are never
+          stored in SQLite or <code>config.toml</code>.
         </li>
         <li>
           <strong>Local configuration file:</strong> Non-secret preferences (layout, privacy
-          toggles, AI profile URLs and Keychain item references) are stored at
-          <code>~/Library/Application Support/Hearth Mail/config.toml</code>.
+          toggles, AI profile URLs and credential store item references) are stored in
+          <code>~/Library/Application Support/Hearth Mail/config.toml</code> on macOS, or
+          <code>%APPDATA%\Hearth Mail\config.toml</code> on Windows.
         </li>
         <li>
           <strong>Temporary attachment previews:</strong> When you preview an attachment, Hearth
-          Mail caches the downloaded file temporarily in your Mac's temporary directory
-          (<code>hearth-mail-previews</code>) for display or macOS Quick Look.
+          Mail caches the downloaded file temporarily in your computer's temporary directory
+          (<code>hearth-mail-previews</code>) for display or system preview (such as macOS Quick
+          Look).
         </li>
         <li>
           <strong>No Hearth server storage:</strong> Hearth does not operate any backend server,
@@ -143,18 +151,18 @@
       <h2 id="ai-providers">4. AI providers and what mail text they receive</h2>
       <p>
         <strong>Local by default on every install:</strong> Hearth Mail's AI inbox classifier runs
-        locally by default on every install—either on your Mac or on a server you operate on your
-        own local network (LAN)—or can be turned off completely for zero AI requests. AI reply
+        locally by default on every install—either on your computer or on a server you operate on
+        your own local network (LAN)—or can be turned off completely for zero AI requests. AI reply
         drafting is turned <strong>Off</strong> by default. Hearth hosts no classifier and operates
         no servers that receive mail.
       </p>
       <p>
         <strong>Optional cloud AI (bring your own API key):</strong> Cloud AI is optional and only
         works when you explicitly select a cloud provider and supply your own API key (stored in
-        the macOS Keychain). Before any mail text is sent to a cloud AI host, Hearth Mail displays
-        an opt-in screen naming the provider and explaining what data it receives. Once enabled,
-        requests travel directly from your Mac to the provider you chose, under that provider's own
-        terms and privacy policy.
+        macOS Keychain, or Windows Credential Manager on Windows). Before any mail text is sent to
+        a cloud AI host, Hearth Mail displays an opt-in screen naming the provider and explaining
+        what data it receives. Once enabled, requests travel directly from your computer to the
+        provider you chose, under that provider's own terms and privacy policy.
       </p>
 
       <h3>Every AI destination mail text can reach</h3>
@@ -174,9 +182,9 @@
               <td>Never. Zero network requests are made.</td>
             </tr>
             <tr>
-              <td><strong>Local AI server on your Mac</strong> (<code>jev_compatible</code> / <code>openai_compatible</code>; e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
+              <td><strong>Local AI server on your computer</strong> (<code>jev_compatible</code> / <code>openai_compatible</code>; e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
               <td>Loopback only: <code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>, <code>*.localhost</code></td>
-              <td>Default local classifier option (or when enabled for local drafting). Mail text stays on your Mac.</td>
+              <td>Default local classifier option (or when enabled for local drafting). Mail text stays on your computer.</td>
             </tr>
             <tr>
               <td><strong>Your own LAN AI server</strong> (<code>jev_compatible</code> / <code>openai_compatible</code>; e.g. Ollama, LM Studio, llama.cpp, vLLM)</td>
@@ -186,12 +194,12 @@
             <tr>
               <td><strong>TypeSafe Jev API</strong> (optional third-party cloud classifier, <code>kind = "jev"</code>)</td>
               <td><code>api.typesafe.ai</code> (legacy <code>api.jev.ai</code> resolves to <code>api.typesafe.ai</code>)</td>
-              <td>Only if you explicitly opt in and enter your own API key in macOS Keychain. Requests go directly from your Mac to TypeSafe under TypeSafe's terms.</td>
+              <td>Only if you explicitly opt in and enter your own API key in macOS Keychain, or Windows Credential Manager on Windows. Requests go directly from your computer to TypeSafe under TypeSafe's terms.</td>
             </tr>
             <tr>
               <td><strong>Custom third-party cloud classifier or OpenAI-compatible drafting API</strong> (<code>jev_compatible</code> or <code>openai_compatible</code>; <code>logprob</code> is reserved for future use)</td>
               <td>Any external host you explicitly configure (for example, <code>api.openai.com</code> or another hosted OpenAI-compatible endpoint)</td>
-              <td>Only if you explicitly opt in, enter the endpoint URL, and supply your own API key. Requests go directly from your Mac to that provider under its terms.</td>
+              <td>Only if you explicitly opt in, enter the endpoint URL, and supply your own API key. Requests go directly from your computer to that provider under its terms.</td>
             </tr>
           </tbody>
         </table>
@@ -229,8 +237,8 @@
       <ul>
         <li>
           <strong>Non-editable privacy badges:</strong> Every AI profile displays a badge computed
-          strictly from its destination URL (<em>Stays on this Mac</em>, <em>Stays on your
-          network</em>, or naming the exact external host).
+          strictly from its destination URL (<em>Stays on this Mac</em> / <em>Stays on this
+          PC</em>, <em>Stays on your network</em>, or naming the exact external host).
         </li>
         <li>
           <strong>Local-only mode:</strong> Turning on <strong>Local-only mode</strong> in
@@ -242,20 +250,31 @@
           an external host.
         </li>
         <li>
-          <strong>What Left My Mac:</strong> Every outbound HTTP call made by Hearth Mail (mail
-          sync, mutations, manual sends, OAuth exchanges, AI calls, and update checks) is recorded
-          locally in SQLite with method, host, path (without query strings or message bodies),
-          status code, byte counts, and duration, and can be inspected anytime under
-          <strong>Settings &rarr; What Left My Mac</strong>. Gmail and AI HTTP clients never follow
-          redirects.
+          <strong>What Left My Mac / What Left My PC:</strong> Every outbound HTTP call made by
+          Hearth Mail (mail sync, mutations, manual sends, OAuth exchanges, AI calls, and update
+          checks) is recorded locally in SQLite with method, host, path (without query strings or
+          message bodies), status code, byte counts, and duration, and can be inspected anytime
+          under <strong>Settings &rarr; What Left My Mac</strong> (<strong>What Left My PC</strong>
+          on Windows). Gmail and AI HTTP clients never follow redirects.
         </li>
       </ul>
 
-      <h2 id="sharing">5. Data sharing, transfer, and no-selling commitment</h2>
+      <h2 id="human-access-ai">5. Human access and AI</h2>
+      <p>
+        No person at Hearth Mail can read your Google user data, because it never leaves your
+        device. Hearth Mail does not use Google user data to train or improve any machine-learning
+        or AI model. Your mail text reaches an AI model only if you set one up: a model on your own
+        computer or network, or a cloud provider you choose with your own API key. A cloud provider
+        receives only the text described in section 4, only to provide the sorting or drafting
+        feature you turned on, and only after you opt in. Choose a provider whose terms do not
+        allow training on your data. Hearth Mail cannot control a provider's practices.
+      </p>
+
+      <h2 id="sharing">6. Data sharing, transfer, and no-selling commitment</h2>
       <p>
         Hearth does not sell, rent, trade, or otherwise share your Google user data with third
         parties. Because Hearth operates no servers, Hearth never has access to your Google user
-        data. The only external services your Mac communicates with on your behalf are:
+        data. The only external services your computer communicates with on your behalf are:
       </p>
       <ul>
         <li>
@@ -270,15 +289,15 @@
         </li>
       </ul>
 
-      <h2 id="other-connections">6. Other optional outbound connections</h2>
+      <h2 id="other-connections">7. Other optional outbound connections</h2>
       <ul>
         <li>
           <strong>Signed app update checks:</strong> Unless <strong>Local-only mode</strong> is
           enabled, Hearth Mail periodically checks GitHub Releases
           (<code>github.com/gu-xie/hearth-mail/releases/latest/download/latest.json</code>) for
           signed app updates. Update checks send no Google user data, are logged in
-          <strong>What Left My Mac</strong>, and updates install only when you click
-          <strong>Download &amp; Restart</strong>.
+          <strong>What Left My Mac</strong> (<strong>What Left My PC</strong> on Windows), and
+          updates install only when you click <strong>Download &amp; Restart</strong>.
         </li>
         <li>
           <strong>Remote images in HTML emails:</strong> You can disable automatic loading of
@@ -287,10 +306,10 @@
         </li>
       </ul>
 
-      <h2 id="deletion">7. Data retention, revocation, and deletion</h2>
+      <h2 id="deletion">8. Data retention, revocation, and deletion</h2>
       <p>
-        Your synced mail and OAuth tokens remain only on your Mac for as long as your account is
-        connected in Hearth Mail. You can delete them at any time:
+        Your synced mail and OAuth tokens remain only on your computer for as long as your account
+        is connected in Hearth Mail. You can delete them at any time:
       </p>
       <ul>
         <li>
@@ -298,8 +317,10 @@
           <strong>Settings &rarr; Accounts &amp; Connections</strong>, removing an account or using
           <strong>Disconnect and revoke</strong> revokes Hearth Mail's OAuth token with Google
           (removing Hearth Mail from your Google account's third-party access list), deletes the
-          account's OAuth tokens from your macOS Keychain, and deletes the account's synced
-          threads, messages, labels, and queued operations from your local SQLite database.
+          account's OAuth tokens from macOS Keychain, or Windows Credential Manager on Windows, and
+          deletes the account's synced threads, messages, labels, and queued operations from your
+          local SQLite database. Disconnect also deletes the Google contacts Hearth Mail imported
+          for that account.
         </li>
         <li>
           <strong>Revoke directly at Google:</strong> You can also revoke Hearth Mail's access at
@@ -308,20 +329,22 @@
         </li>
         <li>
           <strong>Full local removal:</strong> To remove all local Hearth Mail data and settings
-          from your Mac, quit Hearth Mail, delete
-          <code>~/Library/Application Support/Hearth Mail/</code>, and delete any remaining
-          <code>com.hearthmail.app</code> items in Keychain Access.
+          from your computer, quit Hearth Mail, delete
+          <code>~/Library/Application Support/Hearth Mail/</code> on macOS, or
+          <code>%APPDATA%\Hearth Mail\</code> on Windows, and delete any remaining
+          <code>com.hearthmail.app</code> items in macOS Keychain, or Windows Credential Manager on
+          Windows.
         </li>
       </ul>
 
-      <h2 id="website">8. This website (hearthmail.app)</h2>
+      <h2 id="website">9. This website (hearthmail.app)</h2>
       <p>
         <code>hearthmail.app</code> is a static website hosted on GitHub Pages. It uses no cookies,
         no analytics, no advertising scripts, and no third-party fonts or trackers. Standard web
         server transport logs are handled by GitHub Pages under GitHub's privacy statement.
       </p>
 
-      <h2 id="contact">9. Changes and contact</h2>
+      <h2 id="contact">10. Changes and contact</h2>
       <p>
         If we update this Privacy Policy, we will publish the revised policy on this page with an
         updated effective date.
@@ -336,7 +359,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+      <span>Hearth Mail &middot; Open-source macOS and Windows email client (AGPL-3.0)</span>
       <nav class="footer-links" aria-label="Footer">
         <a href="/">Home</a>
         <a href="/privacy.html">Privacy Policy</a>
