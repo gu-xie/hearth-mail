@@ -381,4 +381,36 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(termsText).not.toContain("your Mac, macOS Keychain");
     expect(termsText).not.toContain("Open-source macOS email client");
   });
+
+  it("includes B3 'Works with Gmail' block above the footer and Mac + Windows copy on site/index.html", async () => {
+    const indexHtml = await readRepoFile("site/index.html");
+    const doc = new DOMParser().parseFromString(indexHtml, "text/html");
+
+    const metaDesc = doc.querySelector('meta[name="description"]')?.getAttribute("content") ?? "";
+    expect(metaDesc).toContain("Mac and Windows");
+
+    const heroLead = doc.querySelector(".hero-lead")?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    expect(heroLead).toContain("Mac and Windows");
+
+    const gmailSection = doc.querySelector("#works-with-gmail");
+    const footer = doc.querySelector("footer.site-footer");
+    expect(gmailSection).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(
+      gmailSection!.compareDocumentPosition(footer!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const gmailText = gmailSection!.textContent!.replace(/\s+/g, " ").trim();
+    expect(gmailText).toBe(
+      "Works with Gmail. Sign in with Google to read, organize and send Gmail from Hearth Mail on your Mac or Windows PC. Hearth Mail asks Google for Gmail access (read, label, archive, trash and send) and, optionally, read-only access to your contacts for recipient autocomplete. Your mail and contacts stay on your device. Hearth runs no servers. Hearth Mail's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements. Read the Privacy Policy.",
+    );
+
+    const policyLink = gmailSection!.querySelector<HTMLAnchorElement>(
+      'a[href="https://developers.google.com/terms/api-services-user-data-policy"]',
+    );
+    const privacyLink = gmailSection!.querySelector<HTMLAnchorElement>('a[href="/privacy.html"]');
+    expect(policyLink?.textContent?.trim()).toBe("Google API Services User Data Policy");
+    expect(privacyLink?.textContent?.trim()).toBe("Privacy Policy");
+    expect(indexHtml).not.toContain("gmail.send");
+  });
 });
