@@ -12,11 +12,7 @@
   box-shadow: var(--shadow-active-dot);
   pointer-events: none;
   visibility: hidden;
-  transition: transform var(--dur-travel, 140ms) var(--ease-out, ease-out);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .thread-selection-marker {
-    transition: none;
-  }
+  transform-origin: 0 0;
+  will-change: transform;
+  transition: none;
 }

@@ -391,7 +391,7 @@ describe("ArrowLeft / ArrowRight category cycling", () => {
 });
 
 describe("Duplicative account/category labels, HTML entity decoding, sync feedback, and auto-load-on-scroll", () => {
-  it("replaces account email chips with left vertical account color bars in every view, switches the selected row bar to the selection token, and stays stable/accessible (#114)", async () => {
+  it("replaces account email chips with left vertical account color bars in every view, keeps account color stable on selection while .thread-selection-marker overlays it, and stays stable/accessible (#114)", async () => {
     const threads = [
       makeThread(0, { account_id: "acc-personal", category_id: "primary" }),
       makeThread(1, { account_id: "acc-personal", category_id: "updates", sub_category_id: "receipts" }),
@@ -458,12 +458,14 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     const bars = Array.from(container.querySelectorAll<HTMLElement>(".row-account-bar"));
     expect(bars).toHaveLength(3);
 
-    // Row 0 is selected: its bar switches to var(--accent), while unselected Row 1 (same account) keeps personalColor
-    expect(bars[0].dataset.barState).toBe("selected");
-    expect(bars[0].style.background).toBe("var(--accent)");
+    // Row 0 is selected: its .row-account-bar keeps personalColor while the shared .thread-selection-marker overlays it
+    expect(bars[0].dataset.barState).toBe("account");
+    expect(bars[0].dataset.accountColor).toBe(personalColor);
+    expect(bars[0].style.background).not.toBe("var(--accent)");
     expect(bars[0].getAttribute("title")).toBe("maya@hearthdemo.dev");
     expect(bars[0].getAttribute("role")).toBe("img");
     expect(bars[0].getAttribute("aria-label")).toBe("Account: maya@hearthdemo.dev");
+    expect(container.querySelector(".thread-selection-marker")).not.toBeNull();
 
     expect(bars[1].dataset.barState).toBe("account");
     expect(bars[1].dataset.accountColor).toBe(personalColor);
@@ -477,13 +479,13 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
     expect(bars[2].getAttribute("title")).toBe("maya@pinecone.studio");
     expect(bars[2].getAttribute("aria-label")).toBe("Account: maya@pinecone.studio");
 
-    // Moving selection down switches Row 0 back to its account color and Row 1 to var(--accent)
+    // Moving selection down leaves both rows' account bars unchanged (no premature swap to var(--accent))
     await press("j");
     const movedBars = Array.from(container.querySelectorAll<HTMLElement>(".row-account-bar"));
     expect(movedBars[0].dataset.barState).toBe("account");
     expect(movedBars[0].style.background).not.toBe("var(--accent)");
-    expect(movedBars[1].dataset.barState).toBe("selected");
-    expect(movedBars[1].style.background).toBe("var(--accent)");
+    expect(movedBars[1].dataset.barState).toBe("account");
+    expect(movedBars[1].style.background).not.toBe("var(--accent)");
 
     // Scoped to a specific category (Primary) -> redundant category pills hidden, account bars stay
     await press("ArrowRight");
@@ -513,7 +515,7 @@ describe("Duplicative account/category labels, HTML entity decoding, sync feedba
       container.querySelectorAll<HTMLElement>(".row-account-bar"),
     );
     expect(singleAccountBars).toHaveLength(2);
-    expect(singleAccountBars[0].dataset.barState).toBe("selected");
+    expect(singleAccountBars[0].dataset.barState).toBe("account");
     expect(singleAccountBars[1].dataset.barState).toBe("account");
     expect(singleAccountBars[1].getAttribute("title")).toBe("maya@hearthdemo.dev");
   });

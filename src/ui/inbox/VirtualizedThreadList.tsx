@@ -4,7 +4,11 @@ import { isWindows } from "../shared/platform";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account, Category, Thread } from "../../contracts";
 import { cleanPreviewText, formatSenderShort, formatTimestamp } from "../thread/sanitize";
-import { shouldAnimateSelection, takeNavigationHint } from "./navigationMotion";
+import {
+  createSelectionBarController,
+  takeNavigationHint,
+  type SelectionBarController,
+} from "./navigationMotion";
 import { ThreadContextMenu } from "./ThreadContextMenu";
 import { clearTriageMotion } from "./triageMotion";
 import { isEditableEventTarget, isModalOrPopoverTarget } from "./useInboxShortcuts";
@@ -317,8 +321,24 @@ export function VirtualizedThreadList({
   );
   const activeFocusedId = focusedItemId ?? selectedThreadId;
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const virtualWindowRef = useRef<HTMLDivElement | null>(null);
   const markerRef = useRef<HTMLSpanElement | null>(null);
-  const previousSelection = useRef<{ index: number; items: ThreadListItem[]; rowHeight: number; scrollTop: number; viewportHeight: number } | null>(null);
+  const selectionBarRef = useRef<SelectionBarController | null>(null);
+  const getSelectionBarController = useCallback((): SelectionBarController => {
+    if (!selectionBarRef.current) {
+      selectionBarRef.current = createSelectionBarController();
+    }
+    return selectionBarRef.current;
+  }, []);
+  const previousSelection = useRef<{
+    id: string | null;
+    index: number;
+    top: number;
+    height: number;
+    viewKey: string;
+    rowHeight: number;
+    viewportHeight: number;
+  } | null>(null);
   const [context, setContext] = useState<{
     thread: Thread;
     bundle?: NotificationBundle;
@@ -834,39 +854,40 @@ export function VirtualizedThreadList({
     return listItems.findIndex((item) => item.id === activeFocusedId);
   }, [listItems, activeFocusedId]);
 
+  useEffect(
+    () => () => {
+      selectionBarRef.current?.destroy();
+      selectionBarRef.current = null;
+      previousSelection.current = null;
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    const controller = getSelectionBarController();
+    if (isLoading || !hasThreads) {
+      controller.detach();
+      previousSelection.current = null;
+      return;
+    }
+    controller.attach(markerRef.current, rowHeight);
+    return () => {
+      controller.detach();
+      previousSelection.current = null;
+    };
+  }, [getSelectionBarController, isLoading, hasThreads]);
+
   useLayoutEffect(() => {
     const marker = markerRef.current;
     if (marker) {
       marker.style.height = `${rowHeight}px`;
     }
+    selectionBarRef.current?.updateBaseHeight(rowHeight);
   }, [rowHeight, isLoading, hasThreads]);
 
   useLayoutEffect(() => {
-    const marker = markerRef.current;
-    const list = containerRef.current;
-    if (!marker || !list) {
-      previousSelection.current = null;
-      return;
-    }
-    const previous = previousSelection.current;
-    const hint = selectedIndex !== previous?.index ? takeNavigationHint() : null;
-    const height = list.clientHeight || viewportHeight;
-    const scrollNeeded = computeScrollTopForIndex({ index: selectedIndex, scrollTop: list.scrollTop, viewportHeight: height, itemHeight: rowHeight }) !== null;
-    const animate = previous && shouldAnimateSelection({
-      previousIndex: previous.index, nextIndex: selectedIndex,
-      sameThreads: previous.items === listItems,
-      sameGeometry: previous.rowHeight === rowHeight && previous.scrollTop === list.scrollTop && previous.viewportHeight === height,
-      scrollNeeded, hint,
-    });
-    marker.style.transition = animate ? "" : "none";
-    marker.style.transform = `translateY(${Math.max(0, selectedIndex) * rowHeight}px)`;
-    marker.style.visibility = selectedIndex < 0 ? "hidden" : "visible";
-    previousSelection.current = { index: selectedIndex, items: listItems, rowHeight, scrollTop: list.scrollTop, viewportHeight: height };
-  }, [selectedIndex, listItems, rowHeight, scrollTop, viewportHeight, isLoading]);
-
-  useEffect(() => {
     const el = containerRef.current;
-    if (!el || selectedIndex < 0) {
+    if (isLoading || !hasThreads || !el || selectedIndex < 0) {
       lastScrolledSelection.current = activeFocusedId;
       return;
     }
@@ -884,7 +905,7 @@ export function VirtualizedThreadList({
       el.scrollTop = nextScrollTop;
       setScrollTop(nextScrollTop);
     }
-  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight]);
+  }, [selectedIndex, activeFocusedId, rowHeight, viewportHeight, isLoading, hasThreads]);
 
   const maxScrollTop = Math.max(0, listItems.length * rowHeight - viewportHeight);
   const effectiveScrollTop = viewChanged
@@ -902,6 +923,120 @@ export function VirtualizedThreadList({
       }),
     [listItems.length, effectiveScrollTop, viewportHeight, rowHeight],
   );
+
+  useLayoutEffect(() => {
+    const list = containerRef.current;
+    if (isLoading || !hasThreads || !list) {
+      previousSelection.current = null;
+      return;
+    }
+
+    const controller = getSelectionBarController();
+    const height = list.clientHeight || viewportHeight;
+    const previous = previousSelection.current;
+    const viewSwitched = previous !== null && previous.viewKey !== resolvedViewKey;
+    const densityChanged = previous !== null && previous.rowHeight !== rowHeight;
+    const viewportResized = previous !== null && previous.viewportHeight !== height;
+
+    if (selectedIndex < 0 || selectedIndex >= listItems.length) {
+      takeNavigationHint();
+      controller.setTarget(null, { snap: true });
+      previousSelection.current = {
+        id: null,
+        index: -1,
+        top: 0,
+        height: 0,
+        viewKey: resolvedViewKey,
+        rowHeight,
+        viewportHeight: height,
+      };
+      return;
+    }
+
+    const selectedItem = listItems[selectedIndex];
+    let targetTop = selectedIndex * rowHeight;
+    let targetHeight = rowHeight;
+    const windowEl = virtualWindowRef.current;
+    if (
+      windowEl &&
+      selectedIndex >= virtualWindow.startIndex &&
+      selectedIndex < virtualWindow.endIndex
+    ) {
+      const rowEl = windowEl.children[selectedIndex - virtualWindow.startIndex] as
+        | HTMLElement
+        | undefined;
+      const matchesSelected =
+        rowEl &&
+        (selectedItem.kind === "bundle"
+          ? rowEl.dataset.bundleId === selectedItem.bundle.id
+          : rowEl.dataset.threadId === selectedItem.thread.id);
+      if (matchesSelected && rowEl.offsetHeight > 0) {
+        targetTop = virtualWindow.offsetTop + rowEl.offsetTop;
+        targetHeight = rowEl.offsetHeight;
+      }
+    }
+
+    const targetViewportTop = list.scrollTop;
+    const targetViewportBottom = targetViewportTop + height;
+
+    const geometryOrSelectionChanged =
+      previous === null ||
+      previous.id !== activeFocusedId ||
+      previous.index !== selectedIndex ||
+      previous.top !== targetTop ||
+      previous.height !== targetHeight ||
+      viewSwitched ||
+      densityChanged;
+
+    if (!geometryOrSelectionChanged) {
+      controller.updateViewport(targetViewportTop, targetViewportBottom);
+      if (viewportResized) {
+        previousSelection.current = {
+          ...previous,
+          viewportHeight: height,
+        };
+      }
+      return;
+    }
+
+    const hint =
+      previous !== null && (previous.id !== activeFocusedId || previous.index !== selectedIndex)
+        ? takeNavigationHint()
+        : null;
+    const snap =
+      previous === null ||
+      viewSwitched ||
+      densityChanged ||
+      Boolean(hint?.repeat) ||
+      (viewportResized && previous.id === activeFocusedId);
+
+    controller.updateViewport(targetViewportTop, targetViewportBottom);
+    controller.setTarget({ top: targetTop, height: targetHeight }, { snap });
+
+    previousSelection.current = {
+      id: activeFocusedId,
+      index: selectedIndex,
+      top: targetTop,
+      height: targetHeight,
+      viewKey: resolvedViewKey,
+      rowHeight,
+      viewportHeight: height,
+    };
+  }, [
+    getSelectionBarController,
+    selectedIndex,
+    activeFocusedId,
+    listItems,
+    rowHeight,
+    scrollTop,
+    viewportHeight,
+    isLoading,
+    hasThreads,
+    resolvedViewKey,
+    virtualWindow.startIndex,
+    virtualWindow.endIndex,
+    virtualWindow.offsetTop,
+  ]);
 
   const visibleItems = useMemo(
     () => listItems.slice(virtualWindow.startIndex, virtualWindow.endIndex),
@@ -1381,8 +1516,12 @@ export function VirtualizedThreadList({
       data-testid="virtualized-thread-list"
       onScroll={(e) => {
         const el = e.currentTarget;
-        if (markerRef.current) markerRef.current.style.transition = "none";
         const nextScrollTop = el.scrollTop;
+        const scrollViewport = el.clientHeight || viewportHeight;
+        selectionBarRef.current?.updateViewport(
+          nextScrollTop,
+          nextScrollTop + scrollViewport,
+        );
         setScrollTop(nextScrollTop);
         if (nextScrollTop <= 1 && pendingIds.current.size > 0) {
           pendingIds.current.clear();
@@ -1418,6 +1557,7 @@ export function VirtualizedThreadList({
       >
         <span ref={markerRef} className="thread-selection-marker" aria-hidden="true" />
         <div
+          ref={virtualWindowRef}
           className="virtual-window"
           style={{
             position: "absolute",
@@ -1482,9 +1622,9 @@ export function VirtualizedThreadList({
                     title={bundleAcctEmail}
                     data-account-id={bundleAccountId || undefined}
                     data-account-color={bundleAccountColor}
-                    data-bar-state={isSelected ? "selected" : "account"}
+                    data-bar-state="account"
                     style={{
-                      background: isSelected ? "var(--accent)" : bundleAccountColor,
+                      background: bundleAccountColor,
                     }}
                   />
                   <div className="row-line-1">
@@ -1625,9 +1765,9 @@ export function VirtualizedThreadList({
                   title={acctEmail}
                   data-account-id={thread.account_id}
                   data-account-color={rowAccountColor}
-                  data-bar-state={isSelected ? "selected" : "account"}
+                  data-bar-state="account"
                   style={{
-                    background: isSelected ? "var(--accent)" : rowAccountColor,
+                    background: rowAccountColor,
                   }}
                 />
                 <div className="row-line-1">
