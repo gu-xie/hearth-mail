@@ -1,0 +1,807 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect } from "react";
+import {
+  HEARTH_EVENTS,
+  hearthApi,
+  listenHearthEvent,
+  type Account,
+  type AccountTabSource,
+  type AppConfig,
+  type Category,
+  type NetworkLogEntry,
+  type OpQueueItem,
+  type SendQueueChangedEvent,
+  type SenderBundlePref,
+  type SenderRule,
+  type StorageStatus,
+  type Thread,
+} from "../contracts";
+import { BROWSER_DEMO_STORAGE_STATUS } from "../demoFallback";
+import { draftSyncManager } from "../ui/compose/draftSyncManager";
+import {
+  ALL_ACCOUNT_ID,
+  classifySyncError,
+  computeRetryAtMs,
+  isSyncErrorKind,
+  type AccountSyncIssue,
+  type QuitWithQueuedMode,
+} from "../ui/inbox";
+import type { AccountFolder } from "../ui/inbox/inboxState";
+import { shouldShowFirstRun } from "../ui/onboarding";
+import { mergeNetworkLogEntry } from "../ui/privacy";
+import type { ZoomAction, ZoomEventSource } from "../ui/shared/zoom";
+import type { AppView } from "./appHelpers";
+
+export interface UseLiveAppEventsOptions {
+  tauri: boolean;
+  storageStatusRef: React.MutableRefObject<StorageStatus>;
+  setStorageStatus: React.Dispatch<React.SetStateAction<StorageStatus>>;
+  setView: React.Dispatch<React.SetStateAction<AppView>>;
+  setConfig: React.Dispatch<React.SetStateAction<AppConfig>>;
+  setConfigReady: React.Dispatch<React.SetStateAction<boolean>>;
+  setStartupOnboardingChecked: React.Dispatch<React.SetStateAction<boolean>>;
+  setAccounts: React.Dispatch<React.SetStateAction<Account[]>>;
+  setAccountTabSources: React.Dispatch<
+    React.SetStateAction<Record<string, AccountTabSource>>
+  >;
+  setCategories: React.Dispatch<React.SetStateAction<Category[]>>;
+  setLastSyncedAt: React.Dispatch<React.SetStateAction<string | null>>;
+  setDataIncomplete: React.Dispatch<React.SetStateAction<boolean>>;
+  setIsLoadingList: React.Dispatch<React.SetStateAction<boolean>>;
+  setIsSyncing: React.Dispatch<React.SetStateAction<boolean>>;
+  setSyncFailures: React.Dispatch<
+    React.SetStateAction<Record<string, AccountSyncIssue>>
+  >;
+  setSyncProgress: React.Dispatch<
+    React.SetStateAction<
+      Record<string, { phase: string; processed: number; total?: number | null }>
+    >
+  >;
+  syncProgressRef: React.MutableRefObject<
+    Record<string, { phase: string; processed: number; total?: number | null }>
+  >;
+  manualSync: React.MutableRefObject<boolean>;
+  setUnresolvedOps: React.Dispatch<React.SetStateAction<OpQueueItem[]>>;
+  setReconnectingAccountId: React.Dispatch<React.SetStateAction<string | null>>;
+  setHearthOAuthAvailable: React.Dispatch<React.SetStateAction<boolean>>;
+  setNetworkEntries: React.Dispatch<React.SetStateAction<NetworkLogEntry[]>>;
+  setSenderRules: React.Dispatch<React.SetStateAction<SenderRule[]>>;
+  setSenderBundlePrefs: React.Dispatch<React.SetStateAction<SenderBundlePref[]>>;
+  setClassifyError: React.Dispatch<React.SetStateAction<string | null>>;
+  setDemoInbox: React.Dispatch<React.SetStateAction<boolean>>;
+  setSentNotice: React.Dispatch<React.SetStateAction<{ message: string } | null>>;
+  notificationOpenSeq: React.MutableRefObject<number>;
+  setOpenThreadRequest: React.Dispatch<
+    React.SetStateAction<{
+      threadId: string;
+      accountId?: string | null;
+      seq: number;
+    } | null>
+  >;
+  setOpenScheduledRequest: React.Dispatch<
+    React.SetStateAction<{
+      queueId: string;
+      accountId?: string | null;
+      seq: number;
+    } | null>
+  >;
+  activeFolderRef: React.MutableRefObject<{
+    folder: AccountFolder;
+    accountId: string;
+  }>;
+  refreshInboxData: () => Promise<void>;
+  reloadLiveAppData: () => Promise<void>;
+  loadInboxPages: () => Promise<Thread[]>;
+  loadSpamThreads: (accountId?: string | null) => Promise<Thread[]>;
+  loadSentThreads: (accountId?: string | null) => Promise<Thread[]>;
+  refreshOutbox: () => Promise<unknown>;
+  refreshScheduledSends: () => Promise<unknown>;
+  refreshBackgroundHelperStatus: () => Promise<unknown>;
+  handleSendQueueChangedEvent: (
+    payload: SendQueueChangedEvent,
+    isActive: () => boolean,
+  ) => void;
+  setQuitPrompt: React.Dispatch<
+    React.SetStateAction<{ queuedCount: number; mode: QuitWithQueuedMode } | null>
+  >;
+  setQuitInFlightPrompt: React.Dispatch<
+    React.SetStateAction<{ inFlightCount: number; message: string } | null>
+  >;
+  setQuitError: React.Dispatch<React.SetStateAction<string | null>>;
+  setQuitSubmitting: React.Dispatch<React.SetStateAction<boolean>>;
+  applyZoomAction: (action: ZoomAction, source: ZoomEventSource) => void;
+}
+
+export function useLiveAppEvents({
+  tauri,
+  storageStatusRef,
+  setStorageStatus,
+  setView,
+  setConfig,
+  setConfigReady,
+  setStartupOnboardingChecked,
+  setAccounts,
+  setAccountTabSources,
+  setCategories,
+  setLastSyncedAt,
+  setDataIncomplete,
+  setIsLoadingList,
+  setIsSyncing,
+  setSyncFailures,
+  setSyncProgress,
+  syncProgressRef,
+  manualSync,
+  setUnresolvedOps,
+  setReconnectingAccountId,
+  setHearthOAuthAvailable,
+  setNetworkEntries,
+  setSenderRules,
+  setSenderBundlePrefs,
+  setClassifyError,
+  setDemoInbox,
+  setSentNotice,
+  notificationOpenSeq,
+  setOpenThreadRequest,
+  setOpenScheduledRequest,
+  activeFolderRef,
+  refreshInboxData,
+  reloadLiveAppData,
+  loadInboxPages,
+  loadSpamThreads,
+  loadSentThreads,
+  refreshOutbox,
+  refreshScheduledSends,
+  refreshBackgroundHelperStatus,
+  handleSendQueueChangedEvent,
+  setQuitPrompt,
+  setQuitInFlightPrompt,
+  setQuitError,
+  setQuitSubmitting,
+  applyZoomAction,
+}: UseLiveAppEventsOptions) {
+  useEffect(() => {
+    if (!tauri) return;
+    let active = true;
+
+    const unlisteners: Array<() => void> = [];
+    const register = (promise: Promise<() => void>): Promise<void> =>
+      promise
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+
+    const configRequest = hearthApi.getConfig();
+    void configRequest
+      .then((cfg) => {
+        if (active) {
+          setConfig(cfg);
+          setConfigReady(true);
+        }
+      })
+      .catch(() => {});
+
+    let initialQueriesStarted = false;
+    let receivedStorageEvent = false;
+
+    const startInitialLiveQueries = () => {
+      if (!active || initialQueriesStarted) return;
+      initialQueriesStarted = true;
+
+      const accountsRequest = hearthApi.listAccounts();
+      void loadSpamThreads().catch(() => {});
+      void Promise.allSettled([
+        accountsRequest,
+        hearthApi.listCategories(),
+        loadInboxPages(),
+      ]).then(([accts, cats, list]) => {
+        if (!active) return;
+        if (accts.status === "fulfilled") {
+          setAccounts(accts.value);
+          const latest = accts.value
+            .map((account) => account.last_sync_at)
+            .filter((value): value is string => Boolean(value))
+            .sort()
+            .pop();
+          if (latest) setLastSyncedAt(latest);
+          const deadTokens: Record<string, AccountSyncIssue> = {};
+          for (const account of accts.value) {
+            if (account.reconnect_required) {
+              deadTokens[account.id] = {
+                kind: "auth_dead_token",
+                message: account.reconnect_reason ?? null,
+                provider: account.provider,
+                reconnectRequired: true,
+              };
+            }
+          }
+          if (Object.keys(deadTokens).length > 0) {
+            setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+          }
+        }
+        if (cats.status === "fulfilled") setCategories(cats.value);
+        setDataIncomplete(
+          accts.status === "rejected" ||
+            cats.status === "rejected" ||
+            list.status === "rejected",
+        );
+        setIsLoadingList(false);
+      });
+
+      void Promise.resolve(hearthApi.listUnresolvedOps?.())
+        .then((ops) => {
+          if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+        })
+        .catch(() => {});
+      void refreshOutbox();
+      void refreshScheduledSends();
+      void refreshBackgroundHelperStatus();
+      void Promise.resolve(hearthApi.takePendingScheduledNotification?.())
+        .then((pending) => {
+          if (!active || !pending?.queue_id) return;
+          setView("inbox");
+          setOpenScheduledRequest({
+            queueId: pending.queue_id,
+            accountId: pending.account_id ?? null,
+            seq: ++notificationOpenSeq.current,
+          });
+          void refreshScheduledSends();
+        })
+        .catch(() => {});
+      void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
+        .then((status) => {
+          if (
+            active &&
+            status &&
+            typeof status.hearth_oauth_available === "boolean"
+          ) {
+            setHearthOAuthAvailable(status.hearth_oauth_available);
+          }
+        })
+        .catch(() => {});
+      void Promise.resolve(hearthApi.getConnectionsHealth?.())
+        .then((health) => {
+          if (!active || !health) return;
+          if (typeof health.gmail_client?.hearth_oauth_available === "boolean") {
+            setHearthOAuthAvailable(health.gmail_client.hearth_oauth_available);
+          }
+          const deadTokens: Record<string, AccountSyncIssue> = {};
+          for (const acctHealth of health.accounts ?? []) {
+            const isDeadToken =
+              Boolean(acctHealth.reconnect_required) ||
+              acctHealth.token === "reconnect_required" ||
+              (acctHealth.provider === "gmail" &&
+                (acctHealth.token === "expired" ||
+                  acctHealth.token === "missing")) ||
+              (acctHealth.provider === "imap" && acctHealth.token === "missing");
+            if (isDeadToken) {
+              deadTokens[acctHealth.account_id] = {
+                kind: "auth_dead_token",
+                message: acctHealth.reconnect_reason ?? acctHealth.detail ?? null,
+                provider: acctHealth.provider,
+                reconnectRequired: true,
+              };
+            }
+          }
+          if (Object.keys(deadTokens).length > 0) {
+            setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+          }
+        })
+        .catch(() => {});
+
+      void Promise.all([accountsRequest, configRequest])
+        .then(([accts, cfg]) => {
+          if (
+            active &&
+            storageStatusRef.current.status === "ready" &&
+            shouldShowFirstRun(cfg, accts)
+          ) {
+            setView("onboarding");
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setStartupOnboardingChecked(true);
+        });
+      void hearthApi
+        .listNetworkLog(200)
+        .then((logs) => {
+          if (active) setNetworkEntries(logs);
+        })
+        .catch(() => {});
+      void hearthApi
+        .listSenderRules()
+        .then((rows) => {
+          if (active) setSenderRules(rows);
+        })
+        .catch(() => {});
+      void hearthApi
+        .listAccountTabSources()
+        .then((rows) => {
+          if (!active) return;
+          const map: Record<string, AccountTabSource> = {};
+          for (const item of rows) {
+            map[item.account_id] = item.tab_source;
+          }
+          setAccountTabSources(map);
+        })
+        .catch(() => {});
+      void hearthApi
+        .listSenderBundlePrefs()
+        .then((rows) => {
+          if (active && rows.length > 0) setSenderBundlePrefs(rows);
+        })
+        .catch(() => {});
+    };
+
+    // Attach the STORAGE_STATUS listener BEFORE querying get_storage_status so a
+    // fast migrating -> ready transition can never be missed between the two calls.
+    const storageListenerAttached = register(
+      listenHearthEvent(HEARTH_EVENTS.STORAGE_STATUS, (next) => {
+        if (!active || !next || typeof next.status !== "string") return;
+        receivedStorageEvent = true;
+        const prevStatus = storageStatusRef.current.status;
+        storageStatusRef.current = next;
+        setStorageStatus(next);
+        if (next.status === "ready") {
+          setView("inbox");
+          setDataIncomplete(false);
+          if (!initialQueriesStarted) {
+            startInitialLiveQueries();
+          } else if (prevStatus !== "ready") {
+            void reloadLiveAppData();
+          }
+        }
+      }),
+    );
+
+    void (async () => {
+      await storageListenerAttached;
+      if (!active) return;
+      let queried: StorageStatus | null = null;
+      try {
+        const res = await Promise.resolve(hearthApi.getStorageStatus?.());
+        if (res && typeof res.status === "string") {
+          queried = res;
+        }
+      } catch {
+        // Legacy test harnesses that do not stub get_storage_status default to ready.
+      }
+      if (!active) return;
+      if (!receivedStorageEvent) {
+        const effective = queried ?? BROWSER_DEMO_STORAGE_STATUS;
+        storageStatusRef.current = effective;
+        setStorageStatus(effective);
+      }
+      if (storageStatusRef.current.status === "ready") {
+        startInitialLiveQueries();
+      }
+    })();
+
+    // Progressive sync announces threads in bursts (one event per thread per batch); coalesce
+    // them into one inbox reload per burst instead of one per thread.
+    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    unlisteners.push(() => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+    });
+    register(
+      listenHearthEvent(HEARTH_EVENTS.THREAD_UPDATED, () => {
+        if (!active || reloadTimer) return;
+        reloadTimer = setTimeout(() => {
+          reloadTimer = null;
+          if (active) {
+            void loadInboxPages().catch(() => {});
+            const spamScope =
+              activeFolderRef.current.folder === "spam"
+                ? activeFolderRef.current.accountId
+                : ALL_ACCOUNT_ID;
+            void loadSpamThreads(spamScope).catch(() => {});
+            if (activeFolderRef.current.folder === "sent") {
+              void loadSentThreads(activeFolderRef.current.accountId).catch(() => {});
+            }
+          }
+        }, 120);
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.SYNC_PROGRESS, (payload) => {
+        if (!active) return;
+        const next = { ...syncProgressRef.current };
+        const isRateLimitedPhase =
+          payload.phase === "rate_limited" || payload.error_kind === "rate_limited";
+        if (payload.done || isRateLimitedPhase) {
+          delete next[payload.account_id];
+        } else {
+          next[payload.account_id] = {
+            phase: payload.phase,
+            processed: payload.processed,
+            total: payload.total,
+          };
+        }
+        syncProgressRef.current = next;
+        setSyncProgress(next);
+        if (!manualSync.current) setIsSyncing(Object.keys(next).length > 0);
+        if (isRateLimitedPhase) {
+          const retryAtMs = computeRetryAtMs(
+            payload.retry_at,
+            payload.retry_after_secs,
+          );
+          setSyncFailures((prev) => ({
+            ...prev,
+            [payload.account_id]: {
+              kind: "rate_limited",
+              retryAfterSecs: payload.retry_after_secs ?? null,
+              retryAtMs,
+              message: payload.error ?? null,
+            },
+          }));
+        } else if (payload.done) {
+          const failed = payload.phase === "failed";
+          if (failed) {
+            const classified =
+              payload.error_kind && isSyncErrorKind(payload.error_kind)
+                ? {
+                    kind: payload.error_kind,
+                    retryAfterSecs: payload.retry_after_secs ?? null,
+                    message: payload.error ?? "",
+                  }
+                : payload.error
+                  ? classifySyncError(payload.error)
+                  : {
+                      kind: "other" as const,
+                      retryAfterSecs: payload.retry_after_secs ?? null,
+                      message: "",
+                    };
+            const retryAtMs = computeRetryAtMs(
+              payload.retry_at,
+              payload.retry_after_secs ?? classified.retryAfterSecs,
+            );
+            setSyncFailures((prev) => ({
+              ...prev,
+              [payload.account_id]: {
+                kind: classified.kind,
+                retryAfterSecs: payload.retry_after_secs ?? classified.retryAfterSecs,
+                retryAtMs,
+                message: classified.message || null,
+                reconnectRequired: classified.kind === "auth_dead_token",
+              },
+            }));
+          } else {
+            setSyncFailures((prev) => {
+              if (!(payload.account_id in prev)) return prev;
+              const copy = { ...prev };
+              delete copy[payload.account_id];
+              return copy;
+            });
+            if (!manualSync.current) {
+              void refreshInboxData();
+              void Promise.resolve(hearthApi.listUnresolvedOps?.())
+                .then((ops) => {
+                  if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+                })
+                .catch(() => {});
+            }
+            if (payload.account_id) {
+              void draftSyncManager.pullAccount(payload.account_id, "sync_progress");
+            }
+          }
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED, (nextState) => {
+        if (!active) return;
+        draftSyncManager.setState(nextState);
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_REQUESTED, (payload) => {
+        if (!active) return;
+        if (payload.account_id) {
+          void draftSyncManager.pullAccount(payload.account_id, "draft_sync_requested");
+        } else {
+          void draftSyncManager.pullAllEnabledAccounts("draft_sync_requested");
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.OP_STATUS, (payload) => {
+        if (!active) return;
+        const nowIso = new Date().toISOString();
+        if (payload.status === "succeeded" || payload.status === "undone") {
+          setUnresolvedOps((prev) =>
+            prev.filter((item) => item.op_id !== payload.op_id),
+          );
+          if (payload.reverted && Boolean(payload.error || payload.error_kind)) {
+            setSentNotice({
+              message: "Couldn't sync action — reverted to previous state",
+            });
+            void refreshInboxData();
+          }
+          return;
+        }
+
+        const resolvedErrorKind =
+          payload.error_kind && isSyncErrorKind(payload.error_kind)
+            ? payload.error_kind
+            : payload.error
+              ? classifySyncError(payload.error).kind
+              : null;
+
+        if (payload.status === "failed" || resolvedErrorKind) {
+          const computedAvailableAt =
+            payload.retry_at ??
+            (typeof payload.retry_after_secs === "number" &&
+            payload.retry_after_secs > 0
+              ? new Date(
+                  Date.now() + Math.ceil(payload.retry_after_secs) * 1000,
+                ).toISOString()
+              : null);
+          setUnresolvedOps((prev) => {
+            const existing = prev.find((item) => item.op_id === payload.op_id);
+            const nextItem: OpQueueItem = {
+              op_id: payload.op_id,
+              account_id: payload.account_id,
+              thread_id: payload.thread_id,
+              kind: payload.kind ?? existing?.kind ?? "archive",
+              status: payload.status,
+              attempts: (existing?.attempts ?? 0) + 1,
+              error: payload.error ?? existing?.error ?? null,
+              error_kind: resolvedErrorKind ?? existing?.error_kind ?? null,
+              retry_after_secs:
+                payload.retry_after_secs ?? existing?.retry_after_secs ?? null,
+              available_at: computedAvailableAt ?? existing?.available_at ?? nowIso,
+              updated_at: nowIso,
+            };
+            return [nextItem, ...prev.filter((item) => item.op_id !== payload.op_id)];
+          });
+          if (resolvedErrorKind === "auth_dead_token") {
+            setSyncFailures((prev) => ({
+              ...prev,
+              [payload.account_id]: {
+                kind: "auth_dead_token",
+                message: payload.error ?? null,
+                reconnectRequired: true,
+              },
+            }));
+          }
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.CONFIG_UPDATED, (payload) => {
+        if (!active) return;
+        setConfig(payload.config);
+        setConfigReady(true);
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.NETWORK_LOGGED, (payload) => {
+        if (!active) return;
+        setNetworkEntries((prev) => mergeNetworkLogEntry(prev, payload.entry));
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.PROVIDER_HEALTH, (payload) => {
+        if (!active) return;
+        const { health } = payload;
+        if (health.status === "unavailable" || health.status === "degraded") {
+          setClassifyError(
+            health.message
+              ? `${health.provider_id}: ${health.message}`
+              : `${health.provider_id} is ${health.status}`,
+          );
+        } else if (health.status === "healthy") {
+          setClassifyError(null);
+        }
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.ACCOUNT_AUTH_CHANGED, (payload) => {
+        if (!active) return;
+        setSyncFailures((prev) => {
+          const next = { ...prev };
+          if (payload.reconnect_required) {
+            next[payload.account_id] = {
+              kind: "auth_dead_token",
+              message: payload.reason ?? null,
+              provider: payload.provider,
+              reconnectRequired: true,
+            };
+          } else {
+            delete next[payload.account_id];
+          }
+          return next;
+        });
+        if (!payload.reconnect_required) {
+          setReconnectingAccountId((curr) =>
+            curr === payload.account_id ? null : curr,
+          );
+          void Promise.resolve(hearthApi.listUnresolvedOps?.())
+            .then((ops) => {
+              if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+            })
+            .catch(() => {});
+        }
+        void refreshInboxData();
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.NOTIFICATION_OPEN_THREAD, (payload) => {
+        if (!active || !payload.thread_id) return;
+        setView("inbox");
+        setOpenThreadRequest({
+          threadId: payload.thread_id,
+          accountId: payload.account_id ?? null,
+          seq: ++notificationOpenSeq.current,
+        });
+        void refreshInboxData();
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.NOTIFICATION_OPEN_SCHEDULED, (payload) => {
+        if (!active || !payload.queue_id) return;
+        setView("inbox");
+        setOpenScheduledRequest({
+          queueId: payload.queue_id,
+          accountId: payload.account_id ?? null,
+          seq: ++notificationOpenSeq.current,
+        });
+        void refreshScheduledSends();
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.SEND_QUEUE_CHANGED, (payload) => {
+        handleSendQueueChangedEvent(payload, () => active);
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED, (payload) => {
+        if (!active) return;
+        setQuitInFlightPrompt(null);
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitPrompt({
+          queuedCount: Math.max(1, payload.queued_count ?? 1),
+          mode: "quit",
+        });
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.QUIT_REQUESTED_WITH_IN_FLIGHT, (payload) => {
+        if (!active) return;
+        setQuitPrompt(null);
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitInFlightPrompt({
+          inFlightCount: Math.max(1, payload.in_flight_count ?? 1),
+          message: typeof payload.message === "string" ? payload.message : "",
+        });
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.OAUTH_COMPLETE, (payload) => {
+        if (!active) return;
+        setReconnectingAccountId(null);
+        if (payload.status !== "connected" || !payload.account) {
+          if (payload.status === "failed" && payload.error) {
+            setSentNotice({ message: `Reconnect failed: ${payload.error}` });
+          }
+          return;
+        }
+        const accountId = payload.account.id;
+        setDemoInbox(false);
+        setSyncFailures((prev) => {
+          if (!(accountId in prev)) return prev;
+          const next = { ...prev };
+          delete next[accountId];
+          return next;
+        });
+        void refreshInboxData()
+          .then(() => hearthApi.triggerSync(accountId))
+          .then(() => {
+            setSyncFailures((prev) => {
+              if (!(accountId in prev)) return prev;
+              const next = { ...prev };
+              delete next[accountId];
+              return next;
+            });
+            return refreshInboxData();
+          })
+          .catch((err) => {
+            const classified = classifySyncError(err);
+            setSyncFailures((prev) => ({
+              ...prev,
+              [accountId]: {
+                kind: classified.kind,
+                retryAfterSecs: classified.retryAfterSecs,
+                retryAtMs: computeRetryAtMs(null, classified.retryAfterSecs),
+                message: classified.message || null,
+                reconnectRequired: classified.kind === "auth_dead_token",
+              },
+            }));
+            const next = { ...syncProgressRef.current };
+            delete next[accountId];
+            syncProgressRef.current = next;
+            setSyncProgress(next);
+            if (!manualSync.current) setIsSyncing(Object.keys(next).length > 0);
+          });
+      }),
+    );
+
+    register(
+      getCurrentWindow().listen<ZoomAction>(HEARTH_EVENTS.ZOOM, ({ payload: action }) => {
+        if (!active) return;
+        applyZoomAction(action, "menu");
+      }),
+    );
+
+    return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [
+    tauri,
+    storageStatusRef,
+    setStorageStatus,
+    setView,
+    setConfig,
+    setConfigReady,
+    setStartupOnboardingChecked,
+    setAccounts,
+    setAccountTabSources,
+    setCategories,
+    setLastSyncedAt,
+    setDataIncomplete,
+    setIsLoadingList,
+    setIsSyncing,
+    setSyncFailures,
+    setSyncProgress,
+    syncProgressRef,
+    manualSync,
+    setUnresolvedOps,
+    setReconnectingAccountId,
+    setHearthOAuthAvailable,
+    setNetworkEntries,
+    setSenderRules,
+    setSenderBundlePrefs,
+    setClassifyError,
+    setDemoInbox,
+    setSentNotice,
+    notificationOpenSeq,
+    setOpenThreadRequest,
+    setOpenScheduledRequest,
+    activeFolderRef,
+    refreshInboxData,
+    reloadLiveAppData,
+    loadInboxPages,
+    loadSpamThreads,
+    loadSentThreads,
+    refreshOutbox,
+    refreshScheduledSends,
+    refreshBackgroundHelperStatus,
+    handleSendQueueChangedEvent,
+    setQuitPrompt,
+    setQuitInFlightPrompt,
+    setQuitError,
+    setQuitSubmitting,
+    applyZoomAction,
+  ]);
+}
