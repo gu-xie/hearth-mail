@@ -9,6 +9,7 @@ pub mod error;
 pub mod mime_builder;
 pub mod outbox;
 pub mod privacy;
+pub mod search;
 pub mod secrets;
 pub mod send_queue;
 pub mod snippet;
@@ -97,6 +98,10 @@ pub use outbox::{
     NewSendIntent, SendIntent, SendIntentStatus,
 };
 pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
+pub use search::{
+    compile_column_query, compile_text_query, extract_searchable_body, parse_search_date_bound,
+    CompiledTextQuery,
+};
 pub use secrets::{
     imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
     KeychainSecretStore,

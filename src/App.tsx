@@ -2433,6 +2433,83 @@ function MainApp() {
     [tauri, showDemoData],
   );
 
+  const handleSummarizeThread = useCallback(
+    async (
+      thread: Thread,
+      forceRefresh: boolean,
+    ): Promise<import("./contracts").ThreadSummaryResponse> => {
+      if (!tauri || showDemoData) {
+        const sender =
+          thread.participants[0]?.name || thread.participants[0]?.email || "the sender";
+        return {
+          thread_id: thread.id,
+          summary: `${thread.message_count}-message thread on "${thread.subject || "(No subject)"}" — latest from ${sender}: ${thread.snippet || "Ready for review."}`,
+          key_points: thread.snippet ? [`${sender}: ${thread.snippet}`] : [],
+          action_items: thread.needs_reply
+            ? [`Reply to ${sender} regarding "${thread.subject || "this thread"}".`]
+            : [],
+          quick_replies: [
+            {
+              label: "Sounds good",
+              body: "Thanks for the update — sounds good to me!",
+            },
+            {
+              label: "Ask for details",
+              body: "Thanks for reaching out. Could you share a bit more detail on next steps?",
+            },
+            {
+              label: "Follow up later",
+              body: "Got it, thank you! I'll review this and follow up shortly.",
+            },
+          ],
+          provider_id: "demo-local",
+          model: "local-demo",
+          latency_ms: 12,
+          leaves_device: false,
+          privacy_badge: {
+            scope: "on_this_mac",
+            label: "Stays on this device",
+            host: "127.0.0.1",
+            leaves_device: false,
+            is_cloud: false,
+          },
+          cached: false,
+        };
+      }
+      return hearthApi.summarizeThread(thread.id, forceRefresh);
+    },
+    [tauri, showDemoData],
+  );
+
+  const handleUseQuickReply = useCallback(
+    (thread: Thread, suggestion: import("./contracts").QuickReplySuggestion) => {
+      const account = shownAccounts.find((a) => a.id === thread.account_id);
+      const selfEmail = account?.email?.toLowerCase() ?? "";
+      const recipient =
+        thread.participants.find((p) => p.email.toLowerCase() !== selfEmail) ??
+        thread.participants[0];
+      const to = recipient
+        ? recipient.name
+          ? `${recipient.name} <${recipient.email}>`
+          : recipient.email
+        : "";
+      setReplyTarget({
+        thread,
+        mode: "reply",
+        actionSeq: ++replyActionSeq.current,
+        restoredDraft: {
+          body: suggestion.body,
+          to,
+          cc: "",
+          bcc: "",
+          mode: "reply",
+          accountId: thread.account_id,
+        },
+      });
+    },
+    [shownAccounts],
+  );
+
   const handleResumeLocalDraft = useCallback(
     async (entry: LocalDraftListEntry) => {
       if (entry.kind === "compose") {
@@ -3758,6 +3835,8 @@ function MainApp() {
         loadRemoteImagesByDefault={config.privacy.load_remote_images_by_default}
         onFolderChange={handleFolderChange}
         onUnsubscribeThread={handleUnsubscribeThread}
+        onSummarizeThread={handleSummarizeThread}
+        onUseQuickReply={handleUseQuickReply}
         isLoadingList={isLoadingList && !demoInbox}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}

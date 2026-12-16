@@ -795,6 +795,93 @@ impl OpenAiCompatibleDraftProvider {
             latency_ms: duration_ms,
         })
     }
+
+    /// Executes a review-only chat completion (e.g. thread summarization) through the same
+    /// HTTP client, Keychain auth, redirect guard, and `NetworkLogSink` used by drafting.
+    pub async fn complete_chat(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        max_tokens: u32,
+    ) -> Result<(String, u64)> {
+        let token = self.resolve_bearer_token()?;
+        let (url, path) = self.endpoint_url_and_path("chat/completions")?;
+        let messages = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: system_prompt.to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: user_prompt.to_string(),
+            },
+        ];
+        let payload = ChatCompletionsRequest {
+            model: &self.model,
+            messages: messages.clone(),
+            temperature: 0.2,
+            max_tokens,
+            stream: false,
+            reasoning_effort: None,
+            stop: None,
+        };
+        let outcome = self
+            .send_chat_completions_once(
+                &url,
+                &path,
+                token.as_deref(),
+                &payload,
+                DraftSuggestionKind::Manual,
+                "",
+                false,
+            )
+            .await?;
+
+        let final_outcome = match outcome {
+            ChatAttemptOutcome::EmptySuggestion {
+                reasoning_exhausted: true,
+            } => {
+                let retry_payload = ChatCompletionsRequest {
+                    model: &self.model,
+                    messages,
+                    temperature: 0.2,
+                    max_tokens: max_tokens.saturating_mul(2).max(1024),
+                    stream: false,
+                    reasoning_effort: None,
+                    stop: None,
+                };
+                self.send_chat_completions_once(
+                    &url,
+                    &path,
+                    token.as_deref(),
+                    &retry_payload,
+                    DraftSuggestionKind::Manual,
+                    "",
+                    false,
+                )
+                .await?
+            }
+            other => other,
+        };
+
+        match final_outcome {
+            ChatAttemptOutcome::Success {
+                body_text,
+                latency_ms,
+            } => Ok((body_text, latency_ms)),
+            ChatAttemptOutcome::HttpError { status, detail } => Err(HearthError::Provider {
+                provider: self.provider_id.clone(),
+                message: format!(
+                    "HTTP {status}: {}",
+                    detail.unwrap_or_else(|| "request failed".to_string())
+                ),
+            }),
+            ChatAttemptOutcome::EmptySuggestion { .. } => Err(HearthError::Provider {
+                provider: self.provider_id.clone(),
+                message: "AI provider returned an empty summary response".to_string(),
+            }),
+        }
+    }
 }
 
 #[async_trait]

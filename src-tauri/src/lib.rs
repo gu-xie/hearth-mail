@@ -27,6 +27,7 @@ pub mod smoke;
 pub mod state;
 pub mod storage;
 pub mod sync_scheduler;
+pub mod thread_summary;
 pub mod tray;
 pub mod unsubscribe;
 pub mod updater;
@@ -120,6 +121,7 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "set_sender_bundle_enabled",
     "generate_draft",
     "cancel_draft_request",
+    "summarize_thread",
     "get_config",
     "save_config",
     "get_privacy_badge",
@@ -1121,6 +1123,7 @@ pub fn run() {
             commands::set_sender_bundle_enabled,
             commands::generate_draft,
             commands::cancel_draft_request,
+            thread_summary::summarize_thread,
             commands::get_config,
             commands::save_config,
             commands::get_privacy_badge,

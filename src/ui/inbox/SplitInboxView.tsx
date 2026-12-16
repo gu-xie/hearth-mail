@@ -289,6 +289,16 @@ export interface SplitInboxViewProps {
     thread: Thread,
     info: import("../../contracts").UnsubscribeInfo,
   ) => Promise<import("../../contracts").UnsubscribeResult | null | void> | void;
+  /** Local-first AI thread summary generator (TL;DR, action items, quick replies). */
+  onSummarizeThread?: (
+    thread: Thread,
+    forceRefresh: boolean,
+  ) => Promise<import("../../contracts").ThreadSummaryResponse>;
+  /** Opens Reply composer pre-filled with a review-only quick reply suggestion. */
+  onUseQuickReply?: (
+    thread: Thread,
+    suggestion: import("../../contracts").QuickReplySuggestion,
+  ) => void;
   /** Whether to render Windows custom window caption controls when active (default `true`). */
   showWindowControls?: boolean;
 }
@@ -477,6 +487,8 @@ export function SplitInboxView({
   draftSyncAuthErrors,
   onDismissAccountDraftSyncNotice,
   onUnsubscribeThread,
+  onSummarizeThread,
+  onUseQuickReply,
   showWindowControls = true,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
@@ -491,6 +503,7 @@ export function SplitInboxView({
   const listRef = useRef<HTMLElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
   const toggleOriginalRef = useRef<(() => boolean) | null>(null);
+  const summarizeRef = useRef<(() => void) | null>(null);
   const [activeDarkEmailState, setActiveDarkEmailState] = useState<{
     canToggle: boolean;
     showingOriginal: boolean;
@@ -2635,6 +2648,11 @@ export function SplitInboxView({
       onToggleOriginalColors: () => {
         toggleOriginalRef.current?.();
       },
+      onSummarizeThread: onSummarizeThread
+        ? () => {
+            summarizeRef.current?.();
+          }
+        : undefined,
       canToggleOriginalColors: activeDarkEmailState.canToggle,
       showingOriginalColors: activeDarkEmailState.showingOriginal,
       onToggleShortcutsHud: () => setShortcutsHudOpen((open) => !open),
@@ -4113,6 +4131,10 @@ export function SplitInboxView({
             !shortcutsHudOpen
           }
           toggleOriginalRef={toggleOriginalRef}
+          summarizeRef={summarizeRef}
+          onSummarizeThread={onSummarizeThread}
+          onUseQuickReply={onUseQuickReply}
+          summaryPrivacyBadge={draftPrivacyBadge}
           onActiveDarkEmailStateChange={handleActiveDarkEmailStateChange}
           onArchive={(thread) => handleArchive(readerBurstSettling && selectedThread ? selectedThread : thread, "pointer")}
           onSnooze={(thread) => handleOpenSnoozePicker([readerBurstSettling && selectedThread ? selectedThread : thread])}

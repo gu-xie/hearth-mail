@@ -251,6 +251,7 @@
   :root .snooze-picker,
   :root .reader-snooze-banner,
   :root .thread-unsub-confirm,
+  :root .thread-summary-card,
   :root .move-picker,
   :root .shortcuts-hud,
   :root .thread-context-menu,
@@ -442,6 +443,8 @@
   :root .mail-search-badge,
   :root .participant-chip,
   :root .thread-ai-pill,
+  :root .thread-summary-badge,
+  :root .thread-summary-reply-chip,
   :root .attachment-type-chip,
   :root .attachment-phase,
   :root .attachment-badge,
@@ -587,6 +590,12 @@
   :root .command-palette .palette-indicator,
   :root .mail-search-indicator {
     display: none !important;
+  }
+
+  :root .mail-search-highlight {
+    background-color: Mark !important;
+    color: MarkText !important;
+    forced-color-adjust: none;
   }
 
   :root .thread-row,
