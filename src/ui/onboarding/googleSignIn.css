@@ -1,0 +1,135 @@
+/* Google "Sign in with Google" pre-consent disclosure and branded button
+ * Uses approved Google Identity Services tokens defined in tokens.css:
+ * - Official 4-color Google "G" icon (20x20, 10px gap to label)
+ * - 40px height, 12px horizontal padding, 4px border radius
+ * - Roboto / system-sans Medium 14px / 20px, 0.25px letter spacing
+ * - Approved dark and light theme palettes via CSS variables
+ */
+
+.hearth-google-disclosure {
+  margin: 0;
+  padding: var(--space-2-5) var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
+.hearth-google-disclosure-link {
+  color: var(--accent-text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.hearth-google-disclosure-link:hover,
+.hearth-google-disclosure-link:focus-visible {
+  color: var(--text-primary);
+}
+
+.hearth-google-signin-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2-5);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+  border: var(--hairline) solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--specular-top);
+}
+
+.hearth-google-signin-box .hearth-google-disclosure {
+  background: var(--bg-elevated);
+}
+
+/* Official Google-branded button (Dark & Light palettes via tokens.css) */
+.hearth-google-signin-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2-5);
+  height: 40px;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-xs);
+  border: var(--hairline) solid var(--google-btn-border);
+  background-color: var(--google-btn-bg);
+  color: var(--google-btn-fg);
+  font-family: var(--font-google-btn);
+  font-size: var(--text-lg);
+  font-weight: 500;
+  line-height: var(--leading-google-btn);
+  letter-spacing: var(--tracking-google-btn);
+  white-space: nowrap;
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy);
+}
+
+.hearth-google-signin-btn.is-full-width {
+  width: 100%;
+}
+
+.hearth-google-signin-btn:hover:not(:disabled) {
+  background-color: var(--google-btn-bg-hover);
+  border-color: var(--google-btn-border-hover);
+  box-shadow: var(--google-btn-shadow-hover);
+}
+
+.hearth-google-signin-btn:active:not(:disabled) {
+  background-color: var(--google-btn-bg-active);
+}
+
+.hearth-google-signin-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.hearth-google-signin-btn:disabled {
+  background-color: var(--google-btn-bg-disabled);
+  border-color: var(--google-btn-border-disabled);
+  color: var(--google-btn-fg-disabled);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.hearth-google-signin-btn:disabled .hearth-google-signin-icon {
+  opacity: 0.38;
+}
+
+.hearth-google-signin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.hearth-google-signin-svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+.hearth-google-signin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hearth-google-signin-btn {
+    transition: none;
+  }
+}
