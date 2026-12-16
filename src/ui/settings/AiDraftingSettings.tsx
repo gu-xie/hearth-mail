@@ -30,6 +30,15 @@ import {
   sanitizeDraftProfile,
   upsertDraftProfile,
 } from "./configUtils";
+import {
+  buildGhostTestRequest,
+  classifyGhostError,
+  clearGhostRuntimeError,
+  describeGhostAvailability,
+  recordGhostRuntimeError,
+  useGhostRuntimeError,
+  type GhostErrorCategory,
+} from "../compose/ghostDiagnostics";
 
 export interface DraftConnectionTestResult {
   profileId: string;
@@ -39,6 +48,17 @@ export interface DraftConnectionTestResult {
   error?: string | null;
 }
 
+export interface GhostTextTestResult {
+  profileId: string;
+  status: "ok" | "error";
+  latencyMs?: number | null;
+  model?: string | null;
+  suggestionPreview?: string | null;
+  errorCategory?: GhostErrorCategory;
+  message: string;
+  checkedAt: string;
+}
+
 export interface AiDraftingSettingsProps {
   config: AppConfig;
   onChange: (nextConfig: AppConfig) => void;
@@ -46,6 +66,8 @@ export interface AiDraftingSettingsProps {
   onTestConnection?: (
     profileId: string,
   ) => Promise<DraftConnectionTestResult>;
+  /** Optional custom ghost-text test runner for dependency injection / tests. */
+  onTestGhostText?: (profileId: string) => Promise<GhostTextTestResult>;
   /** True when rendered inside the unified `AiSettings` wrapper. */
   embedded?: boolean;
 }
@@ -64,6 +86,7 @@ export function AiDraftingSettings({
   config,
   onChange,
   onTestConnection,
+  onTestGhostText,
   embedded = false,
 }: AiDraftingSettingsProps) {
   const [editor, setEditor] = useState<DraftEditorState | null>(null);
@@ -71,12 +94,26 @@ export function AiDraftingSettings({
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] =
     useState<DraftConnectionTestResult | null>(null);
+  const [testingGhostId, setTestingGhostId] = useState<string | null>(null);
+  const [ghostTestResult, setGhostTestResult] =
+    useState<GhostTextTestResult | null>(null);
   const [secretStatusByItem, setSecretStatusByItem] = useState<Record<string, boolean>>({});
+  const lastGhostRuntimeError = useGhostRuntimeError();
   const handleSecretStatusChange = useCallback((itemKey: string, hasSecret: boolean) => {
     setSecretStatusByItem((prev) =>
       prev[itemKey] === hasSecret ? prev : { ...prev, [itemKey]: hasSecret },
     );
   }, []);
+
+  const ghostAvailability = useMemo(
+    () =>
+      describeGhostAvailability({
+        config,
+        secretStatusByItem,
+        lastRuntimeError: lastGhostRuntimeError,
+      }),
+    [config, secretStatusByItem, lastGhostRuntimeError],
+  );
 
   const profileEntries = useMemo(
     () => Object.entries(config.drafting.profiles),
@@ -159,8 +196,91 @@ export function AiDraftingSettings({
     onChange(
       upsertDraftProfile(config, normalizedId, candidate, editor.originalId),
     );
+    clearGhostRuntimeError();
+    setGhostTestResult(null);
     setEditor(null);
     setEditorError(null);
+  }
+
+  async function handleTestGhostText(profileId: string) {
+    setTestingGhostId(profileId);
+    setGhostTestResult(null);
+    try {
+      if (onTestGhostText) {
+        const result = await onTestGhostText(profileId);
+        if (result.status === "ok") {
+          clearGhostRuntimeError();
+        }
+        setGhostTestResult(result);
+        return;
+      }
+
+      const profile = config.drafting.profiles[profileId];
+      if (!profile || profile.kind === "off") {
+        setGhostTestResult({
+          profileId,
+          status: "error",
+          errorCategory: "disabled",
+          message: "AI drafting is set to 'off'. Select a local or LAN profile first.",
+          checkedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      if (isDraftProfileBlockedByLocalOnly(config, profile)) {
+        const blockedMsg =
+          "Blocked by privacy settings (privacy.local_only_mode). Automatic ghost text stays on local/LAN endpoints.";
+        setGhostTestResult({
+          profileId,
+          status: "error",
+          errorCategory: "privacy_blocked",
+          message: blockedMsg,
+          checkedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const sampleGhost = await hearthApi.generateDraft(buildGhostTestRequest());
+      const trimmed = sampleGhost.body_text?.trim() ?? "";
+      if (!trimmed) {
+        const emptyErr = new Error(
+          "Empty suggestion returned by the drafting endpoint",
+        );
+        const classified = recordGhostRuntimeError(emptyErr) ?? classifyGhostError(emptyErr);
+        setGhostTestResult({
+          profileId,
+          status: "error",
+          latencyMs: sampleGhost.latency_ms,
+          model: sampleGhost.model,
+          errorCategory: classified.category,
+          message: `${classified.label}: ${classified.detail}`,
+          checkedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      clearGhostRuntimeError();
+      setGhostTestResult({
+        profileId,
+        status: "ok",
+        latencyMs: sampleGhost.latency_ms,
+        model: sampleGhost.model,
+        suggestionPreview: trimmed.length > 120 ? `${trimmed.slice(0, 120)}…` : trimmed,
+        message: `OK — model ${sampleGhost.model} returned a ghost-text continuation`,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const classified = recordGhostRuntimeError(err) ?? classifyGhostError(err);
+      setGhostTestResult({
+        profileId,
+        status: "error",
+        errorCategory: classified.category,
+        message: `${classified.label}: ${classified.detail}`,
+        checkedAt: new Date().toISOString(),
+      });
+    } finally {
+      setTestingGhostId(null);
+    }
   }
 
   async function handleTestConnection(profileId: string) {
@@ -294,6 +414,8 @@ export function AiDraftingSettings({
                     return;
                   }
                 }
+                clearGhostRuntimeError();
+                setGhostTestResult(null);
                 onChange({
                   ...config,
                   drafting: {
@@ -391,6 +513,21 @@ export function AiDraftingSettings({
               })
             }
           />
+        </div>
+
+        <div
+          className={`hearth-alert-banner hearth-section-gap-sm${
+            ghostAvailability.state === "endpoint_error"
+              ? " red"
+              : !ghostAvailability.available
+                ? " amber"
+                : ""
+          }`}
+          role="status"
+          data-testid="ghost-status-banner"
+          data-ghost-status={ghostAvailability.state}
+        >
+          <strong>{ghostAvailability.title}:</strong> {ghostAvailability.detail}
         </div>
 
         <div className="hearth-toggle-row">
@@ -497,12 +634,27 @@ export function AiDraftingSettings({
                       {testingId === id ? "Testing..." : "Test connection"}
                     </button>
                   )}
+                  {profile.kind === "openai_compatible" && isActive && (
+                    <button
+                      type="button"
+                      className="hearth-btn small"
+                      data-testid="test-ghost-text-btn"
+                      disabled={testingGhostId === id}
+                      onClick={() => void handleTestGhostText(id)}
+                    >
+                      {testingGhostId === id
+                        ? "Testing ghost..."
+                        : "Test ghost text"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`hearth-btn small ${isActive ? "" : "primary"}`}
                     disabled={isActive || blocked || missingCloudKey}
                     onClick={() => {
                       if (missingCloudKey) return;
+                      clearGhostRuntimeError();
+                      setGhostTestResult(null);
                       onChange({
                         ...config,
                         drafting: { ...config.drafting, active: id },
@@ -625,6 +777,54 @@ export function AiDraftingSettings({
                 ) : (
                   <>
                     Model: <strong>{testResult.model}</strong>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {ghostTestResult && (
+          <div
+            className="hearth-test-box hearth-connection-result"
+            role="status"
+            data-testid="ghost-test-result"
+          >
+            <div className="hearth-test-box-head">
+              <span
+                className={
+                  ghostTestResult.status === "ok"
+                    ? "hearth-test-status-ok"
+                    : "hearth-test-status-error"
+                }
+              >
+                [{ghostTestResult.profileId}] ghost-text=
+                {ghostTestResult.status === "ok" ? "OK" : "error"}
+                {ghostTestResult.latencyMs !== null &&
+                ghostTestResult.latencyMs !== undefined
+                  ? ` · ${ghostTestResult.latencyMs}ms`
+                  : ""}
+              </span>
+              <span className="hearth-test-checked">
+                {ghostTestResult.checkedAt}
+              </span>
+            </div>
+
+            <div className="hearth-test-detail">{ghostTestResult.message}</div>
+
+            {(ghostTestResult.model || ghostTestResult.suggestionPreview) && (
+              <div className="hearth-test-sample">
+                {ghostTestResult.model && (
+                  <>
+                    Model: <strong>{ghostTestResult.model}</strong>
+                  </>
+                )}
+                {ghostTestResult.model && ghostTestResult.suggestionPreview
+                  ? " · "
+                  : ""}
+                {ghostTestResult.suggestionPreview && (
+                  <>
+                    Preview: &ldquo;{ghostTestResult.suggestionPreview}&rdquo;
                   </>
                 )}
               </div>

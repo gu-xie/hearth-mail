@@ -15,6 +15,8 @@ export {
 export {
   AiDraftingSettings,
   type AiDraftingSettingsProps,
+  type DraftConnectionTestResult,
+  type GhostTextTestResult,
 } from "./AiDraftingSettings";
 
 export {

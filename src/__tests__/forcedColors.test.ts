@@ -209,7 +209,9 @@ describe("Windows High Contrast (forced-colors) stylesheet", () => {
     expect(forcedColorsNoComments).toContain("--bg-canvas: Canvas;");
     expect(forcedColorsNoComments).toContain("--bg-sidebar: Canvas;");
     expect(forcedColorsNoComments).toContain("--bg-glass: Canvas;");
+    expect(forcedColorsNoComments).toContain("--surface-overlay: Canvas;");
     expect(forcedColorsNoComments).toContain("--glass-backdrop: none;");
+    expect(forcedColorsNoComments).toContain("--surface-overlay-backdrop: none;");
     expect(forcedColorsNoComments).toContain("--fg-disabled: GrayText;");
     expect(forcedColorsNoComments).toContain("--google-btn-bg: ButtonFace;");
     expect(forcedColorsNoComments).toContain("--google-btn-fg: ButtonText;");

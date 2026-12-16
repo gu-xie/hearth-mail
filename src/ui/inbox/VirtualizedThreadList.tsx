@@ -22,8 +22,11 @@ import {
   COMPACT_ROW_HEIGHT,
   DEFAULT_OVERSCAN,
   DEFAULT_ROW_HEIGHT,
+  LOAD_OLDER_THRESHOLD_PX,
+  MAX_CONSECUTIVE_EMPTY_PAGE_LOADS,
   computeScrollTopForIndex,
   computeVirtualWindow,
+  shouldLoadOlderThreads,
 } from "./virtualization";
 
 export interface VirtualizedThreadListProps {
@@ -150,8 +153,6 @@ export function decodeHtmlEntities(text: string): string {
     return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? match;
   });
 }
-
-const LOAD_OLDER_THRESHOLD_PX = 300;
 
 function hashAccountKey(key: string): number {
   let hash = 2166136261;
@@ -358,10 +359,17 @@ export function VirtualizedThreadList({
   const pendingIds = useRef(new Set<string>());
   const pointerDown = useRef(false);
   const pointerHover = useRef(false);
+  const loadPhaseRef = useRef<"idle" | "requested" | "loading">("idle");
   const lastLoadRequestKeyRef = useRef<string | null>(null);
+  const consecutiveEmptyLoadsRef = useRef(0);
+  const requestTokenRef = useRef(0);
+  const loadingOlderThreadsRef = useRef(loadingOlderThreads);
+  loadingOlderThreadsRef.current = loadingOlderThreads;
   const lastScrolledSelection = useRef<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [releaseTick, setReleaseTick] = useState(0);
+  const [loadSettledTick, setLoadSettledTick] = useState(0);
+  const [autoFillCapped, setAutoFillCapped] = useState(false);
 
   const incomingThreadIds = useMemo(
     () => collectThreadIds(threads, incomingListItems),
@@ -545,6 +553,11 @@ export function VirtualizedThreadList({
     heldArrivalsRef.current.clear();
     setPendingCount(0);
     setContext(null);
+    requestTokenRef.current += 1;
+    loadPhaseRef.current = loadingOlderThreadsRef.current ? "loading" : "idle";
+    lastLoadRequestKeyRef.current = null;
+    consecutiveEmptyLoadsRef.current = 0;
+    setAutoFillCapped(false);
     clearTriageMotion(list);
   }, [resolvedViewKey]);
 
@@ -795,21 +808,26 @@ export function VirtualizedThreadList({
     return map;
   }, [accounts]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
 
     const updateHeight = () => {
       if (el.clientHeight > 0) {
-        setViewportHeight(el.clientHeight);
+        setViewportHeight((prev) => (prev === el.clientHeight ? prev : el.clientHeight));
       }
     };
     updateHeight();
 
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateHeight) : null;
+    observer?.observe(el);
+    window.addEventListener("resize", updateHeight);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateHeight);
+    };
+  }, [isLoading, hasThreads]);
 
   const selectedIndex = useMemo(() => {
     if (!activeFocusedId) return -1;
@@ -907,13 +925,144 @@ export function VirtualizedThreadList({
     onVisibleThreadsChange(isLoading ? [] : visibleSlice);
   }, [onVisibleThreadsChange, isLoading, visibleSlice]);
 
-  const tailKey = `${renderedThreads.length}:${renderedThreads[renderedThreads.length - 1]?.id ?? ""}`;
+  const isSpamView =
+    activeCategoryName === "Spam" || listViewKey?.split(":")[1] === "spam";
+  const canLoadOlder = hasOlderThreads && !isSpamView;
+  const tailKey = `${listItems.length}:${renderedThreads.length}:${renderedThreads[renderedThreads.length - 1]?.id ?? ""}`;
+
+  const requestOlderThreads = useCallback(
+    (manual = false): boolean => {
+      if (
+        !canLoadOlder ||
+        loadingOlderThreads ||
+        (!manual && olderThreadsError) ||
+        !onLoadOlderThreads
+      ) {
+        return false;
+      }
+      if (manual) {
+        consecutiveEmptyLoadsRef.current = 0;
+        setAutoFillCapped(false);
+      } else {
+        if (loadPhaseRef.current !== "idle") return false;
+        if (consecutiveEmptyLoadsRef.current >= MAX_CONSECUTIVE_EMPTY_PAGE_LOADS) {
+          return false;
+        }
+      }
+      loadPhaseRef.current = "requested";
+      lastLoadRequestKeyRef.current = tailKey;
+      const requestToken = ++requestTokenRef.current;
+      const result = (onLoadOlderThreads as () => unknown)();
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        void Promise.resolve(result).finally(() => {
+          if (requestTokenRef.current !== requestToken) return;
+          if (loadPhaseRef.current === "requested") {
+            loadPhaseRef.current = "loading";
+            setLoadSettledTick((n) => n + 1);
+          }
+        });
+      }
+      return true;
+    },
+    [canLoadOlder, loadingOlderThreads, olderThreadsError, onLoadOlderThreads, tailKey],
+  );
 
   useEffect(() => {
-    if (!hasOlderThreads || olderThreadsError) {
+    if (isLoading) return;
+
+    if (!canLoadOlder || olderThreadsError) {
+      loadPhaseRef.current = "idle";
       lastLoadRequestKeyRef.current = null;
+      consecutiveEmptyLoadsRef.current = 0;
+      setAutoFillCapped(false);
+      return;
     }
-  }, [hasOlderThreads, olderThreadsError]);
+
+    if (loadingOlderThreads) {
+      loadPhaseRef.current = "loading";
+      return;
+    }
+
+    if (isHoldingThisRender) return;
+
+    const evaluateAutoLoad = () => {
+      if (loadPhaseRef.current === "loading") {
+        if (lastLoadRequestKeyRef.current === tailKey) {
+          consecutiveEmptyLoadsRef.current += 1;
+        } else {
+          consecutiveEmptyLoadsRef.current = 0;
+          setAutoFillCapped(false);
+        }
+        loadPhaseRef.current = "idle";
+        lastLoadRequestKeyRef.current = null;
+      } else if (
+        loadPhaseRef.current === "requested" &&
+        lastLoadRequestKeyRef.current !== tailKey
+      ) {
+        consecutiveEmptyLoadsRef.current = 0;
+        setAutoFillCapped(false);
+        loadPhaseRef.current = "idle";
+        lastLoadRequestKeyRef.current = null;
+      }
+
+      if (loadPhaseRef.current !== "idle") return;
+
+      if (consecutiveEmptyLoadsRef.current >= MAX_CONSECUTIVE_EMPTY_PAGE_LOADS) {
+        setAutoFillCapped(true);
+        return;
+      }
+
+      if (!onLoadOlderThreads) return;
+
+      const el = containerRef.current;
+      const effectiveViewport = el && el.clientHeight > 0 ? el.clientHeight : viewportHeight;
+      const totalHeight = el
+        ? Math.max(el.scrollHeight, virtualWindow.totalHeight)
+        : virtualWindow.totalHeight;
+      const currentScrollTop = el ? el.scrollTop : effectiveScrollTop;
+
+      if (
+        shouldLoadOlderThreads({
+          totalHeight,
+          scrollTop: currentScrollTop,
+          viewportHeight: effectiveViewport,
+          thresholdPx: LOAD_OLDER_THRESHOLD_PX,
+        })
+      ) {
+        requestOlderThreads(false);
+      }
+    };
+
+    if (loadPhaseRef.current === "loading") {
+      // Defer one microtask so parent state adapters (such as SplitInboxView's
+      // SET_THREADS effect) commit the newly loaded threads before evaluating
+      // tailKey and remaining distance from bottom.
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (cancelled) return;
+        evaluateAutoLoad();
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    evaluateAutoLoad();
+  }, [
+    isLoading,
+    canLoadOlder,
+    loadingOlderThreads,
+    olderThreadsError,
+    isHoldingThisRender,
+    tailKey,
+    viewportHeight,
+    virtualWindow.totalHeight,
+    effectiveScrollTop,
+    resolvedViewKey,
+    loadSettledTick,
+    onLoadOlderThreads,
+    requestOlderThreads,
+  ]);
 
   const openContextMenuForFocused = useCallback((): boolean => {
     if (isLoading || listItems.length === 0) return false;
@@ -1090,6 +1239,21 @@ export function VirtualizedThreadList({
   }
 
   if (renderedThreads.length === 0) {
+    if (loadingOlderThreads) {
+      return (
+        <div className="thread-list" data-testid="thread-list-empty">
+          <div
+            className="thread-list-loading-more"
+            role="status"
+            aria-live="polite"
+            data-testid="thread-list-loading-more"
+          >
+            <span className="thread-list-spinner" aria-hidden="true" />
+            <span>Loading older mail…</span>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="thread-list" data-testid="thread-list-empty">
         <div className="empty-state">
@@ -1101,13 +1265,13 @@ export function VirtualizedThreadList({
           <h4 className="type-heading">
             {inboxEmpty
               ? "Inbox Zero"
-              : hasOlderThreads && activeCategoryName === "Inbox"
+              : canLoadOlder && activeCategoryName === "Inbox"
                 ? "No loaded conversations"
                 : `Nothing in ${activeCategoryName}`}
           </h4>
           {inboxEmpty ? (
             <p className="empty-subtitle">All caught up. Press <KeyboardHint>?</KeyboardHint> for shortcuts.</p>
-          ) : hasOlderThreads && activeCategoryName === "Inbox" ? (
+          ) : canLoadOlder && activeCategoryName === "Inbox" ? (
             <p>Load older mail to see earlier conversations.</p>
           ) : activeCategoryName === "Spam" ? (
             <p>Spam messages stay quarantined out of your Inbox.</p>
@@ -1115,6 +1279,33 @@ export function VirtualizedThreadList({
             <p>Press <KeyboardHint>0</KeyboardHint> to see all conversations.</p>
           )}
           {canUndo && <p className="empty-undo-hint">Press <KeyboardHint>Z</KeyboardHint> to undo.</p>}
+          {olderThreadsError && canLoadOlder && onLoadOlderThreads && (
+            <div className="thread-list-load-error" role="status">
+              <span>Couldn&apos;t load older mail.</span>
+              <button
+                type="button"
+                className="thread-list-retry-btn"
+                onClick={() => {
+                  requestOlderThreads(true);
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {autoFillCapped && canLoadOlder && !olderThreadsError && onLoadOlderThreads && (
+            <div className="thread-list-load-more" role="status" data-testid="thread-list-load-more">
+              <button
+                type="button"
+                className="thread-list-retry-btn"
+                onClick={() => {
+                  requestOlderThreads(true);
+                }}
+              >
+                Load older mail
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1198,20 +1389,22 @@ export function VirtualizedThreadList({
           setPendingCount(0);
         }
         if (
-          hasOlderThreads &&
+          canLoadOlder &&
           !loadingOlderThreads &&
           !olderThreadsError &&
           onLoadOlderThreads
         ) {
-          const effectiveViewport = el.clientHeight || viewportHeight;
+          const effectiveViewport = el.clientHeight > 0 ? el.clientHeight : viewportHeight;
           const totalHeight = Math.max(el.scrollHeight, virtualWindow.totalHeight);
-          const distanceFromBottom = totalHeight - (nextScrollTop + effectiveViewport);
           if (
-            distanceFromBottom <= LOAD_OLDER_THRESHOLD_PX &&
-            lastLoadRequestKeyRef.current !== tailKey
+            shouldLoadOlderThreads({
+              totalHeight,
+              scrollTop: nextScrollTop,
+              viewportHeight: effectiveViewport,
+              thresholdPx: LOAD_OLDER_THRESHOLD_PX,
+            })
           ) {
-            lastLoadRequestKeyRef.current = tailKey;
-            onLoadOlderThreads();
+            requestOlderThreads(false);
           }
         }
       }}
@@ -1575,7 +1768,7 @@ export function VirtualizedThreadList({
           <span>Loading older mail…</span>
         </div>
       )}
-      {olderThreadsError && hasOlderThreads && !loadingOlderThreads && (
+      {olderThreadsError && canLoadOlder && !loadingOlderThreads && (
         <div className="thread-list-load-error" role="status">
           <span>Couldn&apos;t load older mail.</span>
           {onLoadOlderThreads && (
@@ -1583,13 +1776,35 @@ export function VirtualizedThreadList({
               type="button"
               className="thread-list-retry-btn"
               onClick={() => {
-                lastLoadRequestKeyRef.current = tailKey;
-                onLoadOlderThreads();
+                requestOlderThreads(true);
               }}
             >
               Retry
             </button>
           )}
+        </div>
+      )}
+      {autoFillCapped && canLoadOlder && !loadingOlderThreads && !olderThreadsError && onLoadOlderThreads && (
+        <div className="thread-list-load-more" role="status" data-testid="thread-list-load-more">
+          <span>More older mail available.</span>
+          <button
+            type="button"
+            className="thread-list-retry-btn"
+            onClick={() => {
+              requestOlderThreads(true);
+            }}
+          >
+            Load older mail
+          </button>
+        </div>
+      )}
+      {!canLoadOlder && !loadingOlderThreads && !olderThreadsError && (
+        <div
+          className="thread-list-end"
+          role="status"
+          data-testid="thread-list-end"
+        >
+          <span>No older mail</span>
         </div>
       )}
     </div>
