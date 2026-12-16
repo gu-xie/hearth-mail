@@ -160,6 +160,8 @@ export const HEARTH_COMMANDS = {
   TAKE_PENDING_MAILTO_LINKS: "take_pending_mailto_links",
   GET_DEFAULT_MAIL_APP_STATUS: "get_default_mail_app_status",
   SET_DEFAULT_MAIL_APP: "set_default_mail_app",
+  TOGGLE_WINDOW_MENU: "toggle_window_menu",
+  SET_WINDOW_MENU_VISIBLE: "set_window_menu_visible",
 } as const;
 
 export const hearthApi = {
@@ -596,4 +598,12 @@ export const hearthApi = {
   /** Asks the OS to set Hearth Mail as the default `mailto:` handler and returns the updated status. */
   setDefaultMailApp: (): Promise<DefaultMailAppStatus> =>
     invoke(HEARTH_COMMANDS.SET_DEFAULT_MAIL_APP),
+
+  /** Toggles the native window menu bar visibility on Windows (no-op returning false on macOS). */
+  toggleWindowMenu: (): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.TOGGLE_WINDOW_MENU),
+
+  /** Explicitly shows or hides the native window menu bar on Windows (no-op returning false on macOS). */
+  setWindowMenuVisible: (visible: boolean): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.SET_WINDOW_MENU_VISIBLE, { visible }),
 };

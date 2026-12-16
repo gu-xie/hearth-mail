@@ -1,0 +1,86 @@
+/* Hearth Mail — Windows 10/11 Native-Style Custom Caption Controls
+ * Merged into the 44px topbar on Windows only; never rendered on macOS.
+ */
+
+.win-caption-controls {
+  display: inline-flex;
+  align-items: stretch;
+  align-self: stretch;
+  flex-shrink: 0;
+  height: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.win-caption-controls.is-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: calc(var(--topbar-height) - var(--hairline));
+  z-index: 20;
+}
+
+.win-caption-btn {
+  box-sizing: border-box;
+  width: var(--win-caption-btn-width);
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-fast) var(--ease-snappy),
+    color var(--dur-fast) var(--ease-snappy);
+}
+
+.win-caption-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.win-caption-btn:active {
+  background: var(--bg-surface-active);
+  color: var(--text-primary);
+}
+
+.win-caption-btn:focus-visible {
+  outline: var(--focus-width) solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+.win-caption-btn-close:hover {
+  background: var(--win-caption-close-hover-bg);
+  color: var(--win-caption-close-fg);
+}
+
+.win-caption-btn-close:active {
+  background: var(--win-caption-close-active-bg);
+  color: var(--win-caption-close-fg);
+}
+
+.win-caption-btn-close:focus-visible {
+  background: var(--win-caption-close-hover-bg);
+  color: var(--win-caption-close-fg);
+  outline: var(--focus-width) solid var(--win-caption-close-fg);
+  outline-offset: -2px;
+}
+
+.win-caption-icon {
+  display: block;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .win-caption-btn {
+    transition: none;
+  }
+}

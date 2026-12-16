@@ -52,6 +52,7 @@ import {
 } from "../shared/platform";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { useWindowMetrics } from "../../windowMetrics";
+import { useWindowsMenuBar } from "../shared/useWindowsMenuBar";
 import { openPopout, type PopoutRoute } from "./popout";
 import "./popout.css";
 
@@ -169,6 +170,7 @@ export function PopoutHost({
   }, [resolvedTheme, browserDemo]);
 
   useWindowMetrics(!browserDemo, zoom);
+  useWindowsMenuBar(!browserDemo);
   useEffect(() => {
     if (browserDemo) return;
     void hearthApi.setZoom(zoom).catch(() => {});
