@@ -918,7 +918,7 @@ th {
 .mock-log { padding: 0; }
 .log-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; }
 .log-head strong { font-size: 14px; font-weight: 620; }
-.log-filters { display: flex; gap: 4px; padding: 0 16px 12px; }
+.log-filters { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 16px 12px; }
 .log-filters span { padding: 3px 9px; border-radius: 999px; font-size: 11.5px; color: var(--mk-text-3); border: 1px solid transparent; }
 .log-filters span.is-active { background: var(--mk-active); color: var(--mk-text); }
 .log-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 16px 14px; }
@@ -931,6 +931,7 @@ th {
 .log-table td.host { font-family: var(--font-mono); font-size: 11px; color: var(--mk-text); }
 .log-table .pill { font-size: 10.5px; padding: 1px 8px; }
 .log-table tr:last-child td { border-bottom: 0; }
+.log-empty { color: var(--mk-text-3); }
 
 /* ==========================================================================
    PROSE PAGES (privacy.html, terms.html: markup unchanged, restyled here)
@@ -1139,11 +1140,11 @@ th {
 }
 
 /* ==========================================================================
-   v2 — merged from the Mac Mini pass (Gemini 4 Neon): richer bento visuals,
-   horizontal get-started rail, two-column FAQ, mobile hero shows the reader.
+   v2 — richer bento visuals, horizontal get-started rail, two-column FAQ,
+   mobile hero shows the reader.
    ========================================================================== */
 
-/* Drafts tile: pre-request preview card */
+/* Drafts tile: inline diff review card */
 .card-visual .tone-row { margin-bottom: 10px; }
 .preview-card {
   border: 1px solid var(--mk-border-strong);
