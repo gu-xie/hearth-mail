@@ -36,6 +36,10 @@ pub const EVENT_MAILTO_OPEN: &str = "hearth://mailto-open";
 pub const EVENT_STORAGE_STATUS: &str = "hearth://storage-status";
 /// Payload: [`DraftAttachmentProgressEvent`], emitted while copying/processing/downloading a draft attachment or inline image.
 pub const EVENT_DRAFT_ATTACHMENT_PROGRESS: &str = "hearth://draft-attachment-progress";
+/// Payload: [`DraftSyncRequestedEvent`], emitted after a Gmail account sync completes when draft sync is active.
+pub const EVENT_DRAFT_SYNC_REQUESTED: &str = "hearth://draft-sync-requested";
+/// Payload: `hearth_core::DraftSyncState`, emitted whenever draft sync disclosure or per-account settings change.
+pub const EVENT_DRAFT_SYNC_STATE_CHANGED: &str = "hearth://draft-sync-state-changed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncProgressEvent {
@@ -173,6 +177,14 @@ pub struct DraftAttachmentProgressEvent {
     pub bytes_processed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
+}
+
+/// Emitted when an account sync finishes for an active Gmail draft-sync account so the frontend pulls remote drafts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftSyncRequestedEvent {
+    pub account_id: String,
+    pub reason: String,
+    pub requested_at: DateTime<Utc>,
 }
 
 /// Emitted when the user requests Quit while delayed sends remain `queued` (and none are actively in flight).

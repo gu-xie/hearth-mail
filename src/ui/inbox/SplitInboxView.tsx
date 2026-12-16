@@ -5,6 +5,7 @@ import type {
   ColorPalette,
   DarkEmailMode,
   DarkEmailSenderPref,
+  DraftSyncState,
   ListThreadsRequest,
   OpQueueItem,
   OutboxItem,
@@ -271,6 +272,10 @@ export interface SplitInboxViewProps {
   ) => void;
   onUndoDeleteDraft?: () => void;
   canUndoDeleteDraft?: boolean;
+  /** Phase 4 Gmail draft sync state & actions for DraftsView. */
+  draftSyncState?: DraftSyncState | null;
+  draftSyncAuthErrors?: Record<string, string>;
+  onDismissAccountDraftSyncNotice?: (accountId: string) => void;
   /** Whether to render Windows custom window caption controls when active (default `true`). */
   showWindowControls?: boolean;
 }
@@ -454,6 +459,9 @@ export function SplitInboxView({
   onResolveDraftConflict,
   onUndoDeleteDraft,
   canUndoDeleteDraft = false,
+  draftSyncState = null,
+  draftSyncAuthErrors,
+  onDismissAccountDraftSyncNotice,
   showWindowControls = true,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
@@ -3179,6 +3187,10 @@ export function SplitInboxView({
             onReconnectAccount={onReconnectAccount}
             onUndoDelete={onUndoDeleteDraft}
             canUndoDelete={canUndoDeleteDraft}
+            draftSyncState={draftSyncState}
+            draftSyncAuthErrors={draftSyncAuthErrors}
+            onOpenDraftSyncSettings={onOpenSettings}
+            onDismissAccountDraftSyncNotice={onDismissAccountDraftSyncNotice}
             shortcutsEnabled={
               shortcutsEnabled &&
               !state.paletteOpen &&

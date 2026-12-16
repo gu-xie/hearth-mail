@@ -261,7 +261,9 @@ fn classify_gmail_label_kind(label_id: &str) -> LabelKind {
     }
 }
 
-fn extract_headers(payload: Option<&GmailMessagePart>) -> (HashMap<String, String>, Option<Value>) {
+pub(crate) fn extract_headers(
+    payload: Option<&GmailMessagePart>,
+) -> (HashMap<String, String>, Option<Value>) {
     let Some(part) = payload else {
         return (HashMap::new(), None);
     };
@@ -345,7 +347,7 @@ fn collect_mime_bodies(part: &GmailMessagePart, out: &mut ExtractedBodies) -> Re
     Ok(())
 }
 
-fn append_body(target: &mut Option<String>, addition: String) {
+pub(crate) fn append_body(target: &mut Option<String>, addition: String) {
     match target {
         Some(existing) if !existing.is_empty() && !addition.is_empty() => {
             existing.push('\n');
@@ -427,7 +429,7 @@ fn parse_single_address(raw: &str) -> Option<EmailAddress> {
     })
 }
 
-fn parse_message_timestamp(
+pub(crate) fn parse_message_timestamp(
     date_header: Option<&str>,
     internal_date_ms: Option<&str>,
 ) -> Option<DateTime<Utc>> {

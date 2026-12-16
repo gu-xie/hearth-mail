@@ -1,5 +1,7 @@
 import type {
   Account,
+  AccountDraftSyncOverride,
+  AccountDraftSyncSetting,
   AccountTabSource,
   AddDraftAttachmentFromBytesRequest,
   AddDraftAttachmentFromPathRequest,
@@ -13,6 +15,7 @@ import type {
   DraftAttachmentItem,
   DraftRequest,
   DraftResponse,
+  DraftSyncState,
   FetchedThread,
   ImapAccountConfig,
   ImapConnectionParams,
@@ -23,6 +26,11 @@ import type {
   Operation,
   OutboxItem,
   OutboxItemStatus,
+  PulledGmailDraft,
+  PullGmailDraftsRequest,
+  PullGmailDraftsResult,
+  PushGmailDraftRequest,
+  PushGmailDraftResult,
   QueuedSendRequest,
   QueueSendResult,
   ReconnectImapAccountRequest,
@@ -42,7 +50,9 @@ import type {
 } from "./contracts/types";
 import {
   MAX_ATTACHMENT_COUNT,
+  MAX_ENCODED_MESSAGE_BYTES,
   defaultAltTextFromFilename,
+  estimateMessageEncodedBytes,
   estimatePartEncodedBytes,
   extractBasename,
   inferMimeTypeFromFilename,
@@ -2543,4 +2553,435 @@ export const browserFallbackBackgroundHelperApi = {
   },
   setDemoBackgroundHelperOsDisabled,
   resetDemoBackgroundHelper,
+};
+
+// ---------------------------------------------------------------------------
+// Phase 4: Draft sync demo fallback & deterministic test fixture helpers
+// ---------------------------------------------------------------------------
+
+function buildDefaultDemoDraftSyncAccounts(): AccountDraftSyncSetting[] {
+  return BROWSER_DEMO_ACCOUNTS.map((account) => ({
+    account_id: account.id,
+    email: account.email,
+    provider: account.provider,
+    supported: account.provider === "gmail",
+    enabled: account.provider === "gmail",
+    notice_seen: true,
+    updated_at: NOW_ISO,
+  }));
+}
+
+let demoDraftSyncDisclosureShown = true;
+let demoDraftSyncAccounts: AccountDraftSyncSetting[] =
+  buildDefaultDemoDraftSyncAccounts();
+let demoDraftSyncSimulated = false;
+let demoDraftSyncOffline = false;
+let demoDraftSyncAuthErrors = new Set<string>();
+let demoDraftSyncMaxEncodedBytes = MAX_ENCODED_MESSAGE_BYTES;
+let demoDraftSyncSeq = 0;
+const demoRemoteGmailDrafts = new Map<string, Map<string, PulledGmailDraft>>();
+
+function cloneDraftSyncState(): DraftSyncState {
+  return {
+    disclosure_shown: demoDraftSyncDisclosureShown,
+    accounts: demoDraftSyncAccounts.map((acc) => ({ ...acc })),
+  };
+}
+
+function clonePulledGmailDraft(draft: PulledGmailDraft): PulledGmailDraft {
+  return {
+    ...draft,
+    to: draft.to.map((addr) => ({ ...addr })),
+    cc: draft.cc.map((addr) => ({ ...addr })),
+    bcc: draft.bcc.map((addr) => ({ ...addr })),
+    ...(draft.references ? { references: [...draft.references] } : {}),
+    attachments: draft.attachments.map((att) => ({ ...att })),
+  };
+}
+
+function getDemoAccountRemoteMap(
+  accountId: string,
+): Map<string, PulledGmailDraft> {
+  let map = demoRemoteGmailDrafts.get(accountId);
+  if (!map) {
+    map = new Map<string, PulledGmailDraft>();
+    demoRemoteGmailDrafts.set(accountId, map);
+  }
+  return map;
+}
+
+export interface DemoDraftSyncConfigOptions {
+  disclosureShown?: boolean;
+  accounts?: AccountDraftSyncSetting[];
+  simulateRemote?: boolean;
+  offline?: boolean;
+  authErrorAccountIds?: string[];
+  maxEncodedBytes?: number;
+}
+
+export function resetDemoDraftSync(): void {
+  demoDraftSyncDisclosureShown = true;
+  demoDraftSyncAccounts = buildDefaultDemoDraftSyncAccounts();
+  demoDraftSyncSimulated = false;
+  demoDraftSyncOffline = false;
+  demoDraftSyncAuthErrors = new Set<string>();
+  demoDraftSyncMaxEncodedBytes = MAX_ENCODED_MESSAGE_BYTES;
+  demoDraftSyncSeq = 0;
+  demoRemoteGmailDrafts.clear();
+}
+
+export function configureDemoDraftSync(
+  options: DemoDraftSyncConfigOptions,
+): DraftSyncState {
+  if (options.disclosureShown !== undefined) {
+    demoDraftSyncDisclosureShown = options.disclosureShown;
+  }
+  if (options.accounts !== undefined) {
+    demoDraftSyncAccounts = options.accounts.map((acc) => ({ ...acc }));
+  }
+  if (options.simulateRemote !== undefined) {
+    demoDraftSyncSimulated = options.simulateRemote;
+  }
+  if (options.offline !== undefined) {
+    demoDraftSyncOffline = options.offline;
+  }
+  if (options.authErrorAccountIds !== undefined) {
+    demoDraftSyncAuthErrors = new Set(options.authErrorAccountIds);
+  }
+  if (options.maxEncodedBytes !== undefined) {
+    demoDraftSyncMaxEncodedBytes = options.maxEncodedBytes;
+  }
+  return cloneDraftSyncState();
+}
+
+export function seedDemoRemoteGmailDraft(
+  accountId: string,
+  draft: PulledGmailDraft,
+): void {
+  demoDraftSyncSimulated = true;
+  getDemoAccountRemoteMap(accountId).set(
+    draft.gmail_draft_id,
+    clonePulledGmailDraft(draft),
+  );
+}
+
+export function removeDemoRemoteGmailDraft(
+  accountId: string,
+  gmailDraftId: string,
+): boolean {
+  const map = demoRemoteGmailDrafts.get(accountId);
+  if (!map) return false;
+  return map.delete(gmailDraftId);
+}
+
+export function getDemoRemoteGmailDrafts(
+  accountId: string,
+): PulledGmailDraft[] {
+  const map = demoRemoteGmailDrafts.get(accountId);
+  if (!map) return [];
+  return Array.from(map.values()).map(clonePulledGmailDraft);
+}
+
+export const browserFallbackDraftSyncApi = {
+  getDraftSyncState: async (): Promise<DraftSyncState> => cloneDraftSyncState(),
+
+  completeDraftSyncDisclosure: async (
+    accountOverrides: AccountDraftSyncOverride[],
+  ): Promise<DraftSyncState> => {
+    const overrideMap = new Map(
+      accountOverrides.map((ov) => [ov.account_id, Boolean(ov.enabled)]),
+    );
+    const nowIso = new Date().toISOString();
+    demoDraftSyncDisclosureShown = true;
+    demoDraftSyncAccounts = demoDraftSyncAccounts.map((acc) => {
+      if (!acc.supported) {
+        return { ...acc, enabled: false, notice_seen: true, updated_at: nowIso };
+      }
+      const nextEnabled = overrideMap.has(acc.account_id)
+        ? Boolean(overrideMap.get(acc.account_id))
+        : acc.enabled;
+      return {
+        ...acc,
+        enabled: nextEnabled,
+        notice_seen: true,
+        updated_at: nowIso,
+      };
+    });
+    return cloneDraftSyncState();
+  },
+
+  setAccountDraftSync: async (
+    accountId: string,
+    enabled: boolean,
+  ): Promise<DraftSyncState> => {
+    const nowIso = new Date().toISOString();
+    demoDraftSyncAccounts = demoDraftSyncAccounts.map((acc) => {
+      if (acc.account_id !== accountId) return acc;
+      if (!acc.supported) {
+        return { ...acc, enabled: false, updated_at: nowIso };
+      }
+      return { ...acc, enabled: Boolean(enabled), updated_at: nowIso };
+    });
+    return cloneDraftSyncState();
+  },
+
+  dismissAccountDraftSyncNotice: async (
+    accountId: string,
+  ): Promise<DraftSyncState> => {
+    const nowIso = new Date().toISOString();
+    demoDraftSyncAccounts = demoDraftSyncAccounts.map((acc) =>
+      acc.account_id === accountId
+        ? { ...acc, notice_seen: true, updated_at: nowIso }
+        : acc,
+    );
+    return cloneDraftSyncState();
+  },
+
+  pushGmailDraft: async (
+    req: PushGmailDraftRequest,
+  ): Promise<PushGmailDraftResult> => {
+    if (!demoDraftSyncSimulated) {
+      return {
+        ok: false,
+        skipped: true,
+        recreated: false,
+        error_code: "unsupported_provider",
+        error_message: null,
+      };
+    }
+    if (!demoDraftSyncDisclosureShown) {
+      return {
+        ok: false,
+        skipped: true,
+        recreated: false,
+        error_code: "disclosure_pending",
+        error_message: null,
+      };
+    }
+    const account = demoDraftSyncAccounts.find(
+      (a) => a.account_id === req.account_id,
+    );
+    if (!account || !account.supported || account.provider !== "gmail") {
+      return {
+        ok: false,
+        skipped: true,
+        recreated: false,
+        error_code: "unsupported_provider",
+        error_message: null,
+      };
+    }
+    if (!account.enabled) {
+      return {
+        ok: false,
+        skipped: true,
+        recreated: false,
+        error_code: "sync_disabled",
+        error_message: null,
+      };
+    }
+    if (demoDraftSyncOffline) {
+      return {
+        ok: false,
+        skipped: false,
+        recreated: false,
+        error_code: "offline",
+        error_message: "Offline",
+      };
+    }
+    if (demoDraftSyncAuthErrors.has(req.account_id)) {
+      return {
+        ok: false,
+        skipped: false,
+        recreated: false,
+        error_code: "auth_error",
+        error_message: "Sign in again to sync drafts.",
+      };
+    }
+
+    const resolvedAttachments = resolveDemoAttachmentsForIds(
+      req.account_id,
+      req.attachment_ids ?? [],
+    );
+    const partsEncodedBytes = resolvedAttachments.reduce(
+      (sum, item) => sum + item.encoded_size,
+      0,
+    );
+    const encodedSize = estimateMessageEncodedBytes({
+      bodyText: req.body_text,
+      bodyHtml: req.body_html ?? null,
+      partsEncodedBytes,
+    });
+    if (encodedSize > demoDraftSyncMaxEncodedBytes) {
+      return {
+        ok: false,
+        skipped: false,
+        recreated: false,
+        encoded_size_bytes: encodedSize,
+        error_code: "too_large",
+        error_message: "Too large to sync to Gmail",
+      };
+    }
+
+    const remoteMap = getDemoAccountRemoteMap(req.account_id);
+    const requestedDraftId = req.gmail_draft_id?.trim() || null;
+    const existed = requestedDraftId ? remoteMap.has(requestedDraftId) : false;
+    const recreated = Boolean(requestedDraftId && !existed);
+    const gmailDraftId =
+      existed && requestedDraftId
+        ? requestedDraftId
+        : `demo-gdraft-${++demoDraftSyncSeq}`;
+    const gmailMessageId = `demo-gmsg-${++demoDraftSyncSeq}`;
+    const nowMs = Date.now();
+
+    remoteMap.set(gmailDraftId, {
+      gmail_draft_id: gmailDraftId,
+      gmail_message_id: gmailMessageId,
+      gmail_thread_id: req.thread_id ?? null,
+      local_thread_id: req.thread_id ?? null,
+      to: req.to.map((addr) => ({ ...addr })),
+      cc: req.cc.map((addr) => ({ ...addr })),
+      bcc: req.bcc.map((addr) => ({ ...addr })),
+      subject: req.subject,
+      in_reply_to: req.in_reply_to_message_id ?? null,
+      references: req.references ? [...req.references] : [],
+      body_text: req.body_text,
+      body_html: req.body_html ?? null,
+      updated_at_ms: nowMs,
+      storage_draft_id: `remote:${gmailDraftId}`,
+      attachments: resolvedAttachments,
+    });
+
+    return {
+      ok: true,
+      skipped: false,
+      gmail_draft_id: gmailDraftId,
+      gmail_message_id: gmailMessageId,
+      gmail_thread_id: req.thread_id ?? null,
+      recreated,
+      synced_at_ms: nowMs,
+      encoded_size_bytes: encodedSize,
+      error_code: null,
+      error_message: null,
+    };
+  },
+
+  pullGmailDrafts: async (
+    req: PullGmailDraftsRequest,
+  ): Promise<PullGmailDraftsResult> => {
+    if (!demoDraftSyncSimulated) {
+      return {
+        ok: false,
+        skipped: true,
+        account_id: req.account_id,
+        remote_draft_ids: [],
+        updated_drafts: [],
+        error_code: "unsupported_provider",
+        error_message: null,
+      };
+    }
+    if (!demoDraftSyncDisclosureShown) {
+      return {
+        ok: false,
+        skipped: true,
+        account_id: req.account_id,
+        remote_draft_ids: [],
+        updated_drafts: [],
+        error_code: "disclosure_pending",
+        error_message: null,
+      };
+    }
+    const account = demoDraftSyncAccounts.find(
+      (a) => a.account_id === req.account_id,
+    );
+    if (!account || !account.supported || account.provider !== "gmail") {
+      return {
+        ok: false,
+        skipped: true,
+        account_id: req.account_id,
+        remote_draft_ids: [],
+        updated_drafts: [],
+        error_code: "unsupported_provider",
+        error_message: null,
+      };
+    }
+    if (!account.enabled) {
+      return {
+        ok: false,
+        skipped: true,
+        account_id: req.account_id,
+        remote_draft_ids: [],
+        updated_drafts: [],
+        error_code: "sync_disabled",
+        error_message: null,
+      };
+    }
+    if (demoDraftSyncOffline) {
+      return {
+        ok: false,
+        skipped: false,
+        account_id: req.account_id,
+        remote_draft_ids: [],
+        updated_drafts: [],
+        error_code: "offline",
+        error_message: "Offline",
+      };
+    }
+    if (demoDraftSyncAuthErrors.has(req.account_id)) {
+      return {
+        ok: false,
+        skipped: false,
+        account_id: req.account_id,
+        remote_draft_ids: [],
+        updated_drafts: [],
+        error_code: "auth_error",
+        error_message: "Sign in again to sync drafts.",
+      };
+    }
+
+    const remoteMap = getDemoAccountRemoteMap(req.account_id);
+    const remoteDraftIds = Array.from(remoteMap.keys());
+    const updatedDrafts: PulledGmailDraft[] = [];
+    for (const draft of remoteMap.values()) {
+      const knownMsgId = req.known_draft_message_ids[draft.gmail_draft_id];
+      if (knownMsgId && knownMsgId === draft.gmail_message_id) {
+        continue;
+      }
+      updatedDrafts.push(clonePulledGmailDraft(draft));
+    }
+
+    return {
+      ok: true,
+      skipped: false,
+      account_id: req.account_id,
+      remote_draft_ids: remoteDraftIds,
+      updated_drafts: updatedDrafts,
+      error_code: null,
+      error_message: null,
+    };
+  },
+
+  deleteGmailDraft: async (
+    accountId: string,
+    gmailDraftId: string,
+  ): Promise<boolean> => {
+    if (!demoDraftSyncSimulated || !demoDraftSyncDisclosureShown) {
+      return false;
+    }
+    const account = demoDraftSyncAccounts.find(
+      (a) => a.account_id === accountId,
+    );
+    if (!account || !account.supported || !account.enabled) {
+      return false;
+    }
+    if (demoDraftSyncOffline || demoDraftSyncAuthErrors.has(accountId)) {
+      return false;
+    }
+    return removeDemoRemoteGmailDraft(accountId, gmailDraftId);
+  },
+
+  resetDemoDraftSync,
+  configureDemoDraftSync,
+  seedDemoRemoteGmailDraft,
+  removeDemoRemoteGmailDraft,
+  getDemoRemoteGmailDrafts,
 };

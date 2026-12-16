@@ -239,7 +239,8 @@
   :root .mail-search-backdrop,
   :root .attachment-lightbox-backdrop,
   :root .hearth-update-sheet-overlay,
-  :root .quit-queued-overlay {
+  :root .quit-queued-overlay,
+  :root .draft-sync-disclosure-scrim {
     background-color: Canvas !important;
   }
 
@@ -264,7 +265,8 @@
   :root .recipient-suggestions,
   :root .privacy-pill-popover,
   :root .hearth-update-pill,
-  :root .hearth-update-sheet {
+  :root .hearth-update-sheet,
+  :root .draft-sync-disclosure-sheet {
     background-color: Canvas !important;
     color: CanvasText !important;
     border: 2px solid CanvasText !important;
@@ -313,6 +315,10 @@
   :root .draft-preview-card,
   :root .draft-conflict-panel,
   :root .draft-conflict-version,
+  :root .draft-conflict-banner,
+  :root .drafts-sync-notice,
+  :root .draft-sync-disclosure-list,
+  :root .hearth-account-draft-sync-row,
   :root .sched-banner,
   :root .sending-helper-status.is-warn,
   :root .sending-helper-status.is-error,
@@ -428,6 +434,7 @@
   :root .outbox-count-pill,
   :root .draft-origin,
   :root .draft-conflict-badge,
+  :root .draft-sync-note,
   :root .sched-chip,
   :root .mail-search-badge,
   :root .participant-chip,
@@ -780,6 +787,7 @@
     .acct-monogram,
     .draft-origin,
     .draft-conflict-badge,
+    .draft-sync-note,
     .mail-search-badge,
     .mail-search-avatar,
     .recipient-suggestion-account,
@@ -904,38 +912,46 @@
   }
 
   /* Toggle switches: unmistakably distinct On vs Off vs Disabled */
-  :root .hearth-switch {
+  :root .hearth-switch,
+  :root .draft-sync-switch {
     background-color: ButtonFace !important;
     border: 2px solid ButtonText !important;
     forced-color-adjust: none;
   }
 
-  :root .hearth-switch::after {
+  :root .hearth-switch::after,
+  :root .draft-sync-switch::after {
     background-color: ButtonText !important;
     box-shadow: none !important;
     forced-color-adjust: none;
   }
 
   :root .hearth-switch.on,
-  :root .hearth-switch[aria-checked="true"] {
+  :root .hearth-switch[aria-checked="true"],
+  :root .draft-sync-switch.on,
+  :root .draft-sync-switch[aria-checked="true"] {
     background-color: Highlight !important;
     border-color: Highlight !important;
     forced-color-adjust: none;
   }
 
   :root .hearth-switch.on::after,
-  :root .hearth-switch[aria-checked="true"]::after {
+  :root .hearth-switch[aria-checked="true"]::after,
+  :root .draft-sync-switch.on::after,
+  :root .draft-sync-switch[aria-checked="true"]::after {
     background-color: HighlightText !important;
     forced-color-adjust: none;
   }
 
-  :root .hearth-switch:disabled {
+  :root .hearth-switch:disabled,
+  :root .draft-sync-switch:disabled {
     background-color: Canvas !important;
     border-color: GrayText !important;
     forced-color-adjust: none;
   }
 
-  :root .hearth-switch:disabled::after {
+  :root .hearth-switch:disabled::after,
+  :root .draft-sync-switch:disabled::after {
     background-color: GrayText !important;
     forced-color-adjust: none;
   }
@@ -1115,6 +1131,7 @@
     .classify-action-btn,
     .sync-feedback-reconnect-btn,
     .toast-close,
+    .drafts-sync-notice-dismiss,
     .privacy-pill-button,
     button.hearth-step-pill,
     button.hearth-contacts-reconnect-account-chip
@@ -1176,6 +1193,7 @@
     .classify-action-btn,
     .sync-feedback-reconnect-btn,
     .toast-close,
+    .drafts-sync-notice-dismiss,
     .privacy-pill-button,
     button.hearth-step-pill,
     button.hearth-contacts-reconnect-account-chip
@@ -1407,6 +1425,7 @@
     .classify-link-btn,
     .attachment-fallback-link,
     .schedule-toast-link,
+    .drafts-sync-notice-link,
     .sync-feedback button:not(.sync-feedback-reconnect-btn)
   ) {
     color: LinkText;
@@ -1422,6 +1441,7 @@
     .classify-link-btn,
     .attachment-fallback-link,
     .schedule-toast-link,
+    .drafts-sync-notice-link,
     .sync-feedback button:not(.sync-feedback-reconnect-btn)
   ):active {
     color: ActiveText;

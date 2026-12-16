@@ -336,6 +336,8 @@ export interface SendMessageRequest {
   in_reply_to_message_id?: string | null;
   thread_id?: string | null;
   attachment_ids?: string[];
+  /** Optional linked Gmail draft ID to delete on confirmed send (Phase 4). */
+  gmail_draft_id?: string | null;
   /** HARD RULE #1: Must be true only when user explicitly clicks Send. */
   user_confirmed_send: true;
 }
@@ -1257,4 +1259,103 @@ export interface UpdateDraftAttachmentRequest {
   display_width?: number | null;
   alt_text?: string | null;
   use_original_size?: boolean | null;
+}
+
+/** Per-account draft sync preference & capability state (Phase 4). */
+export interface AccountDraftSyncSetting {
+  account_id: string;
+  email: string;
+  provider: MailProviderKind;
+  supported: boolean;
+  enabled: boolean;
+  notice_seen: boolean;
+  updated_at: string;
+}
+
+/** Snapshot of one-time disclosure status and per-account draft sync settings. */
+export interface DraftSyncState {
+  disclosure_shown: boolean;
+  accounts: AccountDraftSyncSetting[];
+}
+
+/** Per-account toggle choice submitted when completing the one-time draft sync disclosure. */
+export interface AccountDraftSyncOverride {
+  account_id: string;
+  enabled: boolean;
+}
+
+/** Request payload to create or update a Gmail draft via the Rust backend. */
+export interface PushGmailDraftRequest {
+  account_id: string;
+  local_draft_id: string;
+  gmail_draft_id?: string | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  body_text: string;
+  body_html?: string | null;
+  in_reply_to_message_id?: string | null;
+  references?: string[];
+  thread_id?: string | null;
+  attachment_ids: string[];
+}
+
+export type PushGmailDraftErrorCode =
+  | "disclosure_pending"
+  | "unsupported_provider"
+  | "sync_disabled"
+  | "too_large"
+  | "missing_attachment"
+  | "offline"
+  | "auth_error"
+  | "rate_limited"
+  | "error";
+
+export interface PushGmailDraftResult {
+  ok: boolean;
+  skipped: boolean;
+  gmail_draft_id?: string | null;
+  gmail_message_id?: string | null;
+  gmail_thread_id?: string | null;
+  recreated: boolean;
+  synced_at_ms?: number | null;
+  encoded_size_bytes?: number | null;
+  error_code?: PushGmailDraftErrorCode | null;
+  error_message?: string | null;
+}
+
+/** Request payload to pull remote Gmail drafts for an account (incremental via known message IDs). */
+export interface PullGmailDraftsRequest {
+  account_id: string;
+  known_draft_message_ids: Record<string, string>;
+}
+
+/** Remote Gmail draft returned by `pull_gmail_drafts`; attachments live in SQLCipher under `storage_draft_id`. */
+export interface PulledGmailDraft {
+  gmail_draft_id: string;
+  gmail_message_id: string;
+  gmail_thread_id?: string | null;
+  local_thread_id?: string | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  subject: string;
+  in_reply_to?: string | null;
+  references?: string[];
+  body_text: string;
+  body_html?: string | null;
+  updated_at_ms: number;
+  storage_draft_id: string;
+  attachments: DraftAttachmentItem[];
+}
+
+export interface PullGmailDraftsResult {
+  ok: boolean;
+  skipped: boolean;
+  account_id: string;
+  remote_draft_ids: string[];
+  updated_drafts: PulledGmailDraft[];
+  error_code?: string | null;
+  error_message?: string | null;
 }

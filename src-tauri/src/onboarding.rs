@@ -352,6 +352,7 @@ pub async fn finish_gmail_login_for_kind_with_retry(
     account.email = email;
     account.display_name = Some(account.email.clone());
     storage::upsert_account(db, &account)?;
+    hearth_core::ensure_account_draft_sync_row(db, &account.id, MailProviderKind::Gmail)?;
     Ok(account)
 }
 
@@ -693,6 +694,62 @@ mod tests {
         assert_eq!(second.id, first.id);
         assert_eq!(db.list_accounts().unwrap().len(), 1);
         assert!(secrets.has_secret(&token_secret_key(&first.id)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn new_gmail_account_added_post_disclosure_gets_unseen_draft_sync_notice_ac111() {
+        let base = spawn_google_mock("casey.new@synthetic-mail.example", 4);
+        let db = Database::open_in_memory().unwrap();
+        hearth_core::complete_draft_sync_disclosure(&db, &[]).unwrap();
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        let gmail = gmail_for(&base, secrets.clone());
+
+        let acc = finish_gmail_login(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c1",
+            "v1",
+            "http://127.0.0.1/cb",
+        )
+        .await
+        .unwrap();
+        let ds = hearth_core::get_draft_sync_state(&db).unwrap();
+        let setting = ds
+            .accounts
+            .iter()
+            .find(|a| a.account_id == acc.id)
+            .expect("draft sync row for new gmail account");
+        assert!(setting.enabled);
+        assert!(
+            !setting.notice_seen,
+            "new Gmail account added after disclosure must trigger AC 111 notice"
+        );
+
+        // User dismisses notice and turns sync off; reconnecting same address preserves both.
+        hearth_core::dismiss_account_draft_sync_notice(&db, &acc.id).unwrap();
+        hearth_core::set_account_draft_sync(&db, &acc.id, false).unwrap();
+
+        let reconnected = finish_gmail_login(
+            &gmail,
+            &db,
+            secrets.as_ref(),
+            "c2",
+            "v2",
+            "http://127.0.0.1/cb",
+        )
+        .await
+        .unwrap();
+        assert_eq!(reconnected.id, acc.id);
+        let ds_after = hearth_core::get_draft_sync_state(&db).unwrap();
+        let setting_after = ds_after
+            .accounts
+            .iter()
+            .find(|a| a.account_id == acc.id)
+            .unwrap();
+        assert!(!setting_after.enabled);
+        assert!(setting_after.notice_seen);
     }
 
     /// Token requests succeed; the first `profile_failures` profile requests get a 503, then

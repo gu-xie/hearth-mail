@@ -1579,6 +1579,7 @@ mod tests {
             thread_id: None,
             in_reply_to_message_id: None,
             attachment_ids,
+            gmail_draft_id: None,
             user_confirmed_send: true,
         }
     }

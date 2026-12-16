@@ -1,7 +1,11 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { hasOpenModalLayer } from "../shared/modalLayerStack";
-import { formatCompactShortcut, formatShortcut } from "../shared/platform";
+import {
+  formatCompactShortcut,
+  formatShortcut,
+  savedOnDeviceLabel,
+} from "../shared/platform";
 import {
   useCallback,
   useEffect,
@@ -19,6 +23,7 @@ import type {
   ContactSuggestion,
   DraftRequest,
   DraftResponse,
+  DraftSyncState,
   DraftTone,
   PrivacyBadge,
   QueuedSendRequest,
@@ -73,11 +78,13 @@ import {
   draftIdForAccount,
   readLocalDraft,
   resolveDraftBody,
+  resolveDraftConflict,
   useLocalDraft,
   useDraftClose,
   type ComposeLocalDraft,
   type DeletedDraftSnapshot,
   type DraftCloseRef,
+  type DraftConflictChoice,
   type DraftOrigin,
 } from "./localDraftStore";
 import { useGhostAutocomplete } from "./useGhostAutocomplete";
@@ -150,6 +157,39 @@ export interface ComposeModalProps {
   onDraftDiscarded?: (snapshot: DeletedDraftSnapshot) => void;
   onSent?: (result: SendResult | void) => void;
   onStorageError?: () => void;
+  /** Phase 4 Gmail draft sync state (drives header "Saved to Gmail" vs "Saved on this Mac/PC"). */
+  draftSyncState?: DraftSyncState | null;
+  /** Schedule a debounced push after local edits are persisted. */
+  onScheduleDraftSyncPush?: (draftId: string) => void;
+  /** Flush a push immediately on Cmd/Ctrl+S or composer close. */
+  onFlushDraftSyncPush?: (draftId: string, trigger?: "save_now" | "close") => void;
+  /** Delete remote Gmail draft copy on discard, schedule, or account migration. */
+  onDeleteRemoteGmailDraft?: (accountId: string, gmailDraftId: string) => void;
+  /** Resolve a Gmail draft conflict from the composer banner. */
+  onResolveGmailConflict?: (
+    draftId: string,
+    choice: DraftConflictChoice,
+  ) => Promise<void> | void;
+}
+
+function formatConflictRelativeTime(updatedAtMs: number): string {
+  if (!updatedAtMs || !Number.isFinite(updatedAtMs) || updatedAtMs <= 0) {
+    return "just now";
+  }
+  const diffMs = Math.max(0, Date.now() - updatedAtMs);
+  if (diffMs < 60_000) return "just now";
+  if (diffMs < 3_600_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return `${mins} minute${mins === 1 ? "" : "s"} ago`;
+  }
+  if (diffMs < 86_400_000) {
+    const hrs = Math.floor(diffMs / 3_600_000);
+    return `${hrs} hour${hrs === 1 ? "" : "s"} ago`;
+  }
+  return new Date(updatedAtMs).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 export function ComposeModal({
@@ -193,6 +233,11 @@ export function ComposeModal({
   onStorageError,
   onPopout,
   closeRef,
+  draftSyncState = null,
+  onScheduleDraftSyncPush,
+  onFlushDraftSyncPush,
+  onDeleteRemoteGmailDraft,
+  onResolveGmailConflict,
 }: ComposeModalProps) {
   const declaredAliases = useSelfAliases();
   const defaultAccountId = initialAccountId ?? accounts[0]?.id ?? "";
@@ -222,6 +267,10 @@ export function ComposeModal({
 
   const [isSending, setIsSending] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine !== false : true,
+  );
   const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [checkedSent, setCheckedSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -300,6 +349,18 @@ export function ComposeModal({
     setAiOffline(false);
     setGhostError(null);
   }, [draftingEnabled, privacyBadge]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
 
   const attachments = useDraftAttachments({
     accountId,
@@ -515,6 +576,40 @@ export function ComposeModal({
       setSendOutcome((prev) => (prev === "idle" ? "unknown" : prev));
     }
   }, [localDraft.pendingSend, isSending, sent]);
+
+  const lastScheduledSavedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    const activeId = activeDraftIdRef.current ?? draftId;
+    if (
+      !isOpen ||
+      !activeId ||
+      !localDraft.ready ||
+      !localDraft.owned ||
+      sent ||
+      isDiscarding ||
+      isSending ||
+      localDraft.saveStatus !== "saved" ||
+      localDraft.lastSavedAt === null ||
+      localDraft.lastSavedAt === lastScheduledSavedAtRef.current ||
+      Boolean(localDraft.syncMeta.gmailConflict)
+    ) {
+      return;
+    }
+    lastScheduledSavedAtRef.current = localDraft.lastSavedAt;
+    onScheduleDraftSyncPush?.(activeId);
+  }, [
+    isOpen,
+    draftId,
+    localDraft.ready,
+    localDraft.owned,
+    localDraft.saveStatus,
+    localDraft.lastSavedAt,
+    localDraft.syncMeta.gmailConflict,
+    sent,
+    isDiscarding,
+    isSending,
+    onScheduleDraftSyncPush,
+  ]);
 
   // AC 18: Auto-insert configured signature once at bottom of a fresh compose message.
   useEffect(() => {
@@ -962,14 +1057,66 @@ export function ComposeModal({
     bodyText: effectiveValidationBody,
   });
 
+  const hasGmailConflict = Boolean(localDraft.syncMeta.gmailConflict);
+
   const sendDisabled =
     !validation.valid ||
     isSending ||
     isCheckingSent ||
     sendBlockedBySafety ||
+    hasGmailConflict ||
     attachments.sendBlockedByAttachments ||
     !localDraft.ready ||
     !localDraft.owned;
+
+  async function handleResolveGmailConflict(choice: DraftConflictChoice) {
+    const activeId = activeDraftIdRef.current ?? draftId;
+    const conflict = localDraft.syncMeta.gmailConflict;
+    if (!activeId || !conflict || resolvingConflict) return;
+    setResolvingConflict(true);
+    setErrorMsg(null);
+    try {
+      if (onResolveGmailConflict) {
+        await onResolveGmailConflict(activeId, choice);
+      } else {
+        await resolveDraftConflict(activeId, choice);
+      }
+      if (choice === "keep_other") {
+        const updated = await readLocalDraft<ComposeLocalDraft>(activeId).catch(
+          () => undefined,
+        );
+        const nextTo = updated?.toRaw ?? conflict.toRaw;
+        const nextCc = updated?.ccRaw ?? conflict.ccRaw;
+        const nextBcc = updated?.bccRaw ?? conflict.bccRaw;
+        const nextSubject = updated?.subject ?? conflict.subject;
+        const nextBodyText = updated?.bodyText ?? conflict.bodyText;
+        const nextBodyHtml = updated?.bodyHtml ?? conflict.bodyHtml ?? "";
+        const nextAttachments = updated?.attachments ?? conflict.attachments ?? [];
+        setToRaw(nextTo);
+        setCcRaw(nextCc);
+        if (nextCc.trim()) setCcOpen(true);
+        setBccRaw(nextBcc);
+        if (nextBcc.trim()) setBccOpen(true);
+        setSubject(nextSubject);
+        setBodyText(nextBodyText);
+        setEditorHtml(nextBodyHtml);
+        setCleanBodyText(nextBodyText);
+        setCleanEditorHtml(nextBodyHtml);
+        if (nextBodyHtml) {
+          editorRef.current?.setContentFromHtml(nextBodyHtml);
+        } else {
+          editorRef.current?.setContentFromPlainText(nextBodyText);
+        }
+        attachments.restoreFromDraftMeta(nextAttachments, accountId);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not resolve draft conflict.",
+      );
+    } finally {
+      setResolvingConflict(false);
+    }
+  }
 
   async function dispatchSend(
     req: SendMessageRequest,
@@ -1067,9 +1214,12 @@ export function ComposeModal({
       !localDraft.ready ||
       !localDraft.owned ||
       sendBlockedBySafety ||
+      hasGmailConflict ||
       attachments.sendBlockedByAttachments
     ) {
-      if (attachments.sendBlockedReason) {
+      if (hasGmailConflict) {
+        setErrorMsg("Resolve the draft conflict before sending.");
+      } else if (attachments.sendBlockedReason) {
         setErrorMsg(attachments.sendBlockedReason);
       }
       return;
@@ -1111,6 +1261,8 @@ export function ComposeModal({
         quotedForward,
       });
 
+      const linkedGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
+
       if (sendDelaySeconds > 0) {
         const baseReq = buildSendMessageRequest({
           accountId,
@@ -1120,6 +1272,7 @@ export function ComposeModal({
           subject: subject.trim(),
           bodyText: outgoing.bodyText,
           bodyHtml: outgoing.bodyHtml ?? null,
+          gmailDraftId: linkedGmailDraftId,
           explicitUserSendAction: true,
         });
         const sendReq: SendMessageRequest = {
@@ -1152,6 +1305,7 @@ export function ComposeModal({
           subject: subject.trim(),
           bodyText: outgoing.bodyText,
           bodyHtml: outgoing.bodyHtml ?? null,
+          gmailDraftId: linkedGmailDraftId,
           explicitUserSendAction: true,
         },
         (req) =>
@@ -1197,10 +1351,12 @@ export function ComposeModal({
     }
     if (sendDisabled) {
       setErrorMsg(
-        attachments.sendBlockedReason ??
-          (sendBlockedBySafety
-            ? "Check Sent before retrying."
-            : (validation.errors[0] ?? "Fix fields before sending.")),
+        hasGmailConflict
+          ? "Resolve the draft conflict before sending."
+          : (attachments.sendBlockedReason ??
+            (sendBlockedBySafety
+              ? "Check Sent before retrying."
+              : (validation.errors[0] ?? "Fix fields before sending."))),
       );
       return;
     }
@@ -1218,9 +1374,12 @@ export function ComposeModal({
       !localDraft.ready ||
       !localDraft.owned ||
       sendBlockedBySafety ||
+      hasGmailConflict ||
       attachments.sendBlockedByAttachments
     ) {
-      if (attachments.sendBlockedReason) {
+      if (hasGmailConflict) {
+        setErrorMsg("Resolve the draft conflict before sending.");
+      } else if (attachments.sendBlockedReason) {
         setErrorMsg(attachments.sendBlockedReason);
       }
       return;
@@ -1278,6 +1437,7 @@ export function ComposeModal({
           ? { attachment_ids: attachments.sendAttachmentIds }
           : {}),
       };
+      const scheduledGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
       const queueFn = onQueueSend ?? hearthApi.queueSend;
       const queueResult = await queueFn({
         ...sendReq,
@@ -1287,6 +1447,9 @@ export function ComposeModal({
         scheduled: true,
         send_at: sendAtIso,
       });
+      if (scheduledGmailDraftId) {
+        onDeleteRemoteGmailDraft?.(accountId, scheduledGmailDraftId);
+      }
       await completeQueuedSend({
         ...queueResult,
         scheduled: queueResult.scheduled ?? true,
@@ -1351,15 +1514,24 @@ export function ComposeModal({
     if (sendLock.current) return;
     handleCancelAiAction();
     ghost.cancelGhost();
+    const activeId = activeDraftIdRef.current ?? draftId;
     if (onPopout && draftId && !sent) {
       void localDraft.releaseForClose(
         () => {
+          if (activeId && !hasGmailConflict) {
+            onFlushDraftSyncPush?.(activeId, "close");
+          }
           onClose?.();
         },
         "Could not save the draft. Continue editing here.",
         { dismissOnFailure: true },
       );
       return;
+    }
+    if (activeId && !sent && !hasGmailConflict) {
+      void localDraft.saveNow().finally(() => {
+        onFlushDraftSyncPush?.(activeId, "close");
+      });
     }
     onClose?.();
   }
@@ -1389,12 +1561,17 @@ export function ComposeModal({
         quotedForward ||
         attachments.entries.length > 0,
     );
+    const remoteGmailDraftId =
+      existing?.gmailDraftId ?? localDraft.syncMeta.gmailDraftId ?? null;
     const removed = await localDraft.clear();
     if (!removed) {
       sendLock.current = false;
       setIsDiscarding(false);
       onStorageError?.();
       return;
+    }
+    if (remoteGmailDraftId) {
+      onDeleteRemoteGmailDraft?.(existing?.accountId ?? accountId, remoteGmailDraftId);
     }
     const discardedSnapshot: DeletedDraftSnapshot | null =
       activeId && hasDraftContent
@@ -1451,7 +1628,12 @@ export function ComposeModal({
     if (mod && !event.shiftKey && !event.altKey && lower === "s") {
       event.preventDefault();
       event.stopPropagation();
-      void localDraft.saveNow();
+      const activeId = activeDraftIdRef.current ?? draftId;
+      void localDraft.saveNow().then((saved) => {
+        if (saved && activeId && !hasGmailConflict) {
+          onFlushDraftSyncPush?.(activeId, "save_now");
+        }
+      });
       return;
     }
 
@@ -1505,10 +1687,12 @@ export function ComposeModal({
       }
       if (sendDisabled) {
         setErrorMsg(
-          attachments.sendBlockedReason ??
-            (sendBlockedBySafety
-              ? "Check Sent before retrying."
-              : (validation.errors[0] ?? "Fix fields before sending.")),
+          hasGmailConflict
+            ? "Resolve the draft conflict before sending."
+            : (attachments.sendBlockedReason ??
+              (sendBlockedBySafety
+                ? "Check Sent before retrying."
+                : (validation.errors[0] ?? "Fix fields before sending."))),
         );
         return;
       }
@@ -1522,14 +1706,57 @@ export function ComposeModal({
       ? "Forward"
       : "New message";
 
-  const saveStatusText =
-    localDraft.saveStatus === "saving"
-      ? "Saving…"
-      : localDraft.saveStatus === "saved"
-        ? "Saved"
-        : localDraft.saveStatus === "error"
-          ? "Save failed"
-          : null;
+  const saveStatusInfo = (() => {
+    if (localDraft.saveStatus === "saving") {
+      return { text: "Saving…", tone: "saving" as const, title: undefined };
+    }
+    if (localDraft.saveStatus === "error") {
+      return { text: "Save failed", tone: "error" as const, title: undefined };
+    }
+    if (localDraft.saveStatus !== "saved") {
+      return null;
+    }
+    if (localDraft.syncMeta.syncStatus === "too_large") {
+      return {
+        text: "Too large to sync to Gmail",
+        tone: "warn" as const,
+        title: "Draft exceeds Gmail's 25 MB encoded size limit and stays on this device.",
+      };
+    }
+    if (draftSyncState) {
+      const setting = draftSyncState.accounts.find((a) => a.account_id === accountId);
+      const gmailSyncEnabled = Boolean(
+        !demoMode &&
+          draftSyncState.disclosure_shown &&
+          setting?.supported &&
+          setting.provider === "gmail" &&
+          setting.enabled,
+      );
+      if (gmailSyncEnabled) {
+        if (!isOnline || localDraft.syncMeta.syncStatus === "offline") {
+          return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+        }
+        if (localDraft.syncMeta.syncStatus === "synced") {
+          return { text: "Saved to Gmail", tone: "saved" as const, title: undefined };
+        }
+        return { text: "Saved", tone: "saved" as const, title: undefined };
+      }
+      if (!demoMode) {
+        return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+      }
+      return { text: "Saved", tone: "saved" as const, title: undefined };
+    }
+    if (localDraft.syncMeta.syncStatus === "synced") {
+      return { text: "Saved to Gmail", tone: "saved" as const, title: undefined };
+    }
+    if (!isOnline || localDraft.syncMeta.syncStatus === "offline") {
+      return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+    }
+    if (selectedAccount?.provider === "imap") {
+      return { text: savedOnDeviceLabel(), tone: "saved" as const, title: undefined };
+    }
+    return { text: "Saved", tone: "saved" as const, title: undefined };
+  })();
 
   return (
     <div
@@ -1605,14 +1832,15 @@ export function ComposeModal({
             <span className="modal-header-title-text">{headerTitle}</span>
           </span>
           <div className="modal-header-actions">
-            {saveStatusText && (
+            {saveStatusInfo && (
               <span
-                className={`draft-save-status${localDraft.saveStatus === "saving" ? " is-saving" : ""}${localDraft.saveStatus === "error" ? " is-error" : ""}`}
+                className={`draft-save-status${saveStatusInfo.tone === "saving" ? " is-saving" : ""}${saveStatusInfo.tone === "error" ? " is-error" : ""}${saveStatusInfo.tone === "warn" ? " is-warn" : ""}`}
                 data-testid="draft-save-status"
                 role="status"
                 aria-live="polite"
+                title={saveStatusInfo.title}
               >
-                {saveStatusText}
+                {saveStatusInfo.text}
               </span>
             )}
             {onPopout && draftId && (
@@ -1835,11 +2063,15 @@ export function ComposeModal({
                     );
                     return;
                   }
+                  const prevGmailDraftId = localDraft.syncMeta.gmailDraftId ?? null;
                   const nextDraftId = draftIdForAccount(draftId, next);
                   void localDraft
                     .migrate(nextDraftId, { ...savedDraft, accountId: next })
                     .then((ok) => {
                       if (ok) {
+                        if (prevGmailDraftId && prevAccountId && prevAccountId !== next) {
+                          onDeleteRemoteGmailDraft?.(prevAccountId, prevGmailDraftId);
+                        }
                         const migratedKey = migrateIdempotencyKey(
                           activeDraftIdRef.current,
                           nextDraftId,
@@ -1987,6 +2219,55 @@ export function ComposeModal({
                 }}
               />
             </div>
+
+            {localDraft.syncMeta.gmailConflict && !sent && !isDiscarding && (
+              <div
+                className="draft-conflict-banner"
+                role="alert"
+                data-testid="composer-gmail-conflict-banner"
+              >
+                <span className="draft-conflict-banner-icon" aria-hidden="true">
+                  <Icon name="warning" size={14} />
+                </span>
+                <div className="draft-conflict-banner-copy">
+                  <strong className="draft-conflict-banner-title">
+                    This draft was changed in Gmail
+                  </strong>
+                  <p className="draft-conflict-banner-sub">
+                    {`The Gmail version was saved ${formatConflictRelativeTime(localDraft.syncMeta.gmailConflict.updatedAtMs)}. Your edits here are kept until you choose.`}
+                  </p>
+                </div>
+                <div className="draft-conflict-banner-actions">
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    data-testid="composer-conflict-keep-this"
+                    disabled={resolvingConflict}
+                    onClick={() => void handleResolveGmailConflict("keep_this")}
+                  >
+                    Keep this version
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-triage"
+                    data-testid="composer-conflict-keep-gmail"
+                    disabled={resolvingConflict}
+                    onClick={() => void handleResolveGmailConflict("keep_other")}
+                  >
+                    Keep Gmail version
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-triage primary"
+                    data-testid="composer-conflict-keep-both"
+                    disabled={resolvingConflict}
+                    onClick={() => void handleResolveGmailConflict("keep_both")}
+                  >
+                    Keep both
+                  </button>
+                </div>
+              </div>
+            )}
 
             {aiStatus === "offline" && (
               <div

@@ -165,6 +165,7 @@ pub fn switch_account_provider_to_imap(
                 cfg.updated_at.to_rfc3339(),
             ],
         )?;
+        hearth_core::force_disable_account_draft_sync_in_conn(&tx, account_id, &now_str)?;
         tx.commit()?;
         Ok(())
     })?;

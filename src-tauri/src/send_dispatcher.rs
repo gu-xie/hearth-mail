@@ -296,6 +296,20 @@ pub async fn resolve_unknown_send_row(
         Ok(res) => match res.status {
             SendIntentStatus::Sent => {
                 let _ = mark_sent(&state.db, &row.id);
+                if let Ok(payload) = row.parse_payload() {
+                    if let Some(ref draft_id) = payload.gmail_draft_id {
+                        if let Ok(account) = crate::storage::get_account(&state.db, &row.account_id)
+                        {
+                            crate::draft_sync::cleanup_sent_gmail_draft_best_effort(
+                                state,
+                                sink,
+                                &account,
+                                Some(draft_id.as_str()),
+                            )
+                            .await;
+                        }
+                    }
+                }
                 emit_send_queue_changed_for_kind(
                     state,
                     sink,
@@ -536,6 +550,7 @@ pub async fn dispatch_claimed_row(
         thread_id: payload.thread_id,
         user_confirmed_send: payload.user_confirmed_send,
         attachment_ids: payload.attachment_ids,
+        gmail_draft_id: payload.gmail_draft_id,
     };
 
     match send_message_with_sink_detailed(state, sink, req, Some(row.idempotency_key.clone())).await
@@ -813,6 +828,7 @@ mod tests {
                 thread_id: None,
                 user_confirmed_send: confirmed,
                 attachment_ids: vec![],
+                gmail_draft_id: None,
             },
             idempotency_key: None,
             draft_id: Some("draft-test-1".to_string()),
@@ -1245,6 +1261,7 @@ mod tests {
                             in_reply_to_message_id: None,
                             user_confirmed_send: true,
                             attachment_ids: vec![],
+                            gmail_draft_id: None,
                         },
                         send_at: now - ChronoDuration::seconds(5),
                         scheduled: false,

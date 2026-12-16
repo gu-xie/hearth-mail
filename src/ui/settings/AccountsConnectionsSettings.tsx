@@ -2,16 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import "./connectionMotion.css";
 import {
   HEARTH_EVENTS,
+  hearthApi,
   listenHearthEvent,
   type Account,
   type AppConfig,
   type ConnectionsHealth,
+  type DraftSyncState,
   type GmailOAuthClientKind,
   type GmailOAuthClientStatus,
   type ImapConnectionTestResult,
   type ImapPreset,
   type ProviderHealth,
 } from "../../contracts";
+import { browserFallbackDraftSyncApi } from "../../demoFallback";
 import { clearAccountLocalDrafts } from "../compose/localDraftStore";
 import { Icon } from "../shared/Icon";
 import {
@@ -54,6 +57,11 @@ import {
   type ImapSetupApi,
 } from "../onboarding";
 
+export interface DraftSyncSettingsApi {
+  getState: () => Promise<DraftSyncState>;
+  setAccountEnabled: (accountId: string, enabled: boolean) => Promise<DraftSyncState>;
+}
+
 export interface AccountsConnectionsSettingsProps {
   accounts: readonly Account[];
   gmailSetupApi?: GmailSetupApi;
@@ -76,6 +84,12 @@ export interface AccountsConnectionsSettingsProps {
   aliasesSection?: ReactNode;
   /** Optional override for OS default mail app queries/updates (tests / SSR). */
   defaultMailApi?: DefaultMailAppApi | null;
+  /** Optional override for per-account draft sync settings (tests / manager integration). */
+  draftSyncApi?: DraftSyncSettingsApi;
+  /** Optional initial draft sync state (tests / SSR). */
+  initialDraftSyncState?: DraftSyncState | null;
+  /** Called whenever draft sync state updates from a settings toggle. */
+  onDraftSyncStateChange?: (next: DraftSyncState) => void;
 }
 
 const TONE_CLASS: Record<HealthTone, string> = {
@@ -128,6 +142,9 @@ export function AccountsConnectionsSettings({
   initialReconnectAccountId = null,
   aliasesSection,
   defaultMailApi,
+  draftSyncApi,
+  initialDraftSyncState = null,
+  onDraftSyncStateChange,
 }: AccountsConnectionsSettingsProps) {
   const [clientStatus, setClientStatus] = useState<GmailOAuthClientStatus | null>(
     initialClientStatus ?? initialHealth?.gmail_client ?? null,
@@ -171,6 +188,103 @@ export function AccountsConnectionsSettings({
     useState<ImapConnectionTestResult | null>(null);
 
   const [imapNotice, setImapNotice] = useState<string | null>(null);
+
+  const effectiveDraftSyncApi = useMemo<DraftSyncSettingsApi>(
+    () =>
+      draftSyncApi ??
+      (isTauriRuntime() && typeof hearthApi.getDraftSyncState === "function"
+        ? {
+            getState: () => Promise.resolve(hearthApi.getDraftSyncState()),
+            setAccountEnabled: (accountId: string, enabled: boolean) =>
+              Promise.resolve(hearthApi.setAccountDraftSync(accountId, enabled)),
+          }
+        : {
+            getState: () => browserFallbackDraftSyncApi.getDraftSyncState(),
+            setAccountEnabled: (accountId: string, enabled: boolean) =>
+              browserFallbackDraftSyncApi.setAccountDraftSync(accountId, enabled),
+          }),
+    [draftSyncApi],
+  );
+  const [draftSyncState, setDraftSyncState] = useState<DraftSyncState | null>(
+    initialDraftSyncState,
+  );
+  const [draftSyncBusyId, setDraftSyncBusyId] = useState<string | null>(null);
+  const [draftSyncError, setDraftSyncError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialDraftSyncState !== null) {
+      setDraftSyncState(initialDraftSyncState);
+    }
+  }, [initialDraftSyncState]);
+
+  const draftSyncAccountKey = accounts.map((a) => `${a.id}:${a.provider}`).join(",");
+  useEffect(() => {
+    if (initialDraftSyncState !== null) return;
+    let active = true;
+    void Promise.resolve(effectiveDraftSyncApi.getState())
+      .then((next) => {
+        if (active && next) setDraftSyncState(next);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [effectiveDraftSyncApi, initialDraftSyncState, draftSyncAccountKey]);
+
+  useEffect(() => {
+    if (draftSyncApi || initialDraftSyncState !== null || !isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void Promise.resolve(
+      listenHearthEvent(HEARTH_EVENTS.DRAFT_SYNC_STATE_CHANGED, (next) => {
+        if (active) {
+          setDraftSyncState(next);
+        }
+      }),
+    )
+      .then((fn) => {
+        if (typeof fn !== "function") return;
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [draftSyncApi, initialDraftSyncState]);
+
+  const draftSyncById = useMemo(() => {
+    const map = new Map<string, DraftSyncState["accounts"][number]>();
+    for (const entry of draftSyncState?.accounts ?? []) {
+      map.set(entry.account_id, entry);
+    }
+    return map;
+  }, [draftSyncState]);
+
+  const handleToggleDraftSync = useCallback(
+    async (accountId: string, nextEnabled: boolean) => {
+      setDraftSyncBusyId(accountId);
+      setDraftSyncError(null);
+      try {
+        const updated = await effectiveDraftSyncApi.setAccountEnabled(
+          accountId,
+          nextEnabled,
+        );
+        setDraftSyncState(updated);
+        onDraftSyncStateChange?.(updated);
+      } catch (err) {
+        setDraftSyncError(
+          err instanceof Error
+            ? err.message
+            : "Could not update draft sync setting.",
+        );
+      } finally {
+        setDraftSyncBusyId(null);
+      }
+    },
+    [effectiveDraftSyncApi, onDraftSyncStateChange],
+  );
 
   const handleClientStatusChange = useCallback((next: GmailOAuthClientStatus) => {
     setClientStatus(next);
@@ -830,6 +944,64 @@ export function AccountsConnectionsSettings({
                     </div>
                   </div>
 
+                  <div
+                    className="hearth-account-draft-sync-row"
+                    data-testid={`settings-draft-sync-row-${a.id}`}
+                  >
+                    {isGmailOAuth ? (
+                      <>
+                        <div className="hearth-account-draft-sync-copy">
+                          <span className="hearth-account-draft-sync-title">
+                            Sync drafts with Gmail
+                          </span>
+                          <span className="hearth-account-draft-sync-desc">
+                            Saves this account&rsquo;s drafts, including attachments and inline
+                            images, to Gmail Drafts so they appear in Gmail and your other mail
+                            apps. Turning this off keeps drafts on this device; drafts already in
+                            Gmail stay there.
+                          </span>
+                        </div>
+                        {(() => {
+                          const setting = draftSyncById.get(a.id);
+                          const enabled = setting ? setting.enabled : true;
+                          return (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={enabled}
+                              aria-label={`Sync drafts with Gmail for ${a.email}`}
+                              className={`hearth-switch${enabled ? " on" : ""}`}
+                              data-testid={`settings-draft-sync-toggle-${a.id}`}
+                              disabled={draftSyncBusyId === a.id}
+                              onClick={() => void handleToggleDraftSync(a.id, !enabled)}
+                            />
+                          );
+                        })()}
+                      </>
+                    ) : (
+                      <>
+                        <div className="hearth-account-draft-sync-copy">
+                          <span className="hearth-account-draft-sync-title">
+                            Sync drafts with the server
+                          </span>
+                          <span className="hearth-account-draft-sync-desc">
+                            Coming later. Drafts for IMAP accounts stay on this device.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={false}
+                          aria-disabled="true"
+                          disabled
+                          aria-label={`Sync drafts with the server for ${a.email} (coming later)`}
+                          className="hearth-switch"
+                          data-testid={`settings-draft-sync-toggle-${a.id}`}
+                        />
+                      </>
+                    )}
+                  </div>
+
                   {isReconnectOpen && (
                     <form
                       className="hearth-account-inline-panel"
@@ -1048,6 +1220,15 @@ export function AccountsConnectionsSettings({
         {actionError && (
           <div role="alert" className="hearth-alert-banner red hearth-utility-banner">
             {actionError}
+          </div>
+        )}
+        {draftSyncError && (
+          <div
+            role="alert"
+            className="hearth-alert-banner red hearth-utility-banner"
+            data-testid="settings-draft-sync-error"
+          >
+            {draftSyncError}
           </div>
         )}
         {gmail.phase === "waiting" && (

@@ -176,6 +176,8 @@ pub struct QueuedSendPayload {
     pub in_reply_to_message_id: Option<String>,
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmail_draft_id: Option<String>,
     /// HARD RULE #1: Must be `true` from an explicit user Send action.
     pub user_confirmed_send: bool,
 }
@@ -1440,6 +1442,7 @@ mod tests {
             thread_id: Some("thr-1".to_string()),
             in_reply_to_message_id: Some("<msg-0@example.com>".to_string()),
             attachment_ids: vec![],
+            gmail_draft_id: None,
             user_confirmed_send: confirmed,
         }
     }
@@ -1820,6 +1823,7 @@ mod tests {
             in_reply_to_message_id: None,
             thread_id: None,
             attachment_ids: vec![],
+            gmail_draft_id: None,
             user_confirmed_send: true,
         };
 
@@ -2397,5 +2401,25 @@ mod tests {
                 .status,
             SendQueueStatus::Queued
         );
+    }
+
+    #[test]
+    fn queued_send_payload_gmail_draft_id_roundtrips_and_handles_legacy_json() {
+        let mut with_draft = sample_payload("acc-1", true);
+        with_draft.gmail_draft_id = Some("r-987654".to_string());
+        let json = serde_json::to_string(&with_draft).unwrap();
+        assert!(json.contains("\"gmail_draft_id\":\"r-987654\""));
+        let decoded: QueuedSendPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.gmail_draft_id.as_deref(), Some("r-987654"));
+
+        // When None, field is omitted on serialization.
+        let without_draft = sample_payload("acc-1", true);
+        let json_none = serde_json::to_string(&without_draft).unwrap();
+        assert!(!json_none.contains("gmail_draft_id"));
+
+        // Legacy JSON without gmail_draft_id deserializes cleanly to None.
+        let legacy = r#"{"account_id":"acc-1","to":[{"email":"sam@example.com"}],"subject":"Hi","body_text":"Body","user_confirmed_send":true}"#;
+        let legacy_decoded: QueuedSendPayload = serde_json::from_str(legacy).unwrap();
+        assert_eq!(legacy_decoded.gmail_draft_id, None);
     }
 }

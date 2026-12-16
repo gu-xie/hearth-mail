@@ -643,6 +643,11 @@ impl AppState {
                 updated_at: now,
             };
             if storage::upsert_account(&self.db, &account).is_ok() {
+                let _ = hearth_core::ensure_account_draft_sync_row(
+                    &self.db,
+                    &account.id,
+                    account.provider,
+                );
                 if let Some(mut imap_cfg) = entry.imap_config {
                     imap_cfg.reconnect_required = false;
                     imap_cfg.reconnect_reason = None;
@@ -837,6 +842,13 @@ impl AppState {
         self
     }
 
+    /// Replaces the Gmail provider (used in tests for mock-HTTP request inspection).
+    #[cfg(test)]
+    pub fn with_gmail_provider(mut self, gmail_provider: Arc<GmailProvider>) -> Self {
+        self.gmail_provider = gmail_provider;
+        self
+    }
+
     /// Builds a minimal headless `AppState` for the `--background-send` helper process.
     ///
     /// - Wires Gmail, IMAP, and Outlook providers to the encrypted SQLCipher DB (recording all
@@ -1019,6 +1031,7 @@ impl AppState {
         }
         for account in self.fake_provider.demo_accounts() {
             storage::upsert_account(&self.db, &account)?;
+            hearth_core::ensure_account_draft_sync_row(&self.db, &account.id, account.provider)?;
             let details = self.fake_provider.sync_detailed(&account)?;
             let new_msgs = storage::upsert_fetched_threads_with_new_messages(
                 &self.db,

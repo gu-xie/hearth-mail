@@ -45,13 +45,14 @@ use hearth_ops::{
 
 use crate::draft_attachments::DraftAttachmentItem;
 use crate::events::{
-    AccountAuthChangedEvent, ConfigUpdatedEvent, NetworkLoggedEvent, OAuthCompleteEvent,
-    OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent,
+    AccountAuthChangedEvent, ConfigUpdatedEvent, DraftSyncRequestedEvent, NetworkLoggedEvent,
+    OAuthCompleteEvent, OpStatusEvent, ProviderHealthEvent, QuitRequestedWithQueuedEvent,
     ResetEncryptedMailCacheResult, SendQueueChangedEvent, StorageLifecycleState, StorageStatus,
     SyncProgressEvent, ThreadUpdatedEvent, EVENT_ACCOUNT_AUTH_CHANGED, EVENT_CONFIG_UPDATED,
-    EVENT_CONTACT_SOURCES_UPDATED, EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS,
-    EVENT_PROVIDER_HEALTH, EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED,
-    EVENT_STORAGE_STATUS, EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
+    EVENT_CONTACT_SOURCES_UPDATED, EVENT_DRAFT_SYNC_REQUESTED, EVENT_DRAFT_SYNC_STATE_CHANGED,
+    EVENT_NETWORK_LOGGED, EVENT_OAUTH_COMPLETE, EVENT_OP_STATUS, EVENT_PROVIDER_HEALTH,
+    EVENT_QUIT_REQUESTED_WITH_QUEUED, EVENT_SEND_QUEUE_CHANGED, EVENT_STORAGE_STATUS,
+    EVENT_SYNC_PROGRESS, EVENT_THREAD_UPDATED,
 };
 use crate::send_helper::{
     BackgroundSendHelperState, BackgroundSendHelperStatus, METADATA_SEND_HELPER_DISABLED_NOTIFIED,
@@ -115,6 +116,8 @@ pub struct SendMessageRequest {
     pub user_confirmed_send: bool,
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmail_draft_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,6 +369,8 @@ pub trait HearthEventSink: OpEventSink + Send + Sync {
     fn emit_contact_sources_updated(&self, _status: crate::contact_sources::ContactSourcesStatus) {}
     fn emit_send_queue_changed(&self, _event: SendQueueChangedEvent) {}
     fn emit_quit_requested_with_queued(&self, _event: QuitRequestedWithQueuedEvent) {}
+    fn emit_draft_sync_requested(&self, _event: DraftSyncRequestedEvent) {}
+    fn emit_draft_sync_state_changed(&self, _state: hearth_core::DraftSyncState) {}
     fn deliver_notification(&self, _notification: crate::notifications::LocalNotification) {}
     fn deliver_scheduled_notification(
         &self,
@@ -463,6 +468,14 @@ impl HearthEventSink for TauriEventSink {
 
     fn emit_quit_requested_with_queued(&self, event: QuitRequestedWithQueuedEvent) {
         let _ = self.app.emit(EVENT_QUIT_REQUESTED_WITH_QUEUED, event);
+    }
+
+    fn emit_draft_sync_requested(&self, event: DraftSyncRequestedEvent) {
+        let _ = self.app.emit(EVENT_DRAFT_SYNC_REQUESTED, event);
+    }
+
+    fn emit_draft_sync_state_changed(&self, state: hearth_core::DraftSyncState) {
+        let _ = self.app.emit(EVENT_DRAFT_SYNC_STATE_CHANGED, state);
     }
 
     fn deliver_notification(&self, notification: crate::notifications::LocalNotification) {
@@ -741,6 +754,19 @@ pub async fn trigger_sync_with_sink(
                 error: None,
                 repair_count: done.repair_count,
             });
+
+            // Phase 4 (AC 76): Prompt frontend draft pull after Gmail account sync completes
+            // ONLY when disclosure is complete and draft sync is active for this account.
+            if account.provider == MailProviderKind::Gmail
+                && hearth_core::is_account_draft_sync_active(&state.db, &account.id)
+                    .unwrap_or(false)
+            {
+                sink.emit_draft_sync_requested(DraftSyncRequestedEvent {
+                    account_id: account.id.clone(),
+                    reason: "account_sync".to_string(),
+                    requested_at: Utc::now(),
+                });
+            }
 
             // Run AI classification *after* releasing `account_sync_lock` and emitting the
             // terminal sync progress event so slow local/cloud AI never blocks subsequent syncs.
@@ -1304,6 +1330,9 @@ pub fn classify_send_failure_code(err: Option<&HearthError>, message: &str) -> &
     ) {
         return "auth";
     }
+    if matches!(err, Some(HearthError::MessageTooLarge { .. })) {
+        return "size_limit";
+    }
     let lower = message.to_ascii_lowercase();
     if lower.contains("attachment is missing") || lower.contains("missing attachment") {
         return "missing_attachment";
@@ -1358,6 +1387,7 @@ pub fn is_definitive_pre_accept_send_error(err: &HearthError) -> bool {
         | HearthError::NotFound(_)
         | HearthError::ApprovalRequired(_)
         | HearthError::Unsupported(_)
+        | HearthError::MessageTooLarge { .. }
         | HearthError::NotImplemented(_) => true,
         HearthError::Serialization(msg) => !msg.contains("invalid Gmail messages.send response"),
         HearthError::Provider { message, .. } => {
@@ -1412,6 +1442,7 @@ pub async fn send_message_with_sink_detailed(
     idempotency_key: Option<String>,
 ) -> SendExecutionOutcome {
     let attachment_ids = req.attachment_ids.clone();
+    let gmail_draft_id = req.gmail_draft_id.clone();
     let mut confirmed = match validate_send_request(req) {
         Ok(c) => c,
         Err(err) => {
@@ -1572,6 +1603,13 @@ pub async fn send_message_with_sink_detailed(
                 &confirmed.bcc,
                 result.sent_at,
             );
+            crate::draft_sync::cleanup_sent_gmail_draft_best_effort(
+                state,
+                sink,
+                &account,
+                gmail_draft_id.as_deref(),
+            )
+            .await;
             SendExecutionOutcome::Sent(result)
         }
         Err(err) => {
@@ -2728,6 +2766,11 @@ where
         },
     };
     emit_new_network_logs(&state, sink.as_ref(), started_at);
+    if connected_account.is_some() {
+        if let Ok(ds_state) = hearth_core::get_draft_sync_state(&state.db) {
+            sink.emit_draft_sync_state_changed(ds_state);
+        }
+    }
     let should_auto_import = connected_account
         .as_ref()
         .is_some_and(|acct| crate::contact_sources::prepare_google_people_after_signin(&state, &acct.id));
@@ -3020,6 +3063,14 @@ pub async fn connect_imap_account_with_sink(
         let _ = state.secrets.delete_secret(&secret_key);
         return Err(redact_secret(&err.to_string(), &raw_pw));
     }
+    let _ = hearth_core::ensure_account_draft_sync_row(
+        &state.db,
+        &account.id,
+        MailProviderKind::Imap,
+    );
+    if let Ok(ds_state) = hearth_core::get_draft_sync_state(&state.db) {
+        sink.emit_draft_sync_state_changed(ds_state);
+    }
     state.sync_account_recovery_manifest();
 
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
@@ -3110,6 +3161,9 @@ pub async fn reconnect_imap_account_with_sink(
         .upsert_imap_account_config(&updated_cfg)
         .map_err(err_str)?;
     state.sync_account_recovery_manifest();
+    if let Ok(ds_state) = hearth_core::get_draft_sync_state(&state.db) {
+        sink.emit_draft_sync_state_changed(ds_state);
+    }
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
     state.clear_account_rate_limit(&account.id);
     let _ = state
@@ -3227,6 +3281,9 @@ pub async fn switch_account_to_app_password_with_sink(
     // other OAuth accounts untouched).
     let _ = state.secrets.delete_secret(&token_secret_key(&account.id));
     state.sync_account_recovery_manifest();
+    if let Ok(ds_state) = hearth_core::get_draft_sync_state(&state.db) {
+        sink.emit_draft_sync_state_changed(ds_state);
+    }
     state.imap_provider.reset_auth_circuit_breaker(&account.id);
     sink.emit_account_auth_changed(AccountAuthChangedEvent {
         account_id: account.id.clone(),
@@ -3801,6 +3858,7 @@ fn send_queue_row_to_undo_result(
             thread_id: payload.thread_id,
             user_confirmed_send: payload.user_confirmed_send,
             attachment_ids: payload.attachment_ids,
+            gmail_draft_id: payload.gmail_draft_id,
         },
         attachments,
         last_error: row.last_error,
@@ -3908,6 +3966,7 @@ pub async fn queue_send_with_sink(
         in_reply_to_message_id: req.message.in_reply_to_message_id,
         user_confirmed_send: req.message.user_confirmed_send,
         attachment_ids: req.message.attachment_ids,
+        gmail_draft_id: req.message.gmail_draft_id,
     };
 
     let row = enqueue_send(
@@ -5126,6 +5185,7 @@ mod tests {
             thread_id: None,
             user_confirmed_send: true,
             attachment_ids: vec![],
+            gmail_draft_id: None,
         }
     }
 
@@ -8947,6 +9007,7 @@ mod tests {
                 thread_id: None,
                 user_confirmed_send: true,
                 attachment_ids: vec![],
+                gmail_draft_id: None,
             },
             Some("idem-contact-send-1".to_string()),
         )

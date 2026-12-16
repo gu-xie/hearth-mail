@@ -226,9 +226,10 @@ fn seed_full_representative_db(db: &Database) {
     db.set_sender_bundle_enabled("digest.example.com", Some("Example Digest"), true)
         .expect("set bundle pref");
 
-    // 5. app_metadata
+    // 5. app_metadata & draft_sync_accounts
     db.set_metadata("custom_setting_key", "custom_setting_value_123")
         .expect("set app metadata");
+    hearth_core::complete_draft_sync_disclosure(db, &[]).expect("seed draft_sync_accounts");
 
     // 6. network_log
     db.insert_network_log(&NetworkLogEntry {
@@ -315,6 +316,7 @@ fn seed_full_representative_db(db: &Database) {
                 thread_id: Some("thr-1".to_string()),
                 in_reply_to_message_id: Some("msg-1".to_string()),
                 attachment_ids: vec![seeded_att.id],
+                gmail_draft_id: Some("r-enc-1".to_string()),
                 user_confirmed_send: true,
             },
             send_at: now,
@@ -392,6 +394,7 @@ fn seed_full_representative_db(db: &Database) {
                 thread_id: None,
                 in_reply_to_message_id: None,
                 attachment_ids: vec![scheduled_att.id],
+                gmail_draft_id: None,
                 user_confirmed_send: true,
             },
             send_at: now + Duration::hours(2),
@@ -422,6 +425,7 @@ fn seed_full_representative_db(db: &Database) {
                 thread_id: None,
                 in_reply_to_message_id: None,
                 attachment_ids: vec![missed_att.id],
+                gmail_draft_id: None,
                 user_confirmed_send: true,
             },
             send_at: now - Duration::hours(13),
@@ -615,6 +619,7 @@ fn full_table_plaintext_upgrade_preserves_every_row_user_version_and_credentials
             "send_queue_attachments",
             "draft_attachment_blobs",
             "draft_attachments",
+            "draft_sync_accounts",
             "sender_rules",
             "sender_bundle_prefs",
             "app_metadata",
