@@ -76,7 +76,12 @@ jobs:
 
       - name: Sync Cargo.lock to bumped workspace version
         if: steps.skip_check.outputs.skip != 'true'
-        run: cargo check --workspace --offline
+        run: |
+          # The runner's cargo caches (registry and shared target dir) can be emptied between runs.
+          # Fetch online first, then check offline; if the offline check still fails (e.g. a missing
+          # cached artifact), retry once online.
+          cargo fetch
+          cargo check --workspace --offline || cargo check --workspace
 
       - name: Install frontend dependencies, check bundle identity, typecheck, test, and run clippy
         if: steps.skip_check.outputs.skip != 'true'
