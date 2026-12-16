@@ -1,4 +1,11 @@
 export {
+  GOOGLE_SIGNIN_DISCLOSURE_TEXT,
+  GoogleSignInButton,
+  GoogleSignInDisclosure,
+  type GoogleSignInButtonProps,
+  type GoogleSignInDisclosureProps,
+} from "./GoogleSignInControl";
+export {
   GmailClientSetup,
   type GmailClientSetupProps,
 } from "./GmailClientSetup";
