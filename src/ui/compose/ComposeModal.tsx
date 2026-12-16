@@ -1,5 +1,6 @@
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
+import { hasOpenModalLayer } from "../shared/modalLayerStack";
 import { formatCompactShortcut, formatShortcut } from "../shared/platform";
 import {
   useCallback,
@@ -338,10 +339,10 @@ export function ComposeModal({
         if (draft.origin === "ai-drafted") {
           aiAcceptedBaselineLenRef.current = resolved.plainText.length;
         }
+      } else {
+        setOrigin("hand-written");
       }
-      if (typeof draft.aiLabel === "string") {
-        setAiLabel(draft.aiLabel);
-      }
+      setAiLabel(typeof draft.aiLabel === "string" ? draft.aiLabel : undefined);
       if (resolved.bodyHtml) {
         editorRef.current?.setContentFromHtml(resolved.bodyHtml);
       } else {
@@ -359,6 +360,7 @@ export function ComposeModal({
       initialQuotedForward ||
       initialNotice
     ),
+    { active: isOpen },
   );
 
   useEffect(() => {
@@ -516,17 +518,44 @@ export function ComposeModal({
   }, [isOpen, localDraft.ready, localDraft.owned]);
 
   useEffect(() => {
-    if (isOpen) {
-      setSent(false);
-      if (toRaw.trim() && editorRef.current) {
-        editorRef.current.focus(signatureAutoInsertedRef.current ? "start" : "end");
-      } else if (toRef.current) {
-        toRef.current.focus();
-      } else {
-        dialogRef.current?.focus({ preventScroll: true });
-      }
+    if (!isOpen) {
+      restoredDraftRef.current = false;
+      return;
     }
-  }, [isOpen, present, localDraft.ready]);
+    setSent(false);
+    if (localDraft.ready && localDraft.owned && toRaw.trim() && editorRef.current) {
+      editorRef.current.focus(signatureAutoInsertedRef.current ? "start" : "end");
+    } else if (localDraft.ready && localDraft.owned && toRef.current && !toRef.current.disabled) {
+      toRef.current.focus();
+    } else {
+      dialogRef.current?.focus({ preventScroll: true });
+    }
+  }, [isOpen, present, localDraft.ready, localDraft.owned]);
+
+  const escapeActionRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!isOpen || typeof document === "undefined") return;
+    const onDocumentKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.isComposing || hasOpenModalLayer()) return;
+      if (document.querySelector(".hearth-settings-root")) return;
+      if (!overlayRef.current?.isConnected || overlayRef.current.closest("[inert]")) return;
+      if (event.target instanceof HTMLSelectElement) return;
+      if (
+        dialogRef.current &&
+        event.target instanceof Node &&
+        dialogRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      if (editorRef.current?.isDiffActive() || isDiffActiveRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      escapeActionRef.current?.();
+    };
+    document.addEventListener("keydown", onDocumentKeyDown);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown);
+  }, [isOpen]);
 
   const selectedAccount = accounts.find((a) => a.id === accountId);
   const selfAddress = selectedAccount
@@ -1021,11 +1050,18 @@ export function ComposeModal({
           onClose?.();
         },
         "Could not save the draft. Continue editing here.",
+        { dismissOnFailure: true },
       );
       return;
     }
     onClose?.();
   }
+
+  escapeActionRef.current = () => {
+    if (ghost.isComposing()) return;
+    if (ghost.isActive) ghost.dismissGhost();
+    else if (!isSending) handleClose();
+  };
 
   async function handleDiscard() {
     if (sendLock.current || !localDraft.ready || !localDraft.owned) return;
@@ -1255,8 +1291,22 @@ export function ComposeModal({
           </div>
         )}
         {localDraft.error && (
-          <div className="ai-draft-error" role="status">
-            {localDraft.error}
+          <div
+            className="ai-draft-error"
+            role={localDraft.loadFailed ? "alert" : "status"}
+            data-testid={localDraft.loadFailed ? "draft-load-error" : undefined}
+          >
+            <span className="ai-draft-error-text">{localDraft.error}</span>
+            {localDraft.loadFailed && (
+              <button
+                type="button"
+                className="btn-triage"
+                data-testid="draft-load-retry"
+                onClick={() => localDraft.retryLoad()}
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
         {(localDraft.pendingSend ||

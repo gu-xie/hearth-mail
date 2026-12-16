@@ -175,37 +175,139 @@ export function draftIdForAccount(id: string, accountId: string): string {
   return JSON.stringify([parts[0], accountId, parts[2], parts[3]]);
 }
 
+export const DRAFT_LOAD_TIMEOUT_MS = 2500;
+export const IDB_TRANSACTION_TIMEOUT_MS = 2500;
+
+class DraftStorageTimeoutError extends Error {
+  constructor(message = "Local draft storage timed out.") {
+    super(message);
+    this.name = "DraftStorageTimeoutError";
+  }
+}
+
 let queue: Promise<unknown> = Promise.resolve();
 function enqueue<T>(action: () => Promise<T>): Promise<T> {
   const next = queue.catch(() => {}).then(action);
   queue = next;
   return next;
 }
-function database(): Promise<IDBDatabase> {
+function database(timeoutMs = IDB_TRANSACTION_TIMEOUT_MS): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    if (!globalThis.indexedDB) { reject(new Error("Local draft storage is unavailable.")); return; }
-    const request = indexedDB.open("hearth-local-drafts", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("drafts");
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(new Error("Local draft storage is unavailable."));
-    request.onblocked = () => reject(new Error("Local draft storage is blocked."));
+    if (!globalThis.indexedDB) {
+      reject(new Error("Local draft storage is unavailable."));
+      return;
+    }
+    let settled = false;
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(new DraftStorageTimeoutError("Local draft storage timed out."));
+          }, timeoutMs)
+        : null;
+    const finish = (cb: () => void) => {
+      if (settled) return false;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      cb();
+      return true;
+    };
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open("hearth-local-drafts", 1);
+    } catch {
+      finish(() => reject(new Error("Local draft storage is unavailable.")));
+      return;
+    }
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("drafts")) {
+        request.result.createObjectStore("drafts");
+      }
+    };
+    request.onsuccess = () => {
+      if (!finish(() => resolve(request.result))) {
+        try {
+          request.result.close();
+        } catch {
+          // Ignore close errors on connections that opened after timing out.
+        }
+      }
+    };
+    request.onerror = () => {
+      finish(() => reject(new Error("Local draft storage is unavailable.")));
+    };
+    request.onblocked = () => {
+      finish(() => reject(new Error("Local draft storage is blocked.")));
+    };
   });
 }
-function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore, done: (value: T) => void) => void): Promise<T> {
+function transaction<T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore, done: (value: T) => void) => void,
+  timeoutMs = IDB_TRANSACTION_TIMEOUT_MS,
+): Promise<T> {
   return enqueue(async () => {
-    const db = await database();
+    const db = await database(timeoutMs);
     try {
       return await new Promise<T>((resolve, reject) => {
+        let settled = false;
         const tx = db.transaction("drafts", mode);
         let result: T;
-        tx.oncomplete = () => resolve(result);
-        tx.onerror = tx.onabort = () => reject(new Error("Local draft storage failed."));
-        run(tx.objectStore("drafts"), value => { result = value; });
+        const timer =
+          timeoutMs > 0
+            ? setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                try {
+                  tx.abort();
+                } catch {
+                  // Transaction may already be finished.
+                }
+                reject(new DraftStorageTimeoutError("Local draft storage timed out."));
+              }, timeoutMs)
+            : null;
+        const finish = (cb: () => void) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== null) clearTimeout(timer);
+          cb();
+        };
+        tx.oncomplete = () => finish(() => resolve(result));
+        tx.onerror = tx.onabort = () =>
+          finish(() => reject(new Error("Local draft storage failed.")));
+        try {
+          run(tx.objectStore("drafts"), (value) => {
+            result = value;
+          });
+        } catch (err) {
+          try {
+            tx.abort();
+          } catch {
+            // Ignore abort errors.
+          }
+          finish(() =>
+            reject(err instanceof Error ? err : new Error("Local draft storage failed.")),
+          );
+        }
       });
-    } finally { db.close(); }
+    } finally {
+      db.close();
+    }
   });
 }
-export const readLocalDraft = <T,>(id: string) => transaction<T | undefined>("readonly", (s, done) => { const r = s.get(id); r.onsuccess = () => done(r.result); });
+export const readLocalDraft = <T,>(
+  id: string,
+  options?: { timeoutMs?: number },
+) =>
+  transaction<T | undefined>(
+    "readonly",
+    (s, done) => {
+      const r = s.get(id);
+      r.onsuccess = () => done(r.result);
+    },
+    options?.timeoutMs,
+  );
 export const writeLocalDraft = async <T,>(id: string, value: T): Promise<void> => {
   await transaction<void>("readwrite", (s) => { s.put(value, id); });
   notifyLocalDraftsChanged();
@@ -250,22 +352,33 @@ type Lease = { owner: string; expires: number };
 const valid = (lease: Lease | undefined, owner: string) => lease?.owner === owner && lease.expires > Date.now();
 const localActiveOwners = new Set<string>();
 /** All lease checks and draft mutations happen in the same IndexedDB transaction. */
-export function acquireDraft<T>(id: string, owner: string) {
-  return transaction<{ acquired: boolean; value?: T; pendingSend?: boolean }>("readwrite", (s, done) => {
-    const lock = s.get(leaseKey(id));
-    lock.onsuccess = () => {
-      const lease = lock.result as Lease | undefined;
-      if (lease && lease.expires > Date.now() && lease.owner !== owner) { done({ acquired: false }); return; }
-      const read = s.get(id);
-      read.onsuccess = () => {
-        const pending = s.get(sendKey(id));
-        pending.onsuccess = () => {
-          s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(id));
-          done({ acquired: true, value: read.result, ...(pending.result ? { pendingSend: true } : {}) });
+export function acquireDraft<T>(id: string, owner: string, timeoutMs = IDB_TRANSACTION_TIMEOUT_MS) {
+  return transaction<{ acquired: boolean; value?: T; pendingSend?: boolean }>(
+    "readwrite",
+    (s, done) => {
+      const lock = s.get(leaseKey(id));
+      lock.onsuccess = () => {
+        const lease = lock.result as Lease | undefined;
+        if (lease && lease.expires > Date.now() && lease.owner !== owner) {
+          done({ acquired: false });
+          return;
+        }
+        const read = s.get(id);
+        read.onsuccess = () => {
+          const pending = s.get(sendKey(id));
+          pending.onsuccess = () => {
+            s.put({ owner, expires: Date.now() + LEASE_MS }, leaseKey(id));
+            done({
+              acquired: true,
+              value: read.result,
+              ...(pending.result ? { pendingSend: true } : {}),
+            });
+          };
         };
       };
-    };
-  });
+    },
+    timeoutMs,
+  );
 }
 export async function mutateOwnedDraft<T>(id: string, owner: string, value: T | undefined, action: "write" | "delete" | "renew" | "release") {
   const ok = await transaction<boolean>("readwrite", (s, done) => {
@@ -342,13 +455,30 @@ export async function migrateOwnedDraft<T>(source: string, destination: string, 
 type DraftSession = {
   key: string | undefined;
   alive: boolean;
+  active: boolean;
   closing: boolean;
+  dismissed: boolean;
   acquired: boolean;
   released: boolean;
   preserveStoredValue: boolean;
   acquire: Promise<"acquired" | "not-acquired" | "error"> | null;
   migrate: Promise<boolean> | null;
 };
+
+export interface UseLocalDraftOptions {
+  /** Whether this editor is currently open/active and should hold a lease. Defaults to true. */
+  active?: boolean;
+  /** Maximum time to wait for draft acquisition before reporting a retryable load error. */
+  loadTimeoutMs?: number;
+}
+
+export interface ReleaseForCloseOptions {
+  /**
+   * When true (modal sheets), always invoke `onReady` to dismiss even if storage is stuck
+   * or release fails, preventing an overlay from trapping the app.
+   */
+  dismissOnFailure?: boolean;
+}
 
 function withUpdatedAt<T>(value: T, now: number): T {
   if (typeof value === "object" && value !== null && !Array.isArray(value)) {
@@ -357,10 +487,20 @@ function withUpdatedAt<T>(value: T, now: number): T {
   return value;
 }
 
-export function useLocalDraft<T>(id: string | undefined, value: T, restore: (value: T) => void, initialContent = false) {
-  const [ready, setReady] = useState(!id);
+export function useLocalDraft<T>(
+  id: string | undefined,
+  value: T,
+  restore: (value: T) => void,
+  initialContent = false,
+  options?: UseLocalDraftOptions,
+) {
+  const isActive = options?.active ?? true;
+  const loadTimeoutMs = options?.loadTimeoutMs ?? DRAFT_LOAD_TIMEOUT_MS;
+  const [ready, setReady] = useState(!id || !isActive);
   const [owned, setOwned] = useState(!id);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
   const [busy, setBusy] = useState(false);
   const [pendingSend, setPendingSend] = useState(false);
   const [saveStatus, setSaveStatus] = useState<DraftSaveStatus>("idle");
@@ -382,10 +522,41 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
   const skipValue = useRef<string | null>(null);
   const restoreRef = useRef(restore); restoreRef.current = restore;
   useEffect(() => {
+    if (!isActive) {
+      const inactiveSession: DraftSession = {
+        key: id,
+        alive: true,
+        active: false,
+        closing: false,
+        dismissed: false,
+        acquired: false,
+        released: true,
+        preserveStoredValue: false,
+        acquire: null,
+        migrate: null,
+      };
+      session.current = inactiveSession;
+      currentId.current = id;
+      active.current = false;
+      usable.current = false;
+      busyRef.current = false;
+      setBusy(false);
+      setOwned(false);
+      setError(null);
+      setLoadFailed(false);
+      setConflictDetected(false);
+      setReady(true);
+      return () => {
+        inactiveSession.alive = false;
+      };
+    }
+
     const currentSession: DraftSession = {
       key: id,
       alive: true,
+      active: true,
       closing: false,
+      dismissed: false,
       acquired: !id,
       released: false,
       preserveStoredValue: false,
@@ -396,57 +567,150 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     currentId.current = id; active.current = true; usable.current = !id; cleared.current = false;
     busyRef.current = false; setBusy(false);
     pendingRef.current = false; setPendingSend(false);
-    setSaveStatus("idle"); setLastSavedAt(null); setConflictDetected(false);
-    baseline.current = JSON.stringify(value); persisted.current = false;
+    setSaveStatus("idle"); setLastSavedAt(null); setConflictDetected(false); setLoadFailed(false);
+    baseline.current = JSON.stringify(latestValue.current); persisted.current = false;
     initialContentRef.current = initialContent; skipValue.current = null;
-    if (!id) { setReady(true); setOwned(true); return () => { currentSession.alive = false; active.current = false; }; }
+    if (!id) {
+      setReady(true);
+      setOwned(true);
+      setError(null);
+      return () => {
+        currentSession.alive = false;
+        active.current = false;
+      };
+    }
     setReady(false); setOwned(false); setError(null);
-    const acquirePromise = acquireDraft<T>(id, owner).then((result): "acquired" | "not-acquired" => {
-      if (!currentSession.alive) return result.acquired ? "acquired" : "not-acquired";
-      if (!result.acquired) {
-        if (!currentSession.closing) {
-          setConflictDetected(true);
-          setError("This draft is open in another window.");
+
+    let attemptSettled = false;
+    let attemptTimedOut = false;
+    let cleanedUp = false;
+    let resolveAttempt!: (outcome: "acquired" | "not-acquired" | "error") => void;
+    const attemptPromise = new Promise<"acquired" | "not-acquired" | "error">((resolve) => {
+      resolveAttempt = resolve;
+    });
+
+    const releaseStaleLease = () => {
+      const newerActiveFlow = Boolean(
+        session.current &&
+          session.current !== currentSession &&
+          session.current.alive &&
+          session.current.active &&
+          session.current.key === id,
+      );
+      if (!newerActiveFlow) {
+        localActiveOwners.delete(owner);
+        void transaction<void>(
+          "readwrite",
+          (store) => {
+            const req = store.get(leaseKey(id));
+            req.onsuccess = () => {
+              if ((req.result as Lease | undefined)?.owner === owner) {
+                store.delete(leaseKey(id));
+              }
+            };
+          },
+          loadTimeoutMs,
+        ).catch(() => {});
+      }
+    };
+
+    const loadTimer =
+      loadTimeoutMs > 0
+        ? setTimeout(() => {
+            if (attemptSettled) return;
+            attemptSettled = true;
+            attemptTimedOut = true;
+            if (currentSession.acquire === attemptPromise) {
+              currentSession.acquire = null;
+            }
+            if (currentSession.alive && !currentSession.closing) {
+              setSaveStatus("error");
+              setLoadFailed(true);
+              setError("Couldn't open draft. Local draft storage took too long to respond.");
+              setReady(true);
+            }
+            resolveAttempt("error");
+          }, loadTimeoutMs)
+        : null;
+
+    void acquireDraft<T>(id, owner, loadTimeoutMs)
+      .then((result) => {
+        if (loadTimer !== null) clearTimeout(loadTimer);
+        if (attemptSettled) {
+          if (result.acquired && attemptTimedOut && !cleanedUp) {
+            releaseStaleLease();
+          }
+          return;
+        }
+        attemptSettled = true;
+        if (currentSession.acquire === attemptPromise) currentSession.acquire = null;
+        if (!currentSession.alive) {
+          if (result.acquired && !cleanedUp) {
+            releaseStaleLease();
+          }
+          resolveAttempt(result.acquired ? "acquired" : "not-acquired");
+          return;
+        }
+        if (!result.acquired) {
+          if (!currentSession.closing) {
+            setConflictDetected(true);
+            setLoadFailed(false);
+            setError("This draft is open in another window.");
+            setReady(true);
+          }
+          resolveAttempt("not-acquired");
+          return;
+        }
+        localActiveOwners.add(owner);
+        currentSession.acquired = true;
+        pendingRef.current = !!result.pendingSend;
+        if (currentSession.closing) {
+          // Closing was requested before acquire finished; keep any stored draft intact
+          // and let releaseForClose flush initial content (if any) and delete the lease.
+          if (result.value !== undefined) {
+            currentSession.preserveStoredValue = true;
+          }
+          resolveAttempt("acquired");
+          return;
+        }
+        setPendingSend(pendingRef.current);
+        if (result.value !== undefined) {
+          persisted.current = true;
+          skipValue.current = baseline.current;
+          baseline.current = JSON.stringify(result.value);
+          const restoredUpdatedAt = (result.value as { updatedAt?: unknown })?.updatedAt;
+          if (typeof restoredUpdatedAt === "number" && Number.isFinite(restoredUpdatedAt)) {
+            setLastSavedAt(restoredUpdatedAt);
+            setSaveStatus("saved");
+          }
+          restoreRef.current(result.value);
+        }
+        usable.current = true;
+        setOwned(true);
+        setConflictDetected(false);
+        setLoadFailed(false);
+        setError(null);
+        setReady(true);
+        resolveAttempt("acquired");
+      })
+      .catch((err) => {
+        if (loadTimer !== null) clearTimeout(loadTimer);
+        if (attemptSettled) return;
+        attemptSettled = true;
+        if (currentSession.acquire === attemptPromise) currentSession.acquire = null;
+        if (currentSession.alive && !currentSession.closing) {
+          setSaveStatus("error");
+          setLoadFailed(true);
+          setError(
+            err instanceof DraftStorageTimeoutError
+              ? "Couldn't open draft. Local draft storage took too long to respond."
+              : "Couldn't open draft. Could not access local drafts. Changes cannot be saved.",
+          );
           setReady(true);
         }
-        return "not-acquired";
-      }
-      localActiveOwners.add(owner);
-      currentSession.acquired = true;
-      pendingRef.current = !!result.pendingSend;
-      if (currentSession.closing) {
-        // Closing was requested before acquire finished; keep any stored draft intact
-        // and let releaseForClose flush initial content (if any) and delete the lease.
-        if (result.value !== undefined) {
-          currentSession.preserveStoredValue = true;
-        }
-        return "acquired";
-      }
-      setPendingSend(pendingRef.current);
-      if (result.value !== undefined) {
-        persisted.current = true;
-        skipValue.current = baseline.current;
-        baseline.current = JSON.stringify(result.value);
-        const restoredUpdatedAt = (result.value as { updatedAt?: unknown })?.updatedAt;
-        if (typeof restoredUpdatedAt === "number" && Number.isFinite(restoredUpdatedAt)) {
-          setLastSavedAt(restoredUpdatedAt);
-          setSaveStatus("saved");
-        }
-        restoreRef.current(result.value);
-      }
-      usable.current = true; setOwned(true); setConflictDetected(false); setReady(true);
-      return "acquired";
-    }).catch((): "error" => {
-      if (currentSession.alive && !currentSession.closing) {
-        setSaveStatus("error");
-        setError("Could not access local drafts. Changes cannot be saved.");
-        setReady(true);
-      }
-      return "error";
-    }).finally(() => {
-      if (currentSession.acquire === acquirePromise) currentSession.acquire = null;
-    });
-    currentSession.acquire = acquirePromise;
+        resolveAttempt("error");
+      });
+    currentSession.acquire = attemptPromise;
     const timer = setInterval(() => {
       const key = currentId.current;
       if (!key || !usable.current) return;
@@ -471,17 +735,23 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
       });
     }, LEASE_MS / 3);
     return () => {
+      cleanedUp = true;
+      attemptSettled = true;
+      if (loadTimer !== null) clearTimeout(loadTimer);
+      resolveAttempt("error");
       currentSession.alive = false; active.current = false; usable.current = false; clearInterval(timer);
       localActiveOwners.delete(owner);
-      // Queue release immediately, but resolve the key after any pending migration.
-      void transaction<void>("readwrite", (store) => {
-        const key = currentSession.key;
-        if (!key) return;
-        const request = store.get(leaseKey(key));
-        request.onsuccess = () => { if ((request.result as Lease | undefined)?.owner === owner) store.delete(leaseKey(key)); };
-      }).catch(() => {});
+      if (!currentSession.released && (currentSession.acquired || currentSession.acquire)) {
+        // Queue release immediately, but resolve the key after any pending migration.
+        void transaction<void>("readwrite", (store) => {
+          const key = currentSession.key;
+          if (!key) return;
+          const request = store.get(leaseKey(key));
+          request.onsuccess = () => { if ((request.result as Lease | undefined)?.owner === owner) store.delete(leaseKey(key)); };
+        }).catch(() => {});
+      }
     };
-  }, [id, owner]);
+  }, [id, owner, isActive, retrySeq, loadTimeoutMs]);
   useEffect(() => {
     const key = currentId.current;
     if (!key || !ready || !owned || !usable.current || cleared.current || busy || pendingRef.current) return;
@@ -635,6 +905,7 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     open: (key: string) => Promise<void> | void,
     failure: string,
     skipWrite: boolean,
+    dismissOnFailure = false,
   ): Promise<boolean> {
     const key = currentSession.key;
     if (!key) return false;
@@ -662,16 +933,43 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
       });
       if (!released) throw new Error("Ownership changed");
       localActiveOwners.delete(owner);
+      currentSession.acquired = false;
       currentSession.released = true;
       if (shouldWrite) notifyLocalDraftsChanged();
       if (currentSession.alive) setOwned(false);
-      await open(key);
+      if (!currentSession.dismissed) {
+        currentSession.dismissed = true;
+        await open(key);
+      }
+      currentSession.closing = false;
+      busyRef.current = false;
+      if (currentSession.alive) setBusy(false);
       return true;
     } catch {
       currentSession.closing = false;
-      if (!currentSession.alive) return false;
+      if (dismissOnFailure) {
+        localActiveOwners.delete(owner);
+        currentSession.acquired = false;
+        currentSession.released = true;
+        busyRef.current = false;
+        if (currentSession.alive) {
+          setOwned(false);
+          setBusy(false);
+        }
+        if (!currentSession.dismissed) {
+          currentSession.dismissed = true;
+          await open(key);
+        }
+        return true;
+      }
+      currentSession.dismissed = false;
+      if (!currentSession.alive) {
+        busyRef.current = false;
+        return false;
+      }
       const claim = await acquireDraft<T>(key, owner).catch(() => null);
       if (!currentSession.alive) {
+        busyRef.current = false;
         if (claim?.acquired) await mutateOwnedDraft(key, owner, undefined, "release").catch(() => {});
         return false;
       }
@@ -702,20 +1000,36 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
   async function handoff(open: (key: string) => Promise<void>, failure = "Could not open a window. Continue editing here."): Promise<boolean> {
     const currentSession = session.current;
     if (!currentSession?.key || busyRef.current || !usable.current || cleared.current || currentSession.closing) return false;
-    return commitRelease(currentSession, open, failure, false);
+    return commitRelease(currentSession, open, failure, false, false);
   }
   // Release any acquired or in-flight lease before running onReady (e.g. closing a sheet or window).
   async function releaseForClose(
     onReady: () => Promise<void> | void,
     failure = "Could not save the draft. Continue editing here.",
+    releaseOptions?: ReleaseForCloseOptions,
   ): Promise<boolean> {
+    const dismissOnFailure = Boolean(releaseOptions?.dismissOnFailure);
     const currentSession = session.current;
     if (!currentSession?.key) {
       await onReady();
       return true;
     }
-    if (currentSession.closing) return false;
-    if (busyRef.current && !currentSession.migrate) return false;
+    if (currentSession.closing) {
+      if (dismissOnFailure && !currentSession.dismissed) {
+        currentSession.dismissed = true;
+        await onReady();
+        return true;
+      }
+      return false;
+    }
+    if (busyRef.current && !currentSession.migrate) {
+      if (dismissOnFailure && !currentSession.dismissed) {
+        currentSession.dismissed = true;
+        await onReady();
+        return true;
+      }
+      return false;
+    }
     currentSession.closing = true;
     if (currentSession.acquire) {
       await currentSession.acquire;
@@ -723,18 +1037,45 @@ export function useLocalDraft<T>(id: string | undefined, value: T, restore: (val
     if (currentSession.migrate) {
       await currentSession.migrate;
     }
-    if (!currentSession.alive) return false;
+    if (!currentSession.alive) {
+      currentSession.closing = false;
+      if (dismissOnFailure && !currentSession.dismissed) {
+        currentSession.dismissed = true;
+        await onReady();
+        return true;
+      }
+      return false;
+    }
     if (!currentSession.acquired || currentSession.released || cleared.current) {
       currentSession.closing = false;
-      await onReady();
+      if (!currentSession.dismissed) {
+        currentSession.dismissed = true;
+        await onReady();
+      }
       return true;
     }
-    return commitRelease(currentSession, () => onReady(), failure, currentSession.preserveStoredValue);
+    return commitRelease(
+      currentSession,
+      () => onReady(),
+      failure,
+      currentSession.preserveStoredValue,
+      dismissOnFailure,
+    );
+  }
+  function retryLoad() {
+    if (!id || !isActive) return;
+    const currentSession = session.current;
+    if (currentSession?.closing || busyRef.current) return;
+    setLoadFailed(false);
+    setError(null);
+    setRetrySeq((seq) => seq + 1);
   }
   return {
     ready: ready && !busy,
     owned,
     error,
+    loadFailed,
+    retryLoad,
     clear,
     migrate,
     ensureOwned,

@@ -26,6 +26,11 @@ import { DraftsView, formatDraftEditedTime } from "../DraftsView";
 import { DEFAULT_SPLIT_CATEGORIES, SplitInboxView } from "../index";
 import { ShortcutsHud } from "../ShortcutsHud";
 import { App } from "../../../App";
+import {
+  editField,
+  getEditorText,
+  isEditorEnabled,
+} from "../../compose/__tests__/editorTestUtils";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async () => () => {},
@@ -770,5 +775,144 @@ describe("DraftsView, Sidebar Drafts Navigation, Conflict Resolution & App Wirin
     );
     const storedReply = allRemaining.find((entry) => entry.id === replyDraftId);
     expect(storedReply?.kind).toBe("reply");
+  });
+
+  it("resumes a closed local draft from Drafts in Tauri mode without hanging at 'Loading local draft…' (#182)", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    vi.spyOn(hearthApi, "listAccounts").mockResolvedValue(BROWSER_DEMO_ACCOUNTS);
+    vi.spyOn(hearthApi, "listCategories").mockResolvedValue(BROWSER_DEMO_CATEGORIES);
+    vi.spyOn(hearthApi, "listThreads").mockResolvedValue(BROWSER_DEMO_THREADS);
+    vi.spyOn(hearthApi, "getThread").mockImplementation(async (id) => {
+      return (
+        BROWSER_DEMO_FETCHED[id] ?? {
+          thread: BROWSER_DEMO_THREADS.find((t) => t.id === id) ?? BROWSER_DEMO_THREADS[0],
+          labels: [],
+          messages: [],
+        }
+      );
+    });
+    vi.spyOn(hearthApi, "getConfig").mockResolvedValue({
+      ...BROWSER_DEMO_CONFIG,
+      onboarding: { completed: true },
+    });
+    vi.spyOn(hearthApi, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "listNetworkLog").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "listSenderRules").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "listAccountTabSources").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "listSenderBundlePrefs").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "listUnresolvedOps").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "setZoom").mockResolvedValue(1);
+    vi.spyOn(hearthApi, "setContactSelfAliases").mockResolvedValue([]);
+    vi.spyOn(hearthApi, "getGmailOAuthClientStatus").mockResolvedValue({
+      configured: true,
+      source: "keychain",
+      has_client_secret: true,
+      hearth_oauth_available: true,
+    });
+    vi.spyOn(hearthApi, "getConnectionsHealth").mockResolvedValue({
+      accounts: [],
+      gmail_client: {
+        configured: true,
+        source: "keychain",
+        has_client_secret: true,
+        hearth_oauth_available: true,
+      },
+      demo_mode: false,
+      checked_at: "2026-12-15T12:00:00Z",
+    });
+    vi.spyOn(hearthApi, "getUpdateStatus").mockResolvedValue({
+      status: "idle",
+      current_version: "0.12.0",
+    });
+    vi.spyOn(hearthApi, "getInstallLocationStatus").mockResolvedValue({
+      kind: "applications",
+      current_path: "/Applications/Hearth Mail.app",
+      target_path: "/Applications/Hearth Mail.app",
+      should_offer_move: false,
+      read_only_location: false,
+    });
+    vi.spyOn(hearthApi, "getContactSourcesStatus").mockResolvedValue({
+      macos_contacts: {
+        supported: true,
+        enabled: false,
+        permission: "not_determined",
+        synced_count: 0,
+      },
+      google_people: [],
+      google_contacts_reconnect_prompt: {
+        should_show: false,
+        dismissed: false,
+        accounts: [],
+      },
+    });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await settleUntil(() => Boolean(container.querySelector(".btn-compose")));
+
+    // 1. Open Compose, type fields, and close with X
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".btn-compose")!.click();
+    });
+    await settleUntil(() => isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")));
+
+    await editField(container.querySelector<HTMLInputElement>("#compose-to")!, "maya@example.com");
+    await editField(container.querySelector<HTMLInputElement>("#compose-subject")!, "Sprint notes");
+    await editField(container.querySelector<HTMLElement>("#compose-body")!, "Draft body one");
+    await settleUntil(
+      () => container.querySelector('[data-testid="draft-save-status"]')?.textContent === "Saved",
+    );
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Close compose modal"]')!.click();
+    });
+    await settleUntil(() => container.querySelector(".hearth-compose-root.is-open") === null);
+
+    // 2. Navigate to Drafts -> select the saved draft -> click Resume
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-drafts-nav"]')!.click();
+    });
+    await settleUntil(
+      () =>
+        Boolean(container.querySelector('[data-testid="drafts-view"]')) &&
+        Boolean(container.querySelector('[data-testid="draft-preview-resume"]')),
+    );
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="draft-preview-resume"]')!.click();
+    });
+    await settleUntil(() => isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")));
+    expect(container.textContent).not.toContain("Loading local draft");
+    expect(container.querySelector<HTMLInputElement>("#compose-subject")?.value).toBe("Sprint notes");
+    expect(getEditorText(container.querySelector<HTMLElement>("#compose-body")!)).toBe("Draft body one");
+
+    // 3. Edit and close with Escape, then Resume the same draft again
+    await editField(container.querySelector<HTMLElement>("#compose-body")!, "Draft body two");
+    await settleUntil(
+      () => container.querySelector('[data-testid="draft-save-status"]')?.textContent === "Saved",
+    );
+    await act(async () => {
+      container.querySelector('[role="dialog"]')!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    await settleUntil(() => container.querySelector(".hearth-compose-root.is-open") === null);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="draft-preview-resume"]')!.click();
+    });
+    await settleUntil(() => isEditorEnabled(container.querySelector<HTMLElement>("#compose-body")));
+    expect(getEditorText(container.querySelector<HTMLElement>("#compose-body")!)).toBe("Draft body two");
+
+    // 4. Close via backdrop click
+    await act(async () => {
+      container.querySelector<HTMLElement>(".hearth-compose-root.overlay")!.click();
+    });
+    await settleUntil(() => container.querySelector(".hearth-compose-root.is-open") === null);
   });
 });
