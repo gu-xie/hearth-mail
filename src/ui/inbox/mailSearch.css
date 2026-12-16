@@ -520,6 +520,14 @@
   min-width: 0;
 }
 
+.mail-search-highlight {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text-primary);
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-0-5);
+  font-weight: 600;
+}
+
 .mail-search-row-account {
   font-size: var(--text-xs);
   color: var(--text-faint);
