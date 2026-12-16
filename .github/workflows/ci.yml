@@ -2,10 +2,13 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, edited, reopened, synchronize]
   workflow_dispatch:
 
 permissions:
   contents: read
+  issues: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -15,6 +18,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  require-linked-issue:
+    name: Require linked GitHub Issue
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify PR links a real GitHub Issue
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/check-pr-issue.mjs
+
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
