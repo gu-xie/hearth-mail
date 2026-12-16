@@ -20,6 +20,7 @@ pub mod storage;
 pub mod sync_scheduler;
 pub mod updater;
 pub mod window_craft;
+pub mod window_menu;
 
 use std::sync::Arc;
 
@@ -118,6 +119,8 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "take_pending_mailto_links",
     "get_default_mail_app_status",
     "set_default_mail_app",
+    "set_window_menu_visible",
+    "toggle_window_menu",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -435,6 +438,7 @@ pub fn run() {
         .manage(app_state)
         .manage(updater::UpdaterState::default())
         .manage(SettingsMenuDedupe::default())
+        .manage(window_menu::WindowMenuState::default())
         .manage(mailto::MailtoQueueState::default())
         .setup(move |app| {
             let menu = build_app_menu(app)?;
@@ -529,6 +533,7 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
+            window_menu::handle_menu_event(app);
             let Some(dispatch) = resolve_menu_event(event.id().as_ref()) else {
                 return;
             };
@@ -609,9 +614,13 @@ pub fn run() {
                 }
             }
             if let WindowEvent::Focused(focused) = event {
+                window_menu::handle_window_focus_change(window, *focused);
                 if let Some(scheduler) = window.try_state::<sync_scheduler::SyncScheduler>() {
                     scheduler.try_send(sync_scheduler::SyncTrigger::WindowFocused(*focused));
                 }
+            }
+            if matches!(event, WindowEvent::Destroyed) {
+                window_menu::handle_window_destroyed(window);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -705,6 +714,8 @@ pub fn run() {
             mailto::take_pending_mailto_links,
             default_mail::get_default_mail_app_status,
             default_mail::set_default_mail_app,
+            window_menu::set_window_menu_visible,
+            window_menu::toggle_window_menu,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")

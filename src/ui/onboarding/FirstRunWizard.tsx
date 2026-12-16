@@ -20,7 +20,14 @@ import {
   secretStoreName,
   secretStoreShortName,
 } from "../shared/platform";
-import { startWindowDragOnMouseDown } from "../shared/windowDrag";
+import {
+  startWindowDragOnMouseDown,
+  toggleWindowMaximizeOnDoubleClick,
+} from "../shared/windowDrag";
+import {
+  WindowControls,
+  isWindowsCustomChromeActive,
+} from "../shared/WindowControls";
 import { AiServerDiscovery } from "./AiServerDiscovery";
 import { defaultAiDiscoveryApi, type AiDiscoveryApi } from "./aiDiscovery";
 import { GmailClientSetup } from "./GmailClientSetup";
@@ -257,6 +264,7 @@ export function FirstRunWizard({
     () => void save(markOnboardingCompleted(workingConfig), onFinish),
     [save, workingConfig, onFinish],
   );
+  const hasWindowsChrome = isWindowsCustomChromeActive();
 
   return (
     <div
@@ -266,7 +274,9 @@ export function FirstRunWizard({
       <header
         className="hearth-settings-topbar hearth-first-run-topbar"
         data-tauri-drag-region
+        data-windows-chrome={hasWindowsChrome ? "true" : undefined}
         onMouseDown={startWindowDragOnMouseDown}
+        onDoubleClick={toggleWindowMaximizeOnDoubleClick}
       >
         <div className="hearth-settings-topbar-left">
           <HearthEmblem />
@@ -290,6 +300,7 @@ export function FirstRunWizard({
             Skip setup
           </button>
         </div>
+        {hasWindowsChrome && <WindowControls />}
       </header>
 
       <main className="hearth-first-run-body">

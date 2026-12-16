@@ -50,6 +50,11 @@
   /* Chrome & structural geometry */
   --topbar-height: 44px;
   --titlebar-inset: 88px;
+  --win-caption-btn-width: 46px;
+  --win-caption-width: 138px;
+  --win-caption-close-hover-bg: #c42b1c;
+  --win-caption-close-active-bg: #b22618;
+  --win-caption-close-fg: #ffffff;
   --hairline: 1px;
   --focus-width: 2px;
   --focus-offset: 2px;

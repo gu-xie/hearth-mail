@@ -26,6 +26,14 @@ import { HearthEmblem } from "../shared/HearthEmblem";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { Icon } from "../shared/Icon";
 import {
+  startWindowDragOnMouseDown,
+  toggleWindowMaximizeOnDoubleClick,
+} from "../shared/windowDrag";
+import {
+  WindowControls,
+  isWindowsCustomChromeActive,
+} from "../shared/WindowControls";
+import {
   formatAccountShortcut,
   formatShortcut,
   formatUpdatesSubShortcut,
@@ -39,7 +47,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import {
@@ -229,6 +236,8 @@ export interface SplitInboxViewProps {
   ) => void;
   onUndoDeleteDraft?: () => void;
   canUndoDeleteDraft?: boolean;
+  /** Whether to render Windows custom window caption controls when active (default `true`). */
+  showWindowControls?: boolean;
 }
 
 function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
@@ -240,34 +249,6 @@ function handlePaneButtonKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
 const AUTO_CLASSIFY_BATCH_SIZE = 16;
 const AUTO_CLASSIFY_DEBOUNCE_MS = 300;
 const EMPTY_OUTBOX_ITEMS: OutboxItem[] = [];
-
-function handleTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
-  if (
-    typeof window === "undefined" ||
-    !("__TAURI_INTERNALS__" in window) ||
-    event.button !== 0 ||
-    event.detail !== 1
-  ) {
-    return;
-  }
-  if (event.clientX < 76 && event.clientY < 48) {
-    return;
-  }
-  const target =
-    event.target instanceof Element
-      ? event.target
-      : event.target instanceof Node
-        ? event.target.parentElement
-        : null;
-  if (
-    target?.closest(
-      'button, a, input, select, textarea, label, [role="button"], [contenteditable="true"], [data-no-drag]',
-    )
-  ) {
-    return;
-  }
-  void Promise.resolve(getCurrentWindow().startDragging()).catch(() => {});
-}
 
 function getAccountMonogram(account: Account): string {
   if (account.provider === "gmail") return "G";
@@ -424,6 +405,7 @@ export function SplitInboxView({
   onResolveDraftConflict,
   onUndoDeleteDraft,
   canUndoDeleteDraft = false,
+  showWindowControls = true,
 }: SplitInboxViewProps) {
   const { layout, setLayout, sidebar, narrow, reading, setReading, listMax } = usePaneLayout();
   const [ctrlHeld, setCtrlHeld] = useState(false);
@@ -2619,16 +2601,19 @@ export function SplitInboxView({
   const inboxUnread = categoryCounts[ALL_CATEGORY_ID] ?? 0;
   const inboxActive =
     state.folder === "inbox" && state.categoryId === ALL_CATEGORY_ID;
+  const hasWindowsChrome = showWindowControls && isWindowsCustomChromeActive();
 
   return (
     <div className="app-shell" data-theme={resolvedTheme}
       data-sidebar={sidebar} data-list-hidden={layout.listHidden || undefined} data-narrow={narrow || undefined} data-reading={reading || undefined}
+      data-windows-chrome={hasWindowsChrome ? "true" : undefined}
       style={{ "--sidebar-width": `${layout.sidebarWidth}px`, "--list-width": `${layout.listWidth}px` } as React.CSSProperties}
       onContextMenu={(event) => {
         if (!shouldAllowNativeContextMenu(event.target)) {
           event.preventDefault();
         }
       }}>
+      {hasWindowsChrome && <WindowControls overlay className="inbox-window-controls" />}
       {/* Left Translucent Smoked-Glass Sidebar — strictly Accounts, Split Inbox, and footer controls */}
       <aside
         id="inbox-sidebar"
@@ -2636,7 +2621,12 @@ export function SplitInboxView({
         aria-label="Inbox Navigation"
         data-ctrl-hints={ctrlHeld ? "true" : undefined}
       >
-        <div className="titlebar" data-tauri-drag-region onMouseDown={handleTopbarMouseDown}>
+        <div
+          className="titlebar"
+          data-tauri-drag-region
+          onMouseDown={startWindowDragOnMouseDown}
+          onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+        >
           <div className="brand-tag">
             <HearthEmblem />
             <span>Hearth Mail</span>
@@ -3016,7 +3006,12 @@ export function SplitInboxView({
         ) : (
         <>
         <section id="inbox-list" ref={listRef} tabIndex={-1} className="list-pane" aria-label="Split Inbox" hidden={narrow && (reading || layout.listHidden)} inert={layout.listHidden}>
-          <div className="list-topbar" data-tauri-drag-region onMouseDown={handleTopbarMouseDown}>
+          <div
+            className="list-topbar"
+            data-tauri-drag-region
+            onMouseDown={startWindowDragOnMouseDown}
+            onDoubleClick={toggleWindowMaximizeOnDoubleClick}
+          >
             <div className="list-title-group">
               <button
                 type="button"

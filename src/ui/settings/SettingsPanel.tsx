@@ -1,15 +1,21 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "../shared/Icon";
 import { whatLeftMyDeviceTitle } from "../shared/platform";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { hasOpenModalLayer } from "../shared/modalLayerStack";
+import {
+  startWindowDragOnMouseDown,
+  toggleWindowMaximizeOnDoubleClick,
+} from "../shared/windowDrag";
+import {
+  WindowControls,
+  isWindowsCustomChromeActive,
+} from "../shared/WindowControls";
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   HEARTH_EVENTS,
@@ -101,34 +107,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
     );
   }
   return false;
-}
-
-function handleSettingsTopbarMouseDown(event: ReactMouseEvent<HTMLElement>) {
-  if (
-    typeof window === "undefined" ||
-    !("__TAURI_INTERNALS__" in window) ||
-    event.button !== 0 ||
-    event.detail !== 1
-  ) {
-    return;
-  }
-  if (event.clientX < 76 && event.clientY < 48) {
-    return;
-  }
-  const target =
-    event.target instanceof Element
-      ? event.target
-      : event.target instanceof Node
-        ? event.target.parentElement
-        : null;
-  if (
-    target?.closest(
-      'button, a, input, select, textarea, label, [role="button"], [contenteditable="true"], [data-no-drag]',
-    )
-  ) {
-    return;
-  }
-  void Promise.resolve(getCurrentWindow().startDragging()).catch(() => {});
 }
 
 const ORDERED_SETTINGS_TABS: readonly NormalizedSettingsTabId[] = [
@@ -613,6 +591,8 @@ export function SettingsPanel({
     ],
   );
 
+  const hasWindowsChrome = isWindowsCustomChromeActive();
+
   return (
     <div
       className="hearth-settings-root"
@@ -622,7 +602,9 @@ export function SettingsPanel({
       <header
         className="hearth-settings-topbar"
         data-tauri-drag-region
-        onMouseDown={handleSettingsTopbarMouseDown}
+        data-windows-chrome={hasWindowsChrome ? "true" : undefined}
+        onMouseDown={startWindowDragOnMouseDown}
+        onDoubleClick={toggleWindowMaximizeOnDoubleClick}
       >
         <div className="hearth-settings-topbar-left">
           <button
@@ -665,6 +647,7 @@ export function SettingsPanel({
             </button>
           )}
         </div>
+        {hasWindowsChrome && <WindowControls />}
       </header>
 
       <div className="hearth-settings-shell">

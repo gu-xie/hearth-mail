@@ -295,3 +295,72 @@ export function Icon({
     </svg>
   );
 }
+
+export type WindowCaptionGlyph = "minimize" | "maximize" | "restore" | "close";
+
+/** Crisp 10×10 1px Windows 10/11 caption glyphs used exclusively by `WindowControls`. */
+export function WindowCaptionIcon({ glyph }: { glyph: WindowCaptionGlyph }) {
+  return (
+    <svg
+      className="win-caption-icon"
+      width="10"
+      height="10"
+      viewBox="0 0 10 10"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {glyph === "minimize" && (
+        <line
+          x1="0"
+          y1="5.5"
+          x2="10"
+          y2="5.5"
+          stroke="currentColor"
+          strokeWidth="1"
+          shapeRendering="crispEdges"
+        />
+      )}
+      {glyph === "maximize" && (
+        <rect
+          x="0.5"
+          y="0.5"
+          width="9"
+          height="9"
+          stroke="currentColor"
+          strokeWidth="1"
+          fill="none"
+          shapeRendering="crispEdges"
+        />
+      )}
+      {glyph === "restore" && (
+        <>
+          <rect
+            x="0.5"
+            y="2.5"
+            width="7"
+            height="7"
+            stroke="currentColor"
+            strokeWidth="1"
+            fill="none"
+            shapeRendering="crispEdges"
+          />
+          <path
+            d="M2.5 2.5V0.5H9.5V7.5H7.5"
+            stroke="currentColor"
+            strokeWidth="1"
+            fill="none"
+            shapeRendering="crispEdges"
+          />
+        </>
+      )}
+      {glyph === "close" && (
+        <path
+          d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5"
+          stroke="currentColor"
+          strokeWidth="1"
+          fill="none"
+        />
+      )}
+    </svg>
+  );
+}

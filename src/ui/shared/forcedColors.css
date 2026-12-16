@@ -1,0 +1,1503 @@
+/*
+ * Hearth Mail — Windows High Contrast / CSS Forced Colors Mode
+ *
+ * Every rule in this stylesheet is strictly gated inside
+ * `@media (forced-colors: active)` so macOS and standard Windows dark/light
+ * themes remain completely unaffected.
+ *
+ * Uses CSS System Color keywords exclusively so both High Contrast Black
+ * (Aquatic, Dusk, Night Sky) and High Contrast White (Desert) render with
+ * crisp legibility, opaque surfaces, real borders, and unmistakable focus
+ * and selection states.
+ */
+
+@media (forced-colors: active) {
+  /* ------------------------------------------------------------------------
+   * 1. Design Token Overrides (beats tokens.css dark/light/windows rules)
+   * ------------------------------------------------------------------------ */
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="light"],
+  :root[data-platform="windows"],
+  :root[data-platform="windows"][data-theme="dark"],
+  :root[data-platform="windows"][data-theme="light"] {
+    /* Opaque surfaces — replace translucent glass & backdrop gradients */
+    --bg-canvas: Canvas;
+    --bg-canvas-backdrop: Canvas;
+    --bg-sidebar: Canvas;
+    --bg-list: Canvas;
+    --bg-reader: Canvas;
+    --bg-surface: Canvas;
+    --bg-surface-hover: Canvas;
+    --bg-surface-active: Highlight;
+    --bg-elevated: Canvas;
+    --bg-input: Field;
+    --bg-glass: Canvas;
+    --bg-disabled: Canvas;
+    --email-canvas: Canvas;
+    --email-skeleton-base: Canvas;
+    --email-skeleton-sheen: none;
+    --switch-thumb: ButtonText;
+    --ai-tint: Canvas;
+    --ai-ghost: GrayText;
+    --diff-del-bg: Canvas;
+    --diff-ins-bg: Mark;
+
+    /* Real borders — replace low-alpha hairlines */
+    --border-specular: CanvasText;
+    --border-hairline: CanvasText;
+    --border-strong: CanvasText;
+    --accent-outline: Highlight;
+    --green-outline: CanvasText;
+    --blue-outline: CanvasText;
+    --amber-outline: CanvasText;
+    --red-outline: CanvasText;
+
+    /* System foreground & accent tokens */
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: CanvasText;
+    --text-faint: CanvasText;
+    --fg-disabled: GrayText;
+    --accent: Highlight;
+    --accent-hover: Highlight;
+    --accent-soft: Canvas;
+    --accent-text: Highlight;
+    --text-on-accent: HighlightText;
+    --send-bg: Highlight;
+    --send-hover: Highlight;
+    --send-fg: HighlightText;
+    --green: CanvasText;
+    --green-soft: Canvas;
+    --blue: LinkText;
+    --blue-soft: Canvas;
+    --amber: CanvasText;
+    --amber-soft: Canvas;
+    --red: CanvasText;
+    --red-soft: Canvas;
+
+    /* Remove blur, shadows, specular highlights, and translucent scrims */
+    --glass-backdrop: none;
+    --specular-top: none;
+    --shadow-window: none;
+    --shadow-popover: none;
+    --shadow-card: none;
+    --shadow-notice: none;
+    --shadow-lg: none;
+    --shadow-active-dot: none;
+    --shadow-selected-row: none;
+    --overlay-scrim: Canvas;
+    --emblem-shadow: none;
+    --focus-color: Highlight;
+    --focus-ring: none;
+
+    /* Keycaps, scrollbars & loading placeholders */
+    --kbd-bg: Canvas;
+    --kbd-border: CanvasText;
+    --kbd-raised-bg: Highlight;
+    --kbd-raised-border: HighlightText;
+    --scrollbar-thumb: ButtonText;
+    --scrollbar-thumb-hover: Highlight;
+    --skeleton-base: Canvas;
+    --skeleton-sheen: none;
+
+    accent-color: Highlight;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. Opaque Shells, Glass Blur Removal & Structural Pane Dividers
+   * ------------------------------------------------------------------------ */
+  *,
+  *::before,
+  *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  html,
+  body,
+  #root,
+  :root .app-shell,
+  :root .app-frame,
+  :root .hearth-first-run,
+  :root .hearth-first-run-body,
+  :root .popout-host,
+  :root .popout-body,
+  :root[data-tauri="true"],
+  :root[data-tauri="true"] body,
+  :root[data-tauri="true"] #root,
+  :root[data-tauri="true"] .app-shell,
+  :root[data-tauri="true"] .hearth-first-run {
+    background: Canvas !important;
+    background-color: Canvas !important;
+    color: CanvasText;
+  }
+
+  :root .hearth-hero-glow {
+    display: none;
+  }
+
+  :root .sidebar,
+  :root .list-pane,
+  :root .drafts-list-pane,
+  :root .hearth-settings-subnav {
+    background-color: Canvas !important;
+    border-right: 1px solid CanvasText;
+  }
+
+  :root .reader-pane,
+  :root .drafts-preview-pane,
+  :root .hearth-settings-root,
+  :root .hearth-settings-content {
+    background-color: Canvas !important;
+    color: CanvasText;
+  }
+
+  :root .topbar-shell,
+  :root .titlebar,
+  :root .list-topbar,
+  :root .reader-toolbar,
+  :root .drafts-pane-head,
+  :root .drafts-filter-bar,
+  :root .drafts-group-header,
+  :root .hearth-settings-topbar,
+  :root .hearth-first-run-topbar,
+  :root .popout-titlebar,
+  :root .bulk-triage-bar,
+  :root .updates-sublabel-bar,
+  :root .sync-feedback,
+  :root .classify-feedback,
+  :root .outbox-header,
+  :root .outbox-section,
+  :root .mail-search-hero,
+  :root .mail-search-pills,
+  :root .mail-search-status-row,
+  :root .modal-header,
+  :root .reply-draft-header,
+  :root .format-toolbar-shell {
+    background-color: Canvas !important;
+    border-bottom: 1px solid CanvasText;
+  }
+
+  :root .sidebar-footer,
+  :root .list-sync-footer,
+  :root .mail-search-footer,
+  :root .move-picker-footer,
+  :root .ai-draft-footer,
+  :root .draft-preview-foot,
+  :root .hearth-demo-banner,
+  :root .hearth-contacts-reconnect-banner,
+  :root .hearth-update-sheet-footer,
+  :root .hearth-settings-subnav-hint {
+    background-color: Canvas !important;
+    border-top: 1px solid CanvasText;
+  }
+
+  :root .toolbar-divider,
+  :root .mail-search-pills-divider,
+  :root .thread-context-divider,
+  :root .format-toolbar-sep,
+  :root .selection-toolbar-sep,
+  :root .hearth-settings-topbar-sep {
+    background-color: CanvasText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .pane-divider::after {
+    background-color: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  :root .pane-divider:hover::after,
+  :root .pane-divider:focus-visible::after,
+  :root .pane-divider[data-dragging]::after {
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. Modals, Popovers, Menus, Toasts, Cards, Banners, Tables & Badges
+   * ------------------------------------------------------------------------ */
+  :root .overlay,
+  :root .mail-search-backdrop,
+  :root .attachment-lightbox-backdrop,
+  :root .hearth-update-sheet-overlay,
+  :root .quit-queued-overlay {
+    background-color: Canvas !important;
+  }
+
+  :root .surface-glass,
+  :root .palette,
+  :root .command-palette-overlay .command-palette,
+  :root .mail-search,
+  :root .move-picker,
+  :root .shortcuts-hud,
+  :root .thread-context-menu,
+  :root .quit-queued-dialog,
+  :root .toast,
+  :root .toast.send-delay-toast,
+  :root .popout-undo-toast,
+  :root .attachment-lightbox,
+  :root .compose-modal,
+  :root .slash-menu,
+  :root .selection-toolbar,
+  :root .recipient-suggestions,
+  :root .privacy-pill-popover,
+  :root .hearth-update-pill,
+  :root .hearth-update-sheet {
+    background-color: Canvas !important;
+    color: CanvasText !important;
+    border: 2px solid CanvasText !important;
+    box-shadow: none !important;
+  }
+
+  :root .mail-arrival-controls button {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 2px solid ButtonText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .mail-arrival-controls button:hover:not(:disabled) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  /* Standalone popout embeds ComposeModal without floating chrome */
+  :root .popout-body > .hearth-compose-root.overlay,
+  :root .popout-body > .hearth-compose-root.overlay .compose-modal,
+  :root .popout-body > .ai-draft-card {
+    border: 0 !important;
+  }
+
+  :root .message-card,
+  :root .message-card.collapsed,
+  :root .message-attachments,
+  :root .attachment-item,
+  :root .reader-preview-notice,
+  :root .msg-images-banner,
+  :root .ai-draft-card,
+  :root .ai-offline-banner,
+  :root .ai-draft-status-bar,
+  :root .ai-draft-error,
+  :root .compose-prefill-notice,
+  :root .send-safety-banner,
+  :root .compose-shell,
+  :root .reply-ambiguous-prompt,
+  :root .ask-ai-bar,
+  :root .inline-diff-bar,
+  :root .format-link-popover,
+  :root .draft-preview-card,
+  :root .draft-conflict-panel,
+  :root .draft-conflict-version,
+  :root .hearth-section-card,
+  :root .hearth-profile-row,
+  :root .hearth-config-field,
+  :root .hearth-chain-item,
+  :root .hearth-chain-empty,
+  :root .hearth-test-box,
+  :root .hearth-editor-box,
+  :root .hearth-checkbox-item,
+  :root .hearth-theme-choice,
+  :root .hearth-alert-banner,
+  :root .hearth-account-row,
+  :root .hearth-ai-tablist,
+  :root .hearth-disclosure-card,
+  :root .hearth-utility-card,
+  :root .hearth-rule-row,
+  :root .hearth-cat-criteria-row,
+  :root .hearth-contacts-source-status,
+  :root .hearth-contacts-people-card,
+  :root .hearth-contacts-row,
+  :root .hearth-wizard-card,
+  :root .hearth-wizard-option-card,
+  :root .hearth-wizard-discovery-box,
+  :root .hearth-summary-card,
+  :root .hearth-ai-server-row,
+  :root .hearth-provider-tile,
+  :root .hearth-provider-advanced-bar,
+  :root .hearth-google-choice-card,
+  :root .hearth-google-signin-fallback,
+  :root .hearth-provider-note,
+  :root .hearth-preset-server-pill,
+  :root .hearth-imap-server-group,
+  :root .hearth-conn-test-card,
+  :root .hearth-workspace-fallback,
+  :root .hearth-admin-note-box,
+  :root .hearth-workspace-internal-note,
+  :root .hearth-account-inline-panel,
+  :root .hearth-checklist-steps li,
+  :root .hearth-kpi-card,
+  :root .hearth-net-dist-card,
+  :root .hearth-dest-card,
+  :root .hearth-net-raw-disclosure,
+  :root .hearth-net-table-wrap,
+  :root .hearth-net-empty-card,
+  :root .hearth-net-error-banner,
+  :root .hearth-pill-group,
+  :root .hearth-settings-release-notes,
+  :root .hearth-update-sheet-error,
+  :root .popout-alert,
+  :root .popout-state-icon,
+  :root .rich-text-editor-content code,
+  :root .rich-text-editor-content pre,
+  :root .hearth-release-notes-md code,
+  :root .hearth-release-notes-md pre,
+  :root .classification-move,
+  :root .quit-queued-error {
+    background-color: Canvas !important;
+    color: CanvasText;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+  }
+
+  :root .hearth-dropzone {
+    background-color: ButtonFace;
+    color: ButtonText;
+    border: 1px dashed ButtonText;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-dropzone:hover:not(:disabled) {
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-dropzone:hover:not(:disabled) :is(span, code, svg, .hearth-icon) {
+    color: HighlightText;
+    border-color: HighlightText;
+    background-color: Highlight;
+  }
+
+  :root .hearth-chain-empty,
+  :root .hearth-add-account-btn {
+    border-style: dashed !important;
+  }
+
+  :root .hearth-net-table th,
+  :root .hearth-net-table td {
+    background-color: Canvas;
+    color: CanvasText;
+    border-bottom: 1px solid CanvasText;
+  }
+
+  /* Non-interactive badges, chips, pills, avatars & keycaps */
+  :root .badge:not(button),
+  :root .badge-neutral:not(button),
+  :root .badge-mac:not(button),
+  :root .badge-lan:not(button),
+  :root .badge-cloud:not(button),
+  :root .badge-offline:not(button),
+  :root .privacy-pill:not(button),
+  :root .hearth-badge,
+  :root .hearth-chip,
+  :root .cat-pill,
+  :root .needs-reply-badge,
+  :root .bundle-count-pill,
+  :root .outbox-count-pill,
+  :root .draft-origin,
+  :root .draft-conflict-badge,
+  :root .mail-search-badge,
+  :root .participant-chip,
+  :root .thread-ai-pill,
+  :root .attachment-type-chip,
+  :root .attachment-phase,
+  :root .attachment-badge,
+  :root .recipient-chip,
+  :root .recipient-suggestion-account,
+  :root .hearth-oauth-status-pill,
+  :root .hearth-recommended-pill,
+  :root .hearth-health-chip,
+  :root .hearth-health-pill,
+  :root .hearth-contacts-reconnect-account-chip:not(button),
+  :root .popout-titlebar-badge,
+  :root .popout-titlebar-account,
+  :root .avatar,
+  :root .mail-search-avatar,
+  :root .acct-monogram,
+  :root .hearth-provider-tile-badge,
+  :root .hearth-first-run-step-num,
+  :root .hearth-checklist-steps li::before,
+  :root .empty-check,
+  :root .drafts-empty-icon,
+  :root .quit-queued-icon,
+  :root .hearth-dropzone-icon,
+  :root .hearth-hero-emblem-ring,
+  :root .slash-menu-item-icon {
+    background-color: Canvas !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+  }
+
+  :root .recipient-chip.is-invalid {
+    border: 2px dashed CanvasText !important;
+  }
+
+  :root .kbd,
+  :root .kbd-subtle {
+    opacity: 1 !important;
+    background-color: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. Focus Rings (:focus-visible & :focus-within)
+   * ------------------------------------------------------------------------ */
+  :root :is(
+    button,
+    a,
+    summary,
+    input,
+    select,
+    textarea,
+    [tabindex]:not([tabindex="-1"]),
+    [role="button"],
+    [role="switch"],
+    [role="tab"],
+    [role="option"],
+    [role="menuitem"],
+    [role="checkbox"],
+    [role="radio"],
+    [role="combobox"],
+    [role="listbox"],
+    [role="separator"]
+  ):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px !important;
+    box-shadow: none !important;
+  }
+
+  /* Inset focus ring on full-bleed rows, menus & edge controls so it never clips */
+  :root :is(
+    .thread-row,
+    .draft-row,
+    .nav-item,
+    .palette-item,
+    .mail-search-row,
+    .thread-context-item,
+    .move-picker-item,
+    .slash-menu-item,
+    .recipient-suggestion-row,
+    .forwarded-original-toggle,
+    .hearth-settings-tab,
+    .hearth-disclosure-summary,
+    .hearth-net-raw-summary,
+    .msg-head,
+    .attachment-card-main,
+    .hearth-wizard-option-trigger,
+    .hearth-provider-tile,
+    .win-caption-btn
+  ):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+  }
+
+  /* Container focus highlights for borderless search/editor/envelope inputs */
+  :root :is(
+    .palette-input-wrap,
+    .mail-search-hero,
+    .form-row,
+    .compose-editor-wrap,
+    .ghost-editor-wrap,
+    .ask-ai-bar,
+    .hearth-theme-choice
+  ):focus-within {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px !important;
+    border-color: Highlight !important;
+    box-shadow: none !important;
+  }
+
+  :root :is(.ai-draft-card, .message-card, .attachment-item):focus-within {
+    border-color: Highlight !important;
+    box-shadow: none !important;
+  }
+
+  /* Keep structural scroll containers free of accidental focus boxes on pointer click */
+  :root :is(
+    .sidebar,
+    .sidebar-scroll,
+    .list-pane,
+    .thread-list-region,
+    .thread-list,
+    .reader-wrapper,
+    .reader-pane,
+    .reader-scroll
+  ):is(:focus, :focus-visible) {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. Text Selection & Selected / Active Navigation, List & Menu States
+   * ------------------------------------------------------------------------ */
+  ::selection {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+
+  /* Hide sliding backdrop indicators that sit behind active items */
+  :root .command-palette .palette-indicator,
+  :root .mail-search-indicator {
+    display: none !important;
+  }
+
+  :root .thread-row,
+  :root .draft-row,
+  :root .outbox-row,
+  :root .mail-search-results > .mail-search-row {
+    border-bottom: 1px solid CanvasText;
+  }
+
+  :root .thread-row.bundle-child {
+    border-left: 3px solid CanvasText;
+    box-shadow: none;
+  }
+
+  /* Subtle hover cue for unselected rows, nav items, tabs & disclosure rows */
+  :root :is(
+    .thread-row:not(.selected):not(.multi-selected),
+    .draft-row:not(.is-active),
+    .nav-item:not(.active),
+    .palette-item:not(.active),
+    .mail-search-row:not(.is-active),
+    .recipient-suggestion-row:not(.is-active),
+    .hearth-settings-tab:not(.active),
+    .hearth-ai-tab:not(.active),
+    .updates-sublabel-tab:not(.active),
+    .hearth-disclosure-summary,
+    .hearth-net-raw-summary,
+    .message-card.collapsed
+  ):hover {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  :root .thread-row.selected,
+  :root .thread-row.multi-selected,
+  :root .nav-item.active,
+  :root .draft-row.is-active,
+  :root .command-palette .palette-item.active,
+  :root .palette-item.active,
+  :root .mail-search-results > .mail-search-row.is-active,
+  :root .mail-search-results > .mail-search-row[aria-pressed="true"],
+  :root .move-picker-item.active,
+  :root .move-picker-item:hover,
+  :root .thread-context-item:hover,
+  :root .thread-context-item:focus-visible,
+  :root .thread-context-item.is-submenu-open,
+  :root .slash-menu-item.is-active:not(:disabled),
+  :root .slash-menu-item:hover:not(:disabled),
+  :root .recipient-suggestion-row.is-active,
+  :root .recipient-chip.is-selected,
+  :root .updates-sublabel-tab.active,
+  :root .hearth-settings-tab.active,
+  :root .hearth-ai-tab.active,
+  :root .hearth-filter-btn.active,
+  :root .mail-search-pill[aria-pressed="true"],
+  :root .btn-toast-rule.active,
+  :root .btn-bundle-toggle.active,
+  :root .btn-triage.starred,
+  :root .reader-toolbar .toolbar-btn.starred,
+  :root .mini-act.active-star,
+  :root .format-toolbar-btn.is-active,
+  :root .format-toolbar-toggle.is-active,
+  :root .selection-toolbar-btn.is-active,
+  :root .hearth-first-run-steps li.current .hearth-step-pill,
+  :root .hearth-first-run-steps li.current .hearth-first-run-step-num,
+  :root .hearth-checkbox-item:has(:checked),
+  :root .hearth-provider-tile.selected,
+  :root .hearth-wizard-option-card.selected > .hearth-wizard-option-trigger {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .thread-row.multi-selected {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  /* Starred indicators remain distinguishable by filled star glyph */
+  :root .row-star-indicator .hearth-icon,
+  :root .btn-triage.starred .hearth-icon,
+  :root .mini-act.active-star .hearth-icon {
+    fill: currentColor;
+  }
+
+  /* Large container cards with nested forms/controls use a strong Highlight frame */
+  :root .hearth-wizard-option-card.selected,
+  :root .hearth-profile-row.active,
+  :root .hearth-theme-choice.selected,
+  :root .hearth-theme-choice:has(:checked),
+  :root .hearth-chain-item.is-drag-over,
+  :root .hearth-dropzone.over {
+    border: 2px solid Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  /* Ensure all nested text, metadata & icons inside Highlight-filled rows inherit HighlightText */
+  :root :is(
+    .thread-row.selected,
+    .thread-row.multi-selected,
+    .nav-item.active,
+    .draft-row.is-active,
+    .palette-item.active,
+    .mail-search-row.is-active,
+    .mail-search-row[aria-pressed="true"],
+    .move-picker-item.active,
+    .move-picker-item:hover,
+    .thread-context-item:hover,
+    .thread-context-item:focus-visible,
+    .thread-context-item.is-submenu-open,
+    .slash-menu-item.is-active,
+    .slash-menu-item:hover:not(:disabled),
+    .recipient-suggestion-row.is-active,
+    .recipient-chip.is-selected,
+    .updates-sublabel-tab.active,
+    .hearth-settings-tab.active,
+    .hearth-ai-tab.active,
+    .hearth-filter-btn.active,
+    .mail-search-pill[aria-pressed="true"],
+    .btn-toast-rule.active,
+    .btn-bundle-toggle.active,
+    .btn-triage.starred,
+    .format-toolbar-btn.is-active,
+    .format-toolbar-toggle.is-active,
+    .selection-toolbar-btn.is-active,
+    .hearth-first-run-steps li.current .hearth-step-pill,
+    .hearth-checkbox-item:has(:checked),
+    .hearth-provider-tile.selected,
+    .hearth-wizard-option-card.selected > .hearth-wizard-option-trigger
+  ) :is(
+    span,
+    div,
+    strong,
+    em,
+    small,
+    svg,
+    .hearth-icon,
+    .row-sender,
+    .row-subject,
+    .row-snippet,
+    .row-time,
+    .row-msg-count,
+    .row-star-indicator,
+    .bundle-chevron,
+    .count-pill,
+    .hearth-count-pill,
+    .updates-sublabel-count,
+    .palette-group,
+    .thread-context-submenu-arrow,
+    .thread-context-check,
+    .move-picker-current,
+    .slash-menu-item-hint,
+    .draft-row-recipients,
+    .draft-row-date,
+    .draft-row-subject,
+    .draft-row-snippet,
+    .mail-search-row-sender,
+    .mail-search-row-subject,
+    .mail-search-row-snippet,
+    .mail-search-row-time,
+    .mail-search-row-account,
+    .recipient-suggestion-name,
+    .recipient-suggestion-email,
+    .hearth-checkbox-slug,
+    .hearth-provider-tile-title,
+    .hearth-provider-tile-sub,
+    .hearth-first-run-option-title,
+    .hearth-first-run-option-detail,
+    .hearth-first-run-option-host
+  ) {
+    color: HighlightText !important;
+  }
+
+  /* Keep nested pills, badges, avatars & keycaps crisp inside Highlight-filled rows */
+  :root :is(
+    .thread-row.selected,
+    .thread-row.multi-selected,
+    .nav-item.active,
+    .draft-row.is-active,
+    .palette-item.active,
+    .mail-search-row.is-active,
+    .mail-search-row[aria-pressed="true"],
+    .move-picker-item.active,
+    .move-picker-item:hover,
+    .thread-context-item:hover,
+    .thread-context-item:focus-visible,
+    .slash-menu-item.is-active,
+    .slash-menu-item:hover:not(:disabled),
+    .recipient-suggestion-row.is-active,
+    .hearth-provider-tile.selected,
+    .hearth-wizard-option-card.selected > .hearth-wizard-option-trigger
+  ) :is(
+    .kbd,
+    .cat-pill,
+    .needs-reply-badge,
+    .bundle-count-pill,
+    .outbox-count-pill,
+    .acct-monogram,
+    .draft-origin,
+    .draft-conflict-badge,
+    .mail-search-badge,
+    .mail-search-avatar,
+    .recipient-suggestion-account,
+    .slash-menu-item-icon,
+    .hearth-provider-tile-badge,
+    .hearth-recommended-pill,
+    .hearth-badge
+  ) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: HighlightText !important;
+  }
+
+  /* Solid opaque backdrop for thread hover-action bar (replaces stripped gradient) */
+  :root .thread-row.thread-row .row-actions-hover {
+    background: Canvas !important;
+  }
+
+  :root .thread-row.thread-row.selected .row-actions-hover,
+  :root .thread-row.thread-row.multi-selected .row-actions-hover {
+    background: Highlight !important;
+  }
+
+  :root .thread-row.selected .mini-act,
+  :root .thread-row.multi-selected .mini-act,
+  :root .thread-row.selected .btn-bundle-toggle,
+  :root .thread-row.multi-selected .btn-bundle-toggle {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid HighlightText !important;
+  }
+
+  :root .thread-row.selected .mini-act :is(svg, .hearth-icon),
+  :root .thread-row.multi-selected .mini-act :is(svg, .hearth-icon),
+  :root .thread-row.selected .btn-bundle-toggle :is(span, svg, .hearth-icon),
+  :root .thread-row.multi-selected .btn-bundle-toggle :is(span, svg, .hearth-icon) {
+    color: ButtonText !important;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. Unread Indicators, Status Dots, Toggle Switches, Bars & Inline Diffs
+   * ------------------------------------------------------------------------ */
+  :root .unread-dot {
+    background-color: Highlight !important;
+    border: 1px solid Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .unread-dot.read,
+  :root .thread-list .unread-dot.read {
+    background-color: transparent !important;
+    border-color: transparent !important;
+    opacity: 0;
+  }
+
+  :root .thread-row.selected .unread-dot:not(.read),
+  :root .thread-row.multi-selected .unread-dot:not(.read) {
+    background-color: HighlightText !important;
+    border-color: HighlightText !important;
+  }
+
+  :root .mail-search-avatar.is-unread::after {
+    background-color: Highlight !important;
+    border: 1px solid Canvas !important;
+    forced-color-adjust: none;
+  }
+
+  :root .row-account-bar {
+    background-color: CanvasText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .thread-row.selected .row-account-bar,
+  :root .thread-row.multi-selected .row-account-bar {
+    background-color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .thread-selection-marker {
+    background-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .cat-nav-dot,
+  :root .cat-pill-dot,
+  :root .move-picker-dot,
+  :root .thread-context-cat-dot,
+  :root .thread-cat-dot,
+  :root .hearth-rule-cat-dot,
+  :root .thread-privacy-dot,
+  :root .hearth-status-dot,
+  :root .hearth-preflight-dot,
+  :root .hearth-health-dot,
+  :root .hearth-stat-dot {
+    background-color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-update-pill-dot,
+  :root .hearth-demo-banner-dot,
+  :root .hearth-contacts-reconnect-dot,
+  :root .acct-auth-dot {
+    background-color: Highlight !important;
+    border: 1px solid Highlight !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root :is(
+    .thread-row.selected,
+    .thread-row.multi-selected,
+    .nav-item.active,
+    .move-picker-item.active,
+    .move-picker-item:hover,
+    .thread-context-item:hover,
+    .thread-context-item:focus-visible
+  ) :is(.cat-nav-dot, .cat-pill-dot, .move-picker-dot, .thread-context-cat-dot, .acct-auth-dot) {
+    background-color: HighlightText !important;
+    border-color: HighlightText !important;
+  }
+
+  /* Toggle switches: unmistakably distinct On vs Off vs Disabled */
+  :root .hearth-switch {
+    background-color: ButtonFace !important;
+    border: 2px solid ButtonText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-switch::after {
+    background-color: ButtonText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-switch.on,
+  :root .hearth-switch[aria-checked="true"] {
+    background-color: Highlight !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-switch.on::after,
+  :root .hearth-switch[aria-checked="true"]::after {
+    background-color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-switch:disabled {
+    background-color: Canvas !important;
+    border-color: GrayText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-switch:disabled::after {
+    background-color: GrayText !important;
+    forced-color-adjust: none;
+  }
+
+  /* Progress bars, distribution bars, step connectors, spinners & theme swatches */
+  :root .toast-countdown,
+  :root .hearth-update-pill-progress::after,
+  :root .hearth-step-connector.active::after {
+    background: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-step-connector {
+    background-color: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-dist-bar {
+    background-color: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  :root .hearth-dist-seg {
+    forced-color-adjust: none;
+    border-right: 1px solid Canvas;
+  }
+
+  :root .hearth-dist-seg.mac {
+    background-color: Highlight;
+  }
+
+  :root .hearth-dist-seg.lan {
+    background-color: CanvasText;
+  }
+
+  :root .hearth-dist-seg.cloud {
+    background-color: ButtonFace;
+    border: 1px solid CanvasText;
+  }
+
+  :root .hearth-dist-seg.empty {
+    background-color: Canvas;
+    border: 0;
+  }
+
+  :root .thread-list-spinner {
+    border: 2px solid GrayText;
+    border-top-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-chevron {
+    border-right-color: CanvasText;
+    border-bottom-color: CanvasText;
+  }
+
+  :root .hearth-theme-swatch {
+    background-color: Canvas;
+    border-left-color: CanvasText;
+  }
+
+  :root .hearth-theme-swatch i {
+    background-color: CanvasText;
+    opacity: 1;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-theme-swatch i:first-child {
+    background-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-skeleton-bar,
+  :root .skeleton-avatar,
+  :root .skeleton-line,
+  :root .skeleton-chip {
+    background: Canvas;
+    border: 1px solid GrayText;
+  }
+
+  :root .hearth-skeleton-bar::after,
+  :root .skeleton-avatar::after,
+  :root .skeleton-line::after,
+  :root .skeleton-chip::after {
+    display: none;
+  }
+
+  /* Inline AI diffs & streaming caret */
+  :root .diff-del,
+  :root .diff-block-del {
+    background-color: Canvas;
+    color: CanvasText;
+    border: 1px dashed CanvasText;
+    text-decoration: line-through;
+    text-decoration-color: CanvasText;
+  }
+
+  :root .diff-ins,
+  :root .diff-block-ins {
+    background-color: Mark;
+    color: MarkText;
+    border: 1px solid Highlight;
+    text-decoration: underline;
+    text-decoration-color: MarkText;
+    forced-color-adjust: none;
+  }
+
+  :root .diff-streaming-caret {
+    background-color: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  /* CSS-drawn formatting toolbar glyphs keep currentColor stroke/fill */
+  :root .format-glyph-link,
+  :root .format-glyph-link::after,
+  :root .format-glyph-list-row::before,
+  :root .format-glyph-list-row::after,
+  :root .format-glyph-quote,
+  :root .format-glyph-quote-line {
+    forced-color-adjust: none;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. Buttons, Primary CTAs, Links, Form Controls & Disabled States
+   * ------------------------------------------------------------------------ */
+  :root :is(
+    .hearth-btn,
+    .hearth-btn-ghost,
+    .btn-icon,
+    .btn-triage,
+    .btn-popout,
+    .btn-toast-rule,
+    .btn-bundle-toggle,
+    .sync-btn,
+    .cmd-trigger,
+    .settings-launch-btn,
+    .pane-control,
+    .bulk-triage-btn,
+    .mini-act,
+    .outbox-btn,
+    .quit-queued-btn,
+    .draft-btn,
+    .mail-search-close,
+    .mail-search-clear,
+    .mail-search-more,
+    .mail-search-pill,
+    .shortcuts-hud-close,
+    .attachment-icon-btn,
+    .attachment-lightbox-close,
+    .format-toolbar-btn,
+    .format-toolbar-toggle,
+    .editor-ask-ai-btn,
+    .selection-toolbar-btn,
+    .ask-ai-submit,
+    .ask-ai-chip,
+    .diff-bar-btn,
+    .quoted-reply-toggle,
+    .forwarded-original-toggle,
+    .recipient-row-toggle,
+    .recipient-chip-remove,
+    .recipient-suggestion-forget,
+    .hearth-filter-btn,
+    .hearth-netlog-refresh,
+    .hearth-update-pill-notes,
+    .hearth-update-pill-dismiss,
+    .hearth-update-sheet-close,
+    .hearth-contacts-reconnect-dismiss,
+    .hearth-add-account-btn,
+    .hearth-topbar-ghost,
+    .hearth-topbar-back,
+    .popout-alert-dismiss,
+    .thread-list-retry-btn,
+    .classify-action-btn,
+    .sync-feedback-reconnect-btn,
+    .toast-close,
+    .privacy-pill-button,
+    button.hearth-step-pill,
+    button.hearth-contacts-reconnect-account-chip
+  ):not(:disabled) {
+    background-color: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonBorder;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+
+  :root :is(
+    .hearth-btn,
+    .hearth-btn-ghost,
+    .btn-icon,
+    .btn-triage,
+    .btn-popout,
+    .btn-toast-rule,
+    .btn-bundle-toggle,
+    .sync-btn,
+    .cmd-trigger,
+    .settings-launch-btn,
+    .pane-control,
+    .bulk-triage-btn,
+    .mini-act,
+    .outbox-btn,
+    .quit-queued-btn,
+    .draft-btn,
+    .mail-search-close,
+    .mail-search-clear,
+    .mail-search-more,
+    .mail-search-pill,
+    .shortcuts-hud-close,
+    .attachment-icon-btn,
+    .attachment-lightbox-close,
+    .format-toolbar-btn,
+    .format-toolbar-toggle,
+    .editor-ask-ai-btn,
+    .selection-toolbar-btn,
+    .ask-ai-submit,
+    .ask-ai-chip,
+    .diff-bar-btn,
+    .quoted-reply-toggle,
+    .forwarded-original-toggle,
+    .recipient-row-toggle,
+    .recipient-chip-remove,
+    .recipient-suggestion-forget,
+    .hearth-filter-btn,
+    .hearth-netlog-refresh,
+    .hearth-update-pill-notes,
+    .hearth-update-pill-dismiss,
+    .hearth-update-sheet-close,
+    .hearth-contacts-reconnect-dismiss,
+    .hearth-add-account-btn,
+    .hearth-topbar-ghost,
+    .hearth-topbar-back,
+    .popout-alert-dismiss,
+    .thread-list-retry-btn,
+    .classify-action-btn,
+    .sync-feedback-reconnect-btn,
+    .toast-close,
+    .privacy-pill-button,
+    button.hearth-step-pill,
+    button.hearth-contacts-reconnect-account-chip
+  ):hover:not(:disabled) {
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  :root :is(
+    .hearth-btn,
+    .hearth-btn-ghost,
+    .btn-icon,
+    .btn-triage,
+    .btn-popout,
+    .cmd-trigger,
+    .settings-launch-btn,
+    .pane-control,
+    .mail-search-close,
+    .draft-btn,
+    .ask-ai-submit,
+    .diff-bar-btn,
+    .hearth-topbar-back
+  ):hover:not(:disabled) .kbd {
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+
+  /* Primary CTA buttons (explicit :not(:disabled) so disabled rules stay authoritative) */
+  :root :is(
+    .btn-compose,
+    .btn-send-explicit,
+    .btn-send-more,
+    .hearth-btn-primary,
+    .hearth-btn.primary,
+    .btn-triage.primary,
+    .toolbar-btn.primary,
+    .draft-btn-primary,
+    .outbox-btn-primary,
+    .quit-queued-btn-primary,
+    .diff-bar-btn.is-primary,
+    .hearth-contacts-reconnect-primary,
+    .hearth-demo-banner-action,
+    .hearth-update-pill-action,
+    .popout-undo-btn,
+    .btn-undo
+  ):not(:disabled) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border: 1px solid Highlight !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root :is(
+    .btn-compose,
+    .btn-send-explicit,
+    .btn-send-more,
+    .hearth-btn-primary,
+    .hearth-btn.primary,
+    .btn-triage.primary,
+    .toolbar-btn.primary,
+    .draft-btn-primary,
+    .outbox-btn-primary,
+    .quit-queued-btn-primary,
+    .diff-bar-btn.is-primary,
+    .hearth-contacts-reconnect-primary,
+    .hearth-demo-banner-action,
+    .hearth-update-pill-action,
+    .popout-undo-btn,
+    .btn-undo
+  ):hover:not(:disabled) {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 2px solid Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root :is(
+    .btn-compose,
+    .btn-send-explicit,
+    .hearth-btn-primary,
+    .hearth-btn.primary,
+    .btn-triage.primary,
+    .toolbar-btn.primary,
+    .popout-undo-btn,
+    .btn-undo
+  ):not(:disabled) .kbd {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border: 1px solid HighlightText !important;
+  }
+
+  :root :is(
+    .btn-compose,
+    .btn-send-explicit,
+    .hearth-btn-primary,
+    .hearth-btn.primary,
+    .btn-triage.primary,
+    .toolbar-btn.primary,
+    .popout-undo-btn,
+    .btn-undo
+  ):hover:not(:disabled) .kbd {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border-color: ButtonText !important;
+  }
+
+  /* Remove brightness dim filter on active press (degrades HC contrast) */
+  :root button:active:not(:disabled),
+  :root [role="button"]:active:not(:disabled),
+  :root .nav-item:active:not(:disabled),
+  :root .palette-item:active:not(:disabled),
+  :root .thread-context-item:active:not(:disabled) {
+    filter: none !important;
+  }
+
+  /* Disabled controls: always GrayText with full opacity (never faded alpha) */
+  :root :is(
+    button:disabled,
+    input:disabled,
+    select:disabled,
+    textarea:disabled,
+    [aria-disabled="true"],
+    .hearth-wizard-option-card.disabled,
+    .hearth-checkbox-item:has(:disabled)
+  ) {
+    opacity: 1 !important;
+    background-color: Canvas !important;
+    color: GrayText !important;
+    border-color: GrayText !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root :is(button:disabled, [aria-disabled="true"]) :is(.kbd, svg, .hearth-icon, span) {
+    color: GrayText !important;
+    border-color: GrayText !important;
+  }
+
+  /* Form controls */
+  :root :is(
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea,
+    .hearth-input,
+    .hearth-select,
+    .hearth-textarea,
+    .drafts-filter-select,
+    .reply-mode-select,
+    .format-link-input,
+    .hearth-netlog-select,
+    .hearth-netlog-search
+  ) {
+    background-color: Field;
+    color: FieldText;
+    border: 1px solid ButtonBorder;
+  }
+
+  :root :is(
+    .palette-input,
+    .mail-search-main-input,
+    .form-row .form-input,
+    .recipient-field-input,
+    .ask-ai-input,
+    .ai-draft-editor
+  ) {
+    background-color: Field;
+    color: FieldText;
+    border: 0;
+  }
+
+  :root ::placeholder,
+  :root .rich-text-editor-content p.is-editor-empty:first-child::before {
+    color: GrayText !important;
+    opacity: 1 !important;
+  }
+
+  /* Links & link-styled buttons */
+  :root :is(
+    a,
+    .hearth-link-btn,
+    .hearth-release-notes-link,
+    .rich-text-editor-content a,
+    .classify-link-btn,
+    .attachment-fallback-link,
+    .sync-feedback button:not(.sync-feedback-reconnect-btn)
+  ) {
+    color: LinkText;
+    text-decoration: underline;
+  }
+
+  :root :is(
+    a,
+    .hearth-link-btn,
+    .hearth-release-notes-link,
+    .rich-text-editor-content a,
+    .classify-link-btn,
+    .attachment-fallback-link,
+    .sync-feedback button:not(.sync-feedback-reconnect-btn)
+  ):active {
+    color: ActiveText;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 8. Icons & Hearth SVG Emblem
+   * ------------------------------------------------------------------------ */
+  :root svg.hearth-icon,
+  :root .hearth-icon {
+    color: inherit;
+    stroke: currentColor;
+  }
+
+  :root .hearth-icon circle[fill="currentColor"] {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  /* Override hardcoded SVG linearGradient fills & light stroke on HearthEmblem */
+  :root .hearth-emblem {
+    filter: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-emblem path {
+    fill: CanvasText;
+    stroke: Canvas;
+  }
+
+  :root .hearth-emblem path:nth-of-type(3) {
+    fill: Highlight;
+    stroke: CanvasText;
+  }
+
+  :root .hearth-emblem path:nth-of-type(4) {
+    fill: none;
+    stroke: Canvas;
+    opacity: 1;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 9. Custom Scrollbars (replaces transparent track & low-alpha thumb)
+   * ------------------------------------------------------------------------ */
+  * {
+    scrollbar-color: CanvasText Canvas;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: Canvas !important;
+    border-left: 1px solid CanvasText !important;
+    forced-color-adjust: none;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: ButtonText !important;
+    border: 2px solid Canvas !important;
+    border-radius: var(--radius-pill);
+    background-clip: padding-box;
+    forced-color-adjust: none;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: Highlight !important;
+    border-color: Canvas !important;
+    forced-color-adjust: none;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: Canvas !important;
+    forced-color-adjust: none;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 10. HTML Email Frame & Attachment Lightbox Stage
+   * ------------------------------------------------------------------------ */
+  :root .msg-html-canvas,
+  :root[data-theme="light"] .msg-html-canvas {
+    background-color: Canvas;
+    border: 1px solid CanvasText !important;
+    padding: var(--space-3) var(--space-4) !important;
+  }
+
+  :root .attachment-lightbox-body {
+    background-color: Canvas;
+    border-top: 1px solid CanvasText;
+  }
+
+  :root .attachment-lightbox-image {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 11. Windows Custom Caption Controls (WindowControls)
+   * ------------------------------------------------------------------------ */
+  :root .win-caption-controls {
+    background-color: Canvas;
+    border-left: 1px solid CanvasText;
+  }
+
+  :root .win-caption-controls.is-overlay {
+    background-color: Canvas !important;
+    border-bottom: 1px solid CanvasText;
+  }
+
+  :root .win-caption-btn,
+  :root .win-caption-btn-minimize,
+  :root .win-caption-btn-maximize,
+  :root .win-caption-btn-close {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .win-caption-btn:hover:not(:disabled),
+  :root .win-caption-btn-minimize:hover:not(:disabled),
+  :root .win-caption-btn-maximize:hover:not(:disabled),
+  :root .win-caption-btn-close:hover:not(:disabled) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .win-caption-btn:active:not(:disabled),
+  :root .win-caption-btn-minimize:active:not(:disabled),
+  :root .win-caption-btn-maximize:active:not(:disabled),
+  :root .win-caption-btn-close:active:not(:disabled) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: HighlightText !important;
+    filter: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .win-caption-btn-close:focus-visible {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    outline: 2px solid HighlightText !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .win-caption-icon {
+    color: inherit;
+    stroke: currentColor;
+  }
+}
