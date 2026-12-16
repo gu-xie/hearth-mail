@@ -2,6 +2,7 @@ import { PopoutHost } from "./ui/popout/PopoutHost";
 import { openPopout, parsePopoutRoute } from "./ui/popout/popout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useWindowMetrics } from "./windowMetrics";
+import { useWindowsMenuBar } from "./ui/shared/useWindowsMenuBar";
 import {
   applyPlatformAttribute,
   formatShortcut,
@@ -209,6 +210,11 @@ type SendDelayToastState = {
   undoing?: boolean;
 };
 
+type SendUndoneToastState = {
+  id: number;
+  message: string;
+};
+
 type DraftUndoToastState = {
   id: string;
   message: string;
@@ -341,6 +347,10 @@ function MainApp() {
   const [sendDelayToast, setSendDelayToast] = useState<SendDelayToastState | null>(null);
   const [renderedSendDelayToast, setRenderedSendDelayToast] =
     useState<SendDelayToastState | null>(null);
+  const [sendUndoneToast, setSendUndoneToast] = useState<SendUndoneToastState | null>(null);
+  const [renderedSendUndoneToast, setRenderedSendUndoneToast] =
+    useState<SendUndoneToastState | null>(null);
+  const sendUndoneSeqRef = useRef(0);
   const [sendDelayNowMs, setSendDelayNowMs] = useState<number>(() => Date.now());
   const [draftUndoToast, setDraftUndoToast] = useState<DraftUndoToastState | null>(null);
   const demoQueuedSendsRef = useRef(
@@ -541,13 +551,28 @@ function MainApp() {
         ? parsedSendAt
         : now + fallbackMs;
       setSentNotice(null);
+      setSendUndoneToast(null);
+      setRenderedSendUndoneToast(null);
       setSendDelayNowMs(now);
       setSendDelayToast({ queueId, delaySeconds, sendAtMs, startedAtMs: now });
     },
     [],
   );
+  const showSendUndoneNotice = useCallback(() => {
+    setSentNotice(null);
+    setRenderedSentNotice(null);
+    setSendDelayToast(null);
+    setRenderedSendDelayToast(null);
+    setSendUndoneToast({
+      id: ++sendUndoneSeqRef.current,
+      message: "Send undone · back in Drafts",
+    });
+  }, []);
   if (sendDelayToast && sendDelayToast !== renderedSendDelayToast) {
     setRenderedSendDelayToast(sendDelayToast);
+  }
+  if (sendUndoneToast && sendUndoneToast !== renderedSendUndoneToast) {
+    setRenderedSendUndoneToast(sendUndoneToast);
   }
   useEffect(() => {
     if (!sendDelayToast) return;
@@ -568,9 +593,39 @@ function MainApp() {
   }, [sendDelayToast]);
   useEffect(() => {
     if (sendDelayToast || !renderedSendDelayToast) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      setRenderedSendDelayToast(null);
+      return;
+    }
     const timer = window.setTimeout(() => setRenderedSendDelayToast(null), 130);
     return () => window.clearTimeout(timer);
   }, [sendDelayToast, renderedSendDelayToast]);
+  useEffect(() => {
+    if (!sendUndoneToast) return;
+    const timer = window.setTimeout(() => {
+      setSendUndoneToast((curr) =>
+        curr?.id === sendUndoneToast.id ? null : curr,
+      );
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [sendUndoneToast]);
+  useEffect(() => {
+    if (sendUndoneToast || !renderedSendUndoneToast) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      setRenderedSendUndoneToast(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setRenderedSendUndoneToast(null), 130);
+    return () => window.clearTimeout(timer);
+  }, [sendUndoneToast, renderedSendUndoneToast]);
   useEffect(() => {
     return () => {
       for (const entry of demoQueuedSendsRef.current.values()) {
@@ -1334,6 +1389,7 @@ function MainApp() {
   }, [theme, config.layout.theme, configReady]);
 
   useWindowMetrics(tauri, zoomFactor);
+  useWindowsMenuBar(tauri);
 
   // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
   useEffect(() => {
@@ -1626,6 +1682,7 @@ function MainApp() {
     onOpenMainCompose: ({ accountId, draftId, prefill }) => {
       setComposePrefill(prefill);
       setComposeDraftId(draftId);
+      setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(accountId);
       setComposeOpen(true);
     },
@@ -1691,7 +1748,9 @@ function MainApp() {
   const handleResumeLocalDraft = useCallback(
     async (entry: LocalDraftListEntry) => {
       if (entry.kind === "compose") {
-        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id).catch(() => undefined);
+        const stored = await readLocalDraft<ComposeLocalDraft>(entry.id, {
+          timeoutMs: 800,
+        }).catch(() => undefined);
         const subject =
           stored?.subject ?? (entry.subject === "(No subject)" ? "" : entry.subject);
         setComposePrefill({
@@ -1710,12 +1769,15 @@ function MainApp() {
               : null,
         });
         setComposeDraftId(entry.id);
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(entry.accountId);
         setComposeOpen(true);
         return;
       }
 
-      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id).catch(() => undefined);
+      const stored = await readLocalDraft<ReplyLocalDraft>(entry.id, {
+        timeoutMs: 800,
+      }).catch(() => undefined);
       const targetThread = entry.threadId
         ? combinedShownThreads.find((t) => t.id === entry.threadId) ?? null
         : null;
@@ -1773,6 +1835,7 @@ function MainApp() {
       setComposeDraftId(
         showDemoData ? localDraftId(true, entry.accountId) : newComposeId(entry.accountId),
       );
+      setComposeMountSeq((seq) => seq + 1);
       setComposeAccountId(entry.accountId);
       setComposeOpen(true);
     },
@@ -2020,9 +2083,11 @@ function MainApp() {
           });
           setDraftStoreRevision((rev) => rev + 1);
           void refreshLocalDrafts();
-          setSentNotice({ message: "Moved back to drafts" });
           if (options?.reopenComposer) {
             reopenRestoredQueuedDraft(undone, restored);
+            showSendUndoneNotice();
+          } else {
+            setSentNotice({ message: "Moved back to drafts" });
           }
           return;
         }
@@ -2042,9 +2107,11 @@ function MainApp() {
         setDraftStoreRevision((rev) => rev + 1);
         setOutboxItems((prev) => prev.filter((row) => row.id !== queueId));
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
-        setSentNotice({ message: "Moved back to drafts" });
         if (options?.reopenComposer) {
           reopenRestoredQueuedDraft(undone, restored);
+          showSendUndoneNotice();
+        } else {
+          setSentNotice({ message: "Moved back to drafts" });
         }
       } catch (err) {
         setSendDelayToast((curr) => (curr?.queueId === queueId ? null : curr));
@@ -2060,7 +2127,14 @@ function MainApp() {
         void refreshOutbox();
       }
     },
-    [showDemoData, setOutboxItemBusy, refreshOutbox, refreshLocalDrafts, reopenRestoredQueuedDraft],
+    [
+      showDemoData,
+      setOutboxItemBusy,
+      refreshOutbox,
+      refreshLocalDrafts,
+      reopenRestoredQueuedDraft,
+      showSendUndoneNotice,
+    ],
   );
 
   useEffect(() => {
@@ -2152,6 +2226,7 @@ function MainApp() {
           body: "",
         });
         setComposeDraftId(localDraftId(true, item.account_id));
+        setComposeMountSeq((seq) => seq + 1);
         setComposeAccountId(item.account_id);
         setComposeOpen(true);
         return;
@@ -2664,6 +2739,7 @@ function MainApp() {
           !updateSheetOpen &&
           !whatsNew.sheet
         }
+        showWindowControls={view === "inbox"}
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         activeClassifierId={activeClassifierId}
@@ -2684,6 +2760,7 @@ function MainApp() {
           setComposePrefill(null);
           // Native drafts can be resumed independently from the command palette.
           setComposeDraftId(showDemoData ? localDraftId(true, sender) : newComposeId(sender));
+          setComposeMountSeq((seq) => seq + 1);
           setComposeAccountId(sender);
           setComposeOpen(true);
         }}
@@ -2946,6 +3023,31 @@ function MainApp() {
         );
       })()}
 
+      {!sendDelayToast &&
+        !renderedSendDelayToast &&
+        !draftUndoToast &&
+        (sendUndoneToast || renderedSendUndoneToast) &&
+        (() => {
+          const toastData = sendUndoneToast ?? renderedSendUndoneToast!;
+          const isVisible = Boolean(sendUndoneToast);
+          return (
+            <div
+              className={`toast triage-toast send-delay-toast send-undone-toast${isVisible ? " visible" : " is-exiting"}`}
+              role="status"
+              aria-live="polite"
+              aria-hidden={!isVisible}
+              data-testid={isVisible ? "send-undone-toast" : undefined}
+              onTransitionEnd={(e) => {
+                if (e.target === e.currentTarget && !sendUndoneToast) {
+                  setRenderedSendUndoneToast(null);
+                }
+              }}
+            >
+              <span className="toast-message">{toastData.message}</span>
+            </div>
+          );
+        })()}
+
       {!sendDelayToast && draftUndoToast && (
         <div
           className="toast triage-toast sent-notice draft-undo-toast visible"
@@ -2969,7 +3071,7 @@ function MainApp() {
         </div>
       )}
 
-      {!sendDelayToast && !draftUndoToast && (sentNotice || renderedSentNotice) && (
+      {!sendDelayToast && !sendUndoneToast && !draftUndoToast && (sentNotice || renderedSentNotice) && (
         <div
           className={`toast triage-toast sent-notice${sentNotice ? " visible" : ""}`}
           role="status"

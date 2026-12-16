@@ -286,12 +286,19 @@ function canUseClientRects(): boolean {
   );
 }
 
+export function hasLiveEditorView(ed: Editor | null | undefined): ed is Editor {
+  if (!ed || ed.isDestroyed) return false;
+  const view = ed.view;
+  if (!view || view.isDestroyed) return false;
+  return Boolean(view.dom);
+}
+
 function focusEditorSync(
   ed: Editor,
   caretPos?: number | "start" | "end",
   maxDocPos?: number,
 ): void {
-  if (ed.isDestroyed) return;
+  if (!hasLiveEditorView(ed)) return;
   if (caretPos !== undefined) {
     const doc = ed.state.doc;
     let docPos: number;
@@ -506,6 +513,9 @@ function getCaretAnchorRect(
   editor: Editor,
   pos: number,
 ): { left: number; top: number; bottom: number } {
+  if (!hasLiveEditorView(editor)) {
+    return { left: 16, top: 40, bottom: 60 };
+  }
   try {
     const coords = editor.view.coordsAtPos(pos);
     if (
@@ -2152,6 +2162,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
       },
       onUpdate({ editor: ed }) {
+        if (editorRefInternal.current !== ed) return;
         const doc = ed.state.doc;
         syncPlainForwardStateRef.current(doc, false);
         setHasNonEmptySelection(!ed.state.selection.empty);
@@ -2169,6 +2180,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         });
       },
       onSelectionUpdate({ editor: ed, transaction }) {
+        if (editorRefInternal.current !== ed) return;
         const nonEmpty = !ed.state.selection.empty;
         setHasNonEmptySelection(nonEmpty);
         syncSlashMenuRef.current(ed);
@@ -2179,8 +2191,9 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         onSelectionChangeRef.current?.({ start, end });
       },
       onCreate({ editor: ed }) {
+        if (editorRefInternal.current && editorRefInternal.current !== ed) return;
         editorRefInternal.current = ed;
-        if (disabledRef.current || ed.isDestroyed) return;
+        if (disabledRef.current || !hasLiveEditorView(ed)) return;
         if (pendingFocusRef.current && ed.view.dom.isConnected) {
           const { caretPos } = pendingFocusRef.current;
           pendingFocusRef.current = null;
@@ -2191,19 +2204,30 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           focusEditorSync(ed, caretPos, plainRange?.noteEndDocPos);
         }
       },
-      onFocus() {
+      onFocus({ editor: ed }) {
+        if (editorRefInternal.current !== ed) return;
         onFocusRef.current?.();
       },
-      onBlur() {
+      onBlur({ editor: ed }) {
+        if (editorRefInternal.current !== ed) return;
         onBlurRef.current?.();
       },
     });
 
     editorRefInternal.current = editor;
 
+    useEffect(() => {
+      editorRefInternal.current = editor;
+      return () => {
+        if (editorRefInternal.current === editor) {
+          editorRefInternal.current = null;
+        }
+      };
+    }, [editor]);
+
     // Keep editable state synced with `disabled` prop.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasLiveEditorView(editor)) return;
       editor.setEditable(!disabled, false);
       const dom = editor.view.dom;
       if (disabled) {
@@ -2216,7 +2240,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     // Re-apply pending focus or notify parent when the editor instance mounts/remounts
     // (including React StrictMode double-mounts in dev) or becomes editable.
     useEffect(() => {
-      if (!editor || editor.isDestroyed || disabled) return;
+      if (!hasLiveEditorView(editor) || disabled) return;
       if (!editor.view.dom.isConnected) return;
       if (pendingFocusRef.current) {
         const { caretPos } = pendingFocusRef.current;
@@ -2233,7 +2257,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
     // Keep dynamic DOM attributes (id, className, ariaLabel) synced.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasLiveEditorView(editor)) return;
       const dom = editor.view.dom;
       if (id) dom.id = id;
       else dom.removeAttribute("id");
@@ -2243,9 +2267,10 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
     // Sync macOS WKWebView native Edit > Undo / Redo (`beforeinput` historyUndo / historyRedo).
     useEffect(() => {
-      if (!editor) return;
+      if (!hasLiveEditorView(editor)) return;
       const dom = editor.view.dom;
       const handleBeforeInput = (event: Event) => {
+        if (!hasLiveEditorView(editor)) return;
         const inputEvent = event as InputEvent;
         if (inputEvent.defaultPrevented) return;
         if (
@@ -2278,6 +2303,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         onCompositionStartRef.current?.();
       };
       const handleCompositionEndDom = () => {
+        if (!hasLiveEditorView(editor)) return;
         const doc = editor.state.doc;
         onCompositionEndRef.current?.({
           html: serializeEditableHtml(editor),
@@ -2304,7 +2330,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     useEffect(() => {
       forwardOriginalCollapsedRef.current = true;
       setForwardOriginalCollapsed(true);
-      if (!editor) return;
+      if (!hasLiveEditorView(editor)) return;
       const tr = editor.state.tr
         .setMeta(PLAIN_FORWARD_PLUGIN_KEY, { collapsed: true, quotedForwardKey })
         .setMeta("addToHistory", false);
@@ -2316,7 +2342,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       forwardOriginalCollapsedRef.current = nextCollapsed;
       setForwardOriginalCollapsed(nextCollapsed);
       const ed = editorRefInternal.current;
-      if (!ed) return;
+      if (!hasLiveEditorView(ed)) return;
       let tr = ed.state.tr
         .setMeta(PLAIN_FORWARD_PLUGIN_KEY, { collapsed: nextCollapsed })
         .setMeta("addToHistory", false);
@@ -2341,7 +2367,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
     // Refresh ghost / placeholder decorations whenever suppression or props change.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasLiveEditorView(editor)) return;
       const tr = editor.state.tr
         .setMeta(GHOST_DECORATION_KEY, {
           effectiveGhostText,
@@ -2393,7 +2419,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     const insertSignature = useCallback(
       (html: string, plainText: string): boolean => {
         const ed = editorRefInternal.current;
-        if (!ed || disabledRef.current) return false;
+        if (!hasLiveEditorView(ed) || disabledRef.current) return false;
         const trimmedPlain = plainText.trim();
         const trimmedHtml = html.trim();
         if (!trimmedPlain && !trimmedHtml) return false;
@@ -2453,7 +2479,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       (): RichTextEditorHandle => ({
         focus(caretPos) {
           const ed = editorRefInternal.current;
-          if (!ed || ed.isDestroyed || disabledRef.current || !ed.view.dom.isConnected) {
+          if (!hasLiveEditorView(ed) || disabledRef.current || !ed.view.dom.isConnected) {
             pendingFocusRef.current = { caretPos };
             return;
           }
@@ -2465,11 +2491,16 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           focusEditorSync(ed, caretPos, plainRange?.noteEndDocPos);
         },
         scrollIntoView(options) {
-          editorRefInternal.current?.view.dom.scrollIntoView?.(options);
+          const ed = editorRefInternal.current;
+          if (!hasLiveEditorView(ed)) return;
+          ed.view.dom.scrollIntoView?.(options);
+        },
+        isDestroyed() {
+          return !hasLiveEditorView(editorRefInternal.current);
         },
         isFocused() {
           const ed = editorRefInternal.current;
-          if (!ed) return false;
+          if (!hasLiveEditorView(ed)) return false;
           if (typeof document !== "undefined") {
             const active = document.activeElement;
             if (active === ed.view.dom) return true;
@@ -2479,7 +2510,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
         getSelection() {
           const ed = editorRefInternal.current;
-          if (!ed) return null;
+          if (!hasLiveEditorView(ed)) return null;
           const doc = ed.state.doc;
           return {
             start: docPosToPlainTextOffset(doc, ed.state.selection.from),
@@ -2488,7 +2519,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
         setSelectionRange(start, end) {
           const ed = editorRefInternal.current;
-          if (!ed) return;
+          if (!hasLiveEditorView(ed)) return;
           const doc = ed.state.doc;
           const fromPos = plainTextOffsetToDocPos(doc, start);
           const toPos = plainTextOffsetToDocPos(doc, end ?? start);
@@ -2522,16 +2553,17 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           return extractEditablePlainText(ed.state.doc);
         },
         getEditorElement() {
-          return editorRefInternal.current?.view.dom ?? null;
+          const ed = editorRefInternal.current;
+          return hasLiveEditorView(ed) ? ed.view.dom : null;
         },
         insertPlainText(text) {
           const ed = editorRefInternal.current;
-          if (!ed) return;
+          if (!hasLiveEditorView(ed)) return;
           insertPlainTextInternal(ed, text);
         },
         replaceWithPlainText(text) {
           const ed = editorRefInternal.current;
-          if (!ed) return;
+          if (!hasLiveEditorView(ed)) return;
           const { doc } = ed.state;
           const editableEnd = getEditableEndPos(doc);
           const fragment = plainTextToBlockFragment(ed, text);
@@ -2552,7 +2584,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
         setContentFromHtml(html) {
           const ed = editorRefInternal.current;
-          if (!ed) return;
+          if (!hasLiveEditorView(ed)) return;
           suppressChangeRef.current = true;
           try {
             const { doc } = ed.state;
@@ -2577,7 +2609,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
         setContentFromPlainText(text) {
           const ed = editorRefInternal.current;
-          if (!ed) return;
+          if (!hasLiveEditorView(ed)) return;
           suppressChangeRef.current = true;
           try {
             const { doc } = ed.state;
@@ -2602,12 +2634,12 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         },
         undo() {
           const ed = editorRefInternal.current;
-          if (!ed) return false;
+          if (!hasLiveEditorView(ed)) return false;
           return ed.commands.undo();
         },
         redo() {
           const ed = editorRefInternal.current;
-          if (!ed) return false;
+          if (!hasLiveEditorView(ed)) return false;
           return ed.commands.redo();
         },
         openLinkEditor() {

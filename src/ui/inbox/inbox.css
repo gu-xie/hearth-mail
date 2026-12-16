@@ -12,6 +12,7 @@
 }
 
 .app-shell {
+  position: relative;
   box-sizing: border-box;
   display: flex;
   flex: 1;
@@ -25,6 +26,19 @@
   line-height: var(--leading-normal);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+}
+
+/* Windows borderless custom caption clearance (Windows + Tauri only; macOS untouched) */
+.app-shell[data-windows-chrome="true"] .reader-toolbar {
+  padding-right: calc(var(--win-caption-width) + var(--space-3));
+}
+
+.app-shell[data-windows-chrome="true"][data-narrow]:not([data-reading]) .list-topbar {
+  padding-right: calc(var(--win-caption-width) + var(--space-2));
+}
+
+.app-shell[data-windows-chrome="true"] .drafts-preview-pane {
+  padding-top: var(--topbar-height);
 }
 
 .app-shell *,
@@ -1292,6 +1306,10 @@
   outline: var(--focus-width) solid var(--focus-color);
   outline-offset: var(--focus-offset);
   box-shadow: var(--focus-ring);
+}
+.toast.send-delay-toast.send-undone-toast {
+  padding: 0 var(--space-4);
+  pointer-events: none;
 }
 .send-delay-toast-sep {
   color: var(--text-muted);
