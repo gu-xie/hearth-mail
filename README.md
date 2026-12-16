@@ -151,3 +151,5 @@ Support: [hearth-mail-support@googlegroups.com](mailto:hearth-mail-support@googl
 Hearth Mail is licensed under the **GNU Affero General Public License v3.0** ([`AGPL-3.0-only`](LICENSE)).
 
 For trademark guidelines and Google OAuth client rules for forks, see [`TRADEMARKS.md`](TRADEMARKS.md).
+
+<!-- throwaway ci docs-only proof -->
