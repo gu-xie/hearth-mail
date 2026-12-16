@@ -302,8 +302,9 @@ del.diff-del {
 /* ---------- Slash menu popover (AC 8, 36) ---------- */
 .slash-menu {
   position: fixed;
-  z-index: 60;
+  z-index: 62;
   width: 300px;
+  max-width: calc(100vw - 16px);
   max-height: min(460px, calc(100vh - 60px));
   overflow-y: auto;
   padding: var(--space-1);
@@ -311,6 +312,8 @@ del.diff-del {
   background: var(--bg-elevated);
   border: var(--hairline) solid var(--border-hairline);
   box-shadow: var(--shadow-popover), var(--specular-top);
+  font-family: var(--font-sans);
+  color: var(--text-primary);
   animation: editorPop var(--dur-travel) var(--ease-out) both;
 }
 
@@ -508,7 +511,7 @@ del.diff-del {
 .inline-diff-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: var(--space-1-5);
   margin: var(--space-1) var(--space-3) var(--space-2);
   padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-2-5);
@@ -516,6 +519,7 @@ del.diff-del {
   border: var(--hairline) solid var(--accent-outline);
   background: var(--ai-tint);
   font-size: var(--text-md);
+  min-width: 0;
   animation: editorPop var(--dur-enter) var(--ease-out) both;
 }
 
@@ -555,6 +559,9 @@ del.diff-del {
 .diff-bar-status {
   color: var(--text-primary);
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -564,6 +571,8 @@ del.diff-del {
   gap: var(--space-1-5);
   font-size: var(--text-sm);
   color: var(--text-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .diff-bar-legend .diff-del,
@@ -572,7 +581,14 @@ del.diff-del {
 }
 
 .diff-bar-spacer {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.inline-diff-bar .privacy-pill-anchor,
+.inline-diff-bar .privacy-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .diff-bar-btn {
@@ -589,6 +605,7 @@ del.diff-del {
   font-weight: 500;
   white-space: nowrap;
   flex: none;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
