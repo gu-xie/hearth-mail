@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Download Hearth Mail for Mac</title>
-  <meta name="description" content="Download the signed, notarized Hearth Mail build for Apple Silicon Macs.">
+  <title>Download Hearth Mail</title>
+  <meta name="description" content="Download Hearth Mail for Apple Silicon Macs and Windows 10/11 (x64).">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/assets/hearth-icon.png">
@@ -32,40 +32,56 @@
     <section class="page-head" aria-labelledby="dl-title">
       <div class="container">
         <div class="release-meta">
-          <span class="pill">macOS · Apple Silicon</span>
-          <span class="pill">Free · AGPL-3.0</span>
+          <span class="pill">macOS &middot; Apple Silicon</span>
+          <span class="pill">Windows 10/11 &middot; x64</span>
+          <span class="pill">Free &middot; AGPL-3.0</span>
         </div>
         <h1 id="dl-title">Download Hearth Mail</h1>
         <p class="hero-lead">The latest release is on GitHub, with release notes and SHA-256 checksums.</p>
         <div class="cta-row">
           <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Mac</a>
+          <a class="button button-primary button-lg" href="https://github.com/gu-xie/hearth-mail/releases/latest"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg> Download for Windows</a>
           <a class="button button-lg" href="https://github.com/gu-xie/hearth-mail/releases">All releases</a>
         </div>
-        <p class="hero-footnote">For Apple Silicon Macs</p>
+        <p class="hero-footnote">Apple Silicon Macs and Windows 10/11 (x64). Intel Macs aren't supported.</p>
       </div>
     </section>
 
     <section class="section section-tight" aria-labelledby="install-title">
       <div class="container">
-        <div class="dl-grid">
-          <div class="card">
-            <h2 id="install-title">Install</h2>
-            <ol class="steps">
-              <li><div><h3>Download the .dmg</h3><p>From the <a href="https://github.com/gu-xie/hearth-mail/releases/latest">latest GitHub release</a>.</p></div></li>
-              <li><div><h3>Open it and drag Hearth Mail to Applications</h3><p>Signed and notarized, so it opens normally.</p></div></li>
-              <li><div><h3>Launch Hearth Mail</h3><p>Pick your provider and paste an app password.</p></div></li>
-            </ol>
+        <div class="card install-card">
+          <h2 id="install-title">Install</h2>
+          <div class="install-platforms">
+            <div>
+              <h3 class="install-col-title">Mac (Apple Silicon)</h3>
+              <ol class="steps">
+                <li><div><h3>Download the .dmg</h3><p>Pick <code>Hearth-Mail-v*-macos-aarch64.dmg</code> from the <a href="https://github.com/gu-xie/hearth-mail/releases/latest">latest GitHub release</a>.</p></div></li>
+                <li><div><h3>Drag Hearth Mail to Applications</h3><p>Open the disk image and drag Hearth Mail into Applications. Signed and notarized, so it opens normally.</p></div></li>
+              </ol>
+            </div>
+            <div>
+              <h3 class="install-col-title">Windows 10/11 (x64)</h3>
+              <ol class="steps">
+                <li><div><h3>Download the installer</h3><p>Pick <code>Hearth-Mail-v*-windows-x86_64-setup.exe</code> from the <a href="https://github.com/gu-xie/hearth-mail/releases/latest">latest GitHub release</a>.</p></div></li>
+                <li><div><h3>Run it</h3><p>It installs for your user only and doesn't need admin rights.</p></div></li>
+                <li><div><h3>If SmartScreen warns you</h3><p>If SmartScreen says &ldquo;Windows protected your PC&rdquo;, click <strong>More info</strong>, check the publisher, then click <strong>Run anyway</strong>.</p></div></li>
+              </ol>
+            </div>
           </div>
-          <div class="card">
-            <h2>System requirements</h2>
-            <dl class="spec-list">
-              <div><dt>Mac</dt><dd>Apple Silicon (aarch64)</dd></div>
-              <div><dt>System</dt><dd>macOS</dd></div>
-              <div><dt>Account</dt><dd>Your mail provider, connected with an app password</dd></div>
-              <div><dt>AI (optional)</dt><dd>Ollama, LM Studio, llama.cpp, or vLLM on your Mac or LAN; or a cloud provider with your own API key</dd></div>
-              <div><dt>Price</dt><dd>Free, open source (AGPL-3.0)</dd></div>
-            </dl>
+          <div class="note install-shared">
+            <strong>Then launch Hearth Mail:</strong> sign in with Google for Gmail, or pick your provider and paste an app password.
           </div>
+        </div>
+
+        <div class="card sysreq-card">
+          <h2>System requirements</h2>
+          <dl class="spec-list">
+            <div><dt>Mac</dt><dd>Apple Silicon (aarch64)</dd></div>
+            <div><dt>Windows</dt><dd>Windows 10/11, x64</dd></div>
+            <div><dt>Account</dt><dd>Gmail with Sign in with Google or an app password; iCloud, Fastmail, Yahoo and other IMAP providers with an app password</dd></div>
+            <div><dt>AI (optional)</dt><dd>Ollama, LM Studio, llama.cpp, or vLLM on your computer or LAN; or a cloud provider with your own API key</dd></div>
+            <div><dt>Price</dt><dd>Free, open source (AGPL-3.0)</dd></div>
+          </dl>
         </div>
       </div>
     </section>
@@ -81,8 +97,8 @@
           <div class="split-visual">
             <div class="card">
               <ol class="steps">
-                <li><div><h3>Run a local model server</h3><p>On your Mac or a machine on your network.</p></div></li>
-                <li><div><h3>Scan for it</h3><p>Click Scan this Mac, or scan a host on your network.</p></div></li>
+                <li><div><h3>Run a local model server</h3><p>On your computer or a machine on your network.</p></div></li>
+                <li><div><h3>Scan for it</h3><p>Click Scan this Mac (or Scan this PC on Windows), or scan a host on your network.</p></div></li>
                 <li><div><h3>Assign a model</h3><p>Choose it for sorting, drafting, or both.</p></div></li>
               </ol>
             </div>
@@ -109,12 +125,12 @@
             <img class="brand-icon" src="/assets/hearth-icon.png" alt="" width="28" height="28">
             <span>Hearth Mail</span>
           </a>
-          <p>A local-first, open-source email client for macOS. Your mail is stored on your Mac.</p>
+          <p>A local-first, open-source email client for macOS and Windows. Your mail is stored on your computer.</p>
         </div>
         <div class="footer-col">
           <h2>Product</h2>
           <ul>
-            <li><a href="/download.html">Download for Mac</a></li>
+            <li><a href="/download.html">Download</a></li>
             <li><a href="https://github.com/gu-xie/hearth-mail/releases/latest">Latest release</a></li>
             <li><a href="https://github.com/gu-xie/hearth-mail/releases">Changelog</a></li>
             <li><a href="/#faq">FAQ</a></li>
@@ -137,7 +153,7 @@
         </div>
       </div>
       <div class="footer-bottom">
-        <span>Hearth Mail &middot; Open-source macOS email client (AGPL-3.0)</span>
+        <span>Hearth Mail &middot; Open-source email client for macOS and Windows (AGPL-3.0)</span>
         <span>hearthmail.app sets no cookies and runs no analytics.</span>
       </div>
     </div>

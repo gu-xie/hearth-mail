@@ -293,7 +293,7 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     });
     expect(listOutboxSpy.mock.calls.length).toBeGreaterThan(callsBeforeEvent);
     expect(container.querySelector('[data-testid="send-delay-toast"]')?.textContent).toContain(
-      "Sending in 30 s · Undo",
+      "Sending in 30s · Undo ⌘Z",
     );
 
     // Leaving queued state dismisses send-delay toast early
@@ -392,7 +392,7 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     const queuedKey = queuedReqs[0].idempotency_key!;
     expect(queuedReqs[0].body_html).toContain("<strong>this</strong>");
     expect(container.querySelector('[data-testid="send-delay-toast"]')?.textContent).toBe(
-      "Sending in 10 s · Undo",
+      "Sending in 10s · Undo ⌘Z",
     );
 
     // Click Undo in toast -> restores draft with body_html and a NEW idempotency_key
@@ -847,7 +847,7 @@ describe("App outbox wiring, send-delay toast, Edit/Undo restore & quit-with-que
     expect(container.querySelector(".hearth-compose-root.is-open")).toBeNull();
     expect(
       container.querySelector('[data-testid="send-delay-toast-undo"]')?.getAttribute("title"),
-    ).toBe("Undo send (Z)");
+    ).toBe("Undo send (⌘Z)");
 
     // Press Z while send-delay toast is active
     await act(async () => {

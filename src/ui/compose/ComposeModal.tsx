@@ -497,6 +497,24 @@ export function ComposeModal({
     }
   });
 
+  const toRawRef = useRef(toRaw);
+  toRawRef.current = toRaw;
+
+  const handleEditorReady = useCallback(() => {
+    if (!isOpen || !localDraft.ready || !localDraft.owned) return;
+    if (!toRawRef.current.trim()) return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      dialogRef.current?.contains(active)
+    ) {
+      return;
+    }
+    editorRef.current?.focus(signatureAutoInsertedRef.current ? "start" : "end");
+  }, [isOpen, localDraft.ready, localDraft.owned]);
+
   useEffect(() => {
     if (isOpen) {
       setSent(false);
@@ -1560,6 +1578,7 @@ export function ComposeModal({
               id="compose-body"
               className="compose-body-editor"
               ariaLabel="Message body"
+              onEditorReady={handleEditorReady}
               disabled={
                 isSending ||
                 sent ||
@@ -1648,16 +1667,6 @@ export function ComposeModal({
                 <button
                   type="button"
                   className="btn-icon composer-footer-icon-btn"
-                  data-testid="composer-attach-btn"
-                  aria-label="Attach file"
-                  title="Attachments — coming soon"
-                  disabled
-                >
-                  <Icon name="paperclip" size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="btn-icon composer-footer-icon-btn"
                   data-testid="composer-signature-btn"
                   aria-label="Insert signature"
                   title={
@@ -1706,16 +1715,6 @@ export function ComposeModal({
                     <Icon name="send" size={14} />
                     <span>{isSending ? "Sending..." : "Send"}</span>
                     <KeyboardHint>{formatShortcut({ mod: true, key: "Enter" })}</KeyboardHint>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-send-more"
-                    data-testid="send-later-btn"
-                    aria-label="Send later — coming soon"
-                    title="Send later — coming soon"
-                    disabled
-                  >
-                    <Icon name="chevronDown" size={14} />
                   </button>
                 </div>
               </div>

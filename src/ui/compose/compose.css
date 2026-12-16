@@ -1069,6 +1069,10 @@
 .send-split-group .btn-send-explicit {
   height: 28px;
   padding: 0 var(--space-2) 0 var(--space-2-5);
+  border-radius: var(--radius-sm);
+}
+
+.send-split-group .btn-send-explicit:not(:last-child) {
   border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
 
@@ -1741,9 +1745,20 @@
   .send-safety-banner,
   .ghost-editor-loading,
   .ghost-editor-text,
+  .diff-bar-spark.is-streaming,
+  .diff-streaming-caret,
   .recipient-suggestions,
   .format-link-popover {
     animation: none;
+  }
+  .ghost-editor-loading {
+    opacity: 0.75;
+  }
+  .diff-bar-spark.is-streaming {
+    opacity: 0.8;
+  }
+  .diff-streaming-caret {
+    opacity: 1;
   }
   .btn-triage,
   .btn-popout,
