@@ -540,4 +540,194 @@ describe("Accent selection bar water-glide UI integration", () => {
     expect(settled.y).toBe(84);
     expect(settled.scaleY).toBeCloseTo(92 / 76, 3);
   });
+
+  it("caps scaleY strictly <= 1.5 across every 16.67ms frame on 10+ row jumps (0 -> 14 and 14 -> 0) including auto-scroll", async () => {
+    const raf = installControlledRaf();
+    const threads = makeThreads(25);
+    const noop = vi.fn();
+
+    const renderList = (selectedThreadId: string) =>
+      act(async () => {
+        root.render(
+          <VirtualizedThreadList
+            threads={threads}
+            categories={DEFAULT_SPLIT_CATEGORIES}
+            accounts={ACCOUNTS}
+            selectedThreadId={selectedThreadId}
+            activeCategoryName="Inbox"
+            onSelectThread={noop}
+            onArchiveThread={noop}
+            onToggleStarThread={noop}
+          />,
+        );
+      });
+
+    await renderList("thr-0");
+    const listEl = container.querySelector<HTMLElement>('[data-testid="virtualized-thread-list"]')!;
+    Object.defineProperty(listEl, "clientHeight", { configurable: true, value: 456 }); // 6 rows visible
+    const marker = container.querySelector<HTMLElement>(".thread-selection-marker")!;
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 0, scaleY: 1 });
+
+    // Jump 14 rows down (row 0 -> row 14, y = 1064) triggering list auto-scroll
+    await renderList("thr-14");
+    expect(listEl.scrollTop).toBeGreaterThan(0);
+    expect(raf.pendingCount()).toBe(1);
+
+    let maxScaleYDown = 1;
+    let maxBottomDown = 0;
+    while (raf.step(16.6667)) {
+      const parsed = parseBarTransform(marker.style.transform);
+      expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
+      maxScaleYDown = Math.max(maxScaleYDown, parsed.scaleY);
+      maxBottomDown = Math.max(maxBottomDown, parsed.y + parsed.scaleY * 76);
+    }
+    expect(maxScaleYDown).toBeGreaterThan(1.3);
+    expect(maxScaleYDown).toBeLessThanOrEqual(1.5);
+    expect(maxBottomDown).toBeLessThanOrEqual(14 * 76 + 76 + 2.0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 14 * 76, scaleY: 1 });
+
+    // Jump 14 rows back up to top (row 14 -> row 0, y = 0) triggering auto-scroll back to 0
+    await renderList("thr-0");
+    expect(listEl.scrollTop).toBe(0);
+    expect(raf.pendingCount()).toBe(1);
+
+    let maxScaleYUp = 1;
+    let minTopUp = 14 * 76;
+    while (raf.step(16.6667)) {
+      const parsed = parseBarTransform(marker.style.transform);
+      expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
+      maxScaleYUp = Math.max(maxScaleYUp, parsed.scaleY);
+      minTopUp = Math.min(minTopUp, parsed.y);
+    }
+    expect(maxScaleYUp).toBeGreaterThan(1.3);
+    expect(maxScaleYUp).toBeLessThanOrEqual(1.5);
+    expect(minTopUp).toBeGreaterThanOrEqual(-2.0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 0, scaleY: 1 });
+  });
+
+  it("positions the bar at the true spacer Y after mouse-wheel scrolling past overscan when virtualWindow.offsetTop is 0 (CSS transform translateY)", async () => {
+    const raf = installControlledRaf();
+    const threads = makeThreads(30);
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const listEl = container.querySelector<HTMLElement>('[data-testid="virtualized-thread-list"]')!;
+    Object.defineProperty(listEl, "clientHeight", { configurable: true, value: 456 }); // 6 rows visible
+    const virtualWindowEl = container.querySelector<HTMLElement>(".virtual-window")!;
+    const marker = container.querySelector<HTMLElement>(".thread-selection-marker")!;
+
+    // Mouse-wheel scroll down past overscan window (row 14 at viewport top -> scrollTop = 1064)
+    // startIndex = 14 - 6 = 8, virtualWindow.offsetTop = 8 * 76 = 608px
+    await act(async () => {
+      listEl.dispatchEvent(new WheelEvent("wheel", { deltaY: 1064, bubbles: true }));
+      listEl.scrollTop = 1064;
+      listEl.dispatchEvent(new Event("scroll"));
+    });
+    expect(virtualWindowEl.style.transform).toBe("translateY(608px)");
+
+    // Simulate real Chromium/WKWebView/WebView2 layout geometry:
+    // CSS offsetTop on .virtual-window is 0 (ignores transform: translateY(608px)),
+    // while child row 16 has offsetTop = (16 - 8) * 76 = 608 relative to .virtual-window.
+    Object.defineProperty(virtualWindowEl, "offsetTop", { configurable: true, value: 0 });
+    const row16 = container.querySelector<HTMLElement>('[data-thread-id="thr-16"]')!;
+    expect(row16).not.toBeNull();
+    Object.defineProperty(row16, "offsetTop", { configurable: true, value: 8 * 76 });
+    Object.defineProperty(row16, "offsetHeight", { configurable: true, value: 76 });
+
+    // Click row 16: bar must settle at true spacer Y = 16 * 76 = 1216 (NOT row16.offsetTop = 608)
+    await act(async () => {
+      row16.click();
+    });
+    let maxScaleY = 1;
+    while (raf.step(16.6667)) {
+      const parsed = parseBarTransform(marker.style.transform);
+      expect(parsed.scaleY).toBeLessThanOrEqual(1.5);
+      maxScaleY = Math.max(maxScaleY, parsed.scaleY);
+    }
+    expect(maxScaleY).toBeLessThanOrEqual(1.5);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 16 * 76, scaleY: 1 });
+  });
+
+  it("snaps immediately on frame 0 with scaleY(1) and zero glide frames for true KeyboardEvent.repeat === true (j/k/ArrowDown/ArrowUp)", async () => {
+    const raf = installControlledRaf();
+    const threads = makeThreads(15);
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          initialCategoryId="all"
+        />,
+      );
+    });
+
+    const marker = container.querySelector<HTMLElement>(".thread-selection-marker")!;
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 0, scaleY: 1 });
+
+    // Non-repeat keypress glides normally
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "j", repeat: false, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(raf.pendingCount()).toBe(1);
+    raf.stepAll(40, 16.6667);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 76, scaleY: 1 });
+
+    // True KeyboardEvent.repeat === true for "j" snaps immediately with zero glide frames
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "j", repeat: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 152, scaleY: 1 });
+
+    // True KeyboardEvent.repeat === true for "ArrowDown" snaps immediately with zero glide frames
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 228, scaleY: 1 });
+
+    // True KeyboardEvent.repeat === true for "k" and "ArrowUp" snap immediately with zero glide frames
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", repeat: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 152, scaleY: 1 });
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowUp",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(raf.pendingCount()).toBe(0);
+    expect(parseBarTransform(marker.style.transform)).toEqual({ y: 76, scaleY: 1 });
+  });
 });

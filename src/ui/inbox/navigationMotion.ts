@@ -335,9 +335,21 @@ export function computeSelectionBarFrame(
   const maxExtra = targetHeight * MAX_STRETCH_EXTRA_RATIO;
   const rawExtra = Math.max(0, rawHeight - targetHeight);
   const cappedExtra =
-    rawExtra > 0 && maxExtra > 0 ? maxExtra * Math.tanh(rawExtra / maxExtra) : 0;
+    rawExtra > 0 && maxExtra > 0
+      ? Math.min(maxExtra, maxExtra * Math.tanh(rawExtra / maxExtra))
+      : 0;
+  const maxHeight = Math.max(
+    targetHeight * SELECTION_BAR_MAX_STRETCH_RATIO,
+    effectiveBase * SELECTION_BAR_MAX_STRETCH_RATIO,
+  );
+  const cappedHeight =
+    rawHeight < targetHeight
+      ? rawHeight
+      : Math.min(targetHeight + cappedExtra, maxHeight);
   const renderedHeight =
-    rawHeight < targetHeight ? rawHeight : targetHeight + cappedExtra;
+    targetHeight <= effectiveBase
+      ? Math.min(cappedHeight, effectiveBase * SELECTION_BAR_MAX_STRETCH_RATIO)
+      : cappedHeight;
 
   let renderedTop: number;
   let renderedBottom: number;

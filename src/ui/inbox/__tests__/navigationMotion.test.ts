@@ -269,6 +269,78 @@ describe("water stretch on accent bar (<= 1.5x height toward destination, contra
     expect(s20).toBeGreaterThan(1.48);
   });
 
+  it("enforces scaleY <= 1.5 across every 16.67 ms frame on 10+ row jumps (0 <-> 12, 0 <-> 15, 0 <-> 50) including controller auto-scroll", () => {
+    const parseScaleY = (transform: string): number => {
+      const m = /scaleY\(([0-9.]+)\)/.exec(transform);
+      expect(m).not.toBeNull();
+      return Number(m![1]);
+    };
+
+    for (const h of [ROW_H, COMPACT_H]) {
+      for (const rows of [12, 15, 50]) {
+        const down = simulateMove(0, rows * h, h, FRAME_DT, 120);
+        const up = simulateMove(rows * h, 0, h, FRAME_DT, 120);
+
+        for (const run of [down, up]) {
+          let maxScaleY = 0;
+          for (const frame of run.frames) {
+            expect(frame.scaleY).toBeLessThanOrEqual(1.5);
+            const renderedScale = parseScaleY(formatSelectionBarTransform(frame, h));
+            expect(renderedScale).toBeLessThanOrEqual(1.5);
+            if (renderedScale > maxScaleY) maxScaleY = renderedScale;
+          }
+          expect(maxScaleY).toBeGreaterThan(1.49);
+          expect(maxScaleY).toBeLessThanOrEqual(1.5);
+          expect(run.frames[run.frames.length - 1].scaleY).toBe(1);
+        }
+      }
+    }
+
+    // Controller + auto-scroll jump (row 0 -> row 14 -> row 0)
+    const raf = createFakeRaf();
+    const marker = document.createElement("span");
+    const controller = createSelectionBarController({
+      now: raf.now,
+      requestFrame: raf.requestFrame,
+      cancelFrame: raf.cancelFrame,
+      isForcedColors: () => false,
+    });
+    controller.attach(marker, ROW_H);
+    controller.updateViewport(0, 600);
+    controller.setTarget({ top: 0, height: ROW_H }, { snap: true });
+
+    // Jump down 14 rows with viewport scrolled to bottom
+    const scrollBottom = 14 * ROW_H + ROW_H - 600;
+    controller.updateViewport(scrollBottom, scrollBottom + 600);
+    controller.setTarget({ top: 14 * ROW_H, height: ROW_H });
+
+    let maxDownScale = 0;
+    for (let i = 0; i < 40 && controller.isAnimating(); i++) {
+      raf.stepFrame(16.67);
+      const scale = parseScaleY(marker.style.transform);
+      expect(scale).toBeLessThanOrEqual(1.5);
+      if (scale > maxDownScale) maxDownScale = scale;
+    }
+    expect(maxDownScale).toBeLessThanOrEqual(1.5);
+    expect(marker.style.transform).toBe(`translateY(${14 * ROW_H}px) scaleY(1)`);
+
+    // Jump back up 14 rows to top
+    controller.updateViewport(0, 600);
+    controller.setTarget({ top: 0, height: ROW_H });
+
+    let maxUpScale = 0;
+    for (let i = 0; i < 40 && controller.isAnimating(); i++) {
+      raf.stepFrame(16.67);
+      const scale = parseScaleY(marker.style.transform);
+      expect(scale).toBeLessThanOrEqual(1.5);
+      if (scale > maxUpScale) maxUpScale = scale;
+    }
+    expect(maxUpScale).toBeLessThanOrEqual(1.5);
+    expect(marker.style.transform).toBe("translateY(0px) scaleY(1)");
+
+    controller.destroy();
+  });
+
   it("anchors stretch at leading edge in both downward and upward moves and contracts to 1.0x on settle", () => {
     const down = simulateMove(0, ROW_H * 2, ROW_H);
     const midDown = down.frames[2]; // ~33 ms
