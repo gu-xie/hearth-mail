@@ -3,6 +3,8 @@ pub mod attachments;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
+#[cfg(any(target_os = "windows", test))]
+pub mod data_migration;
 pub mod default_mail;
 pub mod events;
 pub mod fake_provider;
