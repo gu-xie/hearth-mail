@@ -1081,6 +1081,7 @@ pub async fn get_whats_new_state(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WhatsNewState, String> {
+    state.ensure_storage_ready()?;
     Ok(WhatsNewState {
         current_version: current_version(&app),
         last_seen_version: read_whats_new_last_seen_version(&state)?,
@@ -1093,6 +1094,7 @@ pub async fn set_whats_new_last_seen_version(
     state: State<'_, AppState>,
     version: String,
 ) -> Result<String, String> {
+    state.ensure_storage_ready()?;
     write_whats_new_last_seen_version(&state, &version)
 }
 
@@ -1219,6 +1221,9 @@ pub fn prepare_relaunch_with_state(
     state: &AppState,
     allow_queued: Option<bool>,
 ) -> Result<(), String> {
+    if !state.is_storage_ready() {
+        return Ok(());
+    }
     let in_flight = hearth_core::count_in_flight_send_intents(&state.db).unwrap_or(0)
         + hearth_core::count_sending_sends(&state.db).unwrap_or(0);
     let queued = hearth_core::count_queued_sends(&state.db).unwrap_or(0);
@@ -1253,6 +1258,7 @@ pub async fn relaunch_app(
     allow_queued: Option<bool>,
 ) -> Result<(), String> {
     prepare_relaunch_with_state(&state, allow_queued)?;
+    crate::lifecycle::cleanup_on_quit();
 
     #[cfg(target_os = "macos")]
     {

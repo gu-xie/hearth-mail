@@ -1,7 +1,7 @@
 {
   "name": "hearth-mail",
   "private": true,
-  "version": "0.12.4",
+  "version": "0.12.5",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -30,6 +30,6 @@
     "jsdom": "26.1.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.0",
-    "vitest": "^2.1.8"
+    "vitest": "^4.1.12"
   }
 }

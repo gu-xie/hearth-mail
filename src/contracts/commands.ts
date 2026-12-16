@@ -49,6 +49,7 @@ import type {
   ReconnectImapAccountRequest,
   ReconnectImapAccountResult,
   ReleaseNotesResult,
+  ResetEncryptedMailCacheResult,
   SendAllQueuedResult,
   SenderBundlePref,
   SenderRule,
@@ -58,6 +59,7 @@ import type {
   SendMessageRequest,
   SendQueuedNowResult,
   SendResult,
+  StorageStatus,
   SwitchAccountToAppPasswordRequest,
   SwitchAccountToAppPasswordResult,
   SyncResult,
@@ -160,6 +162,9 @@ export const HEARTH_COMMANDS = {
   TAKE_PENDING_MAILTO_LINKS: "take_pending_mailto_links",
   GET_DEFAULT_MAIL_APP_STATUS: "get_default_mail_app_status",
   SET_DEFAULT_MAIL_APP: "set_default_mail_app",
+  GET_STORAGE_STATUS: "get_storage_status",
+  RESET_ENCRYPTED_MAIL_CACHE: "reset_encrypted_mail_cache",
+  RETRY_UNLOCK_STORAGE: "retry_unlock_storage",
   TOGGLE_WINDOW_MENU: "toggle_window_menu",
   SET_WINDOW_MENU_VISIBLE: "set_window_menu_visible",
 } as const;
@@ -598,6 +603,30 @@ export const hearthApi = {
   /** Asks the OS to set Hearth Mail as the default `mailto:` handler and returns the updated status. */
   setDefaultMailApp: (): Promise<DefaultMailAppStatus> =>
     invoke(HEARTH_COMMANDS.SET_DEFAULT_MAIL_APP),
+
+  /** Returns the current encrypted local mail storage lifecycle status (`ready` | `migrating` | `locked`). */
+  getStorageStatus: (): Promise<StorageStatus> =>
+    invoke(HEARTH_COMMANDS.GET_STORAGE_STATUS),
+
+  /**
+   * Explicitly wipes ONLY the locked local mail cache (+ preview cache), generates a fresh encryption key,
+   * recreates the encrypted DB, restores connected accounts from the OS credential store, and starts resync.
+   * Requires explicit `confirmed === true` from user confirmation.
+   */
+  resetEncryptedMailCache: (
+    confirmed: true,
+  ): Promise<ResetEncryptedMailCacheResult> => {
+    if (confirmed !== true) {
+      return Promise.reject(
+        new Error("resetEncryptedMailCache requires explicit confirmed === true"),
+      );
+    }
+    return invoke(HEARTH_COMMANDS.RESET_ENCRYPTED_MAIL_CACHE, { confirmed });
+  },
+
+  /** Re-attempts unlocking the local encrypted mail cache without modifying any files. */
+  retryUnlockStorage: (): Promise<StorageStatus> =>
+    invoke(HEARTH_COMMANDS.RETRY_UNLOCK_STORAGE),
 
   /** Toggles the native window menu bar visibility on Windows (no-op returning false on macOS). */
   toggleWindowMenu: (): Promise<boolean> =>

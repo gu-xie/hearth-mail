@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -8,9 +8,12 @@ use hearth_classify::{ClassifyResult, ClassifierRouter};
 use hearth_core::config::CONFIG_FILE_NAME;
 use hearth_core::{
     classifier_profile_privacy_badge, default_config_path, draft_profile_privacy_badge,
-    load_or_default_config, save_config, validate_config, AppConfig, ClassifierProfile,
-    ClassifierProfileKind, Database, DraftProfile, DraftProfileKind, InMemorySecretStore,
-    KeychainSecretStore, MailProvider, MailProviderKind, SecretStore, APP_SUPPORT_DIR_NAME,
+    load_or_default_config, needs_encryption_migration, open_or_migrate_encrypted_db_with_secrets,
+    reset_encrypted_database_with_secrets, save_config, validate_config, Account, AppConfig,
+    ClassifierProfile, ClassifierProfileKind, Database, DbOpenStatus, DbUnlockError, DraftProfile,
+    DraftProfileKind, ImapAccountConfig, InMemorySecretStore, KeychainSecretStore, MailProvider,
+    MailProviderKind, MigrationProgress, SecretStore, APP_SUPPORT_DIR_NAME,
+    DB_ENCRYPTION_KEY_SECRET_KEY,
 };
 use hearth_draft::{sqlite_network_log_sink, DraftRouter};
 use hearth_mail_gmail::{
@@ -20,11 +23,71 @@ use hearth_mail_gmail::{
 use hearth_mail_imap::{ImapConfig, ImapProvider};
 use hearth_mail_outlook::OutlookProvider;
 use hearth_ops::{OpEngine, OpEventSink};
+use serde::{Deserialize, Serialize};
 
+use crate::events::{
+    ResetEncryptedMailCacheResult, StorageLifecycleState, StorageStatus, StorageUnlockErrorReason,
+};
 use crate::fake_provider::FakeMailProvider;
 use crate::storage;
 
 const MAX_PRE_CANCELLED_DRAFT_IDS: usize = 64;
+
+/// Internal `SecretStore` key storing non-secret account descriptors (ID, email, provider,
+/// and non-secret IMAP host/port settings — never mail content or passwords) so that
+/// user-confirmed encrypted cache recovery can immediately re-download mail without
+/// requiring the user to sign in again.
+pub const ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY: &str = "hearth.accounts.recovery_manifest";
+
+/// Returns `true` for internal secret-store keys that must never be readable, writable, or
+/// deletable via webview provider-secret IPC (`set_provider_secret` / `has_provider_secret` /
+/// `delete_provider_secret`).
+pub fn is_protected_internal_secret_key(item_key: &str) -> bool {
+    let trimmed = item_key.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    lower == DB_ENCRYPTION_KEY_SECRET_KEY
+        || lower.starts_with("hearth.db.")
+        || lower == ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY
+        || lower.starts_with("hearth.accounts.")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AccountRecoveryManifest {
+    version: u32,
+    accounts: Vec<RecoveredAccountEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RecoveredAccountEntry {
+    id: String,
+    provider: MailProviderKind,
+    email: String,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imap_config: Option<ImapAccountConfig>,
+}
+
+/// Maps `hearth_core::DbUnlockError` to the typed frontend `StorageUnlockErrorReason` and
+/// optional non-secret diagnostic detail.
+pub fn unlock_error_to_status(err: &DbUnlockError) -> StorageStatus {
+    match err {
+        DbUnlockError::KeyMissing => {
+            StorageStatus::locked(StorageUnlockErrorReason::KeyMissing, None)
+        }
+        DbUnlockError::KeyStoreUnavailable(detail) => StorageStatus::locked(
+            StorageUnlockErrorReason::KeyStoreUnavailable,
+            Some(detail.clone()),
+        ),
+        DbUnlockError::WrongKey => {
+            StorageStatus::locked(StorageUnlockErrorReason::WrongKey, None)
+        }
+        DbUnlockError::OpenFailed(detail) => {
+            StorageStatus::locked(StorageUnlockErrorReason::WrongKey, Some(detail.clone()))
+        }
+    }
+}
 
 #[derive(Default)]
 struct DraftCancelInner {
@@ -159,6 +222,7 @@ impl DraftCancelRegistry {
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
+    pub db_path: Option<PathBuf>,
     pub secrets: Arc<dyn SecretStore>,
     pub config_path: PathBuf,
     pub config: Arc<RwLock<AppConfig>>,
@@ -178,6 +242,9 @@ pub struct AppState {
     pub send_dispatcher_notify: Arc<tokio::sync::Notify>,
     allow_quit_with_queued: Arc<AtomicBool>,
     sync_scheduler_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<crate::sync_scheduler::SyncTrigger>>>>,
+    storage_status: Arc<RwLock<StorageStatus>>,
+    runtime_started: Arc<AtomicBool>,
+    recovery_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -194,6 +261,24 @@ impl AppState {
         secrets: Arc<dyn SecretStore>,
         config_path: PathBuf,
         demo_mode: bool,
+    ) -> hearth_core::Result<Self> {
+        Self::with_storage(
+            db,
+            None,
+            secrets,
+            config_path,
+            demo_mode,
+            StorageStatus::ready(false),
+        )
+    }
+
+    fn with_storage(
+        db: Database,
+        db_path: Option<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+        config_path: PathBuf,
+        demo_mode: bool,
+        initial_storage_status: StorageStatus,
     ) -> hearth_core::Result<Self> {
         let initial_config = load_or_default_config(&config_path)?;
         // The Keychain-imported OAuth client (Settings → Accounts & Connections) wins; the
@@ -220,8 +305,10 @@ impl AppState {
         let fake_provider = Arc::new(FakeMailProvider::new());
         let outlook_provider = Arc::new(OutlookProvider::new());
 
+        let is_ready = initial_storage_status.status == StorageLifecycleState::Ready;
         let state = Self {
             db,
+            db_path,
             secrets,
             config_path,
             config: Arc::new(RwLock::new(initial_config)),
@@ -241,12 +328,18 @@ impl AppState {
             send_dispatcher_notify: Arc::new(tokio::sync::Notify::new()),
             allow_quit_with_queued: Arc::new(AtomicBool::new(false)),
             sync_scheduler_tx: Arc::new(Mutex::new(None)),
+            storage_status: Arc::new(RwLock::new(initial_storage_status)),
+            runtime_started: Arc::new(AtomicBool::new(false)),
+            recovery_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
 
-        if demo_mode {
-            state.seed_demo_if_empty()?;
+        if is_ready {
+            if demo_mode {
+                state.seed_demo_if_empty()?;
+            }
+            let _ = storage::ensure_notification_baseline(&state.db, Utc::now());
+            state.sync_account_recovery_manifest();
         }
-        let _ = storage::ensure_notification_baseline(&state.db, Utc::now());
 
         Ok(state)
     }
@@ -254,14 +347,450 @@ impl AppState {
     pub fn from_env() -> hearth_core::Result<Self> {
         let demo_mode = is_demo_mode_env();
         let config_path = resolve_config_path();
+        // Clean up any legacy or crash-orphaned plaintext attachment previews on startup.
+        let _ = crate::attachments::clear_preview_cache();
+
+        if demo_mode {
+            let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+            // In demo mode without an explicit HEARTH_DB_PATH override, stay strictly in memory
+            // so demo runs never touch a user's real encrypted DB or real OS Keychain.
+            let explicit_db_path = std::env::var_os("HEARTH_DB_PATH")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            if let Some(db_path) = explicit_db_path {
+                return Self::from_paths_and_secrets(db_path, secrets, config_path, true);
+            }
+            let db = Database::open_in_memory()?;
+            return Self::with_storage(
+                db,
+                None,
+                secrets,
+                config_path,
+                true,
+                StorageStatus::ready(true),
+            );
+        }
+
+        // Combined Windows first-launch sequence (#178 / PR #184 -> #186):
+        // 1. `resolve_db_path_for_startup()` runs the one-time Windows Roaming -> LocalAppData
+        //    plaintext DB move (no-op on macOS or once `.roaming-migration-v1.done` exists).
+        // 2. `from_paths_and_secrets()` runs the SQLCipher encryption-at-rest startup/migration
+        //    hook right after on the resolved LocalAppData DB path.
         let db_path = resolve_db_path_for_startup();
-        let db = Database::open_file(&db_path)?;
-        let secrets: Arc<dyn SecretStore> = if demo_mode {
-            Arc::new(InMemorySecretStore::new())
-        } else {
-            Self::default_keychain()
+        let secrets = Self::default_keychain();
+        Self::from_paths_and_secrets(db_path, secrets, config_path, false)
+    }
+
+    /// Initializes `AppState` for an explicit `db_path` and injectable `SecretStore`.
+    ///
+    /// Never crashes or panics when an encrypted DB cannot be unlocked; instead starts cleanly
+    /// in `StorageLifecycleState::Locked` with a typed `StorageUnlockErrorReason` while leaving
+    /// the on-disk DB file completely untouched.
+    ///
+    /// When `db_path` needs plaintext->SQLCipher migration (non-demo), starts in
+    /// `StorageLifecycleState::Migrating` with an in-memory placeholder DB so the Tauri window
+    /// can open immediately and render `"Securing your mail on this device…"` if migration takes
+    /// longer than 1 second.
+    pub fn from_paths_and_secrets(
+        db_path: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        config_path: PathBuf,
+        demo_mode: bool,
+    ) -> hearth_core::Result<Self> {
+        if demo_mode {
+            let opened = match open_or_migrate_encrypted_db_with_secrets(
+                &db_path,
+                Arc::clone(&secrets),
+                None,
+            ) {
+                Ok(res) => res,
+                Err(DbUnlockError::KeyMissing | DbUnlockError::WrongKey) => {
+                    // Synthetic demo DB on an explicit temp path with an ephemeral in-memory key store:
+                    // recreate cleanly rather than locking demo mode.
+                    reset_encrypted_database_with_secrets(&db_path, Arc::clone(&secrets))
+                        .map_err(|e| hearth_core::HearthError::Config(e.to_string()))?
+                }
+                Err(err) => {
+                    return Err(hearth_core::HearthError::Config(err.to_string()));
+                }
+            };
+            let encrypted = !matches!(opened.status, DbOpenStatus::PlaintextFallback { .. });
+            return Self::with_storage(
+                opened.db,
+                Some(db_path),
+                secrets,
+                config_path,
+                true,
+                StorageStatus::ready(encrypted),
+            );
+        }
+
+        if needs_encryption_migration(&db_path) {
+            let placeholder = Database::open_in_memory()?;
+            return Self::with_storage(
+                placeholder,
+                Some(db_path),
+                secrets,
+                config_path,
+                false,
+                StorageStatus::migrating(false),
+            );
+        }
+
+        match open_or_migrate_encrypted_db_with_secrets(&db_path, Arc::clone(&secrets), None) {
+            Ok(opened) => {
+                let encrypted = !matches!(opened.status, DbOpenStatus::PlaintextFallback { .. });
+                Self::with_storage(
+                    opened.db,
+                    Some(db_path),
+                    secrets,
+                    config_path,
+                    false,
+                    StorageStatus::ready(encrypted),
+                )
+            }
+            Err(unlock_err) => {
+                tracing::warn!(
+                    reason = unlock_err.reason_code(),
+                    "Local encrypted mail database could not be unlocked; starting in recovery mode"
+                );
+                let placeholder = Database::open_in_memory()?;
+                Self::with_storage(
+                    placeholder,
+                    Some(db_path),
+                    secrets,
+                    config_path,
+                    false,
+                    unlock_error_to_status(&unlock_err),
+                )
+            }
+        }
+    }
+
+    pub fn storage_status(&self) -> StorageStatus {
+        self.storage_status
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
+    pub fn set_storage_status(&self, next: StorageStatus) {
+        let mut guard = self
+            .storage_status
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = next;
+    }
+
+    /// Atomically flips `show_progress` to `true` iff storage is still `Migrating`, returning
+    /// the updated status to emit. Returns `None` without modifying state if migration already
+    /// finished (`Ready` or `Locked`), preventing any TOCTOU overwrite from the 1s timer.
+    pub fn mark_migration_progress_visible(&self) -> Option<StorageStatus> {
+        let mut guard = self
+            .storage_status
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.status != StorageLifecycleState::Migrating {
+            return None;
+        }
+        let next = StorageStatus::migrating(true);
+        *guard = next.clone();
+        Some(next)
+    }
+
+    pub fn is_storage_ready(&self) -> bool {
+        self.storage_status().status == StorageLifecycleState::Ready
+    }
+
+    pub fn is_storage_locked(&self) -> bool {
+        self.storage_status().status == StorageLifecycleState::Locked
+    }
+
+    pub fn is_storage_migrating(&self) -> bool {
+        self.storage_status().status == StorageLifecycleState::Migrating
+    }
+
+    /// Guards DB-backed commands while storage is locked or migrating so nothing reads or writes
+    /// the temporary placeholder handle.
+    pub fn ensure_storage_ready(&self) -> Result<(), String> {
+        match self.storage_status().status {
+            StorageLifecycleState::Ready => Ok(()),
+            StorageLifecycleState::Migrating => {
+                Err("Mail storage is being secured on this device. Please wait a moment.".to_string())
+            }
+            StorageLifecycleState::Locked => {
+                Err("Hearth can't unlock this device's mail cache.".to_string())
+            }
+        }
+    }
+
+    /// Returns `true` exactly once per `AppState` instance to guarantee background runtime
+    /// workers (`SyncScheduler`, `SendDispatcher`, backfill tasks) are only spawned once.
+    pub fn try_mark_runtime_started(&self) -> bool {
+        self.runtime_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Mirrors non-secret account metadata (+ IMAP host/port config) into `SecretStore` so
+    /// user-confirmed recovery can recreate accounts and immediately re-download mail without
+    /// requiring the user to sign in again.
+    pub fn sync_account_recovery_manifest(&self) {
+        if self.demo_mode || !self.is_storage_ready() {
+            return;
+        }
+        let Ok(accounts) = self.db.list_accounts() else {
+            return;
         };
-        Self::with_mode(db, secrets, config_path, demo_mode)
+        if accounts.is_empty() {
+            let _ = self
+                .secrets
+                .delete_secret(ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY);
+            return;
+        }
+        let imap_by_id: HashMap<String, ImapAccountConfig> = self
+            .db
+            .list_imap_account_configs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|cfg| (cfg.account_id.clone(), cfg))
+            .collect();
+        let entries: Vec<RecoveredAccountEntry> = accounts
+            .into_iter()
+            .map(|acc| {
+                let imap_config = imap_by_id.get(&acc.id).cloned().map(|mut cfg| {
+                    cfg.reconnect_required = false;
+                    cfg.reconnect_reason = None;
+                    cfg.failed_auth_timestamps.clear();
+                    cfg
+                });
+                RecoveredAccountEntry {
+                    id: acc.id,
+                    provider: acc.provider,
+                    email: acc.email,
+                    display_name: acc.display_name,
+                    avatar_url: acc.avatar_url,
+                    created_at: acc.created_at,
+                    imap_config,
+                }
+            })
+            .collect();
+        let manifest = AccountRecoveryManifest {
+            version: 1,
+            accounts: entries,
+        };
+        if let Ok(json) = serde_json::to_string(&manifest) {
+            let _ = self
+                .secrets
+                .set_secret(ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY, &json);
+        }
+    }
+
+    /// Restores recorded account rows (and IMAP server configs) from `SecretStore` into a freshly
+    /// recreated encrypted database so sync resumes without re-signing in.
+    pub fn restore_accounts_from_recovery_manifest(&self) -> usize {
+        if self.demo_mode {
+            return 0;
+        }
+        let Ok(Some(raw)) = self
+            .secrets
+            .get_secret(ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY)
+        else {
+            return 0;
+        };
+        let Ok(manifest) = serde_json::from_str::<AccountRecoveryManifest>(&raw) else {
+            return 0;
+        };
+        let now = Utc::now();
+        let mut restored = 0usize;
+        for entry in manifest.accounts {
+            let account = Account {
+                id: entry.id.clone(),
+                provider: entry.provider,
+                email: entry.email,
+                display_name: entry.display_name,
+                avatar_url: entry.avatar_url,
+                sync_cursor: None,
+                last_sync_at: None,
+                created_at: entry.created_at,
+                updated_at: now,
+            };
+            if storage::upsert_account(&self.db, &account).is_ok() {
+                if let Some(mut imap_cfg) = entry.imap_config {
+                    imap_cfg.reconnect_required = false;
+                    imap_cfg.reconnect_reason = None;
+                    imap_cfg.failed_auth_timestamps.clear();
+                    imap_cfg.updated_at = now;
+                    let _ = self.db.upsert_imap_account_config(&imap_cfg);
+                }
+                restored += 1;
+            }
+        }
+        restored
+    }
+
+    /// Executes a pending plaintext->encrypted migration, swaps the live DB handle into `self.db`,
+    /// cleans up legacy plaintext preview cache files under `preview_cache_root`, and returns the
+    /// final `StorageStatus`.
+    pub async fn complete_pending_migration_at(
+        &self,
+        preview_cache_root: &Path,
+        progress: Option<Arc<dyn Fn(MigrationProgress) + Send + Sync>>,
+    ) -> StorageStatus {
+        let _guard = self.recovery_lock.lock().await;
+        if !self.is_storage_migrating() {
+            return self.storage_status();
+        }
+        let Some(db_path) = self.db_path.clone() else {
+            let status = StorageStatus::ready(false);
+            self.set_storage_status(status.clone());
+            return status;
+        };
+        let secrets = Arc::clone(&self.secrets);
+        let open_res = tokio::task::spawn_blocking(move || {
+            let cb = |p: MigrationProgress| {
+                if let Some(ref f) = progress {
+                    f(p);
+                }
+            };
+            let progress_ref: Option<&dyn Fn(MigrationProgress)> =
+                progress.as_ref().map(|_| &cb as &dyn Fn(MigrationProgress));
+            open_or_migrate_encrypted_db_with_secrets(&db_path, secrets, progress_ref)
+        })
+        .await;
+
+        let next_status = match open_res {
+            Ok(Ok(opened)) => {
+                let encrypted = !matches!(opened.status, DbOpenStatus::PlaintextFallback { .. });
+                if let Err(err) = self.db.replace_connection(opened.db) {
+                    tracing::error!(error = %err, "Failed swapping migrated database connection");
+                    StorageStatus::locked(
+                        StorageUnlockErrorReason::WrongKey,
+                        Some(err.to_string()),
+                    )
+                } else {
+                    crate::attachments::clear_memory_preview_cache();
+                    let _ = crate::attachments::clear_preview_cache_at(preview_cache_root);
+                    let _ = storage::ensure_notification_baseline(&self.db, Utc::now());
+                    let status = StorageStatus::ready(encrypted);
+                    self.set_storage_status(status.clone());
+                    self.sync_account_recovery_manifest();
+                    return status;
+                }
+            }
+            Ok(Err(unlock_err)) => {
+                tracing::warn!(
+                    reason = unlock_err.reason_code(),
+                    "Database encryption migration ended in locked state"
+                );
+                unlock_error_to_status(&unlock_err)
+            }
+            Err(join_err) => {
+                tracing::error!(error = %join_err, "Database migration task failed");
+                StorageStatus::locked(
+                    StorageUnlockErrorReason::WrongKey,
+                    Some("Migration worker interrupted.".to_string()),
+                )
+            }
+        };
+
+        self.set_storage_status(next_status.clone());
+        next_status
+    }
+
+    /// Re-attempts opening the existing encrypted database without modifying it or generating a new key.
+    pub async fn retry_unlock_at(&self, preview_cache_root: &Path) -> StorageStatus {
+        let _guard = self.recovery_lock.lock().await;
+        if !self.is_storage_locked() {
+            return self.storage_status();
+        }
+        let Some(db_path) = self.db_path.clone() else {
+            return self.storage_status();
+        };
+        let secrets = Arc::clone(&self.secrets);
+        let open_res = tokio::task::spawn_blocking(move || {
+            open_or_migrate_encrypted_db_with_secrets(&db_path, secrets, None)
+        })
+        .await;
+
+        let next_status = match open_res {
+            Ok(Ok(opened)) => {
+                let encrypted = !matches!(opened.status, DbOpenStatus::PlaintextFallback { .. });
+                if let Err(err) = self.db.replace_connection(opened.db) {
+                    StorageStatus::locked(
+                        StorageUnlockErrorReason::WrongKey,
+                        Some(err.to_string()),
+                    )
+                } else {
+                    crate::attachments::clear_memory_preview_cache();
+                    let _ = crate::attachments::clear_preview_cache_at(preview_cache_root);
+                    let _ = storage::ensure_notification_baseline(&self.db, Utc::now());
+                    let status = StorageStatus::ready(encrypted);
+                    self.set_storage_status(status.clone());
+                    self.sync_account_recovery_manifest();
+                    return status;
+                }
+            }
+            Ok(Err(unlock_err)) => unlock_error_to_status(&unlock_err),
+            Err(_) => StorageStatus::locked(
+                StorageUnlockErrorReason::KeyStoreUnavailable,
+                Some("Unlock retry task interrupted.".to_string()),
+            ),
+        };
+        self.set_storage_status(next_status.clone());
+        next_status
+    }
+
+    /// Explicit, user-confirmed recovery reset: wipes ONLY the local mail database (+ sidecars)
+    /// and attachment preview cache, generates a new encryption key, recreates an encrypted DB,
+    /// swaps `self.db` in place, and restores recorded accounts from `SecretStore` without
+    /// deleting OAuth tokens or IMAP passwords.
+    pub async fn reset_encrypted_mail_cache_at(
+        &self,
+        confirmed: bool,
+        preview_cache_root: &Path,
+    ) -> Result<ResetEncryptedMailCacheResult, String> {
+        if !confirmed {
+            return Err(
+                "Explicit user confirmation is required before resetting the encrypted mail cache."
+                    .to_string(),
+            );
+        }
+        let _guard = self.recovery_lock.lock().await;
+        if !self.is_storage_locked() {
+            return Err(
+                "Encrypted mail cache reset is only available when local storage is locked."
+                    .to_string(),
+            );
+        }
+        let Some(db_path) = self.db_path.clone() else {
+            return Err("No file-backed mail database is configured for reset.".to_string());
+        };
+        let secrets = Arc::clone(&self.secrets);
+        let opened = tokio::task::spawn_blocking(move || {
+            reset_encrypted_database_with_secrets(&db_path, secrets)
+        })
+        .await
+        .map_err(|_| "Encrypted cache reset worker interrupted.".to_string())?
+        .map_err(|e| format!("Could not recreate encrypted mail database: {e}"))?;
+
+        crate::attachments::clear_memory_preview_cache();
+        let _ = crate::attachments::clear_preview_cache_at(preview_cache_root);
+
+        self.db
+            .replace_connection(opened.db)
+            .map_err(|e| format!("Could not activate recovered mail database: {e}"))?;
+
+        let restored_accounts = self.restore_accounts_from_recovery_manifest();
+        let _ = storage::ensure_notification_baseline(&self.db, Utc::now());
+        let status = StorageStatus::ready(true);
+        self.set_storage_status(status.clone());
+        self.sync_account_recovery_manifest();
+
+        Ok(ResetEncryptedMailCacheResult {
+            status,
+            restored_accounts,
+        })
     }
 
     pub fn in_memory_for_test(secrets: Arc<dyn SecretStore>, config_path: PathBuf) -> Self {
@@ -983,6 +1512,300 @@ mod tests {
     }
 
     #[test]
+    fn protected_internal_secret_keys_are_blocked_from_provider_ipc() {
+        assert!(is_protected_internal_secret_key(DB_ENCRYPTION_KEY_SECRET_KEY));
+        assert!(is_protected_internal_secret_key("  HEARTH.DB.ENCRYPTION_KEY "));
+        assert!(is_protected_internal_secret_key("hearth.db.anything"));
+        assert!(is_protected_internal_secret_key(ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY));
+        assert!(is_protected_internal_secret_key("hearth.accounts.meta"));
+
+        assert!(!is_protected_internal_secret_key("hearth.jev"));
+        assert!(!is_protected_internal_secret_key("hearth.openai"));
+        assert!(!is_protected_internal_secret_key("hearth.gmail.acc-1.tokens"));
+    }
+
+    struct FailingSecretStore;
+
+    impl SecretStore for FailingSecretStore {
+        fn get_secret(&self, _item_key: &str) -> hearth_core::Result<Option<String>> {
+            Err(hearth_core::HearthError::SecretStore(
+                "OS credential store locked".to_string(),
+            ))
+        }
+
+        fn set_secret(&self, _item_key: &str, _value: &str) -> hearth_core::Result<()> {
+            Err(hearth_core::HearthError::SecretStore(
+                "OS credential store locked".to_string(),
+            ))
+        }
+
+        fn delete_secret(&self, _item_key: &str) -> hearth_core::Result<()> {
+            Err(hearth_core::HearthError::SecretStore(
+                "OS credential store locked".to_string(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_handles_fresh_upgrade_locked_retry_and_confirmed_recovery_preserving_credentials() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-state-enc-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("hearth.db");
+        let cfg_path = root.join("config.toml");
+        let preview_dir = root.join("previews");
+
+        // 1. Seed a legacy plaintext DB + legacy plaintext preview cache + OAuth/IMAP credentials.
+        let now = Utc::now();
+        {
+            let plain_db = Database::open_file(&db_path).expect("seed plaintext db");
+            storage::upsert_account(
+                &plain_db,
+                &Account {
+                    id: "acc-gmail-1".to_string(),
+                    provider: MailProviderKind::Gmail,
+                    email: "alex@example.com".to_string(),
+                    display_name: Some("Alex".to_string()),
+                    avatar_url: None,
+                    sync_cursor: Some("hist-123".to_string()),
+                    last_sync_at: Some(now),
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .unwrap();
+            storage::upsert_account(
+                &plain_db,
+                &Account {
+                    id: "acc-imap-1".to_string(),
+                    provider: MailProviderKind::Imap,
+                    email: "ops@example.com".to_string(),
+                    display_name: Some("Ops".to_string()),
+                    avatar_url: None,
+                    sync_cursor: Some("1:99".to_string()),
+                    last_sync_at: Some(now),
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .unwrap();
+            plain_db
+                .upsert_imap_account_config(&ImapAccountConfig {
+                    account_id: "acc-imap-1".to_string(),
+                    preset: hearth_core::ImapPreset::Other,
+                    imap_host: "imap.example.com".to_string(),
+                    imap_port: 993,
+                    imap_tls_mode: hearth_core::ImapTlsMode::Tls,
+                    smtp_host: "smtp.example.com".to_string(),
+                    smtp_port: 465,
+                    smtp_tls_mode: hearth_core::ImapTlsMode::Tls,
+                    username: "ops@example.com".to_string(),
+                    reconnect_required: false,
+                    reconnect_reason: None,
+                    failed_auth_timestamps: vec![],
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+        std::fs::create_dir_all(preview_dir.join("legacy-item")).unwrap();
+        std::fs::write(
+            preview_dir.join("legacy-item").join("legacy.txt"),
+            b"LEGACY-PLAINTEXT-PREVIEW",
+        )
+        .unwrap();
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets
+            .set_secret("hearth.gmail.acc-gmail-1.tokens", r#"{"access_token":"synthetic-tok"}"#)
+            .unwrap();
+        secrets
+            .set_secret(
+                &hearth_core::imap_password_secret_key("acc-imap-1"),
+                "synthetic-app-pw",
+            )
+            .unwrap();
+
+        // 2. Startup detects plaintext DB -> enters Migrating state cleanly without blocking.
+        let migrating_state = AppState::from_paths_and_secrets(
+            db_path.clone(),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path.clone(),
+            false,
+        )
+        .expect("startup enters migrating state");
+        assert!(migrating_state.is_storage_migrating());
+        assert!(migrating_state.ensure_storage_ready().is_err());
+
+        // Reset MUST be rejected while migrating, leaving the plaintext DB intact.
+        let migrating_reset_err = migrating_state
+            .reset_encrypted_mail_cache_at(true, &preview_dir)
+            .await
+            .expect_err("reset must be rejected while migrating");
+        assert!(migrating_reset_err.contains("locked"));
+        assert!(migrating_state.is_storage_migrating());
+
+        // Atomic progress visibility flips show_progress while Migrating.
+        let visible = migrating_state
+            .mark_migration_progress_visible()
+            .expect("progress becomes visible while migrating");
+        assert_eq!(visible.status, StorageLifecycleState::Migrating);
+        assert!(visible.show_progress);
+
+        // 3. Complete migration -> encrypted DB swapped in, legacy preview cache deleted, manifest saved.
+        let status = migrating_state
+            .complete_pending_migration_at(&preview_dir, None)
+            .await;
+        assert_eq!(status.status, StorageLifecycleState::Ready);
+        assert!(status.encrypted);
+        assert!(!preview_dir.exists(), "legacy plaintext preview cache must be removed");
+        assert_eq!(migrating_state.db.list_accounts().unwrap().len(), 2);
+        assert!(secrets
+            .get_secret(ACCOUNT_RECOVERY_MANIFEST_SECRET_KEY)
+            .unwrap()
+            .is_some());
+
+        // Late 1s timer tick after Ready MUST be a no-op (never reverts Ready back to Migrating).
+        assert_eq!(migrating_state.mark_migration_progress_visible(), None);
+        assert!(migrating_state.is_storage_ready());
+
+        // Reset MUST be rejected on a healthy Ready DB even with confirmed=true, leaving DB untouched.
+        let ready_db_bytes = std::fs::read(&db_path).unwrap();
+        let ready_reset_err = migrating_state
+            .reset_encrypted_mail_cache_at(true, &preview_dir)
+            .await
+            .expect_err("reset must be rejected when storage is ready");
+        assert!(ready_reset_err.contains("locked"));
+        assert!(migrating_state.is_storage_ready());
+        assert_eq!(migrating_state.db.list_accounts().unwrap().len(), 2);
+        assert_eq!(std::fs::read(&db_path).unwrap(), ready_db_bytes);
+        drop(migrating_state);
+
+        // 4. Simulate KeyStoreUnavailable -> starts cleanly in Locked state without crashing or touching DB.
+        let db_bytes_before = std::fs::read(&db_path).unwrap();
+        let store_err_state = AppState::from_paths_and_secrets(
+            db_path.clone(),
+            Arc::new(FailingSecretStore),
+            cfg_path.clone(),
+            false,
+        )
+        .expect("key store error must not crash startup");
+        assert!(store_err_state.is_storage_locked());
+        assert_eq!(
+            store_err_state.storage_status().unlock_error_reason,
+            Some(StorageUnlockErrorReason::KeyStoreUnavailable)
+        );
+        assert!(store_err_state.ensure_storage_ready().is_err());
+        assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes_before);
+        drop(store_err_state);
+
+        // 5. Simulate KeyMissing (delete DB key only; keep account credentials + manifest intact).
+        let saved_key = secrets
+            .get_secret(DB_ENCRYPTION_KEY_SECRET_KEY)
+            .unwrap()
+            .expect("db key stored");
+        secrets.delete_secret(DB_ENCRYPTION_KEY_SECRET_KEY).unwrap();
+
+        let locked_state = AppState::from_paths_and_secrets(
+            db_path.clone(),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path.clone(),
+            false,
+        )
+        .expect("missing key must not crash startup");
+        assert!(locked_state.is_storage_locked());
+        assert_eq!(
+            locked_state.storage_status().unlock_error_reason,
+            Some(StorageUnlockErrorReason::KeyMissing)
+        );
+        assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes_before);
+        assert!(
+            secrets
+                .get_secret(DB_ENCRYPTION_KEY_SECRET_KEY)
+                .unwrap()
+                .is_none(),
+            "must never generate a new key while encrypted DB exists"
+        );
+
+        // Unconfirmed reset MUST be rejected without touching DB or generating key.
+        let unconfirmed_err = locked_state
+            .reset_encrypted_mail_cache_at(false, &preview_dir)
+            .await
+            .expect_err("unconfirmed reset must fail");
+        assert!(unconfirmed_err.contains("confirmation"));
+        assert!(locked_state.is_storage_locked());
+        assert_eq!(std::fs::read(&db_path).unwrap(), db_bytes_before);
+
+        // Retry unlock while key is restored succeeds without wiping DB.
+        secrets
+            .set_secret(DB_ENCRYPTION_KEY_SECRET_KEY, &saved_key)
+            .unwrap();
+        let retried = locked_state.retry_unlock_at(&preview_dir).await;
+        assert_eq!(retried.status, StorageLifecycleState::Ready);
+        assert!(retried.encrypted);
+        assert_eq!(locked_state.db.list_accounts().unwrap().len(), 2);
+        drop(locked_state);
+
+        // 6. Simulate WrongKey + user-confirmed recovery wipe.
+        secrets
+            .set_secret(DB_ENCRYPTION_KEY_SECRET_KEY, &"11".repeat(32))
+            .unwrap();
+        std::fs::create_dir_all(preview_dir.join("stale")).unwrap();
+        std::fs::write(preview_dir.join("stale").join("a.pdf"), b"PLAINTEXT").unwrap();
+
+        let wrong_key_state = AppState::from_paths_and_secrets(
+            db_path.clone(),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path.clone(),
+            false,
+        )
+        .expect("wrong key must not crash startup");
+        assert!(wrong_key_state.is_storage_locked());
+        assert_eq!(
+            wrong_key_state.storage_status().unlock_error_reason,
+            Some(StorageUnlockErrorReason::WrongKey)
+        );
+
+        let reset = wrong_key_state
+            .reset_encrypted_mail_cache_at(true, &preview_dir)
+            .await
+            .expect("confirmed recovery reset succeeds");
+        assert_eq!(reset.status.status, StorageLifecycleState::Ready);
+        assert!(reset.status.encrypted);
+        assert_eq!(reset.restored_accounts, 2);
+        assert!(!preview_dir.exists(), "preview cache wiped on recovery");
+
+        // Accounts + IMAP configs are restored with sync_cursor cleared for fresh re-download,
+        // and OAuth tokens + IMAP passwords remain completely untouched in SecretStore!
+        let restored = wrong_key_state.db.list_accounts().unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(restored.iter().all(|a| a.sync_cursor.is_none()));
+        assert!(wrong_key_state
+            .db
+            .get_imap_account_config("acc-imap-1")
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            secrets
+                .get_secret("hearth.gmail.acc-gmail-1.tokens")
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"access_token":"synthetic-tok"}"#)
+        );
+        assert_eq!(
+            secrets
+                .get_secret(&hearth_core::imap_password_secret_key("acc-imap-1"))
+                .unwrap()
+                .as_deref(),
+            Some("synthetic-app-pw")
+        );
+
+        drop(wrong_key_state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn windows_local_data_dir_resolves_to_localappdata_hearth_mail_even_without_home() {
         let dir = resolve_local_data_dir_for_platform(
             true,
@@ -1118,6 +1941,344 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&bad_root);
+    }
+
+    fn seed_plaintext_roaming_mailbox(db_path: &Path, marker_text: &str) {
+        let now = Utc::now();
+        let db = Database::open_file(db_path).expect("open plaintext roaming db");
+        storage::upsert_account(
+            &db,
+            &Account {
+                id: "acc-win-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "alex@example.com".to_string(),
+                display_name: Some("Alex".to_string()),
+                avatar_url: None,
+                sync_cursor: Some("cursor-win-1".to_string()),
+                last_sync_at: Some(now),
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        storage::upsert_fetched_threads(
+            &db,
+            &[hearth_core::FetchedThread {
+                thread: hearth_core::Thread {
+                    id: "thr-win-1".to_string(),
+                    account_id: "acc-win-1".to_string(),
+                    provider_thread_id: "g-thr-win-1".to_string(),
+                    subject: format!("Synthetic Roaming Subject {marker_text}"),
+                    snippet: format!("Synthetic snippet {marker_text}"),
+                    participants: vec![hearth_core::EmailAddress {
+                        name: Some("Sender".to_string()),
+                        email: "sender@example.com".to_string(),
+                    }],
+                    category_id: Some("cat-primary".to_string()),
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: false,
+                    needs_reply_source: None,
+                    is_unread: true,
+                    is_starred: false,
+                    is_archived: false,
+                    is_trashed: false,
+                    snoozed_until: None,
+                    last_message_at: now,
+                    message_count: 1,
+                    label_ids: vec!["INBOX".to_string()],
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    classification_source: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                messages: vec![hearth_core::Message {
+                    id: "msg-win-1".to_string(),
+                    thread_id: "thr-win-1".to_string(),
+                    account_id: "acc-win-1".to_string(),
+                    provider_message_id: "g-msg-win-1".to_string(),
+                    from_addr: hearth_core::EmailAddress {
+                        name: Some("Sender".to_string()),
+                        email: "sender@example.com".to_string(),
+                    },
+                    to_addrs: vec![hearth_core::EmailAddress {
+                        name: Some("Alex".to_string()),
+                        email: "alex@example.com".to_string(),
+                    }],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: format!("Synthetic Roaming Subject {marker_text}"),
+                    snippet: format!("Synthetic snippet {marker_text}"),
+                    body_text: Some(format!("Confidential synthetic body {marker_text}")),
+                    body_html: None,
+                    sent_at: now,
+                    is_unread: true,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: vec!["INBOX".to_string()],
+                    created_at: now,
+                }],
+                labels: vec![],
+            }],
+            &[],
+        )
+        .unwrap();
+        db.set_metadata("combined_win_test", marker_text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_combined_roaming_to_local_to_encrypted_first_launch() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-win-combined-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        let preview_dir = root.join("previews");
+        std::fs::create_dir_all(&roaming).unwrap();
+        std::fs::create_dir_all(preview_dir.join("legacy")).unwrap();
+        std::fs::write(preview_dir.join("legacy").join("old.pdf"), b"LEGACY-PLAINTEXT").unwrap();
+
+        let cfg_path = roaming.join(CONFIG_FILE_NAME);
+        std::fs::write(&cfg_path, "[layout]\ntheme = \"dark\"\n").unwrap();
+        let roaming_db = roaming.join("hearth.db");
+        let sentinel = "WIN-COMBINED-SENTINEL-84192";
+        seed_plaintext_roaming_mailbox(&roaming_db, sentinel);
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets
+            .set_secret("hearth.gmail.acc-win-1.tokens", r#"{"access_token":"synthetic-win"}"#)
+            .unwrap();
+
+        // Step 1 (PR #184): Roaming plaintext -> LocalAppData plaintext.
+        let resolved_db =
+            resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(resolved_db, local.join("hearth.db"));
+        assert!(resolved_db.exists());
+        assert!(!roaming_db.exists());
+        assert!(local
+            .join(crate::data_migration::MIGRATION_MARKER_FILE_NAME)
+            .exists());
+        assert!(cfg_path.exists(), "config.toml must remain in Roaming");
+
+        // Step 2 (PR #186): LocalAppData plaintext -> LocalAppData SQLCipher encrypted.
+        let state = AppState::from_paths_and_secrets(
+            resolved_db.clone(),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path.clone(),
+            false,
+        )
+        .expect("startup enters migrating state for moved Local DB");
+        assert!(state.is_storage_migrating());
+
+        let final_status = state
+            .complete_pending_migration_at(&preview_dir, None)
+            .await;
+        assert_eq!(final_status.status, StorageLifecycleState::Ready);
+        assert!(final_status.encrypted);
+        assert!(!preview_dir.exists(), "legacy preview cache must be removed");
+        assert_eq!(state.db.list_accounts().unwrap().len(), 1);
+        let fetched = storage::get_fetched_thread(&state.db, "thr-win-1").unwrap();
+        assert!(fetched.messages[0]
+            .body_text
+            .as_deref()
+            .unwrap()
+            .contains(sentinel));
+        assert_eq!(
+            state.db.get_metadata("combined_win_test").unwrap().as_deref(),
+            Some(sentinel)
+        );
+        drop(state);
+
+        // Verify Local DB on disk is encrypted and contains zero plaintext bytes of the sentinel.
+        assert_eq!(
+            hearth_core::inspect_db_file(&resolved_db).unwrap(),
+            hearth_core::DbFileState::Encrypted
+        );
+        for entry in std::fs::read_dir(&local).unwrap().flatten() {
+            if entry.path().is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                assert!(
+                    !bytes.windows(sentinel.len()).any(|w| w == sentinel.as_bytes()),
+                    "plaintext sentinel leaked in {}",
+                    entry.path().display()
+                );
+            }
+        }
+
+        // Subsequent relaunch: Roaming move is a fast no-op and Local encrypted DB opens immediately.
+        let relaunch_db =
+            resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(relaunch_db, local.join("hearth.db"));
+        let relaunched = AppState::from_paths_and_secrets(
+            relaunch_db,
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path,
+            false,
+        )
+        .expect("relaunch opens Local encrypted DB");
+        assert!(relaunched.is_storage_ready());
+        assert!(relaunched.storage_status().encrypted);
+        assert_eq!(relaunched.db.list_accounts().unwrap().len(), 1);
+        assert_eq!(
+            relaunched
+                .db
+                .get_metadata("combined_win_test")
+                .unwrap()
+                .as_deref(),
+            Some(sentinel)
+        );
+        drop(relaunched);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn windows_combined_migration_resumes_cleanly_after_simulated_kills() {
+        // Scenario A: Kill after Roaming->Local move completes, before encryption starts.
+        // Scenario B: Kill mid-encryption (stale `hearth.db.enc` left on disk) after Roaming->Local move.
+        // Scenario C: Lingering Roaming DB left behind (e.g. AV lock) after Local DB is marked & encrypted.
+        for scenario in ["kill_between_move_and_encrypt", "kill_mid_encrypt", "lingering_roaming_after_encrypt"] {
+            let root = std::env::temp_dir().join(format!(
+                "hearth-win-kill-{scenario}-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+            let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+            let preview_dir = root.join("previews");
+            std::fs::create_dir_all(&roaming).unwrap();
+            let cfg_path = roaming.join(CONFIG_FILE_NAME);
+            let roaming_db = roaming.join("hearth.db");
+            let sentinel = format!("SENTINEL-{scenario}");
+            seed_plaintext_roaming_mailbox(&roaming_db, &sentinel);
+
+            let secrets = Arc::new(InMemorySecretStore::new());
+
+            // Launch 1 runs Roaming -> Local move.
+            let moved_path =
+                resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+            assert_eq!(moved_path, local.join("hearth.db"));
+            assert!(!roaming_db.exists());
+
+            if scenario == "kill_mid_encrypt" {
+                // Simulate SIGKILL mid-sqlcipher_export leaving a truncated staging file.
+                let staging = hearth_core::staging_path(&moved_path);
+                std::fs::write(&staging, b"partial-corrupt-staging-bytes").unwrap();
+            } else if scenario == "lingering_roaming_after_encrypt" {
+                // Finish encryption on Launch 1, then simulate a lingering Roaming copy left by AV lock.
+                let s1 = AppState::from_paths_and_secrets(
+                    moved_path.clone(),
+                    Arc::clone(&secrets) as Arc<dyn SecretStore>,
+                    cfg_path.clone(),
+                    false,
+                )
+                .unwrap();
+                let st = s1.complete_pending_migration_at(&preview_dir, None).await;
+                assert_eq!(st.status, StorageLifecycleState::Ready);
+                assert!(st.encrypted);
+                drop(s1);
+                seed_plaintext_roaming_mailbox(&roaming_db, "STALE-ROAMING-SHOULD-BE-CLEANED");
+            }
+
+            // Relaunch after simulated kill: Roaming move must NOT clobber Local DB.
+            let relaunch_path =
+                resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+            assert_eq!(relaunch_path, local.join("hearth.db"));
+            assert!(
+                !roaming_db.exists(),
+                "scenario {scenario}: Roaming DB must be cleaned up when marker + Local DB exist"
+            );
+
+            let state = AppState::from_paths_and_secrets(
+                relaunch_path.clone(),
+                Arc::clone(&secrets) as Arc<dyn SecretStore>,
+                cfg_path,
+                false,
+            )
+            .expect("relaunch succeeds");
+            if state.is_storage_migrating() {
+                let st = state.complete_pending_migration_at(&preview_dir, None).await;
+                assert_eq!(st.status, StorageLifecycleState::Ready);
+                assert!(st.encrypted);
+            }
+            assert!(state.is_storage_ready());
+            assert!(state.storage_status().encrypted);
+            assert_eq!(state.db.list_accounts().unwrap().len(), 1);
+            assert_eq!(
+                state
+                    .db
+                    .get_metadata("combined_win_test")
+                    .unwrap()
+                    .as_deref(),
+                Some(sentinel.as_str()),
+                "scenario {scenario}: original migrated data must be preserved with zero data loss"
+            );
+            drop(state);
+
+            assert_eq!(
+                hearth_core::inspect_db_file(&relaunch_path).unwrap(),
+                hearth_core::DbFileState::Encrypted
+            );
+            assert!(!hearth_core::staging_path(&relaunch_path).exists());
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn windows_roaming_migration_guards_already_encrypted_roaming_db_without_clobbering() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-win-enc-roaming-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        std::fs::create_dir_all(&roaming).unwrap();
+        let cfg_path = roaming.join(CONFIG_FILE_NAME);
+        let roaming_db = roaming.join("hearth.db");
+
+        // Create an already-encrypted SQLCipher DB directly in Roaming.
+        let secrets = Arc::new(InMemorySecretStore::new());
+        {
+            let opened = open_or_migrate_encrypted_db_with_secrets(
+                &roaming_db,
+                Arc::clone(&secrets) as Arc<dyn SecretStore>,
+                None,
+            )
+            .expect("create encrypted roaming db");
+            opened
+                .db
+                .set_metadata("roaming_enc_guard", "intact")
+                .unwrap();
+        }
+        let roaming_bytes_before = std::fs::read(&roaming_db).unwrap();
+
+        // Roaming-to-Local must refuse unkeyed VACUUM INTO, preserve Roaming byte-for-byte,
+        // and fall back to opening Roaming directly with SQLCipher.
+        let chosen =
+            resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(chosen, roaming_db);
+        assert_eq!(std::fs::read(&roaming_db).unwrap(), roaming_bytes_before);
+        assert!(!local.join("hearth.db").exists());
+
+        let state = AppState::from_paths_and_secrets(
+            chosen,
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path,
+            false,
+        )
+        .expect("encrypted roaming DB opens cleanly with SQLCipher");
+        assert!(state.is_storage_ready());
+        assert!(state.storage_status().encrypted);
+        assert_eq!(
+            state.db.get_metadata("roaming_enc_guard").unwrap().as_deref(),
+            Some("intact")
+        );
+        drop(state);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "macos")]

@@ -487,6 +487,7 @@ pub fn build_connections_health(
 pub async fn get_connections_health(
     state: State<'_, AppState>,
 ) -> Result<ConnectionsHealth, String> {
+    state.ensure_storage_ready()?;
     build_connections_health(&state, Utc::now())
 }
 

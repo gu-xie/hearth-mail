@@ -43,8 +43,8 @@ function setInputValue(input: HTMLInputElement, value: string) {
 let root: ReturnType<typeof createRoot>;
 afterEach(() => {
   act(() => root?.unmount());
-  vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   document.body.replaceChildren();
 });
 
@@ -97,11 +97,11 @@ it("pages local results and opens the 101st without losing the result list", asy
 it("returns to the same search row and offset after a refresh in narrow reader mode", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("innerWidth", 640);
+  vi.useFakeTimers();
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
     fn(0);
     return 1;
   });
-  vi.useFakeTimers();
   root = createRoot(document.body.appendChild(document.createElement("div")));
   const search = vi.fn(async () => Array.from({ length: 60 }, (_, i) => thread(i)));
   const api = { enqueueOp: vi.fn(), undoOp: vi.fn() };

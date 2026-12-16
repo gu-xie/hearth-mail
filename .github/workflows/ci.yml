@@ -78,6 +78,12 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Run encryption timing benchmark
+        env:
+          HEARTH_BENCH_COLD_START_RUNS: "5"
+          HEARTH_BENCH_SYNC_RUNS: "3"
+        run: cargo test -p hearth-core --release --test encryption_bench -- --ignored --nocapture
+
       - name: Run smoke test
         env:
           HEARTH_DEMO_MODE: "1"
@@ -126,6 +132,12 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace
+
+      - name: Run encryption timing benchmark
+        env:
+          HEARTH_BENCH_COLD_START_RUNS: "5"
+          HEARTH_BENCH_SYNC_RUNS: "3"
+        run: cargo test -p hearth-core --release --test encryption_bench -- --ignored --nocapture
 
       - name: Build unsigned Windows NSIS bundle
         shell: pwsh

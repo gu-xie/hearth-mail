@@ -37,6 +37,7 @@ import {
   type SenderRule,
   type SendMessageRequest,
   type SendResult,
+  type StorageStatus,
   type Thread,
   type ListThreadsRequest,
   type UndoQueuedSendResult,
@@ -52,6 +53,7 @@ import {
   BROWSER_DEMO_FETCHED,
   BROWSER_DEMO_NETWORK_LOG,
   BROWSER_DEMO_SENDER_RULES,
+  BROWSER_DEMO_STORAGE_STATUS,
   BROWSER_DEMO_THREADS,
   browserFallbackCancelDraftRequest,
   browserFallbackGenerateDraft,
@@ -116,6 +118,8 @@ import {
   isModalOrPopoverTarget,
 } from "./ui/inbox/useInboxShortcuts";
 import {
+  StorageMigrationOverlay,
+  StorageRecoveryScreen,
   getClassifierProfilePrivacyBadge,
   getDraftProfilePrivacyBadge,
   mergeNetworkLogEntry,
@@ -286,6 +290,11 @@ function MainApp() {
   const tauri = isTauriRuntime();
 
   const [view, setView] = useState<AppView>(() => initialView(tauri));
+  const [storageStatus, setStorageStatus] = useState<StorageStatus>(
+    () => BROWSER_DEMO_STORAGE_STATUS,
+  );
+  const storageStatusRef = useRef<StorageStatus>(storageStatus);
+  storageStatusRef.current = storageStatus;
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>("accounts");
   const [settingsReconnectAccountId, setSettingsReconnectAccountId] = useState<string | null>(null);
   const [settingsOpenSeq, setSettingsOpenSeq] = useState(0);
@@ -677,7 +686,7 @@ function MainApp() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const whatsNew = useWhatsNew({
     enabled: tauri,
-    ready: configReady && startupOnboardingChecked,
+    ready: configReady && startupOnboardingChecked && storageStatus.status === "ready",
     isOnboarding: view === "onboarding",
   });
   const demoUpdateMode = useMemo(() => readDemoUpdateParam(tauri), [tauri]);
@@ -881,119 +890,292 @@ function MainApp() {
     setIsLoadingList(false);
   }, [tauri, loadInboxPages, loadSpamThreads, loadSentThreads, refreshOutbox]);
 
-  useEffect(() => {
+  const reloadLiveAppData = useCallback(async () => {
     if (!tauri) return;
-    let active = true;
-
-    const accountsRequest = hearthApi.listAccounts();
-    const configRequest = hearthApi.getConfig();
-    void loadSpamThreads().catch(() => {});
-    void Promise.allSettled([accountsRequest, hearthApi.listCategories(), loadInboxPages()]).then(([accts, cats, list]) => {
-      if (!active) return;
-      if (accts.status === "fulfilled") {
-        setAccounts(accts.value);
-        const latest = accts.value.map((account) => account.last_sync_at).filter((value): value is string => Boolean(value)).sort().pop();
-        if (latest) setLastSyncedAt(latest);
-        const deadTokens: Record<string, AccountSyncIssue> = {};
-        for (const account of accts.value) {
-          if (account.reconnect_required) {
-            deadTokens[account.id] = {
-              kind: "auth_dead_token",
-              message: account.reconnect_reason ?? null,
-              provider: account.provider,
-              reconnectRequired: true,
-            };
-          }
+    await refreshInboxData();
+    void Promise.resolve(hearthApi.getConfig?.())
+      .then((cfg) => {
+        if (cfg) {
+          setConfig(cfg);
+          setConfigReady(true);
         }
-        if (Object.keys(deadTokens).length > 0) {
-          setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
-        }
-      }
-      if (cats.status === "fulfilled") setCategories(cats.value);
-      setDataIncomplete(accts.status === "rejected" || cats.status === "rejected" || list.status === "rejected");
-      setIsLoadingList(false);
-    });
-
-    void Promise.resolve(hearthApi.listUnresolvedOps?.())
-      .then((ops) => {
-        if (active && Array.isArray(ops)) setUnresolvedOps(ops);
       })
       .catch(() => {});
-    void refreshOutbox();
-    void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
-      .then((status) => {
-        if (active && status && typeof status.hearth_oauth_available === "boolean") {
-          setHearthOAuthAvailable(status.hearth_oauth_available);
-        }
+    void Promise.resolve(hearthApi.listNetworkLog?.(200))
+      .then((logs) => {
+        if (Array.isArray(logs)) setNetworkEntries(logs);
+      })
+      .catch(() => {});
+    void Promise.resolve(hearthApi.listSenderRules?.())
+      .then((rows) => {
+        if (Array.isArray(rows)) setSenderRules(rows);
+      })
+      .catch(() => {});
+    void Promise.resolve(hearthApi.listSenderBundlePrefs?.())
+      .then((rows) => {
+        if (Array.isArray(rows) && rows.length > 0) setSenderBundlePrefs(rows);
+      })
+      .catch(() => {});
+    void Promise.resolve(hearthApi.listUnresolvedOps?.())
+      .then((ops) => {
+        if (Array.isArray(ops)) setUnresolvedOps(ops);
       })
       .catch(() => {});
     void Promise.resolve(hearthApi.getConnectionsHealth?.())
       .then((health) => {
-        if (!active || !health) return;
+        if (!health) return;
         if (typeof health.gmail_client?.hearth_oauth_available === "boolean") {
           setHearthOAuthAvailable(health.gmail_client.hearth_oauth_available);
         }
-        const deadTokens: Record<string, AccountSyncIssue> = {};
-        for (const acctHealth of health.accounts ?? []) {
-          const isDeadToken =
-            Boolean(acctHealth.reconnect_required) ||
-            acctHealth.token === "reconnect_required" ||
-            (acctHealth.provider === "gmail" &&
-              (acctHealth.token === "expired" || acctHealth.token === "missing")) ||
-            (acctHealth.provider === "imap" && acctHealth.token === "missing");
-          if (isDeadToken) {
-            deadTokens[acctHealth.account_id] = {
-              kind: "auth_dead_token",
-              message: acctHealth.reconnect_reason ?? acctHealth.detail ?? null,
-              provider: acctHealth.provider,
-              reconnectRequired: true,
-            };
-          }
-        }
-        if (Object.keys(deadTokens).length > 0) {
-          setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
-        }
       })
       .catch(() => {});
+  }, [tauri, refreshInboxData]);
 
-    void configRequest.then((cfg) => {
-      if (active) { setConfig(cfg); setConfigReady(true); }
-    }).catch(() => {});
-    void Promise.all([accountsRequest, configRequest])
-      .then(([accts, cfg]) => {
-        if (active && shouldShowFirstRun(cfg, accts)) setView("onboarding");
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setStartupOnboardingChecked(true);
-      });
-    void hearthApi.listNetworkLog(200).then((logs) => {
-      if (active) setNetworkEntries(logs);
-    }).catch(() => {});
-    void hearthApi.listSenderRules().then((rows) => {
-      if (active) setSenderRules(rows);
-    }).catch(() => {});
-    void hearthApi.listAccountTabSources().then((rows) => {
-      if (!active) return;
-      const map: Record<string, AccountTabSource> = {};
-      for (const item of rows) {
-        map[item.account_id] = item.tab_source;
-      }
-      setAccountTabSources(map);
-    }).catch(() => {});
-    void hearthApi.listSenderBundlePrefs().then((rows) => {
-      if (active && rows.length > 0) setSenderBundlePrefs(rows);
-    }).catch(() => {});
+  const handleConfirmStorageReset = useCallback(async () => {
+    const result = await hearthApi.resetEncryptedMailCache(true);
+    const next = result.status;
+    storageStatusRef.current = next;
+    setStorageStatus(next);
+    if (next.status !== "ready") {
+      throw new Error(
+        next.detail?.trim() ||
+          "Hearth Mail could not unlock the new encrypted mail cache.",
+      );
+    }
+    setView("inbox");
+    setDataIncomplete(false);
+    setStartupOnboardingChecked(true);
+    await reloadLiveAppData();
+  }, [reloadLiveAppData]);
+
+  const handleRetryStorageUnlock = useCallback(async () => {
+    const next = await hearthApi.retryUnlockStorage();
+    storageStatusRef.current = next;
+    setStorageStatus(next);
+    if (next.status === "ready") {
+      setView("inbox");
+      setDataIncomplete(false);
+      setStartupOnboardingChecked(true);
+      await reloadLiveAppData();
+      return;
+    }
+    if (next.status === "locked") {
+      throw new Error(
+        next.detail?.trim() ||
+          "Still unable to unlock this device's mail cache.",
+      );
+    }
+  }, [reloadLiveAppData]);
+
+  useEffect(() => {
+    if (!tauri) return;
+    let active = true;
 
     const unlisteners: Array<() => void> = [];
-    const register = (promise: Promise<() => void>) => {
-      void promise
+    const register = (promise: Promise<() => void>): Promise<void> =>
+      promise
         .then((fn) => {
           if (active) unlisteners.push(fn);
           else fn();
         })
         .catch(() => {});
+
+    const configRequest = hearthApi.getConfig();
+    void configRequest
+      .then((cfg) => {
+        if (active) {
+          setConfig(cfg);
+          setConfigReady(true);
+        }
+      })
+      .catch(() => {});
+
+    let initialQueriesStarted = false;
+    let receivedStorageEvent = false;
+
+    const startInitialLiveQueries = () => {
+      if (!active || initialQueriesStarted) return;
+      initialQueriesStarted = true;
+
+      const accountsRequest = hearthApi.listAccounts();
+      void loadSpamThreads().catch(() => {});
+      void Promise.allSettled([
+        accountsRequest,
+        hearthApi.listCategories(),
+        loadInboxPages(),
+      ]).then(([accts, cats, list]) => {
+        if (!active) return;
+        if (accts.status === "fulfilled") {
+          setAccounts(accts.value);
+          const latest = accts.value
+            .map((account) => account.last_sync_at)
+            .filter((value): value is string => Boolean(value))
+            .sort()
+            .pop();
+          if (latest) setLastSyncedAt(latest);
+          const deadTokens: Record<string, AccountSyncIssue> = {};
+          for (const account of accts.value) {
+            if (account.reconnect_required) {
+              deadTokens[account.id] = {
+                kind: "auth_dead_token",
+                message: account.reconnect_reason ?? null,
+                provider: account.provider,
+                reconnectRequired: true,
+              };
+            }
+          }
+          if (Object.keys(deadTokens).length > 0) {
+            setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+          }
+        }
+        if (cats.status === "fulfilled") setCategories(cats.value);
+        setDataIncomplete(
+          accts.status === "rejected" ||
+            cats.status === "rejected" ||
+            list.status === "rejected",
+        );
+        setIsLoadingList(false);
+      });
+
+      void Promise.resolve(hearthApi.listUnresolvedOps?.())
+        .then((ops) => {
+          if (active && Array.isArray(ops)) setUnresolvedOps(ops);
+        })
+        .catch(() => {});
+      void refreshOutbox();
+      void Promise.resolve(hearthApi.getGmailOAuthClientStatus?.())
+        .then((status) => {
+          if (
+            active &&
+            status &&
+            typeof status.hearth_oauth_available === "boolean"
+          ) {
+            setHearthOAuthAvailable(status.hearth_oauth_available);
+          }
+        })
+        .catch(() => {});
+      void Promise.resolve(hearthApi.getConnectionsHealth?.())
+        .then((health) => {
+          if (!active || !health) return;
+          if (
+            typeof health.gmail_client?.hearth_oauth_available === "boolean"
+          ) {
+            setHearthOAuthAvailable(health.gmail_client.hearth_oauth_available);
+          }
+          const deadTokens: Record<string, AccountSyncIssue> = {};
+          for (const acctHealth of health.accounts ?? []) {
+            const isDeadToken =
+              Boolean(acctHealth.reconnect_required) ||
+              acctHealth.token === "reconnect_required" ||
+              (acctHealth.provider === "gmail" &&
+                (acctHealth.token === "expired" ||
+                  acctHealth.token === "missing")) ||
+              (acctHealth.provider === "imap" &&
+                acctHealth.token === "missing");
+            if (isDeadToken) {
+              deadTokens[acctHealth.account_id] = {
+                kind: "auth_dead_token",
+                message:
+                  acctHealth.reconnect_reason ?? acctHealth.detail ?? null,
+                provider: acctHealth.provider,
+                reconnectRequired: true,
+              };
+            }
+          }
+          if (Object.keys(deadTokens).length > 0) {
+            setSyncFailures((prev) => ({ ...prev, ...deadTokens }));
+          }
+        })
+        .catch(() => {});
+
+      void Promise.all([accountsRequest, configRequest])
+        .then(([accts, cfg]) => {
+          if (
+            active &&
+            storageStatusRef.current.status === "ready" &&
+            shouldShowFirstRun(cfg, accts)
+          ) {
+            setView("onboarding");
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setStartupOnboardingChecked(true);
+        });
+      void hearthApi
+        .listNetworkLog(200)
+        .then((logs) => {
+          if (active) setNetworkEntries(logs);
+        })
+        .catch(() => {});
+      void hearthApi
+        .listSenderRules()
+        .then((rows) => {
+          if (active) setSenderRules(rows);
+        })
+        .catch(() => {});
+      void hearthApi
+        .listAccountTabSources()
+        .then((rows) => {
+          if (!active) return;
+          const map: Record<string, AccountTabSource> = {};
+          for (const item of rows) {
+            map[item.account_id] = item.tab_source;
+          }
+          setAccountTabSources(map);
+        })
+        .catch(() => {});
+      void hearthApi
+        .listSenderBundlePrefs()
+        .then((rows) => {
+          if (active && rows.length > 0) setSenderBundlePrefs(rows);
+        })
+        .catch(() => {});
     };
+
+    // Attach the STORAGE_STATUS listener BEFORE querying get_storage_status so a
+    // fast migrating -> ready transition can never be missed between the two calls.
+    const storageListenerAttached = register(
+      listenHearthEvent(HEARTH_EVENTS.STORAGE_STATUS, (next) => {
+        if (!active || !next || typeof next.status !== "string") return;
+        receivedStorageEvent = true;
+        const prevStatus = storageStatusRef.current.status;
+        storageStatusRef.current = next;
+        setStorageStatus(next);
+        if (next.status === "ready") {
+          setView("inbox");
+          setDataIncomplete(false);
+          if (!initialQueriesStarted) {
+            startInitialLiveQueries();
+          } else if (prevStatus !== "ready") {
+            void reloadLiveAppData();
+          }
+        }
+      }),
+    );
+
+    void (async () => {
+      await storageListenerAttached;
+      if (!active) return;
+      let queried: StorageStatus | null = null;
+      try {
+        const res = await Promise.resolve(hearthApi.getStorageStatus?.());
+        if (res && typeof res.status === "string") {
+          queried = res;
+        }
+      } catch {
+        // Legacy test harnesses that do not stub get_storage_status default to ready.
+      }
+      if (!active) return;
+      if (!receivedStorageEvent) {
+        const effective = queried ?? BROWSER_DEMO_STORAGE_STATUS;
+        storageStatusRef.current = effective;
+        setStorageStatus(effective);
+      }
+      if (storageStatusRef.current.status === "ready") {
+        startInitialLiveQueries();
+      }
+    })();
 
     // Progressive sync announces threads in bursts (one event per thread per batch); coalesce
     // them into one inbox reload per burst instead of one per thread.
@@ -1349,7 +1531,7 @@ function MainApp() {
         unlisten();
       }
     };
-  }, [tauri, refreshInboxData, loadSentThreads, refreshOutbox, showSendDelayToast]);
+  }, [tauri, refreshInboxData, reloadLiveAppData, loadSentThreads, refreshOutbox, showSendDelayToast]);
 
   const checkForUpdatesNow = updater.checkNow;
   const openWhatsNewForVersion = whatsNew.openForVersion;
@@ -2770,6 +2952,17 @@ function MainApp() {
       />
   ) : null;
 
+  if (tauri && storageStatus.status === "locked") {
+    return (
+      <StorageRecoveryScreen
+        reason={storageStatus.unlock_error_reason}
+        detail={storageStatus.detail}
+        onConfirmReset={handleConfirmStorageReset}
+        onRetryUnlock={handleRetryStorageUnlock}
+      />
+    );
+  }
+
   return (
     <>
       {secondaryView}
@@ -2826,6 +3019,7 @@ function MainApp() {
         onLoadOlderThreads={loadOlderThreads}
         searchThreads={showDemoData ? undefined : searchLocalThreads}
         shortcutsEnabled={
+          storageStatus.status === "ready" &&
           view === "inbox" &&
           !composeOpen &&
           !replyTarget &&
@@ -3209,6 +3403,13 @@ function MainApp() {
 
       {/* Top-level modal overlays rendered outside the inbox wrapper so they stay visible over Settings and other views. */}
       <div className="app-overlay-root" data-overlay-root="">
+        {tauri && (
+          <StorageMigrationOverlay
+            active={storageStatus.status === "migrating"}
+            immediate={storageStatus.show_progress}
+            message={storageStatus.message}
+          />
+        )}
         {effectiveUpdateStatus && shouldShowUpdatePill(effectiveUpdateStatus, config) && (
           <UpdateSheet
             open={updateSheetOpen}

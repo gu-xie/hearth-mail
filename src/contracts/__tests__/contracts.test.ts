@@ -31,8 +31,11 @@ import {
   type OpQueueItem,
   type OpStatusEvent,
   type QuitRequestedWithInFlightEvent,
+  type ResetEncryptedMailCacheResult,
   type SenderBundlePref,
   type SenderRule,
+  type StorageStatus,
+  type StorageUnlockErrorReason,
   type SyncErrorKind,
   type SyncProgressEvent,
   type WindowConfig,
@@ -563,6 +566,49 @@ describe("Hearth Mail Phase 0 contracts", () => {
     expect(sources.google_people[0].eligible).toBe(true);
     expect(sources.google_people[0].saved_contacts_granted).toBe(false);
     expect(sources.google_contacts_reconnect_prompt.should_show).toBe(true);
+  });
+
+  it("exposes encrypted local storage status, recovery reset, and retry unlock contracts", async () => {
+    expect(HEARTH_COMMANDS.GET_STORAGE_STATUS).toBe("get_storage_status");
+    expect(HEARTH_COMMANDS.RESET_ENCRYPTED_MAIL_CACHE).toBe(
+      "reset_encrypted_mail_cache",
+    );
+    expect(HEARTH_COMMANDS.RETRY_UNLOCK_STORAGE).toBe("retry_unlock_storage");
+    expect(HEARTH_EVENTS.STORAGE_STATUS).toBe("hearth://storage-status");
+    expect(typeof hearthApi.getStorageStatus).toBe("function");
+    expect(typeof hearthApi.resetEncryptedMailCache).toBe("function");
+    expect(typeof hearthApi.retryUnlockStorage).toBe("function");
+
+    await expect(
+      hearthApi.resetEncryptedMailCache(false as unknown as true),
+    ).rejects.toThrow("confirmed");
+
+    const reasons: StorageUnlockErrorReason[] = [
+      "key_missing",
+      "key_store_unavailable",
+      "wrong_key",
+    ];
+    expect(reasons).toHaveLength(3);
+
+    const locked: StorageStatus = {
+      status: "locked",
+      encrypted: true,
+      show_progress: false,
+      message: null,
+      unlock_error_reason: "key_missing",
+      detail: "Key not found in credential store",
+    };
+    const resetResult: ResetEncryptedMailCacheResult = {
+      status: {
+        status: "ready",
+        encrypted: true,
+        show_progress: false,
+      },
+      restored_accounts: 2,
+    };
+    expect(locked.unlock_error_reason).toBe("key_missing");
+    expect(resetResult.restored_accounts).toBe(2);
+    expect(resetResult.status.status).toBe("ready");
   });
 
   it("exposes WindowConfig and quit-requested-with-in-flight event contracts", () => {

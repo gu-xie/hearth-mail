@@ -1090,3 +1090,24 @@ export interface DefaultMailAppStatus {
   current_handler_name: string | null;
   current_handler_id: string | null;
 }
+
+export type StorageLifecycleState = "ready" | "migrating" | "locked";
+
+export type StorageUnlockErrorReason =
+  | "key_missing"
+  | "key_store_unavailable"
+  | "wrong_key";
+
+export interface StorageStatus {
+  status: StorageLifecycleState;
+  encrypted: boolean;
+  show_progress: boolean;
+  message?: string | null;
+  unlock_error_reason?: StorageUnlockErrorReason | null;
+  detail?: string | null;
+}
+
+export interface ResetEncryptedMailCacheResult {
+  status: StorageStatus;
+  restored_accounts: number;
+}
