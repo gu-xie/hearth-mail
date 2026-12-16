@@ -9,6 +9,7 @@ pub mod error;
 pub mod mime_builder;
 pub mod outbox;
 pub mod privacy;
+pub mod profile_portability;
 pub mod secrets;
 pub mod send_queue;
 pub mod snippet;
@@ -96,6 +97,11 @@ pub use outbox::{
     NewSendIntent, SendIntent, SendIntentStatus,
 };
 pub use privacy::{classify_endpoint_privacy, offline_privacy_badge};
+pub use profile_portability::{
+    collect_referenced_keychain_items, export_settings_profile, import_settings_profile,
+    reject_secret_fields_in_toml, ExportedSettingsProfile, PortableSettingsProfile,
+    ProfilePortabilitySummary, PORTABLE_PROFILE_FILENAME, PORTABLE_PROFILE_FORMAT_VERSION,
+};
 pub use secrets::{
     imap_password_secret_key, normalize_app_password, redact_secret, InMemorySecretStore,
     KeychainSecretStore,

@@ -264,9 +264,12 @@ Computed strictly from the provider URL (never user-chosen):
 | `list_pending_send_intents` | `() -> Vec<SendIntent>` | `hearthApi.listPendingSendIntents()` |
 | `classify_thread` | `(req: ClassifyThreadRequest) -> DecisionResponse` | `hearthApi.classifyThread(req)` |
 | `check_classifier_health` | `(profile_id: Option<String>) -> ProviderHealth` | `hearthApi.checkClassifierHealth(profileId)` |
+| `test_classify_sample` | `(req: TestClassifySampleRequest) -> TestClassifySampleResult` (`src-tauri/src/classifier_lab.rs`; ephemeral synthetic/pasted sample + side-by-side compare, zero DB mutations, logs remote calls to `network_log`) | `hearthApi.testClassifySample(req)` |
 | `generate_draft` | `(req: DraftRequest) -> DraftResponse` | `hearthApi.generateDraft(req)` |
 | `get_config` | `() -> AppConfig` | `hearthApi.getConfig()` |
 | `save_config` | `(config: AppConfig) -> AppConfig` | `hearthApi.saveConfig(config)` |
+| `export_settings_profile` | `() -> ExportedSettingsProfile` (`src-tauri/src/profile_portability.rs`; exports `hearth-profile.toml` without secrets, zero network calls) | `hearthApi.exportSettingsProfile()` |
+| `import_settings_profile` | `(toml_content: String) -> ImportSettingsProfileResult` (`src-tauri/src/profile_portability.rs`; rejects secret fields, preserves machine-local `onboarding`/`window`/`updates`, zero network calls) | `hearthApi.importSettingsProfile(tomlContent)` |
 | `get_privacy_badge` | `(url: String) -> PrivacyBadge` | `hearthApi.getPrivacyBadge(url)` |
 | `list_network_log` | `(limit: Option<u32>) -> Vec<NetworkLogEntry>` | `hearthApi.listNetworkLog(limit)` |
 | `set_provider_secret` | `(item_key: String, value: String) -> ()` | `hearthApi.setProviderSecret(itemKey, value)` |
