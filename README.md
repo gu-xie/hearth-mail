@@ -27,18 +27,19 @@
   <img src="docs/images/hearth-main.png" alt="Hearth Mail inbox with split categories" width="960" />
 </p>
 
-Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React. It syncs straight from your computer to your mail provider and stores your mail locally. AI sorting and drafting can run on your own machine or your local network, or in the cloud only if you opt in. Every outbound request is logged so you can see what left your computer.
+Hearth Mail is a desktop email client built with Tauri 2, Rust, SQLite and React. It syncs straight from your computer to your mail provider and stores your mail in an encrypted local database. AI sorting and drafting can run on your own machine or your local network, or in the cloud only if you opt in. Every outbound request is logged so you can see what left your computer.
 
 ## Features
 
 - **Split inbox.** Gmail's own tabs (Primary, Social, Promotions, Updates, Forums), with Updates split into Receipts, Shipping, Security and Notifications. **Needs Reply** collects threads waiting on you from every category. New mail appears at the top of the list and pushes older mail down.
-- **Keyboard-first.** Single keys for triage, local search (`/`), a command palette (`⌘K` / `Ctrl+K`), multi-select, and pop-out windows for threads and compose.
-- **Write and reply.** Rich-text compose, per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing.
-- **Sent, Outbox and undo send.** Sent mail and messages waiting to go out share one view. After you press Send, a message waits 10 seconds by default so you can undo it. You can set the delay from Off to 5 minutes.
+- **Keyboard-first.** Single keys for triage, local search (`/` or `Ctrl+F` on Windows), a command palette (`⌘K` / `Ctrl+K`), multi-select, and pop-out windows for threads and compose.
+- **Write and reply.** Rich-text compose with a `/` slash menu (AI, Format and Insert commands), per-account signatures, recipient suggestions from your synced mail and Google contacts, and a **Drafts** view. Forwarded originals and quoted replies start folded so you can focus on what you're writing.
+- **Sent, Outbox and undo send.** Sent mail and messages waiting to go out share one view. After you press Send, a message waits 10 seconds by default so you can undo it (returning the message to Drafts and reopening the composer). You can set the delay from Off to 5 minutes.
 - **AI sorting and drafting (optional).** Sorting runs on a model on your computer, a server on your network, or a cloud provider you choose. In the editor, AI suggests text as you type (press `Tab` to accept or `Esc` to dismiss), and `⌘J` / `Ctrl+J` (or the selection toolbar: **Shorten**, **Friendlier**, **Fix grammar**, **Custom…**) asks AI to rewrite or shorten. Every AI change is shown inline for review before it is kept. AI never sends mail.
 - **Default mail app.** Set Hearth Mail as your default mail app, and `mailto:` links open a pre-filled compose window.
 - **Updates with release notes.** Signed automatic updates show the release notes before you install, and a one-time **What's new** appears after updating.
 - **Privacy you can inspect.** **What Left My Mac** (called **What Left My PC** on Windows) logs every outbound request live.
+- **Native on macOS and Windows.** Overlay title bar with vibrancy on macOS; slim custom title bar with caption buttons, Windows 11 Mica backdrop, an `Alt`-toggled menu bar (`File`, `Edit`, `View`, `Window`, `Help`), system tray hide-on-close, and Windows High Contrast (`forced-colors`) support on Windows.
 
 ## Download
 
@@ -55,7 +56,7 @@ Get the latest version from [GitHub Releases](https://github.com/gu-xie/hearth-m
 
 **Windows:** run the installer. Windows SmartScreen may show "Windows protected your PC" while the app is new. Click **More info**, check the publisher, then click **Run anyway**.
 
-Once installed, Hearth Mail checks for updates on its own. You can also use **Check for Updates…** in the menu bar (**Hearth Mail** on macOS, **Edit** on Windows) or open **Settings → Updates**.
+Once installed, Hearth Mail checks for updates on its own. You can also use **Check for Updates…** in the menu bar (**Hearth Mail** on macOS, **Help** on Windows — press `Alt` to show the menu bar) or open **Settings → Updates**.
 
 ## Connect your accounts
 
@@ -68,8 +69,9 @@ Setup starts by asking for your mail provider. Hearth Mail connects directly to 
 
 ## Privacy
 
-- **Your mail stays on your device.** Mail, drafts, signatures, contacts and the search index are stored in a local SQLite database: `~/Library/Application Support/Hearth Mail/` on macOS and `%APPDATA%\Hearth Mail` on Windows.
-- **Passwords and tokens are stored by the operating system:** macOS Keychain, or Windows Credential Manager.
+- **Your mail stays on your device.** Mail, drafts, signatures, contacts and the search index are stored in a local SQLite database: `~/Library/Application Support/Hearth Mail/` on macOS and `%LOCALAPPDATA%\Hearth Mail\` on Windows (`config.toml` stays in `%APPDATA%\Hearth Mail\` on Windows).
+- **Encrypted at rest.** Mail stored on your device is encrypted with SQLCipher using a key kept in macOS Keychain, or Windows Credential Manager on Windows. This is set up automatically with no passphrase to manage.
+- **Credentials and keys are stored by the operating system:** OAuth tokens, app passwords, optional AI API keys and the local database encryption key are stored in macOS Keychain, or Windows Credential Manager on Windows.
 - **Hearth runs no mail servers.** Mail syncs between your computer and your provider.
 - **AI is optional and local by default.** If you point Hearth at a cloud AI provider with your own key, the mail text needed for sorting or drafting goes to that provider. Every AI endpoint shows a badge for where it runs ("Stays on this Mac" / "Stays on this PC", "Stays on your network" or "External Cloud"), and the composer always shows where AI requests go. **Local-only mode** blocks cloud AI and update checks.
 - **No telemetry.** No analytics, tracking or ads.
@@ -80,7 +82,7 @@ Full details: [Privacy Policy](https://hearthmail.app/privacy.html).
 
 ## Keyboard shortcuts
 
-Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+J`, `Ctrl+,`).
+Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `⌘` (for example `Ctrl+K`, `Ctrl+N`, `Ctrl+Enter`, `Ctrl+J`, `Ctrl+,`), plus `Ctrl+F` for search, `F5` to sync, `Menu` or `Shift+F10` for the thread context menu, and `Alt` to toggle the menu bar.
 
 | Action | Shortcut |
 |---|---|
@@ -92,11 +94,14 @@ Press `?` in the app to see all shortcuts. On Windows, use `Ctrl` in place of `�
 | Star / mark read or unread | `S` / `U` |
 | Select thread / select all in view | `X` / `⌘A` |
 | Undo last action | `Z` |
-| Search | `/` |
+| Search | `/` (or `Ctrl+F` on Windows) |
+| Sync now | `⌘R` (`Ctrl+R` or `F5` on Windows) |
 | Command palette | `⌘K` |
 | Go to Inbox / Archived / Starred / Drafts | `G` then `I` / `A` / `S` / `D` |
 | Send | `⌘↵` |
 | Ask AI (in compose) | `⌘J` |
+| Zoom in / out / reset | `⌘+` / `⌘-` / `⌘0` (`Ctrl+=` / `Ctrl+-` / `Ctrl+Numpad0` or `Ctrl+Shift+0` on Windows) |
+| Thread context menu (Windows) | `Menu` or `Shift+F10` |
 | Settings | `⌘,` |
 
 ## Build from source
