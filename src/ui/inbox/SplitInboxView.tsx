@@ -998,7 +998,7 @@ export function SplitInboxView({
       // Guard against duplicate or stale rapid inputs targeting an already-transitioned thread.
       if (
         (kind === "archive" && (liveThread.is_archived || inTurnRemovedIdsRef.current.has(liveThread.id))) ||
-        (kind === "unarchive" && !liveThread.is_archived) ||
+        (kind === "unarchive" && (!liveThread.is_archived || inTurnRemovedIdsRef.current.has(liveThread.id))) ||
         (kind === "trash" && (liveThread.is_trashed || inTurnRemovedIdsRef.current.has(liveThread.id)))
       ) {
         return;
@@ -1065,10 +1065,8 @@ export function SplitInboxView({
             setHeldReaderThread(null);
             setReaderBurstTransition(true);
           }, READER_BURST_SETTLE_MS);
-        } else if (nextLiveId === null || options?.batch) {
-          flushReaderBurst(true);
         } else {
-          setReaderBurstTransition(false);
+          flushReaderBurst(true);
         }
       }
 
@@ -2123,6 +2121,7 @@ export function SplitInboxView({
 
   const handleSwitchUpdatesSubCategory = useCallback(
     (subCategoryId: string) => {
+      flushReaderBurst(true);
       manuallyMarkedUnreadRef.current = null;
       dispatch({
         type: "SET_SUB_CATEGORY",
@@ -2133,7 +2132,7 @@ export function SplitInboxView({
         onFolderChange?.("inbox", state.accountId);
       }
     },
-    [allCategories, state.folder, state.accountId, onFolderChange],
+    [allCategories, state.folder, state.accountId, onFolderChange, flushReaderBurst],
   );
 
   const handleCycleUpdatesSubCategory = useCallback(

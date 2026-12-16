@@ -205,7 +205,13 @@ function engageHoverLock(list: HTMLElement, source: TriageInputSource): void {
     // Safety fallback so pointer-triggered shift lock always releases even if no rows glide.
     hoverLockFallbackTimer = window.setTimeout(() => {
       hoverLockFallbackTimer = null;
-      if (hoverLockMode === "shifting" && activeGlides.size === 0) {
+      for (const el of Array.from(activeGlides.keys())) {
+        if (!el.isConnected) activeGlides.delete(el);
+      }
+      if (
+        hoverLockMode === "shifting" &&
+        (activeGlides.size === 0 || (glideRafId === null && pendingFlipFrame === null))
+      ) {
         releaseTriageHoverLock();
       }
     }, GLIDE_DURATION_NORMAL_MS + 60);
@@ -455,6 +461,14 @@ export function clearTriageMotion(list?: HTMLElement | null): void {
 
   const target =
     list === undefined ? (typeof document !== "undefined" ? document : null) : list;
+
+  // Always clear all tracked glides (including rows already detached by React before
+  // useLayoutEffect runs) because stopGlideLoop() stops the single global rAF loop.
+  for (const el of Array.from(activeGlides.keys())) {
+    finishGlideForElement(el);
+  }
+  activeGlides.clear();
+
   if (target) {
     if (target instanceof HTMLElement) {
       releaseTriageHoverLock(target);
@@ -462,7 +476,6 @@ export function clearTriageMotion(list?: HTMLElement | null): void {
       releaseTriageHoverLock();
     }
     for (const el of target.querySelectorAll<HTMLElement>("[data-thread-id]")) {
-      activeGlides.delete(el);
       const timer = returnCleanupTimers.get(el);
       if (timer !== undefined && typeof window !== "undefined") {
         window.clearTimeout(timer);
@@ -475,7 +488,6 @@ export function clearTriageMotion(list?: HTMLElement | null): void {
       el.style.removeProperty("--return-opacity");
     }
   } else {
-    activeGlides.clear();
     releaseTriageHoverLock();
   }
 
@@ -522,7 +534,11 @@ export function animateArchive(id: string, options: AnimateArchiveOptions = {}):
   const burst = options.burst ?? noteTriageBurst();
 
   if (isReduced) {
-    engageHoverLock(list, source);
+    // Under reduced motion no rows glide, so only suppress hover for keyboard triage
+    // where a parked cursor sits over rows jumping upward into its slot.
+    if (source === "keyboard") {
+      engageHoverLock(list, source);
+    }
   } else {
     scheduleRowShift(
       list,

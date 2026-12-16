@@ -28,8 +28,13 @@ export function UndoToast({
 
   const [renderedToast, setRenderedToast] = useState<UndoToastState | null>(toast);
   const [paused, setPaused] = useState(false);
-  const [countDirection, setCountDirection] = useState<"increment" | "decrement" | null>(null);
-  const prevArchiveCountRef = useRef<number>(toast?.archiveCount ?? 0);
+  const [countTrack, setCountTrack] = useState<{
+    count: number;
+    direction: "increment" | "decrement" | null;
+  }>(() => ({
+    count: toast?.archiveCount ?? 0,
+    direction: null,
+  }));
   const remainingRef = useRef<number>(autoHideMs);
   const startedAtRef = useRef<number>(0);
 
@@ -37,16 +42,17 @@ export function UndoToast({
     setRenderedToast(toast);
   }
 
-  useEffect(() => {
-    const nextCount = toast?.archiveCount ?? 0;
-    const prevCount = prevArchiveCountRef.current;
-    if (nextCount > 1 && prevCount > 0 && nextCount !== prevCount) {
-      setCountDirection(nextCount > prevCount ? "increment" : "decrement");
-    } else if (nextCount === 0) {
-      setCountDirection(null);
-    }
-    prevArchiveCountRef.current = nextCount;
-  }, [toast?.archiveCount, toast?.localId]);
+  const nextArchiveCount = toast?.archiveCount ?? 0;
+  if (nextArchiveCount !== countTrack.count) {
+    const nextDirection: "increment" | "decrement" | null =
+      nextArchiveCount > 1 && countTrack.count > 0
+        ? nextArchiveCount > countTrack.count
+          ? "increment"
+          : "decrement"
+        : null;
+    setCountTrack({ count: nextArchiveCount, direction: nextDirection });
+  }
+  const countDirection = countTrack.direction;
 
   const persistent = Boolean(toast && toast.message === "Undo failed. Try again.");
   const toastKey = toast ? `${toast.localId}:${toast.message}:${toast.archiveCount ?? 0}` : null;

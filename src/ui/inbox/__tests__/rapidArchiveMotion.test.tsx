@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, FetchedThread, Thread } from "../../../contracts";
 import { SplitInboxView } from "../SplitInboxView";
+import { UndoToast } from "../UndoToast";
 import {
   DEFAULT_SPLIT_CATEGORIES,
   createInitialInboxState,
@@ -714,5 +715,129 @@ describe("Rapid-archive motion, coalescing, and state sync", () => {
     expect(inboxCss).toContain("padding-bottom: var(--toast-clearance)");
     expect(inboxCss).toContain("bottom: var(--space-6)");
     expect(threadCss).toContain("var(--toast-clearance)");
+  });
+
+  it("clears detached active glides on view switch so pointer shift hover lock never gets permanently stuck", async () => {
+    vi.useFakeTimers();
+    const raf = installControlledRaf();
+    restoreGeometry = installVirtualRowGeometry(container);
+    const primaryThreads = makeThreads(4);
+    const socialThread: Thread = {
+      ...makeThreads(1)[0],
+      id: "social-only",
+      category_id: "social",
+      subject: "Only Social Thread",
+    };
+    const allThreads = [...primaryThreads, socialThread];
+    const api = createMockApi();
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={allThreads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedMap(allThreads)}
+          initialCategoryId="primary"
+          api={api}
+        />,
+      );
+    });
+
+    // Archive in Primary so sibling rows enter activeGlides, then switch to Social mid-glide.
+    await pressKey("e");
+    raf.step(16.6667);
+    expect(getActiveRowGlideOffset("t-2")).toBeCloseTo(DEFAULT_ROW_HEIGHT, 1);
+
+    const socialNav = container.querySelector<HTMLButtonElement>('[data-testid="sidebar-cat-social"]')!;
+    await act(async () => {
+      socialNav.click();
+    });
+
+    // Pointer-archive the single row in Social (no remaining siblings glide) -> hover lock must
+    // release via fallback timer instead of getting permanently stuck on stale detached glides.
+    const listEl = container.querySelector<HTMLElement>(".thread-list")!;
+    const archiveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-thread-id="social-only"] .mini-act[title="Archive (E)"]',
+    )!;
+    await act(async () => {
+      archiveBtn.click();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(listEl.dataset.triageHoverLock).toBeUndefined();
+  });
+
+  it("derives UndoToast counter animation direction synchronously on render without wrong-direction flashes", () => {
+    const onUndo = vi.fn();
+    const onDismiss = vi.fn();
+
+    const renderToast = (archiveCount: number, localId: string, message: string) =>
+      act(() => {
+        root.render(
+          <UndoToast
+            toast={{ localId, archiveCount, message, canUndo: true }}
+            onUndo={onUndo}
+            onDismiss={onDismiss}
+          />,
+        );
+      });
+
+    renderToast(1, "op-1", 'Archived "Conversation 0"');
+    renderToast(2, "op-2", "Archived 2 conversations");
+    let countEl = container.querySelector<HTMLElement>('[data-testid="toast-archive-count"]')!;
+    expect(countEl.textContent).toBe("2");
+    expect(countEl.classList.contains("is-increment")).toBe(true);
+
+    renderToast(3, "op-3", "Archived 3 conversations");
+    countEl = container.querySelector<HTMLElement>('[data-testid="toast-archive-count"]')!;
+    expect(countEl.textContent).toBe("3");
+    expect(countEl.classList.contains("is-increment")).toBe(true);
+
+    // Decrement 3 -> 2 must synchronously mount with is-decrement (never is-increment).
+    renderToast(2, "op-2", "Archived 2 conversations");
+    countEl = container.querySelector<HTMLElement>('[data-testid="toast-archive-count"]')!;
+    expect(countEl.textContent).toBe("2");
+    expect(countEl.classList.contains("is-decrement")).toBe(true);
+    expect(countEl.classList.contains("is-increment")).toBe(false);
+
+    // Walking 2 -> 1 -> 2 must reset direction on 1 so the next 1 -> 2 animates upward.
+    renderToast(1, "op-1", 'Archived "Conversation 0"');
+    renderToast(2, "op-4", "Archived 2 conversations");
+    countEl = container.querySelector<HTMLElement>('[data-testid="toast-archive-count"]')!;
+    expect(countEl.classList.contains("is-increment")).toBe(true);
+    expect(countEl.classList.contains("is-decrement")).toBe(false);
+  });
+
+  it("ignores duplicate same-tick unarchive clicks in the Archived folder", async () => {
+    const archivedThreads = makeThreads(2).map((t) => ({ ...t, is_archived: true }));
+    const api = createMockApi();
+
+    await act(async () => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={archivedThreads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedMap(archivedThreads)}
+          initialFolder="archived"
+          api={api}
+        />,
+      );
+    });
+
+    const rowBtn = container.querySelector<HTMLButtonElement>(
+      '[data-thread-id="t-0"] .mini-act[title="Archive (E)"]',
+    )!;
+    await act(async () => {
+      rowBtn.click();
+      rowBtn.click();
+    });
+
+    const unarchiveCalls = vi
+      .mocked(api.enqueueOp)
+      .mock.calls.filter(([req]) => req.kind === "unarchive" && req.thread_id === "t-0");
+    expect(unarchiveCalls).toHaveLength(1);
   });
 });
