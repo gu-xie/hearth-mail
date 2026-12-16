@@ -29,7 +29,7 @@ import {
   formatAccountShortcut,
   formatShortcut,
   formatUpdatesSubShortcut,
-  isPlatformModOnly,
+  matchesPlatformModAltKey,
 } from "../shared/platform";
 import {
   useCallback,
@@ -479,11 +479,7 @@ export function SplitInboxView({
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         !event.defaultPrevented &&
-        !event.isComposing &&
-        isPlatformModOnly(event) &&
-        event.altKey &&
-        !event.shiftKey &&
-        (event.key.toLowerCase() === "s" || event.code === "KeyS")
+        matchesPlatformModAltKey(event, { key: "s", code: "KeyS" })
       ) {
         event.preventDefault();
         if (event.repeat) return;
