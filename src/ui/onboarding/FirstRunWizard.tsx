@@ -24,6 +24,7 @@ import { startWindowDragOnMouseDown } from "../shared/windowDrag";
 import { AiServerDiscovery } from "./AiServerDiscovery";
 import { defaultAiDiscoveryApi, type AiDiscoveryApi } from "./aiDiscovery";
 import { GmailClientSetup } from "./GmailClientSetup";
+import { GoogleSignInButton, GoogleSignInDisclosure } from "./GoogleSignInControl";
 import { defaultGmailSetupApi, errorMessage, type GmailSetupApi } from "./gmailSetup";
 import { ImapAccountForm } from "./ImapAccountForm";
 import {
@@ -581,24 +582,25 @@ function MailAccountStep({
             </div>
             <p className="hearth-google-choice-desc">
               Authorize in your browser with Hearth Mail&apos;s official Google sign-in. OAuth
-              tokens stay only in your {secretStoreName()}.
+              tokens stay only in {secretStoreName()}.
             </p>
-            <button
-              type="button"
-              className="hearth-btn primary hearth-google-choice-btn"
-              data-testid="hearth-google-signin-btn"
+            <GoogleSignInDisclosure
+              onOpenExternalUrl={(url) => gmailApi.openUrl(url)}
+              testId="wizard-google-signin-disclosure"
+            />
+            <GoogleSignInButton
+              testId="hearth-google-signin-btn"
+              fullWidth={true}
               disabled={signingIn}
-              onClick={() => void gmail.connect("hearth")}
-            >
-              <span>
-                {gmail.phase === "starting"
+              label={
+                gmail.phase === "starting"
                   ? "Opening Google…"
                   : gmail.phase === "waiting"
                     ? "Waiting for Google…"
-                    : "Sign in with Google"}
-              </span>
-              {!signingIn && <Icon name="popout" size={14} />}
-            </button>
+                    : "Sign in with Google"
+              }
+              onClick={() => void gmail.connect("hearth")}
+            />
           </div>
 
           <div className="hearth-google-choice-card" data-testid="google-choice-app-password">
