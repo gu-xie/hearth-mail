@@ -77,11 +77,13 @@
         <div class="keys-grid">
           <article class="card key-card"><div class="keys"><kbd>J</kbd><kbd>K</kbd></div><h3>Move through threads</h3><p>Next and previous thread.</p></article>
           <article class="card key-card"><div class="keys"><kbd>E</kbd></div><h3>Archive</h3><p>Clear it from your inbox.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>R</kbd></div><h3>Reply</h3><p>Reply to the current thread.</p></article>
           <article class="card key-card"><div class="keys"><kbd>Z</kbd></div><h3>Undo</h3><p>Take back the last action.</p></article>
           <article class="card key-card"><div class="keys"><kbd>/</kbd></div><h3>Search local mail</h3><p>Find anything in your mail.</p></article>
           <article class="card key-card"><div class="keys"><kbd>⌘</kbd><kbd>K</kbd><span class="key-sep" aria-hidden="true">/</span><kbd>Ctrl</kbd><kbd>K</kbd></div><h3>Command palette</h3><p>Every action, by name.</p></article>
           <article class="card key-card"><div class="keys"><kbd>V</kbd></div><h3>Move to category</h3><p>Fix a sort in one key.</p></article>
           <article class="card key-card"><div class="keys"><kbd>H</kbd></div><h3>Show original colors</h3><p>Toggle original or dark colors on an HTML email.</p></article>
+          <article class="card key-card"><div class="keys"><kbd>?</kbd></div><h3>Keyboard shortcuts</h3><p>See every shortcut in the app.</p></article>
         </div>
       </div>
     </section>
@@ -130,7 +132,7 @@
               <div class="preview-card" aria-hidden="true">
                 <div class="preview-head">
                   <span>Shorten &middot; review the change</span>
-                  <span class="pill pill-green"><span class="dot"></span>Stays on this computer</span>
+                  <span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span>
                 </div>
                 <div class="diff-preview">
                   <p><span class="diff-del">I just wanted to follow up and confirm that yes, the 150ms SQLite latency target still holds across both synced accounts.</span> <span class="diff-ins">Confirmed &mdash; the 150ms SQLite target holds across both accounts.</span></p>
@@ -149,10 +151,10 @@
           <article class="card span-3">
             <span class="card-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 18v-2a4 4 0 0 0-4-4H4"/><path d="m9 17-5-5 5-5"/></svg></span>
             <h3>Ghost-text suggestions</h3>
-            <p>AI continues your sentence as you type. Press <kbd>Tab</kbd> to keep it or <kbd>Esc</kbd> to dismiss it.</p>
+            <p>AI continues your sentence as you type on a local or network model. Press <kbd>Tab</kbd> to keep it or <kbd>Esc</kbd> to dismiss it.</p>
             <div class="card-visual draft-box" aria-hidden="true">
               <span class="ghost">Thanks Maya &mdash; the 150ms target holds with WAL mode and batched upserts across both accounts.</span>
-              <div class="draft-foot"><span class="pill pill-green"><span class="dot"></span>Stays on this computer</span><span class="hint"><span class="kbd">Tab</span> accept</span></div>
+              <div class="draft-foot"><span class="pill pill-green"><span class="dot"></span>Stays on this Mac</span><span class="hint"><span class="kbd">Tab</span> accept</span></div>
             </div>
           </article>
 
@@ -161,9 +163,9 @@
             <h3>Finds local models for you</h3>
             <p>Scan your computer or your network for models.</p>
             <div class="card-visual scanner" aria-hidden="true">
-              <div class="scanner-bar"><span class="scanner-btn is-primary">Scan this computer</span><span class="scanner-input">studio.local:8081</span><span class="scanner-btn">Scan host</span></div>
+              <div class="scanner-bar"><span class="scanner-btn is-primary">Scan this Mac</span><span class="scanner-input">studio.local:8081</span><span class="scanner-btn">Scan host</span></div>
               <div class="scan-list">
-                <div class="scan-row scan-row-rich"><span class="scan-name">Ollama<span class="scan-model">qwen2.5:7b</span></span><code>127.0.0.1:11434</code><span class="pill pill-green">Local</span></div>
+                <div class="scan-row scan-row-rich"><span class="scan-name">Ollama<span class="scan-model">qwen2.5:7b</span></span><code>127.0.0.1:11434</code><span class="pill pill-green">Stays on this Mac</span></div>
                 <div class="scan-row scan-row-rich"><span class="scan-name">llama.cpp<span class="scan-model">on studio.local</span></span><code>studio.local:8081</code><span class="pill pill-blue">Stays on your network</span></div>
               </div>
               <div class="scanner-foot"><span>Also checks LM Studio (1234) and vLLM (8000)</span><span>Public hosts refused</span></div>
@@ -233,7 +235,7 @@
           <article class="card dest-card">
             <span class="pill pill-green"><span class="dot"></span>Stays on this Mac / PC</span>
             <h3>A model on your computer</h3>
-            <p>The default. AI never sends mail text off your computer.</p>
+            <p>The default. Badged &ldquo;Stays on this Mac&rdquo; (or &ldquo;Stays on this PC&rdquo; on Windows). AI never sends mail text off your computer.</p>
           </article>
           <article class="card dest-card">
             <span class="pill pill-blue"><span class="dot"></span>Stays on your network</span>
@@ -256,38 +258,38 @@
           <div class="split-copy">
             <p class="section-kicker">Transparency</p>
             <h2 id="audit-title">Every request, on the record.</h2>
-            <p>What Left My Mac (called What Left My PC on Windows) logs each outbound request live: purpose, host, size and status.</p>
+            <p>What Left My Mac (called What Left My PC on Windows) logs each outbound request live: purpose, host, size and status. AI requests carry a scope badge (&ldquo;Stays on this Mac&rdquo; / &ldquo;Stays on this PC&rdquo;, &ldquo;Stays on your network&rdquo;, or &ldquo;Sends email text&rdquo;); mail sync, OAuth, contacts and update checks carry no badge.</p>
             <ul class="check-list">
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Zero telemetry.</strong> No analytics or tracking.</span></li>
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Manual send only.</strong> Nothing goes out until you send or schedule it yourself.</span></li>
-              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Encrypted local storage.</strong> Your mail, local drafts, attachments and inline images are stored on your computer in an encrypted local SQLite database (SQLCipher).</span></li>
+              <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Encrypted local storage.</strong> Your mail, local drafts, attachments and inline images are stored on your computer in an encrypted local SQLite database (SQLCipher, AES-256), with the key in macOS Keychain or Windows Credential Manager.</span></li>
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Controllable Gmail draft sync.</strong> Gmail drafts (including attachments and inline images) sync directly with Gmail Drafts by default after a one-time disclosure and can be turned off per account in Settings. IMAP drafts, scheduled messages and pending AI replies stay local.</span></li>
               <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span><strong>Private background send helper.</strong> Runs the same signed binary with no window on Mac (Login Items) and Windows (Task Scheduler), reads credentials only from your OS credential store, runs no AI, logs every send here, and removes itself when turned off or uninstalled.</span></li>
             </ul>
           </div>
           <div class="split-visual">
-          <div class="mock mock-log" role="img" aria-label="Illustration of Settings, What Left My Mac: a local log of outbound requests with made-up sample rows showing mail sync to gmail.googleapis.com, sorting on 127.0.0.1:11434, and an update check on github.com.">
+          <div class="mock mock-log" role="img" aria-label="Illustration of Settings, What Left My Mac: a local log of outbound requests with made-up sample rows showing mail sync to gmail.googleapis.com and an update check on github.com with no AI badge, alongside local sorting and drafting on 127.0.0.1:11434 badged Stays on this Mac.">
             <div class="mock-titlebar" aria-hidden="true">
               <span class="traffic"><i></i><i></i><i></i></span>
               <span class="mock-title">Settings &middot; What Left My Mac</span>
             </div>
             <div aria-hidden="true">
               <div class="log-head"><strong>What Left My Mac</strong><span class="pill pill-green"><span class="dot"></span>Live</span></div>
-              <div class="log-filters"><span class="is-active">All</span><span>On This Mac</span><span>Network</span><span>Sends email text</span></div>
+              <div class="log-filters"><span class="is-active">All</span><span>On This Mac</span><span>Network</span><span>Sends email text</span><span>Mail &amp; App</span></div>
               <div class="log-summary">
                 <div><span class="k">On this Mac</span><span class="v">38</span></div>
                 <div><span class="k">Your network</span><span class="v">0</span></div>
                 <div><span class="k">Sends email text</span><span class="v">0</span></div>
               </div>
               <table class="log-table">
-                <thead><tr><th scope="col" class="col-opt">Time</th><th scope="col">Purpose</th><th scope="col">Host</th><th scope="col" class="col-opt">Status</th><th scope="col">Destination</th></tr></thead>
+                <thead><tr><th scope="col" class="col-opt">Time</th><th scope="col">Purpose</th><th scope="col">Host</th><th scope="col" class="col-opt">Status</th><th scope="col">Scope</th></tr></thead>
                 <tbody>
-                  <tr><td class="col-opt">6:18:04</td><td>Mail sync</td><td class="host">gmail.googleapis.com</td><td class="col-opt">200</td><td><span class="pill">Gmail</span></td></tr>
+                  <tr><td class="col-opt">6:18:04</td><td>Mail sync</td><td class="host">gmail.googleapis.com</td><td class="col-opt">200</td><td><span class="log-empty">&mdash;</span></td></tr>
                   <tr><td class="col-opt">6:18:05</td><td>Classify</td><td class="host">127.0.0.1:11434</td><td class="col-opt">200</td><td><span class="pill pill-green">Stays on this Mac</span></td></tr>
                   <tr><td class="col-opt">6:18:05</td><td>Classify</td><td class="host">127.0.0.1:11434</td><td class="col-opt">200</td><td><span class="pill pill-green">Stays on this Mac</span></td></tr>
-                  <tr><td class="col-opt">6:12:40</td><td>Mail sync</td><td class="host">gmail.googleapis.com</td><td class="col-opt">200</td><td><span class="pill">Gmail</span></td></tr>
+                  <tr><td class="col-opt">6:12:40</td><td>Mail sync</td><td class="host">gmail.googleapis.com</td><td class="col-opt">200</td><td><span class="log-empty">&mdash;</span></td></tr>
                   <tr><td class="col-opt">6:02:11</td><td>Draft</td><td class="host">127.0.0.1:11434</td><td class="col-opt">200</td><td><span class="pill pill-green">Stays on this Mac</span></td></tr>
-                  <tr><td class="col-opt">5:58:00</td><td>Update check</td><td class="host">github.com</td><td class="col-opt">200</td><td><span class="pill">Update</span></td></tr>
+                  <tr><td class="col-opt">5:58:00</td><td>Update check</td><td class="host">github.com</td><td class="col-opt">200</td><td><span class="log-empty">&mdash;</span></td></tr>
                 </tbody>
               </table>
             </div>
