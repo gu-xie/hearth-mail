@@ -211,6 +211,9 @@ describe("Windows High Contrast (forced-colors) stylesheet", () => {
     expect(forcedColorsNoComments).toContain("--bg-glass: Canvas;");
     expect(forcedColorsNoComments).toContain("--glass-backdrop: none;");
     expect(forcedColorsNoComments).toContain("--fg-disabled: GrayText;");
+    expect(forcedColorsNoComments).toContain("--google-btn-bg: ButtonFace;");
+    expect(forcedColorsNoComments).toContain("--google-btn-fg: ButtonText;");
+    expect(forcedColorsNoComments).toContain("--google-btn-border: ButtonBorder;");
   });
 
   it("ensures opaque surfaces, removes glass blur, and adds real structural/card/modal/menu/input borders", () => {
@@ -243,6 +246,11 @@ describe("Windows High Contrast (forced-colors) stylesheet", () => {
       ".message-card",
       ".hearth-section-card",
       ".hearth-wizard-card",
+      ".hearth-google-signin-box",
+      ".hearth-google-disclosure",
+      ".hearth-google-disclosure-link",
+      ".hearth-google-signin-btn",
+      ".hearth-google-signin-svg",
       ".hearth-kpi-card",
       ".hearth-update-pill",
       ".hearth-update-sheet",

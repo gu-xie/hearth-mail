@@ -101,6 +101,18 @@
     --skeleton-base: Canvas;
     --skeleton-sheen: none;
 
+    /* Google Sign-In button tokens */
+    --google-btn-bg: ButtonFace;
+    --google-btn-bg-hover: Highlight;
+    --google-btn-bg-active: Highlight;
+    --google-btn-bg-disabled: Canvas;
+    --google-btn-border: ButtonBorder;
+    --google-btn-border-hover: Highlight;
+    --google-btn-border-disabled: GrayText;
+    --google-btn-fg: ButtonText;
+    --google-btn-fg-disabled: GrayText;
+    --google-btn-shadow-hover: none;
+
     accent-color: Highlight;
   }
 
@@ -320,6 +332,8 @@
   :root .hearth-provider-tile,
   :root .hearth-provider-advanced-bar,
   :root .hearth-google-choice-card,
+  :root .hearth-google-signin-box,
+  :root .hearth-google-disclosure,
   :root .hearth-google-signin-fallback,
   :root .hearth-provider-note,
   :root .hearth-preset-server-pill,
@@ -1323,10 +1337,44 @@
     opacity: 1 !important;
   }
 
+  /* Google Sign-In button: crisp system-color contrast in HC Black & HC White */
+  :root .hearth-google-signin-btn:not(:disabled) {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-google-signin-btn:hover:not(:disabled) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+    box-shadow: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-google-signin-btn:active:not(:disabled) {
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    border-color: HighlightText !important;
+    filter: none !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-google-signin-btn:disabled .hearth-google-signin-icon {
+    opacity: 1 !important;
+  }
+
+  :root .hearth-google-signin-svg path {
+    fill: currentColor !important;
+  }
+
   /* Links & link-styled buttons */
   :root :is(
     a,
     .hearth-link-btn,
+    .hearth-google-disclosure-link,
     .hearth-release-notes-link,
     .rich-text-editor-content a,
     .classify-link-btn,
@@ -1340,6 +1388,7 @@
   :root :is(
     a,
     .hearth-link-btn,
+    .hearth-google-disclosure-link,
     .hearth-release-notes-link,
     .rich-text-editor-content a,
     .classify-link-btn,
