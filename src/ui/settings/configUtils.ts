@@ -102,6 +102,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   sending: {
     delay_seconds: 10,
   },
+  window: {
+    keep_running_in_tray: true,
+  },
 };
 
 export const DEFAULT_SEND_DELAY_SECONDS = 10;
@@ -125,6 +128,12 @@ export function resolveSendingDelaySeconds(
   return DEFAULT_SEND_DELAY_SECONDS;
 }
 
+export function resolveKeepRunningInTray(
+  config?: Pick<AppConfig, "window"> | null,
+): boolean {
+  return config?.window?.keep_running_in_tray ?? true;
+}
+
 export function formatSendDelayLabel(seconds: number): string {
   const preset = SEND_DELAY_OPTIONS.find((opt) => opt.value === seconds);
   if (preset) return preset.label;
@@ -138,8 +147,8 @@ export const DEFAULT_CATEGORIES = [
   { slug: "social", name: "Social" },
   { slug: "promotions", name: "Promotions" },
   { slug: "updates", name: "Updates" },
-  { slug: "forums", name: "Forums" },
   { slug: "needs-reply", name: "Needs Reply" },
+  { slug: "forums", name: "Forums" },
   { slug: "receipts", name: "Updates › Receipts" },
   { slug: "shipping", name: "Updates › Shipping" },
   { slug: "security", name: "Updates › Security" },
@@ -288,6 +297,10 @@ export function stripSecretsFromConfig(config: AppConfig): AppConfig {
     sending: {
       // Fresh installs and legacy configs without [sending] default to 10 seconds.
       delay_seconds: resolveSendingDelaySeconds(config),
+    },
+    window: {
+      // Fresh installs and legacy configs without [window] default to keeping Hearth in tray on close.
+      keep_running_in_tray: resolveKeepRunningInTray(config),
     },
   };
 }

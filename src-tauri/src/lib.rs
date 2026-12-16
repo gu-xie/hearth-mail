@@ -3,6 +3,8 @@ pub mod attachments;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
+#[cfg(any(target_os = "windows", test))]
+pub mod data_migration;
 pub mod default_mail;
 pub mod events;
 pub mod fake_provider;
@@ -18,6 +20,7 @@ pub mod smoke;
 pub mod state;
 pub mod storage;
 pub mod sync_scheduler;
+pub mod tray;
 pub mod updater;
 pub mod window_craft;
 
@@ -457,27 +460,36 @@ fn evaluate_quit_guard(app_handle: &tauri::AppHandle) -> lifecycle::QuitDecision
     lifecycle::quit_guard_for_sends(in_flight, queued, allow_quit_with_queued)
 }
 
-fn request_guarded_exit(app_handle: &tauri::AppHandle) {
+/// Evaluates the quit guard for an explicit quit request (e.g. Windows File -> Exit or tray Quit).
+///
+/// - `AllowQuit`: destroys pop-out windows and exits the application cleanly.
+/// - `WarnPendingSends`: restores/focuses `main` and emits `hearth://quit-requested-with-in-flight`.
+/// - `PromptQueuedSends`: restores/focuses `main` and emits `hearth://quit-requested-with-queued`.
+pub(crate) fn request_quit_with_guard(app_handle: &tauri::AppHandle) {
     match evaluate_quit_guard(app_handle) {
         lifecycle::QuitDecision::AllowQuit => {
-            for (_label, other) in app_handle.webview_windows() {
-                let _ = other.destroy();
+            for (label, window) in app_handle.webview_windows() {
+                if label != "main" {
+                    let _ = window.destroy();
+                }
             }
             app_handle.exit(0);
         }
-        lifecycle::QuitDecision::WarnPendingSends { .. } => {
-            if let Some(main) = app_handle.get_webview_window("main") {
-                let _ = main.unminimize();
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+        lifecycle::QuitDecision::WarnPendingSends {
+            in_flight_count,
+            message,
+        } => {
+            tray::restore_main_window(app_handle);
+            let _ = app_handle.emit(
+                events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
+                events::QuitRequestedWithInFlightEvent {
+                    in_flight_count,
+                    message,
+                },
+            );
         }
         lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
-            if let Some(main) = app_handle.get_webview_window("main") {
-                let _ = main.unminimize();
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+            tray::restore_main_window(app_handle);
             let _ = app_handle.emit(
                 events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
                 events::QuitRequestedWithQueuedEvent { queued_count },
@@ -532,7 +544,9 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        mailto::handle_single_instance_args(app, &argv);
+        if !notifications::handle_single_instance_notification_args(app, &argv) {
+            mailto::handle_single_instance_args(app, &argv);
+        }
     }));
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -636,6 +650,8 @@ pub fn run() {
             updater::spawn_auto_checker(app.handle().clone());
             mailto::setup_deep_link_handler(app);
             default_mail::ensure_registered_on_startup();
+            #[cfg(target_os = "windows")]
+            tray::setup_windows_tray(app)?;
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -671,26 +687,32 @@ pub fn run() {
                     }
                 }
                 MenuEventDispatch::ExitApp => {
-                    request_guarded_exit(app);
+                    request_quit_with_guard(app);
                 }
             }
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 popout::remember_geometry(window);
-                match lifecycle::close_action_for_platform(
+                let keep_running_in_tray = window
+                    .try_state::<AppState>()
+                    .and_then(|s| s.read_config().ok())
+                    .map(|c| c.window.keep_running_in_tray)
+                    .unwrap_or(true);
+                match lifecycle::close_action_for_platform_with_tray(
                     window.label(),
                     cfg!(target_os = "macos"),
+                    keep_running_in_tray,
                 ) {
                     lifecycle::CloseAction::HideMainWindow => {
-                        // HEA-42: keep Hearth Mail running in the background so SyncScheduler
-                        // continues syncing mail; clicking the Dock icon re-shows the window.
+                        // Keep Hearth Mail running in the background (macOS Dock or Windows tray)
+                        // so SyncScheduler continues syncing mail and notifications stay active.
                         api.prevent_close();
                         let _ = window.hide();
                     }
                     lifecycle::CloseAction::QuitApp => {
-                        // Windows phase 1 (no tray icon): closing the main window quits the app,
-                        // while honoring the pending/queued send interlock before tearing down.
+                        // Windows with tray background mode disabled: closing the main window
+                        // quits the app while honoring the pending/queued send interlock.
                         match evaluate_quit_guard(window.app_handle()) {
                             lifecycle::QuitDecision::AllowQuit => {
                                 let app_handle = window.app_handle();
@@ -699,12 +721,23 @@ pub fn run() {
                                         let _ = other.destroy();
                                     }
                                 }
+                                app_handle.exit(0);
                             }
-                            lifecycle::QuitDecision::WarnPendingSends { .. } => {
+                            lifecycle::QuitDecision::WarnPendingSends {
+                                in_flight_count,
+                                message,
+                            } => {
                                 api.prevent_close();
                                 let _ = window.unminimize();
                                 let _ = window.show();
                                 let _ = window.set_focus();
+                                let _ = window.app_handle().emit(
+                                    events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
+                                    events::QuitRequestedWithInFlightEvent {
+                                        in_flight_count,
+                                        message,
+                                    },
+                                );
                             }
                             lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
                                 api.prevent_close();
@@ -841,21 +874,23 @@ pub fn run() {
                 if code.is_none() {
                     match evaluate_quit_guard(app_handle) {
                         lifecycle::QuitDecision::AllowQuit => {}
-                        lifecycle::QuitDecision::WarnPendingSends { .. } => {
+                        lifecycle::QuitDecision::WarnPendingSends {
+                            in_flight_count,
+                            message,
+                        } => {
                             api.prevent_exit();
-                            if let Some(main) = app_handle.get_webview_window("main") {
-                                let _ = main.unminimize();
-                                let _ = main.show();
-                                let _ = main.set_focus();
-                            }
+                            tray::restore_main_window(app_handle);
+                            let _ = app_handle.emit(
+                                events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
+                                events::QuitRequestedWithInFlightEvent {
+                                    in_flight_count,
+                                    message,
+                                },
+                            );
                         }
                         lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
                             api.prevent_exit();
-                            if let Some(main) = app_handle.get_webview_window("main") {
-                                let _ = main.unminimize();
-                                let _ = main.show();
-                                let _ = main.set_focus();
-                            }
+                            tray::restore_main_window(app_handle);
                             let _ = app_handle.emit(
                                 events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
                                 events::QuitRequestedWithQueuedEvent { queued_count },
@@ -964,12 +999,17 @@ mod tests {
             events::EVENT_CONTACT_SOURCES_UPDATED,
             events::EVENT_SEND_QUEUE_CHANGED,
             events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+            events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
             events::EVENT_MAILTO_OPEN,
             EVENT_MENU,
         ];
         for e in events {
             assert!(e.starts_with("hearth://"));
         }
+        let mut sorted_events = events.to_vec();
+        sorted_events.sort_unstable();
+        sorted_events.dedup();
+        assert_eq!(sorted_events.len(), events.len());
     }
 
     #[test]
@@ -1047,6 +1087,9 @@ mod tests {
             })
         );
         assert_eq!(resolve_menu_event("unknown_item"), None);
+        assert_eq!(resolve_menu_event(tray::TRAY_MENU_ID_OPEN), None);
+        assert_eq!(resolve_menu_event(tray::TRAY_MENU_ID_SYNC), None);
+        assert_eq!(resolve_menu_event(tray::TRAY_MENU_ID_QUIT), None);
     }
 
     #[test]

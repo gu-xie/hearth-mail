@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Category, Thread } from "../../../contracts";
 import { DEFAULT_SPLIT_CATEGORIES, SplitInboxView } from "../index";
 import { buildAccountColorMap } from "../VirtualizedThreadList";
+import { setPlatformOverrideForTest } from "../../shared/platform";
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -671,7 +672,8 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     expect(kbdOf("sidebar-cat-social")).toBe("2");
     expect(kbdOf("sidebar-cat-promotions")).toBe("3");
     expect(kbdOf("sidebar-cat-updates")).toBe("4");
-    expect(kbdOf("sidebar-cat-needs-reply")).toBe("6");
+    expect(kbdOf("sidebar-cat-needs-reply")).toBe("5");
+    expect(container.querySelector('[data-testid="sidebar-cat-forums"]')).toBeNull();
     expect(kbdOf("sidebar-archived-nav")).toBe("G A");
     expect(kbdOf("sidebar-starred-nav")).toBe("G S");
     expect(kbdOf("sidebar-spam-nav")).toBe("9");
@@ -710,6 +712,68 @@ describe("Sidebar Mailboxes & Account Scoping (#126)", () => {
     });
     expect(sidebarScroll.querySelectorAll("kbd")).toHaveLength(0);
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
+  });
+
+  it("shows Forums as 6 below Needs Reply (5) in hold-Ctrl overlay and opens Needs Reply on 5 across macOS and Windows (#183)", async () => {
+    const threads = [
+      makeThread({
+        id: "t-p1",
+        account_id: "acc-personal",
+        category_id: "primary",
+        needs_reply: true,
+        subject: "Direct question from Alex",
+      }),
+      makeThread({
+        id: "t-f1",
+        account_id: "acc-personal",
+        category_id: "forums",
+        subject: "Weekly list digest",
+        label_ids: ["INBOX", "UNREAD", "CATEGORY_FORUMS"],
+      }),
+    ];
+
+    for (const platform of ["macos", "windows"] as const) {
+      setPlatformOverrideForTest(platform);
+      try {
+        await act(async () => {
+          root.render(
+            <SplitInboxView
+              categories={DEFAULT_SPLIT_CATEGORIES}
+              threads={threads}
+              accounts={ACCOUNTS}
+              initialCategoryId="all"
+            />,
+          );
+        });
+
+        await pressKey("Control", { ctrlKey: true });
+        const rows = Array.from(
+          container.querySelectorAll<HTMLButtonElement>(".nav-category-item"),
+        );
+        expect(
+          rows.map((row) => [
+            row.getAttribute("data-testid"),
+            row.querySelector("kbd")?.textContent ?? null,
+          ]),
+        ).toEqual([
+          ["sidebar-cat-primary", "1"],
+          ["sidebar-cat-social", "2"],
+          ["sidebar-cat-promotions", "3"],
+          ["sidebar-cat-updates", "4"],
+          ["sidebar-cat-needs-reply", "5"],
+          ["sidebar-cat-forums", "6"],
+        ]);
+        await releaseKey("Control", { ctrlKey: false });
+
+        // Pressing 5 opens Needs Reply; pressing 6 opens Forums
+        await pressKey("5");
+        expect(container.querySelector(".list-title")?.textContent).toBe("Needs Reply");
+        await pressKey("6");
+        expect(container.querySelector(".list-title")?.textContent).toBe("Forums");
+      } finally {
+        setPlatformOverrideForTest(null);
+      }
+    }
   });
 
   it("keeps mailbox icons visible and clickable in collapsed rail mode (AC 13)", async () => {

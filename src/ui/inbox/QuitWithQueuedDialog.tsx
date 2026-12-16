@@ -114,3 +114,86 @@ export function QuitWithQueuedDialog({
     </div>
   );
 }
+
+export interface QuitWithInFlightDialogProps {
+  open: boolean;
+  inFlightCount: number;
+  message?: string | null;
+  onDismiss: () => void;
+}
+
+export function QuitWithInFlightDialog({
+  open,
+  inFlightCount,
+  message = null,
+  onDismiss,
+}: QuitWithInFlightDialogProps) {
+  useModalLayer({
+    open,
+    name: "quit-with-in-flight",
+    priority: MODAL_LAYER_PRIORITY.ALERT,
+    onEscape: onDismiss,
+  });
+
+  if (!open) return null;
+
+  const safeCount = Math.max(1, inFlightCount);
+  const heading =
+    safeCount === 1
+      ? "1 message is still sending"
+      : `${safeCount} messages are still sending`;
+  const fallbackBody =
+    safeCount === 1
+      ? "1 message is still sending. Wait for delivery to finish before quitting."
+      : `${safeCount} messages are still sending. Wait for delivery to finish before quitting.`;
+  const bodyText = message?.trim() ? message.trim() : fallbackBody;
+
+  return (
+    <div
+      className="overlay open quit-queued-overlay"
+      data-modal-layer="quit-with-in-flight"
+      data-testid="quit-with-in-flight-overlay"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onDismiss();
+        }
+      }}
+    >
+      <div
+        className="quit-queued-dialog surface-glass"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="quit-in-flight-dialog-title"
+        aria-describedby="quit-in-flight-dialog-desc"
+        data-testid="quit-with-in-flight-dialog"
+      >
+        <div className="quit-queued-header">
+          <span className="quit-queued-icon" aria-hidden="true">
+            <Icon name="send" size={16} />
+          </span>
+          <h2
+            id="quit-in-flight-dialog-title"
+            className="quit-queued-title type-heading"
+          >
+            {heading}
+          </h2>
+        </div>
+
+        <p id="quit-in-flight-dialog-desc" className="quit-queued-desc">
+          {bodyText}
+        </p>
+
+        <div className="quit-queued-actions">
+          <button
+            type="button"
+            className="quit-queued-btn quit-queued-btn-primary"
+            data-testid="quit-in-flight-dismiss"
+            onClick={onDismiss}
+          >
+            Wait for delivery
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

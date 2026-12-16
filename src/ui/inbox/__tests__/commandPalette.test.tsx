@@ -81,7 +81,11 @@ describe("ShortcutsHud navigation and mailbox jump listings (AC 12)", () => {
     expect(html).toContain("Go to Starred");
     expect(html).toContain("G S");
     expect(html).toContain("⌃0–⌃9");
-    expect(html).toContain("1–5");
+    expect(html).toContain("1–4");
+    expect(html).toContain("Needs Reply / Forums / Spam");
+    expect(html).toContain(">5<");
+    expect(html).toContain(">6<");
+    expect(html).toContain(">9<");
     expect(html).toContain("←");
     expect(html).toContain("→");
     expect(html).toContain("Hold ⌃");

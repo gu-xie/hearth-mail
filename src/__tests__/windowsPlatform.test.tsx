@@ -938,6 +938,11 @@ describe("Windows platform support", () => {
     expect(winHud).toContain("Ctrl+0–9");
     expect(winHud).toContain("Alt+0–4");
     expect(winHud).toContain("Hold Ctrl");
+    expect(winHud).toContain("Inbox tabs (Primary–Updates)");
+    expect(winHud).toContain("Needs Reply / Forums / Spam");
+    expect(winHud).toContain(">1–4<");
+    expect(winHud).toContain(">5<");
+    expect(winHud).toContain(">6<");
     expect(winHud).not.toMatch(/[⌘⌥⌃⇧]/);
 
     const winLayout = renderToStaticMarkup(
@@ -954,6 +959,8 @@ describe("Windows platform support", () => {
     expect(winLayout).toContain("Ctrl+Shift+0");
     expect(winLayout).toContain("F5");
     expect(winLayout).toContain("Ctrl+F");
+    expect(winLayout).toContain("Inbox tabs (Primary–Updates) / All");
+    expect(winLayout).toContain("Needs Reply / Forums / Spam");
     expect(winLayout).toContain("Follows Windows appearance automatically");
     expect(winLayout).toContain("Zoom In / Out / Reset");
     expect(winLayout).not.toMatch(/[⌘⌥⌃⇧]/);
@@ -980,6 +987,8 @@ describe("Windows platform support", () => {
     expect(winPaletteItems.find((i) => i.id === "sync-now")?.hint).toBe("Ctrl+R");
     expect(winPaletteItems.find((i) => i.id === "open-settings")?.hint).toBe("Ctrl+,");
     expect(winPaletteItems.find((i) => i.id === "acct-all")?.hint).toBe("Ctrl+0");
+    expect(winPaletteItems.find((i) => i.id === "cat-needs-reply")?.hint).toBe("5");
+    expect(winPaletteItems.find((i) => i.id === "cat-forums")?.hint).toBe("6");
     expect(winPaletteItems.some((i) => /[⌘⌥⌃⇧]/.test(`${i.label} ${i.hint ?? ""}`))).toBe(false);
 
     const winToolbar = renderToStaticMarkup(
@@ -1017,12 +1026,19 @@ describe("Windows platform support", () => {
     expect(macHud).toContain("⌘⌥S");
     expect(macHud).toContain("⌃0–⌃9");
     expect(macHud).toContain("Hold ⌃");
+    expect(macHud).toContain("Inbox tabs (Primary–Updates)");
+    expect(macHud).toContain("Needs Reply / Forums / Spam");
+    expect(macHud).toContain(">1–4<");
+    expect(macHud).toContain(">5<");
+    expect(macHud).toContain(">6<");
 
     const macLayout = renderToStaticMarkup(
       <LayoutSettings config={BROWSER_DEMO_CONFIG} onChange={() => {}} />,
     );
     expect(macLayout).toContain("⌘K");
     expect(macLayout).toContain("⌘0");
+    expect(macLayout).toContain("Inbox tabs (Primary–Updates) / All");
+    expect(macLayout).toContain("Needs Reply / Forums / Spam");
     expect(macLayout).toContain("Follows macOS appearance automatically");
   });
 

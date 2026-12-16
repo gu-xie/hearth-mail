@@ -37,8 +37,8 @@ function getShortcutGroups(): ShortcutGroup[] {
         { label: "Go to Archived", keys: ["G A"] },
         { label: "Go to Starred", keys: ["G S"] },
         { label: "All Inbox", keys: ["0"] },
-        { label: "Jump to inbox category", keys: ["1–5"] },
-        { label: "Needs Reply / Spam", keys: ["6", "9"] },
+        { label: "Inbox tabs (Primary–Updates)", keys: ["1–4"] },
+        { label: "Needs Reply / Forums / Spam", keys: ["5", "6", "9"] },
         {
           label: "Updates sub-labels (All, Receipts–Notifications)",
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
