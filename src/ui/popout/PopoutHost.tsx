@@ -7,6 +7,7 @@ import {
   type Account,
   type AppConfig,
   type Category,
+  type DarkEmailSenderPref,
   type FetchedThread,
   type OpKind,
   type PrivacyBadge,
@@ -43,7 +44,13 @@ import {
   getDraftProfilePrivacyBadge,
   offlinePrivacyBadge,
 } from "../privacy";
-import { resolveSendingDelaySeconds } from "../settings/configUtils";
+import {
+  resolveDarkEmailDimImages,
+  resolveDarkEmailMode,
+  resolveDarkEmailSenderPrefs,
+  resolveSendingDelaySeconds,
+  setDarkEmailSenderPref,
+} from "../settings/configUtils";
 import { Icon } from "../shared/Icon";
 import {
   applyPlatformAttribute,
@@ -606,6 +613,12 @@ export function PopoutHost({
     ? (privacyBadge ?? demoPrivacyBadge)
     : (configLoaded ? privacyBadge : null);
   const effectiveConfig = config ?? (isDemoFallback ? BROWSER_DEMO_CONFIG : null);
+  const darkEmailMode = resolveDarkEmailMode(effectiveConfig);
+  const darkEmailDimImages = resolveDarkEmailDimImages(effectiveConfig);
+  const darkEmailSenderPrefs = useMemo(
+    () => resolveDarkEmailSenderPrefs(effectiveConfig),
+    [effectiveConfig?.layout.dark_email_sender_prefs],
+  );
   const effectiveSendDelaySeconds = isDemoFallback
     ? 0
     : resolveSendingDelaySeconds(effectiveConfig);
@@ -637,6 +650,25 @@ export function PopoutHost({
     if (browserDemo) return;
     void hearthApi.openMainSettings().catch(() => {});
   }, [browserDemo]);
+
+  const handleSetDarkEmailSenderPref = useCallback(
+    (senderEmail: string, pref: DarkEmailSenderPref | null) => {
+      setConfig((prev) => {
+        const base = prev ?? (isDemoFallbackRef.current ? BROWSER_DEMO_CONFIG : null);
+        if (!base) return prev;
+        const next = setDarkEmailSenderPref(base, senderEmail, pref);
+        if (next === base) return prev;
+        if (!browserDemo && !isDemoFallbackRef.current) {
+          void hearthApi
+            .saveConfig(next)
+            .then((saved) => setConfig(saved))
+            .catch(() => setConfig(prev));
+        }
+        return next;
+      });
+    },
+    [browserDemo],
+  );
 
   if (route.kind === "compose") return <div className="popout-host" data-popout-kind="compose">
     {titlebar}
@@ -785,6 +817,11 @@ export function PopoutHost({
           aiPrivacyBadge={threadAiPrivacyBadge}
           isSpam={threadIsSpam}
           loadRemoteImagesByDefault={loadRemoteImagesByDefault}
+          theme={resolvedTheme}
+          darkEmailMode={darkEmailMode}
+          darkEmailDimImages={darkEmailDimImages}
+          darkEmailSenderPrefs={darkEmailSenderPrefs}
+          onSetDarkEmailSenderPref={handleSetDarkEmailSenderPref}
           onArchive={() => void triage("archive")}
           onTrash={() => void triage("trash")}
           onMarkSpam={() => void triage("mark_spam")}

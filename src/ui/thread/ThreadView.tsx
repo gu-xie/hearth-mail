@@ -2,7 +2,11 @@ import { KeyboardHint } from "../shared/KeyboardHint";
 import { HtmlEmailBody } from "./HtmlEmailBody";
 import { hasRenderableHtml } from "./htmlEmail";
 import { Icon, type IconName } from "../shared/Icon";
+import { isAltGraph } from "../shared/platform";
 import { startWindowDragOnMouseDown } from "../shared/windowDrag";
+import { isModalOrPopoverTarget } from "../inbox/useInboxShortcuts";
+import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
+import type { DarkEmailResult } from "./darkEmail";
 import {
   createContext,
   useCallback,
@@ -12,11 +16,14 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
 } from "react";
 import type {
   Account,
   Category,
+  DarkEmailMode,
+  DarkEmailSenderPref,
   FetchedThread,
   Message,
   PrivacyBadge,
@@ -75,11 +82,62 @@ export interface ThreadViewProps {
   isSpam?: boolean;
   /** Whether remote images in HTML emails load automatically (default `true`). */
   loadRemoteImagesByDefault?: boolean;
+  /** Resolved UI theme (`"dark" | "light"`). When omitted, observes `document.documentElement[data-theme]`. */
+  theme?: "dark" | "light";
+  /** Dark-mode email body adaptation mode (`"always" | "needed" | "off"`, default `"needed"`). */
+  darkEmailMode?: DarkEmailMode;
+  /** Slightly dim images in darkened HTML emails (default `false`). */
+  darkEmailDimImages?: boolean;
+  /** Per-sender dark-email preferences keyed by lowercase sender address. */
+  darkEmailSenderPrefs?: Record<string, DarkEmailSenderPref>;
+  /** Persist or clear (`null`) a per-sender dark-email preference. */
+  onSetDarkEmailSenderPref?: (
+    senderEmail: string,
+    pref: DarkEmailSenderPref | null,
+  ) => void;
+  /** Whether reader-level global shortcuts (such as `H`) are enabled (default `true`). */
+  shortcutsEnabled?: boolean;
+  /** Imperative handle populated with a toggle callback for Command Palette integration. */
+  toggleOriginalRef?: MutableRefObject<(() => boolean) | null>;
+  /** Reports whether the currently active message can toggle dark/original colors. */
+  onActiveDarkEmailStateChange?: (state: {
+    canToggle: boolean;
+    showingOriginal: boolean;
+  }) => void;
   /**
    * Slot/callback for embedding the Phase 1F Review-Only AI Reply composer.
    */
   renderReplySlot?: (context: ReplySlotContext) => ReactNode;
 }
+
+function readThreadDocumentTheme(): "dark" | "light" {
+  if (typeof document === "undefined") return "dark";
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
+function useThreadTheme(explicitTheme?: "dark" | "light"): "dark" | "light" {
+  const [docTheme, setDocTheme] = useState<"dark" | "light">(readThreadDocumentTheme);
+
+  useEffect(() => {
+    if (explicitTheme !== undefined) return;
+    setDocTheme(readThreadDocumentTheme());
+    if (typeof document === "undefined" || typeof MutationObserver !== "function") {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      setDocTheme(readThreadDocumentTheme());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, [explicitTheme]);
+
+  return explicitTheme ?? docTheme;
+}
+
+const EMPTY_MESSAGES: Message[] = [];
 
 const MESSAGE_ACTIONS: ReadonlyArray<readonly [ReplyMode, string, IconName]> = [
   ["reply", "Reply", "reply"],
@@ -165,11 +223,20 @@ export function ThreadView({
   aiPrivacyBadge,
   isSpam = false,
   loadRemoteImagesByDefault = true,
+  theme,
+  darkEmailMode = "needed",
+  darkEmailDimImages = false,
+  darkEmailSenderPrefs,
+  onSetDarkEmailSenderPref,
+  shortcutsEnabled = true,
+  toggleOriginalRef,
+  onActiveDarkEmailStateChange,
   renderReplySlot,
 }: ThreadViewProps) {
+  const effectiveTheme = useThreadTheme(theme);
   const contextMessageAction = useContext(ThreadMessageActionContext);
   const effectiveMessageAction = onMessageAction ?? contextMessageAction;
-  const messages = thread?.messages ?? [];
+  const messages = thread?.messages ?? EMPTY_MESSAGES;
   const activeThread = thread?.thread ?? null;
   const threadId = activeThread?.id ?? null;
 
@@ -177,12 +244,283 @@ export function ThreadView({
     defaultExpandedIds(messages),
   );
   const [activeMessageId, setActiveMessageId] = useState<string | null>(null);
+  const [perMessageDarkPref, setPerMessageDarkPref] = useState<
+    Record<string, DarkEmailSenderPref>
+  >({});
+  const [localSenderPrefs, setLocalSenderPrefs] = useState<
+    Record<string, DarkEmailSenderPref>
+  >(() => darkEmailSenderPrefs ?? {});
+  const [darkStatusByMsgId, setDarkStatusByMsgId] = useState<
+    Record<string, DarkEmailResult>
+  >({});
+  const [pendingPromptByMsgId, setPendingPromptByMsgId] = useState<
+    Record<string, DarkEmailSenderPref>
+  >({});
+  const sectionRef = useRef<HTMLElement>(null);
   const msgHeadRefs = useRef(new Map<string, HTMLButtonElement>());
 
   useEffect(() => {
+    if (darkEmailSenderPrefs) {
+      setLocalSenderPrefs(darkEmailSenderPrefs);
+    }
+  }, [darkEmailSenderPrefs]);
+
+  const effectiveSenderPrefs = darkEmailSenderPrefs ?? localSenderPrefs;
+
+  const threadResetKey = `${threadId ?? ""}:${messages.map((m) => m.id).join("\0")}`;
+  const prevThreadResetKeyRef = useRef(threadResetKey);
+  useEffect(() => {
+    if (prevThreadResetKeyRef.current === threadResetKey) return;
+    prevThreadResetKeyRef.current = threadResetKey;
     setExpandedIds(defaultExpandedIds(messages));
     setActiveMessageId(null);
-  }, [threadId, messages.length]);
+    setPendingPromptByMsgId({});
+    const validIds = new Set(messages.map((m) => m.id));
+    setDarkStatusByMsgId((prev) => {
+      const next: Record<string, DarkEmailResult> = {};
+      for (const [id, status] of Object.entries(prev)) {
+        if (validIds.has(id)) next[id] = status;
+      }
+      return next;
+    });
+  }, [threadResetKey, messages]);
+
+  const handleDarkEmailStatusChange = useCallback(
+    (msgId: string, status: DarkEmailResult) => {
+      setDarkStatusByMsgId((prev) => {
+        const cur = prev[msgId];
+        if (
+          cur &&
+          cur.state === status.state &&
+          cur.canvas === status.canvas &&
+          cur.canToggle === status.canToggle &&
+          cur.authoredDark === status.authoredDark
+        ) {
+          return prev;
+        }
+        return { ...prev, [msgId]: status };
+      });
+    },
+    [],
+  );
+
+  const persistSenderPref = useCallback(
+    (senderEmail: string, pref: DarkEmailSenderPref | null) => {
+      const key = normalizeDarkEmailSenderKey(senderEmail);
+      if (!key) return;
+      if (onSetDarkEmailSenderPref) {
+        onSetDarkEmailSenderPref(key, pref);
+        return;
+      }
+      setLocalSenderPrefs((prev) => {
+        const next = { ...prev };
+        if (pref === null) {
+          delete next[key];
+        } else {
+          next[key] = pref;
+        }
+        return next;
+      });
+    },
+    [onSetDarkEmailSenderPref],
+  );
+
+  const handleToggleMessageOriginal = useCallback(
+    (message: Message): boolean => {
+      if (effectiveTheme !== "dark" || darkEmailMode === "off") return false;
+      const status = darkStatusByMsgId[message.id];
+      if (!status?.canToggle) return false;
+      const senderKey = normalizeDarkEmailSenderKey(message.from_addr.email);
+      const senderPref = senderKey ? effectiveSenderPrefs[senderKey] : undefined;
+      const currentPref = perMessageDarkPref[message.id] ?? senderPref;
+      const currentlyOriginal =
+        status.state === "original" || currentPref === "original";
+      const nextPref: DarkEmailSenderPref = currentlyOriginal ? "dark" : "original";
+      setActiveMessageId(message.id);
+      setPerMessageDarkPref((prev) => ({ ...prev, [message.id]: nextPref }));
+      const baseline: DarkEmailSenderPref = senderPref ?? "dark";
+      setPendingPromptByMsgId((prev) => {
+        if (nextPref !== baseline) {
+          return { ...prev, [message.id]: nextPref };
+        }
+        if (!(message.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+      return true;
+    },
+    [
+      effectiveTheme,
+      darkEmailMode,
+      darkStatusByMsgId,
+      effectiveSenderPrefs,
+      perMessageDarkPref,
+    ],
+  );
+
+  const handleRememberSender = useCallback(
+    (message: Message, pref: DarkEmailSenderPref) => {
+      persistSenderPref(message.from_addr.email, pref);
+      setPerMessageDarkPref((prev) => {
+        if (!(message.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+      setPendingPromptByMsgId((prev) => {
+        if (!(message.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+    },
+    [persistSenderPref],
+  );
+
+  const handleForgetSender = useCallback(
+    (message: Message) => {
+      persistSenderPref(message.from_addr.email, null);
+      setPerMessageDarkPref((prev) => {
+        if (!(message.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+      setPendingPromptByMsgId((prev) => {
+        if (!(message.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+    },
+    [persistSenderPref],
+  );
+
+  const resolveTargetMessageForToggle = useCallback(
+    (eventTarget?: EventTarget | null): Message | null => {
+      if (effectiveTheme !== "dark" || darkEmailMode === "off" || messages.length === 0) {
+        return null;
+      }
+      const isToggleable = (m: Message) =>
+        expandedIds.has(m.id) &&
+        hasRenderableHtml(m.body_html) &&
+        Boolean(darkStatusByMsgId[m.id]?.canToggle);
+
+      const targetEl = eventTarget instanceof Element ? eventTarget : null;
+      const activeEl =
+        typeof document !== "undefined" && document.activeElement instanceof Element
+          ? document.activeElement
+          : null;
+      const focusedCard =
+        targetEl?.closest<HTMLElement>("[data-message-id]") ??
+        activeEl?.closest<HTMLElement>("[data-message-id]");
+      const focusedId = focusedCard?.getAttribute("data-message-id");
+      if (focusedId) {
+        const focusedMsg = messages.find((m) => m.id === focusedId);
+        if (focusedMsg && isToggleable(focusedMsg)) return focusedMsg;
+      }
+      if (activeMessageId) {
+        const activeMsg = messages.find((m) => m.id === activeMessageId);
+        if (activeMsg && isToggleable(activeMsg)) return activeMsg;
+      }
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (isToggleable(messages[i])) {
+          return messages[i];
+        }
+      }
+      return null;
+    },
+    [effectiveTheme, darkEmailMode, messages, expandedIds, darkStatusByMsgId, activeMessageId],
+  );
+
+  useEffect(() => {
+    if (!toggleOriginalRef) return;
+    toggleOriginalRef.current = () => {
+      const target = resolveTargetMessageForToggle();
+      if (!target) return false;
+      return handleToggleMessageOriginal(target);
+    };
+    return () => {
+      toggleOriginalRef.current = null;
+    };
+  }, [toggleOriginalRef, resolveTargetMessageForToggle, handleToggleMessageOriginal]);
+
+  const lastActiveDarkStateRef = useRef<{
+    canToggle: boolean;
+    showingOriginal: boolean;
+  } | null>(null);
+  const onActiveDarkEmailStateChangeRef = useRef(onActiveDarkEmailStateChange);
+  onActiveDarkEmailStateChangeRef.current = onActiveDarkEmailStateChange;
+
+  useEffect(() => {
+    const cb = onActiveDarkEmailStateChangeRef.current;
+    if (!cb) return;
+    const target = resolveTargetMessageForToggle();
+    let next: { canToggle: boolean; showingOriginal: boolean };
+    if (!target) {
+      next = { canToggle: false, showingOriginal: false };
+    } else {
+      const status = darkStatusByMsgId[target.id];
+      const senderKey = normalizeDarkEmailSenderKey(target.from_addr.email);
+      const effectivePref =
+        perMessageDarkPref[target.id] ??
+        (senderKey ? effectiveSenderPrefs[senderKey] : undefined);
+      const showingOriginal =
+        status?.state === "original" || effectivePref === "original";
+      next = { canToggle: true, showingOriginal };
+    }
+    const prev = lastActiveDarkStateRef.current;
+    if (
+      prev &&
+      prev.canToggle === next.canToggle &&
+      prev.showingOriginal === next.showingOriginal
+    ) {
+      return;
+    }
+    lastActiveDarkStateRef.current = next;
+    cb(next);
+  }, [
+    resolveTargetMessageForToggle,
+    darkStatusByMsgId,
+    perMessageDarkPref,
+    effectiveSenderPrefs,
+  ]);
+
+  useEffect(() => {
+    if (!shortcutsEnabled || typeof document === "undefined") return;
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        isAltGraph(event)
+      ) {
+        return;
+      }
+      if (event.key.toLowerCase() !== "h") return;
+      if (sectionRef.current?.closest("[hidden], [inert]")) return;
+      if (
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement) ||
+        isModalOrPopoverTarget(event.target) ||
+        isModalOrPopoverTarget(document.activeElement)
+      ) {
+        return;
+      }
+      const targetMsg = resolveTargetMessageForToggle(event.target);
+      if (!targetMsg) return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleToggleMessageOriginal(targetMsg);
+    };
+    document.addEventListener("keydown", onGlobalKeyDown);
+    return () => document.removeEventListener("keydown", onGlobalKeyDown);
+  }, [shortcutsEnabled, resolveTargetMessageForToggle, handleToggleMessageOriginal]);
 
   const toggleMessage = useCallback((id: string) => {
     setActiveMessageId(id);
@@ -463,6 +801,7 @@ export function ThreadView({
 
   return (
     <section
+      ref={sectionRef}
       className="reader-pane"
       aria-label="Thread Reader"
       onKeyDown={handleReaderKeyDown}
@@ -732,48 +1071,111 @@ export function ThreadView({
                   : "";
                 const toList = message.to_addrs.map(formatEmailAddress).join(", ");
                 const ccList = message.cc_addrs.map(formatEmailAddress).join(", ");
+                const senderName = formatSenderShort(message.from_addr);
+                const senderKey = normalizeDarkEmailSenderKey(message.from_addr.email);
+                const senderPref = senderKey ? effectiveSenderPrefs[senderKey] : undefined;
+                const msgPref = perMessageDarkPref[message.id];
+                const effectivePref = msgPref ?? senderPref;
+                const showOriginal = effectivePref === "original";
+                const darkStatus = darkStatusByMsgId[message.id];
+                const showDarkToggle =
+                  isExpanded &&
+                  useHtmlBody &&
+                  effectiveTheme === "dark" &&
+                  darkEmailMode !== "off" &&
+                  Boolean(darkStatus?.canToggle);
+                const showingOriginal =
+                  showDarkToggle &&
+                  (darkStatus?.state === "original" || showOriginal);
+                const stateBadgeLabel = !showDarkToggle
+                  ? ""
+                  : darkStatus?.state === "original"
+                    ? "Original colors"
+                    : darkStatus?.state === "authored"
+                      ? "Sender's dark mode"
+                      : "";
+                const pendingPrompt = pendingPromptByMsgId[message.id];
 
                 return (
                   <article
                     key={message.id}
                     className={`message-card ${isExpanded ? "expanded" : "collapsed"}`}
                     data-message-id={message.id}
+                    onFocusCapture={() => setActiveMessageId(message.id)}
                   >
-                    <button
-                      ref={(node) => {
-                        if (node) {
-                          msgHeadRefs.current.set(message.id, node);
-                        } else {
-                          msgHeadRefs.current.delete(message.id);
-                        }
-                      }}
-                      type="button"
-                      className="msg-head"
-                      aria-expanded={isExpanded}
-                      onFocus={() => setActiveMessageId(message.id)}
-                      onClick={() => toggleMessage(message.id)}
-                      onKeyDown={(event) => handleMessageHeadKeyDown(event, message.id)}
-                    >
-                      <div className="msg-sender">
-                        <div className="avatar" aria-hidden="true">
-                          {getInitials(message.from_addr)}
-                        </div>
-                        <div className="msg-sender-meta">
-                          <div className="msg-from-name">
-                            {formatSenderShort(message.from_addr)}
+                    <div className="msg-head-row">
+                      <button
+                        ref={(node) => {
+                          if (node) {
+                            msgHeadRefs.current.set(message.id, node);
+                          } else {
+                            msgHeadRefs.current.delete(message.id);
+                          }
+                        }}
+                        type="button"
+                        className="msg-head"
+                        aria-expanded={isExpanded}
+                        onFocus={() => setActiveMessageId(message.id)}
+                        onClick={() => toggleMessage(message.id)}
+                        onKeyDown={(event) => handleMessageHeadKeyDown(event, message.id)}
+                      >
+                        <div className="msg-sender">
+                          <div className="avatar" aria-hidden="true">
+                            {getInitials(message.from_addr)}
                           </div>
-                          {isExpanded ? (
-                            <div className="msg-from-email">
-                              {message.from_addr.email}
+                          <div className="msg-sender-meta">
+                            <div className="msg-from-name">
+                              {senderName}
                             </div>
-                          ) : (
-                            <div className="msg-collapsed-preview">
-                              {collapsedPreview}
-                            </div>
-                          )}
+                            {isExpanded ? (
+                              <div className="msg-from-email">
+                                {message.from_addr.email}
+                              </div>
+                            ) : (
+                              <div className="msg-collapsed-preview">
+                                {collapsedPreview}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <div className="msg-head-trailing">
+                      </button>
+                      <div
+                        className="msg-head-trailing"
+                        onClick={(event) => {
+                          if ((event.target as HTMLElement).closest("button")) return;
+                          toggleMessage(message.id);
+                        }}
+                      >
+                        {stateBadgeLabel && (
+                          <span className="de-state" data-testid={`de-state-${message.id}`}>
+                            {stateBadgeLabel}
+                          </span>
+                        )}
+                        {showDarkToggle && (
+                          <button
+                            type="button"
+                            className="de-toggle"
+                            data-testid={`de-toggle-${message.id}`}
+                            aria-label={
+                              showingOriginal ? "Show dark colors" : "Show original colors"
+                            }
+                            aria-pressed={showingOriginal}
+                            title={
+                              showingOriginal
+                                ? "Show dark colors (H)"
+                                : "Show original colors (H)"
+                            }
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleToggleMessageOriginal(message);
+                            }}
+                          >
+                            <Icon name="contrast" size={14} />
+                            <span className="lbl">
+                              {showingOriginal ? "Show dark" : "Show original"}
+                            </span>
+                          </button>
+                        )}
                         {message.has_attachments && (
                           <span className="badge badge-neutral msg-attachment-chip">
                             <Icon name="paperclip" />
@@ -787,10 +1189,47 @@ export function ThreadView({
                           <Icon name="chevronRight" />
                         </span>
                       </div>
-                    </button>
+                    </div>
 
                     {isExpanded && (
                       <div className="msg-content">
+                        {showDarkToggle && pendingPrompt ? (
+                          <div
+                            className="de-remember"
+                            role="status"
+                            data-testid={`de-remember-${message.id}`}
+                          >
+                            <span>
+                              {pendingPrompt === "original"
+                                ? `Always show original colors from ${senderName}?`
+                                : `Always darken from ${senderName}?`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRememberSender(message, pendingPrompt)}
+                            >
+                              Remember
+                            </button>
+                          </div>
+                        ) : showDarkToggle && senderPref ? (
+                          <div
+                            className="de-remember"
+                            role="status"
+                            data-testid={`de-remember-${message.id}`}
+                          >
+                            <span>
+                              {`Remembered for ${senderName}: ${
+                                senderPref === "original" ? "original colors" : "dark colors"
+                              } ·`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleForgetSender(message)}
+                            >
+                              Forget
+                            </button>
+                          </div>
+                        ) : null}
                         {(toList || ccList) && (
                           <div className="msg-recipients">
                             {toList && (
@@ -813,6 +1252,13 @@ export function ThreadView({
                             threadId={isPreview ? undefined : message.thread_id}
                             messageId={isPreview ? undefined : message.id}
                             loadRemoteImagesByDefault={loadRemoteImagesByDefault}
+                            theme={effectiveTheme}
+                            darkEmailMode={darkEmailMode}
+                            darkEmailDimImages={darkEmailDimImages}
+                            darkEmailShowOriginal={showOriginal}
+                            onDarkEmailStatusChange={(status) =>
+                              handleDarkEmailStatusChange(message.id, status)
+                            }
                           />
                         ) : (
                           <div className="msg-body">{safeBody}</div>
