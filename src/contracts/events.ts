@@ -32,6 +32,7 @@ export const HEARTH_EVENTS = {
   ATTACHMENT_PROGRESS: "attachment-progress",
   SEND_QUEUE_CHANGED: "hearth://send-queue-changed",
   QUIT_REQUESTED_WITH_QUEUED: "hearth://quit-requested-with-queued",
+  QUIT_REQUESTED_WITH_IN_FLIGHT: "hearth://quit-requested-with-in-flight",
   MAILTO_OPEN: "hearth://mailto-open",
   STORAGE_STATUS: "hearth://storage-status",
 } as const;
@@ -120,6 +121,11 @@ export interface QuitRequestedWithQueuedEvent {
   queued_count: number;
 }
 
+export interface QuitRequestedWithInFlightEvent {
+  in_flight_count: number;
+  message: string;
+}
+
 export type ZoomAction = "in" | "out" | "reset";
 
 export type MenuAction = "settings" | "check_updates";
@@ -141,6 +147,7 @@ export interface HearthEventPayloads {
   [HEARTH_EVENTS.ATTACHMENT_PROGRESS]: AttachmentProgressEvent;
   [HEARTH_EVENTS.SEND_QUEUE_CHANGED]: SendQueueChangedEvent;
   [HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED]: QuitRequestedWithQueuedEvent;
+  [HEARTH_EVENTS.QUIT_REQUESTED_WITH_IN_FLIGHT]: QuitRequestedWithInFlightEvent;
   [HEARTH_EVENTS.MAILTO_OPEN]: MailtoPayload;
   [HEARTH_EVENTS.STORAGE_STATUS]: StorageStatus;
 }

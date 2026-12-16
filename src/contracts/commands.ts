@@ -165,6 +165,8 @@ export const HEARTH_COMMANDS = {
   GET_STORAGE_STATUS: "get_storage_status",
   RESET_ENCRYPTED_MAIL_CACHE: "reset_encrypted_mail_cache",
   RETRY_UNLOCK_STORAGE: "retry_unlock_storage",
+  TOGGLE_WINDOW_MENU: "toggle_window_menu",
+  SET_WINDOW_MENU_VISIBLE: "set_window_menu_visible",
 } as const;
 
 export const hearthApi = {
@@ -625,4 +627,12 @@ export const hearthApi = {
   /** Re-attempts unlocking the local encrypted mail cache without modifying any files. */
   retryUnlockStorage: (): Promise<StorageStatus> =>
     invoke(HEARTH_COMMANDS.RETRY_UNLOCK_STORAGE),
+
+  /** Toggles the native window menu bar visibility on Windows (no-op returning false on macOS). */
+  toggleWindowMenu: (): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.TOGGLE_WINDOW_MENU),
+
+  /** Explicitly shows or hides the native window menu bar on Windows (no-op returning false on macOS). */
+  setWindowMenuVisible: (visible: boolean): Promise<boolean> =>
+    invoke(HEARTH_COMMANDS.SET_WINDOW_MENU_VISIBLE, { visible }),
 };

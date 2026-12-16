@@ -371,11 +371,12 @@ impl AppState {
             );
         }
 
-        // PR #184 (`t3/windows-localappdata-migration`) sequencing:
-        // Once #184 merges, `resolve_db_path()` becomes `resolve_db_path_for_startup()`, which
-        // migrates a plaintext Windows Roaming DB -> LocalAppData first, and the SQLCipher
-        // encryption-at-rest startup hook below slots right after it on the resolved Local path.
-        let db_path = resolve_db_path();
+        // Combined Windows first-launch sequence (#178 / PR #184 -> #186):
+        // 1. `resolve_db_path_for_startup()` runs the one-time Windows Roaming -> LocalAppData
+        //    plaintext DB move (no-op on macOS or once `.roaming-migration-v1.done` exists).
+        // 2. `from_paths_and_secrets()` runs the SQLCipher encryption-at-rest startup/migration
+        //    hook right after on the resolved LocalAppData DB path.
+        let db_path = resolve_db_path_for_startup();
         let secrets = Self::default_keychain();
         Self::from_paths_and_secrets(db_path, secrets, config_path, false)
     }
@@ -1108,21 +1109,72 @@ pub fn resolve_db_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    if let Some(dir) = resolve_app_data_dir() {
-        return dir.join("hearth.db");
-    }
     #[cfg(target_os = "windows")]
     {
+        if let Some(dir) = resolve_local_data_dir() {
+            return dir.join("hearth.db");
+        }
         std::env::temp_dir()
             .join(APP_SUPPORT_DIR_NAME)
             .join("hearth.db")
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if let Some(dir) = resolve_app_data_dir() {
+            return dir.join("hearth.db");
+        }
         PathBuf::from(".")
             .join(APP_SUPPORT_DIR_NAME)
             .join("hearth.db")
     }
+}
+
+/// Resolves the database path for normal app startup, running the one-time Roaming -> Local
+/// migration on Windows when `HEARTH_DB_PATH` is not explicitly overridden.
+///
+/// On macOS and other non-Windows platforms this is identical to `resolve_db_path()`.
+pub fn resolve_db_path_for_startup() -> PathBuf {
+    if let Some(path) = std::env::var_os("HEARTH_DB_PATH") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        resolve_windows_db_path_with_migration(resolve_app_data_dir(), resolve_local_data_dir())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        resolve_db_path()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_db_path_with_migration(
+    roaming_dir: Option<PathBuf>,
+    local_dir: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(local) = local_dir {
+        if let Some(roaming) = roaming_dir {
+            if let Err(err) = crate::data_migration::migrate_roaming_to_local(&roaming, &local) {
+                tracing::warn!(
+                    roaming_dir = %roaming.display(),
+                    local_dir = %local.display(),
+                    error = %err,
+                    "Windows Roaming-to-Local database migration failed; will retry on next launch"
+                );
+                let roaming_db = roaming.join("hearth.db");
+                let local_db = local.join("hearth.db");
+                if roaming_db.exists() && !local_db.exists() {
+                    return roaming_db;
+                }
+            }
+        }
+        return local.join("hearth.db");
+    }
+    std::env::temp_dir()
+        .join(APP_SUPPORT_DIR_NAME)
+        .join("hearth.db")
 }
 
 pub fn resolve_config_path() -> PathBuf {
@@ -1140,10 +1192,10 @@ pub fn resolve_config_path() -> PathBuf {
     default_config_path().unwrap_or_else(|_| PathBuf::from(CONFIG_FILE_NAME))
 }
 
-/// Resolves Hearth Mail's per-user application data directory:
+/// Resolves Hearth Mail's per-user roaming / configuration directory:
 /// - Windows: `%APPDATA%\Hearth Mail` (preferring non-empty `APPDATA`, falling back to
 ///   `dirs::config_dir()` and `%USERPROFILE%\AppData\Roaming`, NEVER `HOME/Library/Application Support`
-///   and NEVER falling back to `.` when `HOME` is unset).
+///   and NEVER falling back to `.` when `HOME` is unset). Small settings (`config.toml`) live here.
 /// - macOS: `~/Library/Application Support/Hearth Mail` (unchanged).
 /// - Other OSes: OS config dir + `Hearth Mail`.
 pub fn resolve_app_data_dir() -> Option<PathBuf> {
@@ -1157,8 +1209,28 @@ pub fn resolve_app_data_dir() -> Option<PathBuf> {
     )
 }
 
+/// Resolves Hearth Mail's per-user machine-local application data directory (for `hearth.db`
+/// and machine-local state):
+/// - Windows: `%LOCALAPPDATA%\Hearth Mail` (preferring non-empty `LOCALAPPDATA`, falling back to
+///   `dirs::data_local_dir()` / `FOLDERID_LocalAppData` and `%USERPROFILE%\AppData\Local`,
+///   NEVER Roaming `%APPDATA%`, NEVER `HOME/Library/Application Support`, NEVER `.`).
+/// - macOS: `~/Library/Application Support/Hearth Mail` (byte-for-byte unchanged).
+/// - Other OSes: OS config dir + `Hearth Mail` (unchanged).
+pub fn resolve_local_data_dir() -> Option<PathBuf> {
+    resolve_local_data_dir_for_platform(
+        cfg!(target_os = "windows"),
+        cfg!(target_os = "macos"),
+        std::env::var_os("LOCALAPPDATA"),
+        dirs::data_local_dir(),
+        dirs::config_dir(),
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("HOME"),
+    )
+}
+
 fn non_empty_path(val: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    val.filter(|v| !v.is_empty()).map(PathBuf::from)
+    val.filter(|v| !v.is_empty() && v.to_str().is_none_or(|s| !s.trim().is_empty()))
+        .map(PathBuf::from)
 }
 
 fn resolve_app_data_dir_for_platform(
@@ -1181,6 +1253,47 @@ fn resolve_app_data_dir_for_platform(
                 profile
                     .join("AppData")
                     .join("Roaming")
+                    .join(APP_SUPPORT_DIR_NAME),
+            );
+        }
+        return None;
+    }
+
+    if is_macos {
+        if let Some(h) = non_empty_path(home) {
+            return Some(
+                h.join("Library")
+                    .join("Application Support")
+                    .join(APP_SUPPORT_DIR_NAME),
+            );
+        }
+        return dirs_config.map(|base| base.join(APP_SUPPORT_DIR_NAME));
+    }
+
+    dirs_config.map(|base| base.join(APP_SUPPORT_DIR_NAME))
+}
+
+fn resolve_local_data_dir_for_platform(
+    is_windows: bool,
+    is_macos: bool,
+    local_appdata: Option<std::ffi::OsString>,
+    dirs_data_local: Option<PathBuf>,
+    dirs_config: Option<PathBuf>,
+    userprofile: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if is_windows {
+        if let Some(base) = non_empty_path(local_appdata) {
+            return Some(base.join(APP_SUPPORT_DIR_NAME));
+        }
+        if let Some(base) = dirs_data_local {
+            return Some(base.join(APP_SUPPORT_DIR_NAME));
+        }
+        if let Some(profile) = non_empty_path(userprofile) {
+            return Some(
+                profile
+                    .join("AppData")
+                    .join("Local")
                     .join(APP_SUPPORT_DIR_NAME),
             );
         }
@@ -1690,5 +1803,503 @@ mod tests {
 
         drop(wrong_key_state);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_local_data_dir_resolves_to_localappdata_hearth_mail_even_without_home() {
+        let dir = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            Some(OsString::from(r"C:\Users\alex\AppData\Local")),
+            None,
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            None,
+        )
+        .expect("LOCALAPPDATA resolves Windows local data dir");
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\alex\AppData\Local").join(APP_SUPPORT_DIR_NAME)
+        );
+        assert!(!dir.to_string_lossy().contains("Roaming"));
+        assert!(!dir.to_string_lossy().contains("Library"));
+    }
+
+    #[test]
+    fn windows_local_data_dir_falls_back_to_data_local_then_userprofile_never_roaming_or_cwd() {
+        let from_dirs = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            Some(OsString::from("   ")),
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Local")),
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            Some(OsString::from("/Users/should-ignore")),
+        )
+        .expect("dirs::data_local_dir fallback works");
+        assert_eq!(
+            from_dirs,
+            PathBuf::from(r"C:\Users\alex\AppData\Local").join(APP_SUPPORT_DIR_NAME)
+        );
+
+        let from_profile = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            None,
+            None,
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            Some(OsString::from(r"C:\Users\alex")),
+            Some(OsString::from("/Users/should-ignore")),
+        )
+        .expect("USERPROFILE AppData\\Local fallback works");
+        assert_eq!(
+            from_profile,
+            PathBuf::from(r"C:\Users\alex")
+                .join("AppData")
+                .join("Local")
+                .join(APP_SUPPORT_DIR_NAME)
+        );
+
+        // Must never fall back to Roaming config dir, `.`, or HOME/Library.
+        let missing = resolve_local_data_dir_for_platform(
+            true,
+            false,
+            None,
+            None,
+            Some(PathBuf::from(r"C:\Users\alex\AppData\Roaming")),
+            None,
+            Some(OsString::from("/Users/should-ignore")),
+        );
+        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn macos_local_data_dir_stays_byte_for_byte_identical_to_app_data_dir() {
+        let home = Some(OsString::from("/Users/alex"));
+        let app_dir = resolve_app_data_dir_for_platform(
+            false,
+            true,
+            Some(OsString::from(r"C:\ignored\Roaming")),
+            Some(PathBuf::from("/Users/alex/Library/Application Support")),
+            None,
+            home.clone(),
+        );
+        let local_dir = resolve_local_data_dir_for_platform(
+            false,
+            true,
+            Some(OsString::from(r"C:\ignored\Local")),
+            Some(PathBuf::from("/Users/alex/Library/Application Support")),
+            Some(PathBuf::from("/Users/alex/Library/Application Support")),
+            None,
+            home,
+        );
+        assert_eq!(local_dir, app_dir);
+        assert_eq!(
+            local_dir.expect("macOS local dir"),
+            PathBuf::from("/Users/alex")
+                .join("Library")
+                .join("Application Support")
+                .join(APP_SUPPORT_DIR_NAME)
+        );
+    }
+
+    #[test]
+    fn windows_startup_db_path_migrates_and_falls_back_to_roaming_on_migration_error() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-state-win-mig-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        std::fs::create_dir_all(&roaming).unwrap();
+
+        // Valid Roaming DB migrates cleanly to Local.
+        let db = Database::open_file(&roaming.join("hearth.db")).unwrap();
+        db.set_metadata("state_mig_key", "ok").unwrap();
+        drop(db);
+
+        let chosen = resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(chosen, local.join("hearth.db"));
+        assert!(chosen.exists());
+        assert!(!roaming.join("hearth.db").exists());
+
+        // Corrupt Roaming DB with no Local DB fails migration safely and falls back to Roaming path
+        // without deleting the source or opening an empty Local DB.
+        let bad_root = std::env::temp_dir().join(format!(
+            "hearth-state-win-mig-bad-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let bad_roaming = bad_root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let bad_local = bad_root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        std::fs::create_dir_all(&bad_roaming).unwrap();
+        std::fs::write(bad_roaming.join("hearth.db"), b"corrupt").unwrap();
+
+        let fallback =
+            resolve_windows_db_path_with_migration(Some(bad_roaming.clone()), Some(bad_local));
+        assert_eq!(fallback, bad_roaming.join("hearth.db"));
+        assert!(bad_roaming.join("hearth.db").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&bad_root);
+    }
+
+    fn seed_plaintext_roaming_mailbox(db_path: &Path, marker_text: &str) {
+        let now = Utc::now();
+        let db = Database::open_file(db_path).expect("open plaintext roaming db");
+        storage::upsert_account(
+            &db,
+            &Account {
+                id: "acc-win-1".to_string(),
+                provider: MailProviderKind::Gmail,
+                email: "alex@example.com".to_string(),
+                display_name: Some("Alex".to_string()),
+                avatar_url: None,
+                sync_cursor: Some("cursor-win-1".to_string()),
+                last_sync_at: Some(now),
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .unwrap();
+        storage::upsert_fetched_threads(
+            &db,
+            &[hearth_core::FetchedThread {
+                thread: hearth_core::Thread {
+                    id: "thr-win-1".to_string(),
+                    account_id: "acc-win-1".to_string(),
+                    provider_thread_id: "g-thr-win-1".to_string(),
+                    subject: format!("Synthetic Roaming Subject {marker_text}"),
+                    snippet: format!("Synthetic snippet {marker_text}"),
+                    participants: vec![hearth_core::EmailAddress {
+                        name: Some("Sender".to_string()),
+                        email: "sender@example.com".to_string(),
+                    }],
+                    category_id: Some("cat-primary".to_string()),
+                    sub_category_id: None,
+                    sub_classification_source: None,
+                    needs_reply: false,
+                    needs_reply_source: None,
+                    is_unread: true,
+                    is_starred: false,
+                    is_archived: false,
+                    is_trashed: false,
+                    snoozed_until: None,
+                    last_message_at: now,
+                    message_count: 1,
+                    label_ids: vec!["INBOX".to_string()],
+                    ai_confidence: None,
+                    ai_provider_id: None,
+                    classification_source: None,
+                    created_at: now,
+                    updated_at: now,
+                },
+                messages: vec![hearth_core::Message {
+                    id: "msg-win-1".to_string(),
+                    thread_id: "thr-win-1".to_string(),
+                    account_id: "acc-win-1".to_string(),
+                    provider_message_id: "g-msg-win-1".to_string(),
+                    from_addr: hearth_core::EmailAddress {
+                        name: Some("Sender".to_string()),
+                        email: "sender@example.com".to_string(),
+                    },
+                    to_addrs: vec![hearth_core::EmailAddress {
+                        name: Some("Alex".to_string()),
+                        email: "alex@example.com".to_string(),
+                    }],
+                    cc_addrs: vec![],
+                    bcc_addrs: vec![],
+                    subject: format!("Synthetic Roaming Subject {marker_text}"),
+                    snippet: format!("Synthetic snippet {marker_text}"),
+                    body_text: Some(format!("Confidential synthetic body {marker_text}")),
+                    body_html: None,
+                    sent_at: now,
+                    is_unread: true,
+                    is_draft: false,
+                    has_attachments: false,
+                    headers_json: None,
+                    label_ids: vec!["INBOX".to_string()],
+                    created_at: now,
+                }],
+                labels: vec![],
+            }],
+            &[],
+        )
+        .unwrap();
+        db.set_metadata("combined_win_test", marker_text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_combined_roaming_to_local_to_encrypted_first_launch() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-win-combined-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        let preview_dir = root.join("previews");
+        std::fs::create_dir_all(&roaming).unwrap();
+        std::fs::create_dir_all(preview_dir.join("legacy")).unwrap();
+        std::fs::write(preview_dir.join("legacy").join("old.pdf"), b"LEGACY-PLAINTEXT").unwrap();
+
+        let cfg_path = roaming.join(CONFIG_FILE_NAME);
+        std::fs::write(&cfg_path, "[layout]\ntheme = \"dark\"\n").unwrap();
+        let roaming_db = roaming.join("hearth.db");
+        let sentinel = "WIN-COMBINED-SENTINEL-84192";
+        seed_plaintext_roaming_mailbox(&roaming_db, sentinel);
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets
+            .set_secret("hearth.gmail.acc-win-1.tokens", r#"{"access_token":"synthetic-win"}"#)
+            .unwrap();
+
+        // Step 1 (PR #184): Roaming plaintext -> LocalAppData plaintext.
+        let resolved_db =
+            resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(resolved_db, local.join("hearth.db"));
+        assert!(resolved_db.exists());
+        assert!(!roaming_db.exists());
+        assert!(local
+            .join(crate::data_migration::MIGRATION_MARKER_FILE_NAME)
+            .exists());
+        assert!(cfg_path.exists(), "config.toml must remain in Roaming");
+
+        // Step 2 (PR #186): LocalAppData plaintext -> LocalAppData SQLCipher encrypted.
+        let state = AppState::from_paths_and_secrets(
+            resolved_db.clone(),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path.clone(),
+            false,
+        )
+        .expect("startup enters migrating state for moved Local DB");
+        assert!(state.is_storage_migrating());
+
+        let final_status = state
+            .complete_pending_migration_at(&preview_dir, None)
+            .await;
+        assert_eq!(final_status.status, StorageLifecycleState::Ready);
+        assert!(final_status.encrypted);
+        assert!(!preview_dir.exists(), "legacy preview cache must be removed");
+        assert_eq!(state.db.list_accounts().unwrap().len(), 1);
+        let fetched = storage::get_fetched_thread(&state.db, "thr-win-1").unwrap();
+        assert!(fetched.messages[0]
+            .body_text
+            .as_deref()
+            .unwrap()
+            .contains(sentinel));
+        assert_eq!(
+            state.db.get_metadata("combined_win_test").unwrap().as_deref(),
+            Some(sentinel)
+        );
+        drop(state);
+
+        // Verify Local DB on disk is encrypted and contains zero plaintext bytes of the sentinel.
+        assert_eq!(
+            hearth_core::inspect_db_file(&resolved_db).unwrap(),
+            hearth_core::DbFileState::Encrypted
+        );
+        for entry in std::fs::read_dir(&local).unwrap().flatten() {
+            if entry.path().is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                assert!(
+                    !bytes.windows(sentinel.len()).any(|w| w == sentinel.as_bytes()),
+                    "plaintext sentinel leaked in {}",
+                    entry.path().display()
+                );
+            }
+        }
+
+        // Subsequent relaunch: Roaming move is a fast no-op and Local encrypted DB opens immediately.
+        let relaunch_db =
+            resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(relaunch_db, local.join("hearth.db"));
+        let relaunched = AppState::from_paths_and_secrets(
+            relaunch_db,
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path,
+            false,
+        )
+        .expect("relaunch opens Local encrypted DB");
+        assert!(relaunched.is_storage_ready());
+        assert!(relaunched.storage_status().encrypted);
+        assert_eq!(relaunched.db.list_accounts().unwrap().len(), 1);
+        assert_eq!(
+            relaunched
+                .db
+                .get_metadata("combined_win_test")
+                .unwrap()
+                .as_deref(),
+            Some(sentinel)
+        );
+        drop(relaunched);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn windows_combined_migration_resumes_cleanly_after_simulated_kills() {
+        // Scenario A: Kill after Roaming->Local move completes, before encryption starts.
+        // Scenario B: Kill mid-encryption (stale `hearth.db.enc` left on disk) after Roaming->Local move.
+        // Scenario C: Lingering Roaming DB left behind (e.g. AV lock) after Local DB is marked & encrypted.
+        for scenario in ["kill_between_move_and_encrypt", "kill_mid_encrypt", "lingering_roaming_after_encrypt"] {
+            let root = std::env::temp_dir().join(format!(
+                "hearth-win-kill-{scenario}-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+            let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+            let preview_dir = root.join("previews");
+            std::fs::create_dir_all(&roaming).unwrap();
+            let cfg_path = roaming.join(CONFIG_FILE_NAME);
+            let roaming_db = roaming.join("hearth.db");
+            let sentinel = format!("SENTINEL-{scenario}");
+            seed_plaintext_roaming_mailbox(&roaming_db, &sentinel);
+
+            let secrets = Arc::new(InMemorySecretStore::new());
+
+            // Launch 1 runs Roaming -> Local move.
+            let moved_path =
+                resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+            assert_eq!(moved_path, local.join("hearth.db"));
+            assert!(!roaming_db.exists());
+
+            if scenario == "kill_mid_encrypt" {
+                // Simulate SIGKILL mid-sqlcipher_export leaving a truncated staging file.
+                let staging = hearth_core::staging_path(&moved_path);
+                std::fs::write(&staging, b"partial-corrupt-staging-bytes").unwrap();
+            } else if scenario == "lingering_roaming_after_encrypt" {
+                // Finish encryption on Launch 1, then simulate a lingering Roaming copy left by AV lock.
+                let s1 = AppState::from_paths_and_secrets(
+                    moved_path.clone(),
+                    Arc::clone(&secrets) as Arc<dyn SecretStore>,
+                    cfg_path.clone(),
+                    false,
+                )
+                .unwrap();
+                let st = s1.complete_pending_migration_at(&preview_dir, None).await;
+                assert_eq!(st.status, StorageLifecycleState::Ready);
+                assert!(st.encrypted);
+                drop(s1);
+                seed_plaintext_roaming_mailbox(&roaming_db, "STALE-ROAMING-SHOULD-BE-CLEANED");
+            }
+
+            // Relaunch after simulated kill: Roaming move must NOT clobber Local DB.
+            let relaunch_path =
+                resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+            assert_eq!(relaunch_path, local.join("hearth.db"));
+            assert!(
+                !roaming_db.exists(),
+                "scenario {scenario}: Roaming DB must be cleaned up when marker + Local DB exist"
+            );
+
+            let state = AppState::from_paths_and_secrets(
+                relaunch_path.clone(),
+                Arc::clone(&secrets) as Arc<dyn SecretStore>,
+                cfg_path,
+                false,
+            )
+            .expect("relaunch succeeds");
+            if state.is_storage_migrating() {
+                let st = state.complete_pending_migration_at(&preview_dir, None).await;
+                assert_eq!(st.status, StorageLifecycleState::Ready);
+                assert!(st.encrypted);
+            }
+            assert!(state.is_storage_ready());
+            assert!(state.storage_status().encrypted);
+            assert_eq!(state.db.list_accounts().unwrap().len(), 1);
+            assert_eq!(
+                state
+                    .db
+                    .get_metadata("combined_win_test")
+                    .unwrap()
+                    .as_deref(),
+                Some(sentinel.as_str()),
+                "scenario {scenario}: original migrated data must be preserved with zero data loss"
+            );
+            drop(state);
+
+            assert_eq!(
+                hearth_core::inspect_db_file(&relaunch_path).unwrap(),
+                hearth_core::DbFileState::Encrypted
+            );
+            assert!(!hearth_core::staging_path(&relaunch_path).exists());
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn windows_roaming_migration_guards_already_encrypted_roaming_db_without_clobbering() {
+        let root = std::env::temp_dir().join(format!(
+            "hearth-win-enc-roaming-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let roaming = root.join("Roaming").join(APP_SUPPORT_DIR_NAME);
+        let local = root.join("Local").join(APP_SUPPORT_DIR_NAME);
+        std::fs::create_dir_all(&roaming).unwrap();
+        let cfg_path = roaming.join(CONFIG_FILE_NAME);
+        let roaming_db = roaming.join("hearth.db");
+
+        // Create an already-encrypted SQLCipher DB directly in Roaming.
+        let secrets = Arc::new(InMemorySecretStore::new());
+        {
+            let opened = open_or_migrate_encrypted_db_with_secrets(
+                &roaming_db,
+                Arc::clone(&secrets) as Arc<dyn SecretStore>,
+                None,
+            )
+            .expect("create encrypted roaming db");
+            opened
+                .db
+                .set_metadata("roaming_enc_guard", "intact")
+                .unwrap();
+        }
+        let roaming_bytes_before = std::fs::read(&roaming_db).unwrap();
+
+        // Roaming-to-Local must refuse unkeyed VACUUM INTO, preserve Roaming byte-for-byte,
+        // and fall back to opening Roaming directly with SQLCipher.
+        let chosen =
+            resolve_windows_db_path_with_migration(Some(roaming.clone()), Some(local.clone()));
+        assert_eq!(chosen, roaming_db);
+        assert_eq!(std::fs::read(&roaming_db).unwrap(), roaming_bytes_before);
+        assert!(!local.join("hearth.db").exists());
+
+        let state = AppState::from_paths_and_secrets(
+            chosen,
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            cfg_path,
+            false,
+        )
+        .expect("encrypted roaming DB opens cleanly with SQLCipher");
+        assert!(state.is_storage_ready());
+        assert!(state.storage_status().encrypted);
+        assert_eq!(
+            state.db.get_metadata("roaming_enc_guard").unwrap().as_deref(),
+            Some("intact")
+        );
+        drop(state);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_runtime_db_and_config_paths_stay_in_application_support() {
+        let app_dir = resolve_app_data_dir().expect("macOS app data dir");
+        let local_dir = resolve_local_data_dir().expect("macOS local data dir");
+        assert_eq!(app_dir, local_dir);
+        assert!(app_dir.ends_with(std::path::Path::new(
+            "Library/Application Support/Hearth Mail"
+        )));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_runtime_local_dir_is_distinct_from_roaming_and_uses_hearth_mail() {
+        let roaming = resolve_app_data_dir().expect("Windows roaming dir");
+        let local = resolve_local_data_dir().expect("Windows local dir");
+        assert!(roaming.ends_with(APP_SUPPORT_DIR_NAME));
+        assert!(local.ends_with(APP_SUPPORT_DIR_NAME));
+        assert!(!local.to_string_lossy().contains("Application Support"));
+        assert_ne!(roaming, local);
     }
 }

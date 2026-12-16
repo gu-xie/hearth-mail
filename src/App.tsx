@@ -2,6 +2,7 @@ import { PopoutHost } from "./ui/popout/PopoutHost";
 import { openPopout, parsePopoutRoute } from "./ui/popout/popout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useWindowMetrics } from "./windowMetrics";
+import { useWindowsMenuBar } from "./ui/shared/useWindowsMenuBar";
 import {
   applyPlatformAttribute,
   formatShortcut,
@@ -94,6 +95,7 @@ import {
   ALL_ACCOUNT_ID,
   DEFAULT_SPLIT_CATEGORIES,
   InboxWorkspace,
+  QuitWithInFlightDialog,
   QuitWithQueuedDialog,
   classifySyncError,
   computeRetryAtMs,
@@ -329,6 +331,10 @@ function MainApp() {
   const [quitPrompt, setQuitPrompt] = useState<{
     queuedCount: number;
     mode: QuitWithQueuedMode;
+  } | null>(null);
+  const [quitInFlightPrompt, setQuitInFlightPrompt] = useState<{
+    inFlightCount: number;
+    message: string;
   } | null>(null);
   const [quitSubmitting, setQuitSubmitting] = useState(false);
   const [quitError, setQuitError] = useState<string | null>(null);
@@ -1373,11 +1379,25 @@ function MainApp() {
     register(
       listenHearthEvent(HEARTH_EVENTS.QUIT_REQUESTED_WITH_QUEUED, (payload) => {
         if (!active) return;
+        setQuitInFlightPrompt(null);
         setQuitError(null);
         setQuitSubmitting(false);
         setQuitPrompt({
           queuedCount: Math.max(1, payload.queued_count ?? 1),
           mode: "quit",
+        });
+      }),
+    );
+
+    register(
+      listenHearthEvent(HEARTH_EVENTS.QUIT_REQUESTED_WITH_IN_FLIGHT, (payload) => {
+        if (!active) return;
+        setQuitPrompt(null);
+        setQuitError(null);
+        setQuitSubmitting(false);
+        setQuitInFlightPrompt({
+          inFlightCount: Math.max(1, payload.in_flight_count ?? 1),
+          message: typeof payload.message === "string" ? payload.message : "",
         });
       }),
     );
@@ -1497,6 +1517,7 @@ function MainApp() {
   }, [theme, config.layout.theme, configReady]);
 
   useWindowMetrics(tauri, zoomFactor);
+  useWindowsMenuBar(tauri);
 
   // Persist and apply zoom factor via Tauri WebviewWindow.set_zoom or CSS zoom fallback
   useEffect(() => {
@@ -2835,9 +2856,11 @@ function MainApp() {
           !composeOpen &&
           !replyTarget &&
           !quitPrompt &&
+          !quitInFlightPrompt &&
           !updateSheetOpen &&
           !whatsNew.sheet
         }
+        showWindowControls={view === "inbox"}
         enableTauriEvents={tauri && !demoInbox}
         api={browserInboxApi}
         activeClassifierId={activeClassifierId}
@@ -3220,6 +3243,13 @@ function MainApp() {
           submitting={quitSubmitting}
           error={quitError}
           onChoose={(choice) => void handleQuitWithQueuedChoice(choice)}
+        />
+
+        <QuitWithInFlightDialog
+          open={Boolean(quitInFlightPrompt)}
+          inFlightCount={quitInFlightPrompt?.inFlightCount ?? 0}
+          message={quitInFlightPrompt?.message ?? null}
+          onDismiss={() => setQuitInFlightPrompt(null)}
         />
       </div>
     </>

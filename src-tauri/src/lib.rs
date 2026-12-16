@@ -3,6 +3,8 @@ pub mod attachments;
 pub mod commands;
 pub mod connections_health;
 pub mod contact_sources;
+#[cfg(any(target_os = "windows", test))]
+pub mod data_migration;
 pub mod default_mail;
 pub mod events;
 pub mod fake_provider;
@@ -18,8 +20,10 @@ pub mod smoke;
 pub mod state;
 pub mod storage;
 pub mod sync_scheduler;
+pub mod tray;
 pub mod updater;
 pub mod window_craft;
+pub mod window_menu;
 
 use std::sync::Arc;
 
@@ -121,6 +125,8 @@ pub const ALL_COMMAND_NAMES: &[&str] = &[
     "get_storage_status",
     "reset_encrypted_mail_cache",
     "retry_unlock_storage",
+    "set_window_menu_visible",
+    "toggle_window_menu",
 ];
 
 fn is_smoke_test_requested() -> bool {
@@ -271,6 +277,20 @@ fn zoom_reset_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
     }
 }
 
+/// Returns the menu accelerator for `View -> Toggle Sidebar` on the given platform.
+///
+/// On macOS this stays `CmdOrCtrl+Alt+S` (`⌘⌥S`). On Windows, Win32's `TranslateAcceleratorW`
+/// cannot distinguish `AltGr` from `Ctrl+Alt`, so binding a native `Ctrl+Alt+S` accelerator
+/// would swallow `AltGr+S` characters (e.g. Polish `ś`) before WebView2 receives them.
+/// Plain `Ctrl+Alt+S` is still handled in the frontend with an `AltGraph` guard.
+fn sidebar_accelerator_for_platform(is_macos: bool) -> Option<&'static str> {
+    if is_macos {
+        Some("CmdOrCtrl+Alt+S")
+    } else {
+        None
+    }
+}
+
 fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let settings = MenuItemBuilder::with_id(MENU_ID_SETTINGS, MENU_LABEL_SETTINGS)
         .accelerator("CmdOrCtrl+,")
@@ -326,9 +346,11 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     }
     let zoom_reset = zoom_reset_builder.build(app)?;
 
-    let sidebar = MenuItemBuilder::with_id("view_sidebar", "Toggle Sidebar")
-        .accelerator("CmdOrCtrl+Alt+S")
-        .build(app)?;
+    let mut sidebar_builder = MenuItemBuilder::with_id("view_sidebar", "Toggle Sidebar");
+    if let Some(accel) = sidebar_accelerator_for_platform(cfg!(target_os = "macos")) {
+        sidebar_builder = sidebar_builder.accelerator(accel);
+    }
+    let sidebar = sidebar_builder.build(app)?;
     let list = MenuItemBuilder::with_id("view_list", "Toggle Thread List").build(app)?;
 
     let view_builder = SubmenuBuilder::new(app, "View")
@@ -468,6 +490,45 @@ pub(crate) fn start_unlocked_runtime(app_handle: &tauri::AppHandle, state: AppSt
     }
 }
 
+/// Evaluates the quit guard for an explicit quit request (e.g. Windows tray Quit).
+///
+/// - `AllowQuit`: destroys pop-out windows, purges ephemeral preview files, and exits cleanly.
+/// - `WarnPendingSends`: restores/focuses `main` and emits `hearth://quit-requested-with-in-flight`.
+/// - `PromptQueuedSends`: restores/focuses `main` and emits `hearth://quit-requested-with-queued`.
+pub(crate) fn request_quit_with_guard(app_handle: &tauri::AppHandle) {
+    match evaluate_quit_guard(app_handle) {
+        lifecycle::QuitDecision::AllowQuit => {
+            lifecycle::cleanup_on_quit();
+            for (label, window) in app_handle.webview_windows() {
+                if label != "main" {
+                    let _ = window.destroy();
+                }
+            }
+            app_handle.exit(0);
+        }
+        lifecycle::QuitDecision::WarnPendingSends {
+            in_flight_count,
+            message,
+        } => {
+            tray::restore_main_window(app_handle);
+            let _ = app_handle.emit(
+                events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
+                events::QuitRequestedWithInFlightEvent {
+                    in_flight_count,
+                    message,
+                },
+            );
+        }
+        lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
+            tray::restore_main_window(app_handle);
+            let _ = app_handle.emit(
+                events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+                events::QuitRequestedWithQueuedEvent { queued_count },
+            );
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _quit_cleanup_guard = QuitCleanupGuard;
@@ -513,7 +574,9 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        mailto::handle_single_instance_args(app, &argv);
+        if !notifications::handle_single_instance_notification_args(app, &argv) {
+            mailto::handle_single_instance_args(app, &argv);
+        }
     }));
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -526,6 +589,7 @@ pub fn run() {
         .manage(app_state)
         .manage(updater::UpdaterState::default())
         .manage(SettingsMenuDedupe::default())
+        .manage(window_menu::WindowMenuState::default())
         .manage(mailto::MailtoQueueState::default())
         .setup(move |app| {
             let menu = build_app_menu(app)?;
@@ -575,9 +639,12 @@ pub fn run() {
             updater::spawn_auto_checker(app.handle().clone());
             mailto::setup_deep_link_handler(app);
             default_mail::ensure_registered_on_startup();
+            #[cfg(target_os = "windows")]
+            tray::setup_windows_tray(app)?;
             Ok(())
         })
         .on_menu_event(|app, event| {
+            window_menu::handle_menu_event(app);
             let Some(dispatch) = resolve_menu_event(event.id().as_ref()) else {
                 return;
             };
@@ -614,19 +681,25 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 popout::remember_geometry(window);
-                match lifecycle::close_action_for_platform(
+                let keep_running_in_tray = window
+                    .try_state::<AppState>()
+                    .and_then(|s| s.read_config().ok())
+                    .map(|c| c.window.keep_running_in_tray)
+                    .unwrap_or(true);
+                match lifecycle::close_action_for_platform_with_tray(
                     window.label(),
                     cfg!(target_os = "macos"),
+                    keep_running_in_tray,
                 ) {
                     lifecycle::CloseAction::HideMainWindow => {
-                        // HEA-42: keep Hearth Mail running in the background so SyncScheduler
-                        // continues syncing mail; clicking the Dock icon re-shows the window.
+                        // Keep Hearth Mail running in the background (macOS Dock or Windows tray)
+                        // so SyncScheduler continues syncing mail and notifications stay active.
                         api.prevent_close();
                         let _ = window.hide();
                     }
                     lifecycle::CloseAction::QuitApp => {
-                        // Windows phase 1 (no tray icon): closing the main window quits the app,
-                        // while honoring the pending/queued send interlock before tearing down.
+                        // Windows with tray background mode disabled: closing the main window
+                        // quits the app while honoring the pending/queued send interlock.
                         match evaluate_quit_guard(window.app_handle()) {
                             lifecycle::QuitDecision::AllowQuit => {
                                 lifecycle::cleanup_on_quit();
@@ -636,12 +709,23 @@ pub fn run() {
                                         let _ = other.destroy();
                                     }
                                 }
+                                app_handle.exit(0);
                             }
-                            lifecycle::QuitDecision::WarnPendingSends { .. } => {
+                            lifecycle::QuitDecision::WarnPendingSends {
+                                in_flight_count,
+                                message,
+                            } => {
                                 api.prevent_close();
                                 let _ = window.unminimize();
                                 let _ = window.show();
                                 let _ = window.set_focus();
+                                let _ = window.app_handle().emit(
+                                    events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
+                                    events::QuitRequestedWithInFlightEvent {
+                                        in_flight_count,
+                                        message,
+                                    },
+                                );
                             }
                             lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
                                 api.prevent_close();
@@ -659,9 +743,13 @@ pub fn run() {
                 }
             }
             if let WindowEvent::Focused(focused) = event {
+                window_menu::handle_window_focus_change(window, *focused);
                 if let Some(scheduler) = window.try_state::<sync_scheduler::SyncScheduler>() {
                     scheduler.try_send(sync_scheduler::SyncTrigger::WindowFocused(*focused));
                 }
+            }
+            if matches!(event, WindowEvent::Destroyed) {
+                window_menu::handle_window_destroyed(window);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -758,6 +846,8 @@ pub fn run() {
             commands::get_storage_status,
             commands::reset_encrypted_mail_cache,
             commands::retry_unlock_storage,
+            window_menu::set_window_menu_visible,
+            window_menu::toggle_window_menu,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Hearth Mail")
@@ -783,21 +873,23 @@ pub fn run() {
                         lifecycle::QuitDecision::AllowQuit => {
                             lifecycle::cleanup_on_quit();
                         }
-                        lifecycle::QuitDecision::WarnPendingSends { .. } => {
+                        lifecycle::QuitDecision::WarnPendingSends {
+                            in_flight_count,
+                            message,
+                        } => {
                             api.prevent_exit();
-                            if let Some(main) = app_handle.get_webview_window("main") {
-                                let _ = main.unminimize();
-                                let _ = main.show();
-                                let _ = main.set_focus();
-                            }
+                            tray::restore_main_window(app_handle);
+                            let _ = app_handle.emit(
+                                events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
+                                events::QuitRequestedWithInFlightEvent {
+                                    in_flight_count,
+                                    message,
+                                },
+                            );
                         }
                         lifecycle::QuitDecision::PromptQueuedSends { queued_count } => {
                             api.prevent_exit();
-                            if let Some(main) = app_handle.get_webview_window("main") {
-                                let _ = main.unminimize();
-                                let _ = main.show();
-                                let _ = main.set_focus();
-                            }
+                            tray::restore_main_window(app_handle);
                             let _ = app_handle.emit(
                                 events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
                                 events::QuitRequestedWithQueuedEvent { queued_count },
@@ -909,6 +1001,7 @@ mod tests {
             events::EVENT_CONTACT_SOURCES_UPDATED,
             events::EVENT_SEND_QUEUE_CHANGED,
             events::EVENT_QUIT_REQUESTED_WITH_QUEUED,
+            events::EVENT_QUIT_REQUESTED_WITH_IN_FLIGHT,
             events::EVENT_MAILTO_OPEN,
             events::EVENT_STORAGE_STATUS,
             EVENT_MENU,
@@ -916,6 +1009,10 @@ mod tests {
         for e in events {
             assert!(e.starts_with("hearth://"));
         }
+        let mut sorted_events = events.to_vec();
+        sorted_events.sort_unstable();
+        sorted_events.dedup();
+        assert_eq!(sorted_events.len(), events.len());
     }
 
     #[test]
@@ -975,6 +1072,9 @@ mod tests {
             })
         );
         assert_eq!(resolve_menu_event("unknown_item"), None);
+        assert_eq!(resolve_menu_event(tray::TRAY_MENU_ID_OPEN), None);
+        assert_eq!(resolve_menu_event(tray::TRAY_MENU_ID_SYNC), None);
+        assert_eq!(resolve_menu_event(tray::TRAY_MENU_ID_QUIT), None);
     }
 
     #[test]
@@ -989,6 +1089,11 @@ mod tests {
         );
         assert_eq!(zoom_reset_accelerator_for_platform(true), Some("CmdOrCtrl+0"));
         assert_eq!(zoom_reset_accelerator_for_platform(false), None);
+        assert_eq!(
+            sidebar_accelerator_for_platform(true),
+            Some("CmdOrCtrl+Alt+S")
+        );
+        assert_eq!(sidebar_accelerator_for_platform(false), None);
     }
 
     #[test]

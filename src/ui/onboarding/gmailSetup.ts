@@ -30,7 +30,9 @@ export const GOOGLE_CLOUD_CHECKLIST: readonly GoogleCloudChecklistStep[] = [
   {
     id: "gmail-api",
     title: "Enable the Gmail API",
-    detail: "Hearth Mail talks to Gmail directly from this Mac.",
+    get detail() {
+      return `Hearth Mail talks to Gmail directly from this ${deviceNoun()}.`;
+    },
     url: "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
     linkLabel: "Gmail API",
   },

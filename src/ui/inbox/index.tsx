@@ -25,7 +25,9 @@ export {
   type OutboxSectionProps,
 } from "./OutboxSection";
 export {
+  QuitWithInFlightDialog,
   QuitWithQueuedDialog,
+  type QuitWithInFlightDialogProps,
   type QuitWithQueuedDialogProps,
   type QuitWithQueuedMode,
 } from "./QuitWithQueuedDialog";

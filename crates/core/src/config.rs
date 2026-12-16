@@ -69,6 +69,8 @@ pub struct AppConfig {
     pub onboarding: OnboardingConfig,
     #[serde(default, deserialize_with = "deserialize_sending_compat")]
     pub sending: SendingConfig,
+    #[serde(default, deserialize_with = "deserialize_window_compat")]
+    pub window: WindowConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -310,6 +312,35 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<SendingConfig>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Window and system-tray lifecycle preferences (`[window]`).
+///
+/// On Windows, defaults to keeping Hearth Mail running in the system tray when the
+/// main window is closed so background sync and notifications continue. Ignored on
+/// macOS, where closing the main window always hides it to the Dock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowConfig {
+    #[serde(default = "default_true")]
+    pub keep_running_in_tray: bool,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            keep_running_in_tray: true,
+        }
+    }
+}
+
+fn deserialize_window_compat<'de, D>(
+    deserializer: D,
+) -> std::result::Result<WindowConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<WindowConfig>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Default for UpdatesConfig {
@@ -1155,6 +1186,53 @@ categories = ["important", "needs-reply", "newsletters", "promotions", "cat-secu
         let over_max = parse_config("[sending]\ndelay_seconds = 301\n")
             .expect_err("delay_seconds > 300 must be rejected");
         assert!(over_max.to_string().contains("sending.delay_seconds"));
+    }
+
+    #[test]
+    fn window_keep_running_in_tray_defaults_true_and_round_trips_false() {
+        assert!(WindowConfig::default().keep_running_in_tray);
+        assert!(AppConfig::default().window.keep_running_in_tray);
+
+        // Empty config and legacy config.toml without [window] default to true.
+        let empty = parse_config("").expect("empty config parses");
+        assert!(empty.window.keep_running_in_tray);
+
+        let legacy = parse_config(SPEC_TOML).expect("legacy config without [window] parses");
+        assert!(legacy.window.keep_running_in_tray);
+
+        // Empty [window] table also defaults to true.
+        let empty_section = parse_config("[window]\n").expect("empty [window] section parses");
+        assert!(empty_section.window.keep_running_in_tray);
+
+        // Legacy JSON IPC payload omitting `window` or sending `window: null` defaults to true.
+        let legacy_json: AppConfig =
+            serde_json::from_str("{}").expect("legacy empty JSON AppConfig parses");
+        assert!(legacy_json.window.keep_running_in_tray);
+
+        let null_json: AppConfig = serde_json::from_str(r#"{"window":null}"#)
+            .expect("JSON AppConfig with null window parses");
+        assert!(null_json.window.keep_running_in_tray);
+
+        // Explicit `false` parses and round-trips cleanly through TOML and JSON.
+        let disabled = parse_config("[window]\nkeep_running_in_tray = false\n")
+            .expect("explicit keep_running_in_tray = false parses");
+        assert!(!disabled.window.keep_running_in_tray);
+
+        let serialized = serialize_config(&disabled).expect("serialize config with window");
+        assert!(serialized.contains("keep_running_in_tray = false"));
+        let reparsed = parse_config(&serialized).expect("reparse serialized window config");
+        assert!(!reparsed.window.keep_running_in_tray);
+
+        let json_roundtrip: AppConfig = serde_json::from_str(
+            &serde_json::to_string(&disabled).expect("serialize AppConfig JSON"),
+        )
+        .expect("deserialize AppConfig JSON");
+        assert!(!json_roundtrip.window.keep_running_in_tray);
+
+        // Unknown fields in [window] are strictly rejected.
+        let unknown_err = parse_config("[window]\nstart_minimized = true\n")
+            .expect_err("unknown field in [window] must be rejected");
+        assert!(unknown_err.to_string().contains("failed to parse config.toml"));
     }
 
     #[test]

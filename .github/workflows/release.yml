@@ -208,9 +208,11 @@ jobs:
           rm -f "$HEARTH_DB_PATH" "$HEARTH_CONFIG_PATH"
 
       - name: Notarize and staple Hearth Mail.app
+        id: notarize_app
         if: steps.skip_check.outputs.skip != 'true'
         timeout-minutes: 60
         env:
+          NEXT_TAG: ${{ steps.bump.outputs.tag }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -222,9 +224,20 @@ jobs:
           scripts/notarize-macos.sh "$NOTARY_ZIP"
           rm -f "$NOTARY_ZIP"
 
-          xcrun stapler staple "$APP"
-          xcrun stapler validate "$APP"
-          SPCTL_APP="$(spctl -a -vv "$APP" 2>&1)"
+          # macOS on the self-hosted runner can reject writes inside the built .app under
+          # CARGO_TARGET_DIR ("Operation not permitted" on Contents/CodeResources, stapler error 73).
+          # Copy the signed bundle to a fresh temp directory with ditto before stapling so packaging
+          # uses the stapled copy without mutating the cargo target bundle.
+          STAPLE_DIR="${{ runner.temp }}/stapled-app-${NEXT_TAG}"
+          STAPLED_APP="${STAPLE_DIR}/Hearth Mail.app"
+          rm -rf "$STAPLE_DIR"
+          mkdir -p "$STAPLE_DIR"
+          echo "stapled_app_dir=$STAPLE_DIR" >> "$GITHUB_OUTPUT"
+          ditto "$APP" "$STAPLED_APP"
+
+          xcrun stapler staple "$STAPLED_APP"
+          xcrun stapler validate "$STAPLED_APP"
+          SPCTL_APP="$(spctl -a -vv "$STAPLED_APP" 2>&1)"
           echo "$SPCTL_APP"
           grep -q "accepted" <<<"$SPCTL_APP" || { echo "::error::Gatekeeper rejected Hearth Mail.app" >&2; exit 1; }
           grep -q "source=Notarized Developer ID" <<<"$SPCTL_APP" || { echo "::error::Expected source=Notarized Developer ID for Hearth Mail.app" >&2; exit 1; }
@@ -236,6 +249,7 @@ jobs:
         env:
           NEXT_TAG: ${{ steps.bump.outputs.tag }}
           NEXT_VERSION: ${{ steps.bump.outputs.version }}
+          STAPLED_APP_DIR: ${{ steps.notarize_app.outputs.stapled_app_dir }}
           COPYFILE_DISABLE: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -243,9 +257,10 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          : "${STAPLED_APP_DIR:?STAPLED_APP_DIR is required}"
           STAGE_DIR="${{ runner.temp }}/release-artifacts-${NEXT_TAG}"
           DMG_ROOT="${{ runner.temp }}/dmg-root-${NEXT_TAG}"
-          APP_DIR="${CARGO_TARGET_DIR}/release/bundle/macos"
+          APP_DIR="${STAPLED_APP_DIR}"
           DMG_NAME="Hearth-Mail-${NEXT_TAG}-macos-aarch64.dmg"
           rm -rf "$STAGE_DIR" "$DMG_ROOT"
           mkdir -p "$STAGE_DIR" "$DMG_ROOT"
@@ -338,9 +353,18 @@ jobs:
             ${{ steps.package.outputs.stage_dir }}/Hearth-Mail-${{ steps.bump.outputs.tag }}-macos-aarch64.app.tar.gz.sig
             ${{ steps.package.outputs.stage_dir }}/SHA256SUMS-macos.txt
 
-      - name: Clean up release staging directory
-        if: always() && steps.package.outputs.stage_dir != ''
-        run: rm -rf "${{ steps.package.outputs.stage_dir }}"
+      - name: Clean up release staging directories
+        if: always() && (steps.package.outputs.stage_dir != '' || steps.notarize_app.outputs.stapled_app_dir != '')
+        env:
+          STAGE_DIR: ${{ steps.package.outputs.stage_dir }}
+          STAPLED_APP_DIR: ${{ steps.notarize_app.outputs.stapled_app_dir }}
+        run: |
+          if [ -n "${STAGE_DIR:-}" ]; then
+            rm -rf "$STAGE_DIR"
+          fi
+          if [ -n "${STAPLED_APP_DIR:-}" ]; then
+            rm -rf "$STAPLED_APP_DIR"
+          fi
 
       - name: Remove temporary signing keychain
         if: always() && env.SIGNING_KEYCHAIN_PATH != ''

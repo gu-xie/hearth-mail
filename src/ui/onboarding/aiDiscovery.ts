@@ -152,7 +152,7 @@ export function defaultModelFor(config: AppConfig, server: DiscoveredAiServer): 
 
 export function describeDiscovery(result: AiDiscoveryResult): string {
   const n = result.servers.length;
-  const where = result.badge.scope === "on_this_mac" ? "this Mac" : result.host;
+  const where = result.badge.scope === "on_this_mac" ? `this ${deviceNoun()}` : result.host;
   if (n === 0) {
     return `No AI servers found on ${where} (tried ${result.probed.length} ${
       result.probed.length === 1 ? "port" : "ports"

@@ -7,7 +7,12 @@ import {
   osName,
 } from "../shared/platform";
 import type { AppConfig, LayoutDensity, ThemeMode } from "../../contracts";
-import { LAYOUT_DENSITIES, SHORTCUT_MAPS, THEME_MODES } from "./configUtils";
+import {
+  LAYOUT_DENSITIES,
+  SHORTCUT_MAPS,
+  THEME_MODES,
+  resolveKeepRunningInTray,
+} from "./configUtils";
 
 export interface LayoutSettingsProps {
   config: AppConfig;
@@ -70,8 +75,8 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         { action: "Next / Previous thread", keys: ["J", "K"] },
         { action: "Open / Focus thread", keys: [enterKeyLabel()] },
         { action: "Scroll thread reader", keys: ["Space", "Shift+Space"] },
-        { action: "Inbox tabs (Primary–Forums) / All", keys: ["1–5", "0"] },
-        { action: "Needs Reply / Spam", keys: ["6", "9"] },
+        { action: "Inbox tabs (Primary–Updates) / All", keys: ["1–4", "0"] },
+        { action: "Needs Reply / Forums / Spam", keys: ["5", "6", "9"] },
         {
           action: "Updates sub-labels",
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
@@ -126,6 +131,8 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
 }
 
 export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
+  const win = isWindows();
+  const keepRunningInTray = resolveKeepRunningInTray(config);
   const themeOptions = getThemeOptions();
   const shortcutGroups = getShortcutGroups(config.layout.shortcut_map);
 
@@ -316,6 +323,50 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           />
         </div>
       </div>
+
+      {win && (
+        <div
+          className="hearth-section-card"
+          data-testid="windows-tray-settings-card"
+        >
+          <div className="hearth-section-head">
+            <span className="hearth-section-title">Window &amp; System Tray</span>
+            <span className="hearth-badge hearth-badge-neutral hearth-mono">
+              [window]
+            </span>
+          </div>
+
+          <div className="hearth-toggle-row">
+            <div>
+              <div className="hearth-toggle-title">
+                Keep Hearth running in the tray when closed
+              </div>
+              <div className="hearth-toggle-desc">
+                Closing the window hides Hearth Mail to the system tray so sync
+                and notifications keep running. Turn off to quit when closing
+                the window.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={keepRunningInTray}
+              aria-label="Keep Hearth running in the tray when closed"
+              data-testid="keep-running-in-tray-switch"
+              className={`hearth-switch ${keepRunningInTray ? "on" : ""}`}
+              onClick={() =>
+                onChange({
+                  ...config,
+                  window: {
+                    ...config.window,
+                    keep_running_in_tray: !keepRunningInTray,
+                  },
+                })
+              }
+            />
+          </div>
+        </div>
+      )}
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">

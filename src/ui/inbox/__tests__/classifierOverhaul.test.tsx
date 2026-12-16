@@ -215,14 +215,14 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
     expect(container.querySelector('[data-thread-id="t-null"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-legacy-imp"]')).not.toBeNull();
 
-    // Pressing 6 jumps to Needs Reply; pressing 9 jumps straight to Spam
-    await press("6");
+    // Pressing 5 jumps to Needs Reply; pressing 9 jumps straight to Spam
+    await press("5");
     expect(container.querySelector(".list-title")?.textContent).toBe("Needs Reply");
     await press("9");
     expect(container.querySelector(".list-title")?.textContent).toBe("Spam");
   });
 
-  it("shows Forums tab ONLY when non-empty and jumps to it with digit 5 (AC 2, AC 13)", async () => {
+  it("shows Forums tab ONLY when non-empty below Needs Reply and jumps to it with digit 6 (AC 2, AC 13)", async () => {
     const threads = [
       makeThread({
         id: "t-primary",
@@ -260,11 +260,14 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
       "Social",
       "Promotions",
       "Updates",
-      "Forums",
       "Needs Reply",
+      "Forums",
     ]);
 
     await press("5");
+    expect(container.querySelector(".list-title")?.textContent).toBe("Needs Reply");
+
+    await press("6");
     expect(container.querySelector(".list-title")?.textContent).toBe("Forums");
     expect(container.querySelector('[data-thread-id="t-forums"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-primary"]')).toBeNull();
@@ -367,10 +370,10 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
     expect(container.querySelector('[data-thread-id="t-upd-receipt"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-upd-notif"]')).not.toBeNull();
 
-    // Switching to Social (2), Promotions (3), or Needs Reply (6) hides sub-label bar
+    // Switching to Social (2), Promotions (3), or Needs Reply (5) hides sub-label bar
     await press("2");
     expect(container.querySelector('[data-testid="updates-sublabel-bar"]')).toBeNull();
-    await press("6");
+    await press("5");
     expect(container.querySelector('[data-testid="updates-sublabel-bar"]')).toBeNull();
   });
 
@@ -463,8 +466,8 @@ describe("Simple labels: top-level tabs, Updates sub-labels, Needs Reply, move r
     expect(updFlaggedRow).not.toBeNull();
     expect(updFlaggedRow.querySelector('[data-testid="needs-reply-badge"]')).not.toBeNull();
 
-    // Needs Reply tab (digit 6) lists BOTH flagged threads from Primary & Updates, excludes spam & unflagged
-    await press("6");
+    // Needs Reply tab (digit 5) lists BOTH flagged threads from Primary & Updates, excludes spam & unflagged
+    await press("5");
     expect(container.querySelector('[data-thread-id="t-prim-flagged"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-upd-flagged"]')).not.toBeNull();
     expect(container.querySelector('[data-thread-id="t-upd-normal"]')).toBeNull();

@@ -600,6 +600,11 @@ export interface SendingConfig {
   delay_seconds: number;
 }
 
+export interface WindowConfig {
+  /** Windows only: closing the main window hides Hearth Mail to the system tray instead of quitting. Default: true. */
+  keep_running_in_tray: boolean;
+}
+
 export interface AppConfig {
   classifier: ClassifierConfig;
   drafting: DraftingConfig;
@@ -609,6 +614,7 @@ export interface AppConfig {
   updates: UpdatesConfig;
   onboarding: OnboardingConfig;
   sending?: SendingConfig;
+  window?: WindowConfig;
 }
 
 export type UpdateCheckStatus =
