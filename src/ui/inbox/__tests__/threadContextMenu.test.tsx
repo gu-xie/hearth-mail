@@ -708,6 +708,36 @@ describe("ThreadContextMenu & WKWebView context menu suppression", () => {
     expect(getPrimaryMenu()).toBeNull();
   });
 
+  it("portals the context menu and submenu to document.body outside .list-pane so pane stacking contexts cannot layer or clip it behind the reader", () => {
+    const threads = makeThreads();
+    const api = createMockApi();
+
+    act(() => {
+      root.render(
+        <SplitInboxView
+          categories={DEFAULT_SPLIT_CATEGORIES}
+          threads={threads}
+          accounts={ACCOUNTS}
+          fetchedThreadsById={makeFetchedThreads(threads)}
+          initialCategoryId="needs-reply"
+          api={api}
+        />,
+      );
+    });
+
+    dispatchContextMenu(getRow("t-1"), { clientX: 380, clientY: 220 });
+    const menu = getPrimaryMenu();
+    expect(menu).not.toBeNull();
+    expect(menu!.closest(".list-pane")).toBeNull();
+    expect(menu!.closest(".app-shell")).toBeNull();
+    expect(menu!.parentElement?.parentElement).toBe(document.body);
+
+    const submenu = openMoveSubmenu();
+    expect(submenu.closest(".list-pane")).toBeNull();
+    expect(submenu.closest(".app-shell")).toBeNull();
+    expect(submenu.parentElement?.parentElement).toBe(document.body);
+  });
+
   it("triggers Reply, Open in New Window, Star, Mark Read/Unread, Move via submenu, Report Spam, Not Spam, and Archive", async () => {
     const threads = makeThreads();
     const api = createMockApi();

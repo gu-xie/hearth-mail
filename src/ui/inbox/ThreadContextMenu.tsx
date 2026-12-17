@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Category, Thread } from "../../contracts";
 import { Icon } from "../shared/Icon";
 import { KeyboardHint } from "../shared/KeyboardHint";
@@ -481,7 +482,7 @@ export function ThreadContextMenu({
     }
   };
 
-  return (
+  const menu = (
     <div ref={rootRef} className="thread-context-menu-root">
       <div
         ref={primaryMenuRef}
@@ -948,4 +949,9 @@ export function ThreadContextMenu({
       )}
     </div>
   );
+
+  // Portal to document.body so pane stacking contexts (e.g. backdrop-filter on
+  // .list-pane under Atmospheres, or overflow: hidden in framed mode) cannot
+  // trap or clip the menu behind the reading pane.
+  return typeof document !== "undefined" ? createPortal(menu, document.body) : menu;
 }
