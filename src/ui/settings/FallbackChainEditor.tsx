@@ -16,6 +16,7 @@ export interface FallbackProfileMeta {
 
 export interface FallbackChainEditorProps {
   title?: string;
+  settingId?: string;
   fallback: readonly string[];
   availableProfiles: readonly FallbackProfileMeta[];
   onChange: (nextFallback: string[]) => void;
@@ -23,6 +24,7 @@ export interface FallbackChainEditorProps {
 
 export function FallbackChainEditor({
   title = "Fallback Chain Order",
+  settingId,
   fallback,
   availableProfiles,
   onChange,
@@ -43,7 +45,7 @@ export function FallbackChainEditor({
   const profileMap = new Map(availableProfiles.map((p) => [p.id, p]));
 
   return (
-    <div className="hearth-section-card">
+    <div className="hearth-section-card" data-setting-id={settingId}>
       <div className="hearth-section-head">
         <span className="hearth-section-title">{title}</span>
         <span className="hearth-section-meta">

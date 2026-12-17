@@ -14,6 +14,7 @@ import type {
   Space,
 } from "../../contracts";
 import { normalizeDarkEmailSenderKey } from "../settings/configUtils";
+import type { SettingsTabId } from "../settings/SettingsPanel";
 import {
   formatAccountSyncStatus,
   formatFailedOpsSummary,
@@ -197,7 +198,7 @@ export interface SplitInboxViewProps {
   enableWindowTriage?: boolean;
   api?: InboxApiAdapter;
   extraPaletteItems?: CommandPaletteActionExtra[];
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: SettingsTabId) => void;
   onCompose?: (accountId: string | null) => void;
   onReply?: (thread: Thread, mode?: ReplyMode) => void;
   onOpenThread?: (thread: Thread) => void;
@@ -2864,6 +2865,9 @@ export function SplitInboxView({
       onSwitchSpace: handleSwitchSpace,
       onCycleSpace: handleCycleSpace,
       onOpenSettings: handleOpenSettings,
+      onOpenSettingsTab: onOpenSettings
+        ? (tab) => onOpenSettings(tab)
+        : undefined,
       onToggleTheme: handleToggleTheme,
       onToggleOriginalColors: () => {
         toggleOriginalRef.current?.();
@@ -2959,6 +2963,7 @@ export function SplitInboxView({
     handleSwitchSpace,
     handleCycleSpace,
     handleOpenSettings,
+    onOpenSettings,
     handleToggleTheme,
     activeDarkEmailState.canToggle,
     activeDarkEmailState.showingOriginal,
@@ -3770,7 +3775,7 @@ export function SplitInboxView({
             accounts={accounts}
             privacyBadge={draftPrivacyBadge}
             aiOffline={draftAiOffline}
-            onOpenAiSettings={onOpenAiSettings ?? onOpenSettings}
+            onOpenAiSettings={onOpenAiSettings ?? handleOpenSettings}
             onCompose={handleCompose}
             onResumeDraft={(entry) => onResumeDraft?.(entry)}
             onDeleteDraft={(entry) => onDeleteDraft?.(entry)}
@@ -3783,7 +3788,7 @@ export function SplitInboxView({
             canUndoDelete={canUndoDeleteDraft}
             draftSyncState={draftSyncState}
             draftSyncAuthErrors={draftSyncAuthErrors}
-            onOpenDraftSyncSettings={onOpenSettings}
+            onOpenDraftSyncSettings={handleOpenSettings}
             onDismissAccountDraftSyncNotice={onDismissAccountDraftSyncNotice}
             shortcutsEnabled={
               shortcutsEnabled &&
@@ -4139,7 +4144,11 @@ export function SplitInboxView({
                       <button
                         type="button"
                         className="classify-link-btn"
-                        onClick={() => (onOpenAiSettings ?? onOpenSettings)?.()}
+                        onClick={() =>
+                          onOpenAiSettings
+                            ? onOpenAiSettings()
+                            : handleOpenSettings()
+                        }
                       >
                         AI Settings
                       </button>

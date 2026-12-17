@@ -51,7 +51,10 @@ export function SelfAliasesSettings({ onSyncAliases }: SelfAliasesSettingsProps 
 
   return (
     <details className="hearth-disclosure-card">
-      <summary className="hearth-disclosure-summary">
+      <summary
+        className="hearth-disclosure-summary"
+        data-setting-id="accounts-aliases"
+      >
         <span className="hearth-disclosure-main">
           <span className="hearth-disclosure-title">Your other email addresses</span>
           <span className="hearth-disclosure-meta hearth-tabular">

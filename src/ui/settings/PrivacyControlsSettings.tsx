@@ -107,10 +107,49 @@ export function PrivacyControlsSettings({
       <h1 className="hearth-page-h1">Privacy &amp; Controls</h1>
       <p className="hearth-page-sub">
         Enforce strict local-only AI boundaries, cloud fallback prompts, and
-        transparent network auditing. Mirrors{" "}
-        <code className="hearth-mono">[privacy]</code> in{" "}
-        <code className="hearth-mono">config.toml</code>.
+        transparent network auditing on this {deviceNoun()}.
       </p>
+
+      <div
+        className="hearth-posture-grid hearth-section-gap"
+        data-setting-id="privacy-posture"
+        data-testid="privacy-posture-strip"
+      >
+        <div className="hearth-posture-tile">
+          <div className="hearth-posture-label">
+            <Icon name="lock" size={12} />
+            <span>Local Storage</span>
+          </div>
+          <div className="hearth-posture-value">AES-256 Encrypted</div>
+        </div>
+
+        <div className="hearth-posture-tile">
+          <div className="hearth-posture-label">
+            <Icon name="shield" size={12} />
+            <span>Network Policy</span>
+          </div>
+          <div className="hearth-posture-value">
+            {config.privacy.local_only_mode ? "Local-Only" : "Standard"}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="hearth-posture-tile is-interactive"
+          data-testid="privacy-posture-audit-btn"
+          onClick={onOpenNetworkLog}
+        >
+          <div className="hearth-posture-label">
+            <Icon name="activity" size={12} />
+            <span>{whatLeftMyDeviceTitle()}</span>
+          </div>
+          <div className="hearth-posture-value hearth-tabular">
+            {networkLogCount !== undefined
+              ? `${networkLogCount} logged`
+              : "Inspect log"}
+          </div>
+        </button>
+      </div>
 
       <div className="hearth-section-card">
         <div className="hearth-section-head">
@@ -132,10 +171,11 @@ export function PrivacyControlsSettings({
           <span>Mail stored on this device is encrypted.</span>
         </p>
 
-        <div className="hearth-toggle-row">
+        <div className="hearth-toggle-row" data-setting-id="privacy-local-only">
           <div>
             <div className="hearth-toggle-title">
-              Local-only mode (<code className="hearth-mono">local_only_mode</code>)
+              Local-only mode{" "}
+              <code className="hearth-config-key-hint">local_only_mode</code>
             </div>
             <div className="hearth-toggle-desc">
               Blocks all external cloud AI hosts and GitHub update checks. Only
@@ -165,11 +205,16 @@ export function PrivacyControlsSettings({
           />
         </div>
 
-        <div className="hearth-toggle-row">
+        <div
+          className="hearth-toggle-row"
+          data-setting-id="privacy-remote-images"
+        >
           <div>
             <div className="hearth-toggle-title">
-              Load remote images automatically (
-              <code className="hearth-mono">load_remote_images_by_default</code>)
+              Load remote images automatically{" "}
+              <code className="hearth-config-key-hint">
+                load_remote_images_by_default
+              </code>
             </div>
             <div className="hearth-toggle-desc">
               Show remote images in HTML emails by default. Turn off to block
@@ -198,11 +243,16 @@ export function PrivacyControlsSettings({
           />
         </div>
 
-        <div className="hearth-toggle-row">
+        <div
+          className="hearth-toggle-row"
+          data-setting-id="privacy-cloud-fallback"
+        >
           <div>
             <div className="hearth-toggle-title">
-              Ask before falling back to cloud (
-              <code className="hearth-mono">ask_before_cloud_fallback</code>)
+              Ask before falling back to cloud{" "}
+              <code className="hearth-config-key-hint">
+                ask_before_cloud_fallback
+              </code>
             </div>
             <div className="hearth-toggle-desc">
               Prompts for explicit user approval before any local or LAN AI
@@ -231,7 +281,10 @@ export function PrivacyControlsSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="privacy-network-log"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">{whatLeftMyDeviceTitle()}</span>
           {networkLogCount !== undefined && (
@@ -242,8 +295,7 @@ export function PrivacyControlsSettings({
         </div>
         <p className="hearth-section-copy">
           Inspect every outbound mail sync, AI classification, draft request,
-          OAuth exchange, and manual send recorded in SQLite{" "}
-          <code className="hearth-mono">network_log</code>.
+          OAuth exchange, and manual send recorded in the local encrypted audit log.
         </p>
         <button
           type="button"
@@ -255,14 +307,19 @@ export function PrivacyControlsSettings({
         </button>
       </div>
 
-      <ProfilePortabilityCard
-        config={config}
-        onProfileImported={onChange}
-        onExportProfile={onExportProfile}
-        onImportProfile={onImportProfile}
-      />
+      <div data-setting-id="privacy-profile-portability">
+        <ProfilePortabilityCard
+          config={config}
+          onProfileImported={onChange}
+          onExportProfile={onExportProfile}
+          onImportProfile={onImportProfile}
+        />
+      </div>
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="privacy-data-export"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Data Export &amp; {secretStoreShortName()} Hygiene
@@ -289,7 +346,7 @@ export function PrivacyControlsSettings({
         )}
       </div>
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="privacy-policy">
         <div className="hearth-section-head">
           <span className="hearth-section-title">About &amp; Privacy Policy</span>
         </div>

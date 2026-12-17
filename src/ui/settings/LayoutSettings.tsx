@@ -14,6 +14,7 @@ import type {
   ThemeMode,
 } from "../../contracts";
 import {
+  DEFAULT_APP_CONFIG,
   LAYOUT_DENSITIES,
   SHORTCUT_MAPS,
   THEME_MODES,
@@ -23,6 +24,44 @@ import {
   resolveDarkEmailSenderPrefs,
   resolveKeepRunningInTray,
 } from "./configUtils";
+
+interface DensityOption {
+  id: LayoutDensity;
+  title: string;
+  subtitle: string;
+}
+
+const DENSITY_OPTIONS: readonly DensityOption[] = [
+  { id: "compact", title: "Compact", subtitle: "More rows visible" },
+  { id: "comfortable", title: "Comfortable", subtitle: "Balanced 3-line scan" },
+  { id: "spacious", title: "Spacious", subtitle: "Airy reading rhythm" },
+];
+
+function getShortcutMapMeta(mapName: string): { label: string; summary: string } {
+  const paletteKey = formatShortcut({ mod: true, key: "K" });
+  if (mapName === "superhuman") {
+    return {
+      label: "Superhuman",
+      summary: `Done (E) archives, U marks unread, and ${paletteKey} opens Superhuman Command.`,
+    };
+  }
+  if (mapName === "gmail") {
+    return {
+      label: "Gmail",
+      summary: `E archives, Shift+U marks read/unread, and ${paletteKey} opens Command Palette.`,
+    };
+  }
+  if (mapName === "hearth") {
+    return {
+      label: "Hearth",
+      summary: `E archives, U marks unread, and ${paletteKey} opens Command Palette.`,
+    };
+  }
+  return {
+    label: mapName,
+    summary: "Custom keyboard preset.",
+  };
+}
 
 export interface LayoutSettingsProps {
   config: AppConfig;
@@ -134,6 +173,9 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
           keys: ["[", "]", win ? "Alt+0–4" : "⌥0–⌥4"],
         },
         { action: "Previous / Next category", keys: ["←", "→"] },
+        { action: "Cycle Space", keys: [formatShortcut({ ctrl: true, key: "`" })] },
+        { action: "Go to Inbox / Drafts / Snoozed", keys: ["G I", "G D", "G B"] },
+        { action: "Go to Archived / Starred", keys: ["G A", "G S"] },
         { action: "All Accounts (Unified Inbox)", keys: ["Ctrl+0"] },
         { action: "Switch Account (1st–9th)", keys: ["Ctrl+1–9"] },
       ],
@@ -144,6 +186,7 @@ function getShortcutGroups(shortcutMap: string): ShortcutGroup[] {
         { action: "Multi-select thread", keys: ["X"] },
         { action: "Range select threads", keys: ["Shift+J", "Shift+K"] },
         { action: archiveLabel, keys: ["E", "Z"] },
+        { action: "Snooze thread", keys: ["B"] },
         { action: "Move to Trash", keys: ["Delete", "D"] },
         { action: "Move Category", keys: ["V"] },
         { action: "Star / Mark Unread", keys: starUnreadKeys },
@@ -204,6 +247,8 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
   const [systemTheme, setSystemTheme] = useState<"dark" | "light">(() =>
     detectDocumentTheme(),
   );
+  const [shortcutFilter, setShortcutFilter] = useState("");
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     if (config.layout.theme !== "system") return;
@@ -294,15 +339,89 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
     }
   };
 
+  const trimmedShortcutFilter = shortcutFilter.trim().toLowerCase();
+  const filteredShortcutGroups = trimmedShortcutFilter
+    ? shortcutGroups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter(
+            (item) =>
+              item.action.toLowerCase().includes(trimmedShortcutFilter) ||
+              item.keys.some((k) =>
+                k.toLowerCase().includes(trimmedShortcutFilter),
+              ) ||
+              group.label.toLowerCase().includes(trimmedShortcutFilter),
+          ),
+        }))
+        .filter((group) => group.items.length > 0)
+    : shortcutGroups;
+
+  const activePresetMeta = getShortcutMapMeta(config.layout.shortcut_map);
+
+  const handleResetDefaults = () => {
+    onChange({
+      ...config,
+      layout: {
+        ...config.layout,
+        theme: DEFAULT_APP_CONFIG.layout.theme,
+        density: DEFAULT_APP_CONFIG.layout.density,
+        shortcut_map: DEFAULT_APP_CONFIG.layout.shortcut_map,
+        split_inbox: DEFAULT_APP_CONFIG.layout.split_inbox,
+        dark_email_mode: DEFAULT_APP_CONFIG.layout.dark_email_mode,
+        dark_email_dim_images: DEFAULT_APP_CONFIG.layout.dark_email_dim_images,
+      },
+    });
+    setConfirmReset(false);
+  };
+
   return (
     <div>
-      <h1 className="hearth-page-h1">Appearance &amp; Shortcuts</h1>
-      <p className="hearth-page-sub">
-        Smoked Glass &amp; Graphite in dark mode, Frosted Glass &amp; Mist Grey
-        in light mode. Tune inbox density and zero-mouse shortcuts below.
-      </p>
+      <div className="hearth-page-head">
+        <div>
+          <h1 className="hearth-page-h1">Appearance &amp; Shortcuts</h1>
+          <p className="hearth-page-sub">
+            Smoked Glass &amp; Graphite in dark mode, Frosted Glass &amp; Mist Grey
+            in light mode. Tune inbox density and zero-mouse shortcuts below.
+          </p>
+        </div>
+        <div className="hearth-page-actions">
+          {confirmReset ? (
+            <div className="hearth-reset-confirm">
+              <span className="hearth-reset-confirm-label">Reset appearance?</span>
+              <button
+                type="button"
+                className="hearth-btn small primary"
+                data-testid="layout-reset-confirm-btn"
+                onClick={handleResetDefaults}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="hearth-btn small"
+                onClick={() => setConfirmReset(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="hearth-btn small"
+              data-testid="layout-reset-btn"
+              onClick={() => setConfirmReset(true)}
+            >
+              <Icon name="rotateCcw" size={12} />
+              <span>Reset defaults</span>
+            </button>
+          )}
+        </div>
+      </div>
 
-      <fieldset className="hearth-section-card hearth-theme-fieldset">
+      <fieldset
+        className="hearth-section-card hearth-theme-fieldset"
+        data-setting-id="layout-theme"
+      >
         <div className="hearth-section-head">
           <legend className="hearth-section-title hearth-legend-reset">
             Appearance Theme
@@ -387,6 +506,7 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
       <div
         className={`hearth-section-card${isLightTheme ? " hearth-dark-email-card-disabled" : ""}`}
         data-testid="dark-email-settings-card"
+        data-setting-id="layout-dark-email"
       >
         <div className="hearth-section-head">
           <span className="hearth-section-title">Darken email backgrounds</span>
@@ -488,76 +608,103 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
       <div className="hearth-section-card">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Inbox Layout</span>
-          <span className="hearth-badge hearth-badge-neutral hearth-mono">
-            [layout]
+          <span className="hearth-badge hearth-badge-neutral">
+            {DENSITY_OPTIONS.find((d) => d.id === config.layout.density)?.title ??
+              config.layout.density}
           </span>
         </div>
 
-        <div className="hearth-config-grid hearth-section-gap">
-          <div className="hearth-config-field">
-            <label
-              htmlFor="layout-density-select"
-              className="hearth-config-field-label"
-            >
-              density
-            </label>
-            <select
-              id="layout-density-select"
-              className="hearth-select"
-              value={config.layout.density}
-              onChange={(e) =>
-                onChange({
-                  ...config,
-                  layout: {
-                    ...config.layout,
-                    density: e.target.value as LayoutDensity,
-                  },
-                })
-              }
-            >
-              {LAYOUT_DENSITIES.map((d) => (
-                <option key={d} value={d}>
-                  {d === "compact"
-                    ? "Compact (High-density)"
-                    : d === "comfortable"
-                      ? "Comfortable (3-line scan)"
-                      : "Spacious"}
-                </option>
-              ))}
-            </select>
+        <fieldset
+          className="hearth-density-fieldset hearth-section-gap"
+          data-setting-id="layout-density"
+        >
+          <legend className="hearth-field-heading">List density</legend>
+          <div className="hearth-density-options">
+            {DENSITY_OPTIONS.filter((opt) =>
+              LAYOUT_DENSITIES.includes(opt.id),
+            ).map((option) => {
+              const selected = config.layout.density === option.id;
+              return (
+                <label
+                  key={option.id}
+                  data-testid={`layout-density-${option.id}`}
+                  className={`hearth-density-choice${selected ? " selected" : ""}`}
+                >
+                  <span
+                    className={`hearth-density-preview is-${option.id}`}
+                    aria-hidden="true"
+                  >
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span className="hearth-density-meta">
+                    <span className="hearth-density-title-row">
+                      <input
+                        type="radio"
+                        name="layout-density"
+                        value={option.id}
+                        checked={selected}
+                        onChange={() =>
+                          onChange({
+                            ...config,
+                            layout: { ...config.layout, density: option.id },
+                          })
+                        }
+                      />
+                      <span className="hearth-density-title">{option.title}</span>
+                    </span>
+                    <span className="hearth-density-subtitle">
+                      {option.subtitle}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
           </div>
+        </fieldset>
 
-          <div className="hearth-config-field">
-            <label
-              htmlFor="layout-shortcut-map-select"
-              className="hearth-config-field-label"
-            >
-              shortcut_map
-            </label>
-            <select
-              id="layout-shortcut-map-select"
-              className="hearth-select"
-              value={config.layout.shortcut_map}
-              onChange={(e) =>
-                onChange({
-                  ...config,
-                  layout: {
-                    ...config.layout,
-                    shortcut_map: e.target.value,
-                  },
-                })
-              }
-            >
-              {SHORTCUT_MAPS.map((mapName) => (
-                <option key={mapName} value={mapName}>
-                  {mapName}
-                </option>
-              ))}
-            </select>
+        <div
+          className="hearth-section-gap"
+          data-setting-id="layout-shortcuts-preset"
+        >
+          <div className="hearth-field-heading">Keyboard preset</div>
+          <div
+            role="radiogroup"
+            aria-label="Keyboard shortcut preset"
+            className="hearth-segmented"
+            data-testid="layout-shortcut-preset-group"
+          >
+            {SHORTCUT_MAPS.map((mapName) => {
+              const selected = config.layout.shortcut_map === mapName;
+              const label = getShortcutMapMeta(mapName).label;
+              return (
+                <button
+                  key={mapName}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`shortcut-preset-${mapName}`}
+                  className="hearth-segmented-btn"
+                  onClick={() =>
+                    onChange({
+                      ...config,
+                      layout: {
+                        ...config.layout,
+                        shortcut_map: mapName,
+                      },
+                    })
+                  }
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
+          <p className="hearth-dark-email-help">{activePresetMeta.summary}</p>
         </div>
 
-        <div className="hearth-toggle-row">
+        <div className="hearth-toggle-row" data-setting-id="layout-split-inbox">
           <div>
             <div className="hearth-toggle-title">Split Inbox tabs</div>
             <div className="hearth-toggle-desc">
@@ -587,12 +734,11 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
         <div
           className="hearth-section-card"
           data-testid="windows-tray-settings-card"
+          data-setting-id="layout-windows-tray"
         >
           <div className="hearth-section-head">
             <span className="hearth-section-title">Window &amp; System Tray</span>
-            <span className="hearth-badge hearth-badge-neutral hearth-mono">
-              [window]
-            </span>
+            <span className="hearth-badge hearth-badge-neutral">Windows</span>
           </div>
 
           <div className="hearth-toggle-row">
@@ -627,16 +773,13 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
         </div>
       )}
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="layout-shortcuts-ref">
         <div className="hearth-section-head">
           <span className="hearth-section-title hearth-icon-label">
             <Icon name="keyboard" size={14} />
-            <span>
-              Keyboard Shortcut Reference (
-              <code className="hearth-mono">
-                shortcut_map = &quot;{config.layout.shortcut_map}&quot;
-              </code>
-              )
+            <span>Keyboard Shortcut Reference</span>
+            <span className="hearth-badge hearth-badge-neutral">
+              {activePresetMeta.label}
             </span>
           </span>
           <span className="hearth-shortcut-note">
@@ -645,25 +788,55 @@ export function LayoutSettings({ config, onChange }: LayoutSettingsProps) {
           </span>
         </div>
 
-        <div className="hearth-shortcut-groups">
-          {shortcutGroups.map((group) => (
-            <div key={group.label} className="hearth-shortcut-group">
-              <div className="hearth-shortcut-group-label">{group.label}</div>
-              <div className="hearth-shortcut-grid">
-                {group.items.map((item) => (
-                  <div key={item.action} className="hearth-shortcut-row">
-                    <span className="hearth-shortcut-action">{item.action}</span>
-                    <span className="hearth-shortcut-keys">
-                      {item.keys.map((k) => (
-                        <KeyboardHint key={k}>{k}</KeyboardHint>
-                      ))}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
+        <div className="hearth-shortcuts-filter-row">
+          <span className="hearth-shortcuts-filter-icon" aria-hidden="true">
+            <Icon name="search" size={12} />
+          </span>
+          <input
+            type="search"
+            className="hearth-input compact hearth-shortcuts-filter-input"
+            data-testid="shortcuts-filter-input"
+            aria-label="Filter keyboard shortcuts"
+            placeholder="Filter shortcuts (e.g. snooze, archive, space)…"
+            value={shortcutFilter}
+            onChange={(e) => setShortcutFilter(e.target.value)}
+          />
+          {shortcutFilter && (
+            <button
+              type="button"
+              className="hearth-btn small"
+              onClick={() => setShortcutFilter("")}
+            >
+              Clear
+            </button>
+          )}
         </div>
+
+        {filteredShortcutGroups.length === 0 ? (
+          <div className="hearth-empty-note">
+            No shortcuts matching &ldquo;{shortcutFilter.trim()}&rdquo;.
+          </div>
+        ) : (
+          <div className="hearth-shortcut-groups">
+            {filteredShortcutGroups.map((group) => (
+              <div key={group.label} className="hearth-shortcut-group">
+                <div className="hearth-shortcut-group-label">{group.label}</div>
+                <div className="hearth-shortcut-grid">
+                  {group.items.map((item) => (
+                    <div key={item.action} className="hearth-shortcut-row">
+                      <span className="hearth-shortcut-action">{item.action}</span>
+                      <span className="hearth-shortcut-keys">
+                        {item.keys.map((k) => (
+                          <KeyboardHint key={k}>{k}</KeyboardHint>
+                        ))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

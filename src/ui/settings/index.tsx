@@ -67,9 +67,17 @@ export {
 
 export {
   SettingsPanel,
+  normalizeSettingsTab,
+  type NormalizedSettingsTabId,
   type SettingsPanelProps,
   type SettingsTabId,
 } from "./SettingsPanel";
+
+export {
+  getSettingsSearchItems,
+  searchSettingsIndex,
+  type SettingsSearchItem,
+} from "./settingsIndex";
 
 export {
   DEFAULT_APP_CONFIG,

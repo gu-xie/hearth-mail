@@ -293,7 +293,11 @@ export function ClassifierTestLab({
   }
 
   return (
-    <div className="hearth-section-card" data-testid="classifier-test-lab">
+    <div
+      className="hearth-section-card"
+      data-testid="classifier-test-lab"
+      data-setting-id="ai-classifier-lab"
+    >
       <div className="hearth-section-head">
         <span className="hearth-section-title">Classifier Test Area</span>
         <span className="hearth-badge hearth-badge-neutral">
