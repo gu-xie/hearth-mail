@@ -1,9 +1,11 @@
 import type { Account, Category, Space, Thread } from "../../contracts";
+import type { SettingsTabId } from "../settings/SettingsPanel";
 import {
   formatAccountShortcut,
   formatShortcut,
   formatUpdatesSubShortcut,
   isWindows,
+  whatLeftMyDeviceTitle,
 } from "../shared/platform";
 import {
   ALL_ACCOUNT_ID,
@@ -128,6 +130,7 @@ export interface BuildPaletteItemsOptions {
   onSwitchSpace?: (spaceId: string) => void;
   onCycleSpace?: () => void;
   onOpenSettings: () => void;
+  onOpenSettingsTab?: (tab: SettingsTabId) => void;
   onToggleTheme: () => void;
   onToggleOriginalColors?: () => void;
   canToggleOriginalColors?: boolean;
@@ -553,6 +556,92 @@ export function buildCommandPaletteItems(
       keywords: "preferences config privacy what left my mac what left my pc",
       run: opts.onOpenSettings,
     },
+    ...(opts.onOpenSettingsTab
+      ? [
+          {
+            id: "settings-accounts",
+            label: "Settings: Accounts & Connections",
+            group: "App" as const,
+            keywords:
+              "accounts connections gmail imap oauth aliases default mail app diagnostics",
+            run: () => opts.onOpenSettingsTab?.("accounts"),
+          },
+          {
+            id: "settings-spaces",
+            label: "Settings: Spaces",
+            group: "App" as const,
+            keywords: "spaces account groupings workspaces color dot",
+            run: () => opts.onOpenSettingsTab?.("spaces"),
+          },
+          {
+            id: "settings-contacts",
+            label: "Settings: Contacts",
+            group: "App" as const,
+            keywords: "contacts autocomplete forgotten addresses google people",
+            run: () => opts.onOpenSettingsTab?.("contacts"),
+          },
+          {
+            id: "settings-sending",
+            label: "Settings: Sending & Signatures",
+            group: "App" as const,
+            keywords: "sending delay undo send background helper signature",
+            run: () => opts.onOpenSettingsTab?.("sending"),
+          },
+          {
+            id: "settings-ai-classifier",
+            label: "Settings: AI Classifier & Test Area",
+            group: "App" as const,
+            keywords:
+              "ai classifier sorting categories rules fallback test area compare",
+            run: () => opts.onOpenSettingsTab?.("classification"),
+          },
+          {
+            id: "settings-ai-drafting",
+            label: "Settings: AI Drafting & General Intelligence",
+            group: "App" as const,
+            keywords: "ai drafting ghost replies summary rewrite fallback",
+            run: () => opts.onOpenSettingsTab?.("drafting"),
+          },
+          {
+            id: "settings-notifications",
+            label: "Settings: Notifications & Quiet Hours",
+            group: "App" as const,
+            keywords: "notifications quiet hours alerts desktop push",
+            run: () => opts.onOpenSettingsTab?.("notifications"),
+          },
+          {
+            id: "settings-layout",
+            label: "Settings: Appearance & Shortcuts",
+            group: "App" as const,
+            keywords:
+              "appearance theme light dark email density shortcuts keymap tray",
+            run: () => opts.onOpenSettingsTab?.("layout"),
+          },
+          {
+            id: "settings-privacy",
+            label: "Settings: Privacy & Profile Portability",
+            group: "App" as const,
+            keywords:
+              "privacy local-only remote images export import profile toml",
+            run: () => opts.onOpenSettingsTab?.("privacy_controls"),
+          },
+          {
+            id: "settings-network-log",
+            label: `Settings: ${whatLeftMyDeviceTitle()}`,
+            group: "App" as const,
+            keywords:
+              "network log audit telemetry transparency outbound what left my mac what left my pc",
+            run: () => opts.onOpenSettingsTab?.("network_log"),
+          },
+          {
+            id: "settings-updates",
+            label: "Settings: Updates",
+            group: "App" as const,
+            keywords: "updates version check release notes download restart",
+            run: () => opts.onOpenSettingsTab?.("updates"),
+          },
+        ]
+      : []),
     {
       id: "toggle-theme",
       label: "Toggle Dark / Light Theme",

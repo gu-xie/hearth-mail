@@ -591,7 +591,7 @@ export function ContactsSettings({
         type, and are never shared with AI providers.
       </p>
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="contacts-sources">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Local Mail Index</span>
           <span className="hearth-badge badge-mac">On · {staysOnDeviceLabel()}</span>
@@ -659,6 +659,7 @@ export function ContactsSettings({
               <div
                 className="hearth-contacts-source-block"
                 data-contact-source="macos_contacts"
+                data-setting-id="contacts-macos"
               >
                 <div className="hearth-toggle-row">
                   <div>
@@ -751,6 +752,7 @@ export function ContactsSettings({
             <div
               className="hearth-contacts-source-block"
               data-contact-source="google_people"
+              data-setting-id="contacts-google"
             >
               <div className="hearth-toggle-title">Google contacts</div>
               <div className="hearth-toggle-desc">
@@ -958,7 +960,7 @@ export function ContactsSettings({
         )}
       </div>
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="contacts-forgotten">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Forgotten Addresses</span>
           <span className="hearth-badge hearth-badge-neutral hearth-tabular">

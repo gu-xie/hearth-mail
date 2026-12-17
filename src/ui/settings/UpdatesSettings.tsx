@@ -63,12 +63,11 @@ export function UpdatesSettings({
     <div>
       <h1 className="hearth-page-h1">Updates</h1>
       <p className="hearth-page-sub">
-        Hearth Mail can check GitHub Releases for signed updates. Mirrors{" "}
-        <code className="hearth-mono">[updates]</code> in{" "}
-        <code className="hearth-mono">config.toml</code>.
+        Hearth Mail can check GitHub Releases for cryptographically signed
+        updates.
       </p>
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="updates-software">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Software Update</span>
           <span
@@ -87,8 +86,7 @@ export function UpdatesSettings({
         <div className="hearth-toggle-row">
           <div>
             <div className="hearth-toggle-title">
-              Check for updates automatically (
-              <code className="hearth-mono">auto_check</code>)
+              Check for updates automatically
             </div>
             <div className="hearth-toggle-desc">
               Checks shortly after launch and once a day. Updates are only
@@ -164,7 +162,10 @@ export function UpdatesSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="updates-network-disclosure"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">What an update check sends</span>
         </div>

@@ -1659,7 +1659,7 @@ function MainApp() {
               onSetSenderBundleEnabled={handleSetSenderBundleEnabled}
               onSenderRulesChanged={refreshSenderRules}
               onOpenAiSettings={handleOpenAiSettings}
-              onOpenSettings={() => openSettings("accounts")}
+              onOpenSettings={(tab) => openSettings(tab ?? "accounts")}
               onCompose={(accountId) => {
                 const sender = accountId ?? shownAccounts[0]?.id ?? "";
                 setComposePrefill(null);

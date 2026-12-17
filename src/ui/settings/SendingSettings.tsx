@@ -14,6 +14,7 @@ import {
 import { Icon } from "../shared/Icon";
 import { deviceNoun, isWindows } from "../shared/platform";
 import {
+  DEFAULT_SEND_DELAY_SECONDS,
   SEND_DELAY_OPTIONS,
   formatSendDelayLabel,
   resolveBackgroundSendHelperEnabled,
@@ -74,6 +75,7 @@ export function SendingSettings({
   );
   const [helperBusy, setHelperBusy] = useState(false);
   const [helperError, setHelperError] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     return subscribeAccountSignatures(() => {
@@ -211,19 +213,76 @@ export function SendingSettings({
   const osSettingsButtonLabel =
     effectivePlatform === "windows" ? "Open Startup Apps" : "Open Login Items";
 
+  const applyDelaySeconds = (nextSeconds: number) => {
+    if (!Number.isFinite(nextSeconds) || nextSeconds < 0) return;
+    onChange({
+      ...config,
+      sending: {
+        delay_seconds: nextSeconds,
+        background_send_helper_enabled: helperEnabled,
+        scheduled_send_notice_seen: noticeSeen,
+      },
+    });
+  };
+
   return (
     <div>
-      <h1 className="hearth-page-h1">Sending</h1>
-      <p className="hearth-page-sub">
-        Hold outgoing mail briefly in Outbox before it leaves your {effectiveDeviceNoun}{" "}
-        so you can undo, edit, or send immediately.
-      </p>
+      <div className="hearth-page-head">
+        <div>
+          <h1 className="hearth-page-h1">Sending</h1>
+          <p className="hearth-page-sub">
+            Hold outgoing mail briefly in Outbox before it leaves your{" "}
+            {effectiveDeviceNoun} so you can undo, edit, or send immediately.
+          </p>
+        </div>
+        <div className="hearth-page-actions">
+          {confirmReset ? (
+            <div className="hearth-reset-confirm">
+              <span className="hearth-reset-confirm-label">Reset delay?</span>
+              <button
+                type="button"
+                className="hearth-btn small primary"
+                data-testid="sending-reset-confirm-btn"
+                onClick={() => {
+                  applyDelaySeconds(DEFAULT_SEND_DELAY_SECONDS);
+                  setConfirmReset(false);
+                }}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="hearth-btn small"
+                onClick={() => setConfirmReset(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="hearth-btn small"
+              data-testid="sending-reset-btn"
+              onClick={() => setConfirmReset(true)}
+            >
+              <Icon name="rotateCcw" size={12} />
+              <span>Reset defaults</span>
+            </button>
+          )}
+        </div>
+      </div>
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="sending-delay">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Delay sending</span>
-          <span className="hearth-badge hearth-badge-neutral hearth-mono">
-            [sending]
+          <span
+            className={`hearth-badge ${
+              delaySeconds === 0 ? "hearth-badge-neutral" : "badge-mac"
+            } hearth-tabular`}
+          >
+            {delaySeconds === 0
+              ? "Immediate"
+              : `${formatSendDelayLabel(delaySeconds)} undo window`}
           </span>
         </div>
 
@@ -232,6 +291,29 @@ export function SendingSettings({
             ? "Messages send immediately when you click Send."
             : `Messages wait ${formatSendDelayLabel(delaySeconds)} in Outbox before sending. You can undo, edit, or send now at any time during the countdown.`}
         </p>
+
+        <div
+          className="hearth-delay-pills hearth-section-gap"
+          role="group"
+          aria-label="Quick send delay presets"
+          data-testid="sending-delay-pills"
+        >
+          {SEND_DELAY_OPTIONS.map((option) => {
+            const active = delaySeconds === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                data-testid={`sending-delay-pill-${option.value}`}
+                className={`hearth-delay-pill${active ? " active" : ""}`}
+                onClick={() => applyDelaySeconds(option.value)}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
 
         <div className="hearth-config-grid">
           <div className="hearth-config-field">
@@ -248,15 +330,7 @@ export function SendingSettings({
               value={String(delaySeconds)}
               onChange={(e) => {
                 const nextSeconds = Number.parseInt(e.target.value, 10);
-                if (!Number.isFinite(nextSeconds) || nextSeconds < 0) return;
-                onChange({
-                  ...config,
-                  sending: {
-                    delay_seconds: nextSeconds,
-                    background_send_helper_enabled: helperEnabled,
-                    scheduled_send_notice_seen: noticeSeen,
-                  },
-                });
+                applyDelaySeconds(nextSeconds);
               }}
             >
               {SEND_DELAY_OPTIONS.map((option) => (
@@ -271,10 +345,22 @@ export function SendingSettings({
               )}
             </select>
           </div>
+          <div className="hearth-sending-summary">
+            <Icon name="clock" size={14} />
+            <span>
+              {delaySeconds === 0
+                ? "Zero undo window — clicking Send delivers right away."
+                : `Gives you ${formatSendDelayLabel(delaySeconds)} to cancel or edit from the Outbox toast.`}
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="hearth-section-card" data-testid="sending-scheduled-card">
+      <div
+        className="hearth-section-card"
+        data-testid="sending-scheduled-card"
+        data-setting-id="sending-background-helper"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">Scheduled send</span>
         </div>
@@ -376,7 +462,11 @@ export function SendingSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card" data-testid="sending-signatures-card">
+      <div
+        className="hearth-section-card"
+        data-testid="sending-signatures-card"
+        data-setting-id="sending-signatures"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">Email signatures</span>
           <span className="hearth-badge hearth-badge-neutral">
@@ -393,15 +483,37 @@ export function SendingSettings({
           <div className="hearth-config-grid">
             {accounts.map((account) => {
               const sigValue = signatures[account.id] ?? "";
+              const hasSig = sigValue.trim().length > 0;
               const fieldId = `sending-signature-${account.id}`;
               const label = account.display_name
                 ? `${account.display_name} (${account.email})`
                 : account.email;
               return (
-                <div key={account.id} className="hearth-config-field">
-                  <label htmlFor={fieldId} className="hearth-config-field-label">
-                    {label}
-                  </label>
+                <div key={account.id} className="hearth-config-field hearth-signature-card">
+                  <div className="hearth-signature-head">
+                    <label htmlFor={fieldId} className="hearth-config-field-label">
+                      {label}
+                    </label>
+                    <div className="hearth-signature-actions">
+                      <span
+                        className={`hearth-badge ${
+                          hasSig ? "badge-mac" : "hearth-badge-neutral"
+                        }`}
+                      >
+                        {hasSig ? "Active" : "None"}
+                      </span>
+                      {hasSig && (
+                        <button
+                          type="button"
+                          className="hearth-btn small"
+                          data-testid={`sending-signature-clear-${account.id}`}
+                          onClick={() => handleSignatureChange(account.id, "")}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <textarea
                     id={fieldId}
                     data-testid={`sending-signature-input-${account.id}`}
@@ -413,6 +525,15 @@ export function SendingSettings({
                       handleSignatureChange(account.id, e.target.value)
                     }
                   />
+                  {hasSig && (
+                    <div
+                      className="hearth-signature-preview"
+                      data-testid={`sending-signature-preview-${account.id}`}
+                    >
+                      <span className="hearth-signature-preview-label">Preview</span>
+                      <pre className="hearth-signature-preview-body">{`-- \n${sigValue.trim()}`}</pre>
+                    </div>
+                  )}
                 </div>
               );
             })}

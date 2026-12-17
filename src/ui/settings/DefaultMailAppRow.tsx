@@ -131,7 +131,11 @@ export function DefaultMailAppRow({ api }: DefaultMailAppRowProps) {
       : "Could not check the default mail app.";
 
   return (
-    <div className="hearth-section-card" data-testid="default-mail-app-row">
+    <div
+      className="hearth-section-card"
+      data-testid="default-mail-app-row"
+      data-setting-id="accounts-default-mail"
+    >
       <div className="hearth-section-head">
         <span className="hearth-section-title">Default mail app</span>
         {status && (

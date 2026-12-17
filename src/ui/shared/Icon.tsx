@@ -188,20 +188,6 @@ const shapes = {
       <path d="m3 16.5 9 4.5 9-4.5" />
     </>
   ),
-  users: (
-    <>
-      <circle cx="9" cy="8" r="3.2" />
-      <path d="M3 19a6 6 0 0 1 12 0" />
-      <circle cx="16.5" cy="9" r="2.3" />
-      <path d="M16 14.2a4.5 4.5 0 0 1 5 4.8" />
-    </>
-  ),
-  bell: (
-    <>
-      <path d="M6.5 10a5.5 5.5 0 1 1 11 0c0 4 1.5 5.5 2 6.5H4.5c.5-1 2-2.5 2-6.5Z" />
-      <path d="M9.8 19.5a2.4 2.4 0 0 0 4.4 0" />
-    </>
-  ),
   code: <path d="m8 8-4 4 4 4m8-8 4 4-4 4m-5 2 2-12" />,
   codeBlock: (
     <>
@@ -286,6 +272,27 @@ const shapes = {
     <>
       <circle cx="12" cy="12" r="9" />
       <path d="M12 7v5l3 2" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </>
+  ),
+  users: (
+    <>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </>
+  ),
+  activity: <path d="M22 12h-4l-3 9L9 3l-3 9H2" />,
+  rotateCcw: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
     </>
   ),
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,

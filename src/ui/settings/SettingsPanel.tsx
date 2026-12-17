@@ -1,5 +1,10 @@
-import { Icon } from "../shared/Icon";
-import { whatLeftMyDeviceTitle } from "../shared/platform";
+import { Icon, type IconName } from "../shared/Icon";
+import {
+  formatShortcut,
+  getPlatform,
+  isPlatformModOnly,
+  whatLeftMyDeviceTitle,
+} from "../shared/platform";
 import { KeyboardHint } from "../shared/KeyboardHint";
 import { hasOpenModalLayer } from "../shared/modalLayerStack";
 import {
@@ -59,6 +64,10 @@ import {
 } from "./SendingSettings";
 import { SpacesSettings, type SpacesSettingsApi } from "./SpacesSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
+import {
+  searchSettingsIndex,
+  type SettingsSearchItem,
+} from "./settingsIndex";
 import {
   DEFAULT_APP_CONFIG,
   formatSendDelayLabel,
@@ -288,6 +297,25 @@ export function SettingsPanel({
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeResultIdx, setActiveResultIdx] = useState(0);
+  const [undoStack, setUndoStack] = useState<AppConfig[]>([]);
+  const [pendingJump, setPendingJump] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
+
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const contentRef = useRef<HTMLElement | null>(null);
+  const suppressScrollTopRef = useRef(false);
+  const jumpSeqRef = useRef(0);
+  const savedTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const highlightedElRef = useRef<HTMLElement | null>(null);
+  const undoStackRef = useRef(undoStack);
+  undoStackRef.current = undoStack;
 
   useEffect(() => {
     if (controlledConfig) {
@@ -415,12 +443,255 @@ export function SettingsPanel({
     providedNetworkEntries,
   ]);
 
+  const config = controlledConfig ?? internalConfig;
+  const configRef = useRef<AppConfig>(config);
+  configRef.current = config;
+  const validationErrors = useMemo(() => validateAppConfig(config), [config]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined") {
+        if (savedTimerRef.current !== null) {
+          window.clearTimeout(savedTimerRef.current);
+        }
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current);
+        }
+      }
+    };
+  }, []);
+
+  const persistConfig = useCallback(
+    async (candidate: AppConfig) => {
+      if (typeof window !== "undefined" && savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+      const sanitized = stripSecretsFromConfig(candidate);
+      const errors = validateAppConfig(sanitized);
+      if (errors.length > 0) {
+        setSaveState("error");
+        setSaveError(errors[0]);
+        return;
+      }
+
+      setSaveState("saving");
+      setSaveError(null);
+      try {
+        if (onSave) {
+          const saved = await onSave(sanitized);
+          if (saved && !controlledConfig) {
+            setInternalConfig(saved);
+          }
+        } else if (
+          typeof window !== "undefined" &&
+          "__TAURI_INTERNALS__" in window
+        ) {
+          const saved = await hearthApi.saveConfig(sanitized);
+          if (!controlledConfig) {
+            setInternalConfig(saved);
+          }
+        }
+        setSaveState("saved");
+        if (typeof window !== "undefined") {
+          savedTimerRef.current = window.setTimeout(() => {
+            setSaveState((prev) => (prev === "saved" ? "idle" : prev));
+            savedTimerRef.current = null;
+          }, 2400);
+        }
+      } catch (err) {
+        setSaveState("error");
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [controlledConfig, onSave],
+  );
+
+  const applyConfigChange = useCallback(
+    (nextConfig: AppConfig, recordUndo = true) => {
+      const sanitized = stripSecretsFromConfig(nextConfig);
+      if (recordUndo) {
+        const snapshot = stripSecretsFromConfig(configRef.current);
+        setUndoStack((prev) => [...prev.slice(-19), snapshot]);
+      }
+      configRef.current = sanitized;
+      if (!controlledConfig) {
+        setInternalConfig(sanitized);
+      }
+      onConfigChange?.(sanitized);
+      if (autoSave) {
+        void persistConfig(sanitized);
+      } else {
+        setSaveState("idle");
+      }
+    },
+    [autoSave, controlledConfig, onConfigChange, persistConfig],
+  );
+
+  const handleConfigChange = useCallback(
+    (nextConfig: AppConfig) => {
+      applyConfigChange(nextConfig, true);
+    },
+    [applyConfigChange],
+  );
+
+  const handleUndo = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    applyConfigChange(previous, false);
+  }, [applyConfigChange]);
+
+  const jumpToSetting = useCallback((item: SettingsSearchItem) => {
+    suppressScrollTopRef.current = true;
+    activeTabRef.current = item.tab;
+    setActiveTab(item.tab);
+    if (item.aiSubtab) {
+      setAiSubtab(item.aiSubtab);
+    }
+    setSearchQuery("");
+    setActiveResultIdx(0);
+    setPendingJump({ id: item.id, seq: ++jumpSeqRef.current });
+  }, []);
+
+  useEffect(() => {
+    if (suppressScrollTopRef.current) {
+      suppressScrollTopRef.current = false;
+      return;
+    }
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!pendingJump) return;
+    const rootEl = contentRef.current;
+    if (!rootEl) return;
+
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(pendingJump.id)
+        : pendingJump.id.replace(/["\\]/g, "\\$&");
+    const target = rootEl.querySelector<HTMLElement>(
+      `[data-setting-id="${escaped}"]`,
+    );
+    if (!target) {
+      rootEl.scrollTop = 0;
+      setPendingJump(null);
+      return;
+    }
+
+    const enclosingDetails = target.closest(
+      "details",
+    ) as HTMLDetailsElement | null;
+    if (enclosingDetails) {
+      enclosingDetails.open = true;
+    }
+    if (target.tagName === "DETAILS") {
+      (target as HTMLDetailsElement).open = true;
+    }
+
+    const highlightTarget =
+      target.tagName === "SUMMARY" && enclosingDetails
+        ? enclosingDetails
+        : target;
+
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    highlightTarget.scrollIntoView?.({
+      block: "center",
+      behavior: reducedMotion ? "auto" : "smooth",
+    });
+
+    if (
+      highlightedElRef.current &&
+      highlightedElRef.current !== highlightTarget
+    ) {
+      highlightedElRef.current.classList.remove("is-jump-highlight");
+    }
+    highlightTarget.classList.add("is-jump-highlight");
+    highlightedElRef.current = highlightTarget;
+    if (typeof window !== "undefined") {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        highlightTarget.classList.remove("is-jump-highlight");
+        if (highlightedElRef.current === highlightTarget) {
+          highlightedElRef.current = null;
+        }
+        highlightTimerRef.current = null;
+      }, 1500);
+    }
+    setPendingJump(null);
+  }, [pendingJump, activeTab, aiSubtab]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || hasOpenModalLayer()) return;
 
+      if (
+        isPlatformModOnly(e) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "f"
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (
+        isPlatformModOnly(e) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "z" &&
+        undoStackRef.current.length > 0 &&
+        !isEditableTarget(e.target) &&
+        !(
+          typeof document !== "undefined" &&
+          isEditableTarget(document.activeElement)
+        )
+      ) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+
+      if (
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !isEditableTarget(e.target) &&
+        !(
+          typeof document !== "undefined" &&
+          isEditableTarget(document.activeElement)
+        )
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
       if (e.key === "Escape") {
+        const searchFocused =
+          typeof document !== "undefined" &&
+          document.activeElement === searchInputRef.current;
+        if (searchQueryRef.current.trim().length > 0 || searchFocused) {
+          e.preventDefault();
+          setSearchQuery("");
+          setActiveResultIdx(0);
+          searchInputRef.current?.blur();
+          return;
+        }
         onClose?.();
         return;
       }
@@ -454,62 +725,7 @@ export function SettingsPanel({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
-
-  const config = controlledConfig ?? internalConfig;
-  const validationErrors = useMemo(() => validateAppConfig(config), [config]);
-
-  const persistConfig = useCallback(
-    async (candidate: AppConfig) => {
-      const sanitized = stripSecretsFromConfig(candidate);
-      const errors = validateAppConfig(sanitized);
-      if (errors.length > 0) {
-        setSaveState("error");
-        setSaveError(errors[0]);
-        return;
-      }
-
-      setSaveState("saving");
-      setSaveError(null);
-      try {
-        if (onSave) {
-          const saved = await onSave(sanitized);
-          if (saved && !controlledConfig) {
-            setInternalConfig(saved);
-          }
-        } else if (
-          typeof window !== "undefined" &&
-          "__TAURI_INTERNALS__" in window
-        ) {
-          const saved = await hearthApi.saveConfig(sanitized);
-          if (!controlledConfig) {
-            setInternalConfig(saved);
-          }
-        }
-        setSaveState("saved");
-      } catch (err) {
-        setSaveState("error");
-        setSaveError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [controlledConfig, onSave],
-  );
-
-  const handleConfigChange = useCallback(
-    (nextConfig: AppConfig) => {
-      const sanitized = stripSecretsFromConfig(nextConfig);
-      if (!controlledConfig) {
-        setInternalConfig(sanitized);
-      }
-      onConfigChange?.(sanitized);
-      if (autoSave) {
-        void persistConfig(sanitized);
-      } else {
-        setSaveState("idle");
-      }
-    },
-    [autoSave, controlledConfig, onConfigChange, persistConfig],
-  );
+  }, [onClose, handleUndo]);
 
   const resolvedThemeAttr =
     config.layout.theme === "light"
@@ -521,8 +737,9 @@ export function SettingsPanel({
   type TabItem = {
     id: NormalizedSettingsTabId;
     label: string;
-    icon: "mail" | "layers" | "users" | "send" | "sparkle" | "bell" | "settings" | "sun" | "lock" | "server" | "sync";
+    icon: IconName;
     meta: string;
+    statusDot?: "ok" | "warn" | "accent";
   };
 
   const tabGroups: ReadonlyArray<{
@@ -537,6 +754,7 @@ export function SettingsPanel({
           label: "Accounts & Connections",
           icon: "mail",
           meta: String(accounts.length),
+          statusDot: accounts.length === 0 ? "warn" : undefined,
         },
         {
           id: "spaces",
@@ -587,11 +805,12 @@ export function SettingsPanel({
           label: "Privacy",
           icon: "lock",
           meta: config.privacy.local_only_mode ? "Local" : "Std",
+          statusDot: config.privacy.local_only_mode ? "ok" : undefined,
         },
         {
           id: "network_log",
           label: whatLeftMyDeviceTitle(),
-          icon: "server",
+          icon: "activity",
           meta: String(networkEntries.length),
         },
         {
@@ -605,10 +824,36 @@ export function SettingsPanel({
               : (config.updates?.auto_check ?? true)
                 ? "Auto"
                 : "Manual",
+          statusDot:
+            !config.privacy.local_only_mode &&
+            updateStatus?.status === "available"
+              ? "accent"
+              : undefined,
         },
       ],
     },
   ];
+
+  const platform = getPlatform();
+  const isSearching = searchQuery.trim().length > 0;
+  const searchResults = useMemo(
+    () => (isSearching ? searchSettingsIndex(searchQuery, platform) : []),
+    [isSearching, searchQuery, platform],
+  );
+  const clampedResultIdx =
+    searchResults.length > 0
+      ? Math.min(activeResultIdx, searchResults.length - 1)
+      : 0;
+
+  const activeTabItem = tabGroups
+    .flatMap((group) => group.tabs)
+    .find((tab) => tab.id === activeTab);
+  const activeTabLabel =
+    activeTab === "ai"
+      ? aiSubtab === "general"
+        ? "AI · General Intelligence"
+        : "AI · Classifier"
+      : (activeTabItem?.label ?? "Settings");
 
   const classifierBackfillValue = useMemo(
     () => ({
@@ -668,9 +913,31 @@ export function SettingsPanel({
           </button>
           <span className="hearth-settings-topbar-sep" aria-hidden="true" />
           <span className="hearth-settings-topbar-title">Settings</span>
+          <span className="hearth-settings-topbar-crumb-sep" aria-hidden="true">
+            <Icon name="chevronRight" size={12} />
+          </span>
+          <span
+            className="hearth-settings-topbar-crumb"
+            data-testid="settings-topbar-crumb"
+          >
+            {activeTabLabel}
+          </span>
         </div>
 
         <div className="hearth-settings-topbar-right">
+          {undoStack.length > 0 && (
+            <button
+              type="button"
+              className="hearth-btn small"
+              data-testid="settings-undo-btn"
+              title={`Undo last setting change (${formatShortcut({ mod: true, key: "Z" })})`}
+              onClick={handleUndo}
+            >
+              <Icon name="undo" size={12} />
+              <span>Undo</span>
+            </button>
+          )}
+
           {validationErrors.length > 0 ? (
             <span className="hearth-badge hearth-badge-error">
               {validationErrors[0]}
@@ -682,7 +949,16 @@ export function SettingsPanel({
           ) : saveState === "saved" ? (
             <span className="hearth-badge badge-mac">Saved</span>
           ) : saveState === "error" && saveError ? (
-            <span className="hearth-badge hearth-badge-error">{saveError}</span>
+            <>
+              <span className="hearth-badge hearth-badge-error">{saveError}</span>
+              <button
+                type="button"
+                className="hearth-btn small"
+                onClick={() => void persistConfig(config)}
+              >
+                Retry
+              </button>
+            </>
           ) : null}
 
           {!autoSave && (
@@ -704,37 +980,184 @@ export function SettingsPanel({
           className="hearth-settings-subnav"
           aria-label="Settings sections"
         >
-          {tabGroups.map((group, groupIdx) => (
+          <div className="hearth-settings-search-wrap">
+            <span className="hearth-settings-search-icon" aria-hidden="true">
+              <Icon name="search" size={14} />
+            </span>
+            <input
+              ref={searchInputRef}
+              type="search"
+              role="searchbox"
+              data-testid="settings-search-input"
+              aria-label="Search settings"
+              placeholder="Search settings…"
+              className="hearth-settings-search-input"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setActiveResultIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  if (searchResults.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setActiveResultIdx(
+                      (prev) => (prev + 1) % searchResults.length,
+                    );
+                  }
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  if (searchResults.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setActiveResultIdx(
+                      (prev) =>
+                        (prev - 1 + searchResults.length) %
+                        searchResults.length,
+                    );
+                  }
+                  return;
+                }
+                if (e.key === "Enter") {
+                  if (searchResults.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const picked = searchResults[clampedResultIdx];
+                    if (picked) {
+                      jumpToSetting(picked);
+                    }
+                  }
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery("");
+                  setActiveResultIdx(0);
+                  searchInputRef.current?.blur();
+                }
+              }}
+            />
+            {isSearching ? (
+              <button
+                type="button"
+                className="hearth-settings-search-clear"
+                aria-label="Clear settings search"
+                data-testid="settings-search-clear"
+                onClick={() => {
+                  setSearchQuery("");
+                  setActiveResultIdx(0);
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <Icon name="close" size={12} />
+              </button>
+            ) : (
+              <span className="hearth-settings-search-kbd" aria-hidden="true">
+                <KeyboardHint>/</KeyboardHint>
+              </span>
+            )}
+          </div>
+
+          {isSearching ? (
             <div
-              key={group.label}
-              className={`hearth-nav-group${groupIdx > 0 ? " hearth-nav-group-spaced" : ""}`}
+              className="hearth-settings-search-results"
+              data-testid="settings-search-results"
+              role="listbox"
+              aria-label="Matching settings"
             >
-              <div className="hearth-nav-label">{group.label}</div>
-              {group.tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  ref={(el) => {
-                    tabRefs.current[tab.id] = el;
-                  }}
-                  type="button"
-                  className={`hearth-settings-tab ${
-                    activeTab === tab.id ? "active" : ""
-                  }`}
-                  aria-current={activeTab === tab.id ? "page" : undefined}
-                  onClick={() => setActiveTab(tab.id)}
-                >
-                  <Icon name={tab.icon} size={14} />
-                  <span className="hearth-settings-tab-label">{tab.label}</span>
-                  <span className="hearth-count-pill">{tab.meta}</span>
-                </button>
-              ))}
+              {searchResults.length === 0 ? (
+                <div className="hearth-settings-search-empty">
+                  <div className="hearth-settings-search-empty-text">
+                    No settings matching &ldquo;{searchQuery.trim()}&rdquo;
+                  </div>
+                  <button
+                    type="button"
+                    className="hearth-btn small"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setActiveResultIdx(0);
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    Clear search
+                  </button>
+                </div>
+              ) : (
+                searchResults.map((item, idx) => {
+                  const selected = idx === clampedResultIdx;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      data-testid={`settings-search-result-${item.id}`}
+                      className={`hearth-settings-search-item${selected ? " is-highlighted" : ""}`}
+                      onMouseEnter={() => setActiveResultIdx(idx)}
+                      onClick={() => jumpToSetting(item)}
+                    >
+                      <div className="hearth-settings-search-item-head">
+                        <span className="hearth-settings-search-item-title">
+                          {item.title}
+                        </span>
+                        <span className="hearth-settings-search-item-section">
+                          {item.sectionLabel}
+                        </span>
+                      </div>
+                      <div className="hearth-settings-search-item-desc">
+                        {item.description}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
-          ))}
+          ) : (
+            tabGroups.map((group, groupIdx) => (
+              <div
+                key={group.label}
+                className={`hearth-nav-group${groupIdx > 0 ? " hearth-nav-group-spaced" : ""}`}
+              >
+                <div className="hearth-nav-label">{group.label}</div>
+                {group.tabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      tabRefs.current[tab.id] = el;
+                    }}
+                    type="button"
+                    className={`hearth-settings-tab ${
+                      activeTab === tab.id ? "active" : ""
+                    }`}
+                    aria-current={activeTab === tab.id ? "page" : undefined}
+                    onClick={() => setActiveTab(tab.id)}
+                  >
+                    <Icon name={tab.icon} size={14} />
+                    <span className="hearth-settings-tab-label">{tab.label}</span>
+                    {tab.statusDot && (
+                      <span
+                        className={`hearth-tab-dot is-${tab.statusDot}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="hearth-count-pill">{tab.meta}</span>
+                  </button>
+                ))}
+              </div>
+            ))
+          )}
           <div className="hearth-settings-subnav-hint" aria-hidden="true">
             <span className="hearth-settings-hint-group">
               <KeyboardHint>↑</KeyboardHint>
               <KeyboardHint>↓</KeyboardHint>
               <span>Sections</span>
+            </span>
+            <span className="hearth-settings-hint-group">
+              <KeyboardHint>/</KeyboardHint>
+              <span>Search</span>
             </span>
             <span className="hearth-settings-hint-group">
               <KeyboardHint>Esc</KeyboardHint>
@@ -744,6 +1167,7 @@ export function SettingsPanel({
         </nav>
 
         <main
+          ref={contentRef}
           className={`hearth-settings-content${activeTab === "network_log" ? " is-wide" : ""}`}
         >
           <div
@@ -843,15 +1267,17 @@ export function SettingsPanel({
             )}
 
             {activeTab === "network_log" && (
-              <NetworkLogView
-                entries={
-                  providedNetworkEntries !== undefined
-                    ? providedNetworkEntries
-                    : networkEntries
-                }
-                autoSync={providedNetworkEntries === undefined}
-                localOnlyMode={config.privacy.local_only_mode}
-              />
+              <div data-setting-id="network-log-root">
+                <NetworkLogView
+                  entries={
+                    providedNetworkEntries !== undefined
+                      ? providedNetworkEntries
+                      : networkEntries
+                  }
+                  autoSync={providedNetworkEntries === undefined}
+                  localOnlyMode={config.privacy.local_only_mode}
+                />
+              </div>
             )}
           </div>
         </main>

@@ -356,9 +356,7 @@ export function AiDraftingSettings({
           <h2 className="hearth-section-title">General Intelligence</h2>
           <p className="hearth-toggle-desc">
             Drafting, summaries, and general LLM tasks via OpenAI-compatible
-            endpoints and {secretStoreShortName()} credentials. Mirrors{" "}
-            <code className="hearth-mono">[drafting]</code> in{" "}
-            <code className="hearth-mono">config.toml</code>.
+            endpoints and {secretStoreShortName()} credentials.
           </p>
         </div>
       ) : (
@@ -366,8 +364,7 @@ export function AiDraftingSettings({
           <h1 className="hearth-page-h1">AI Drafting</h1>
           <p className="hearth-page-sub">
             Configure OpenAI-compatible reply drafting endpoints and {secretStoreShortName()}
-            {" "}credentials. Mirrors <code className="hearth-mono">[drafting]</code> in{" "}
-            <code className="hearth-mono">config.toml</code>.
+            {" "}credentials.
           </p>
         </>
       )}
@@ -378,7 +375,7 @@ export function AiDraftingSettings({
         you explicitly click Send.
       </div>
 
-      <div className="hearth-section-card">
+      <div className="hearth-section-card" data-setting-id="ai-drafting-active">
         <div className="hearth-section-head">
           <span className="hearth-section-title">Active Drafting Profile &amp; Timeout</span>
           <span className="hearth-badge hearth-badge-neutral">
@@ -392,7 +389,7 @@ export function AiDraftingSettings({
               htmlFor="drafting-active-select"
               className="hearth-config-field-label"
             >
-              active
+              Active profile
             </label>
             <select
               id="drafting-active-select"
@@ -455,7 +452,7 @@ export function AiDraftingSettings({
               htmlFor="drafting-timeout-input"
               className="hearth-config-field-label"
             >
-              timeout_ms
+              Request timeout (ms)
             </label>
             <input
               id="drafting-timeout-input"
@@ -481,7 +478,7 @@ export function AiDraftingSettings({
           </div>
         </div>
 
-        <div className="hearth-toggle-row">
+        <div className="hearth-toggle-row" data-setting-id="ai-drafting-ghost">
           <div>
             <div className="hearth-toggle-title">
               Auto-suggest ghost replies
@@ -562,7 +559,10 @@ export function AiDraftingSettings({
         </div>
       </div>
 
-      <div className="hearth-section-card">
+      <div
+        className="hearth-section-card"
+        data-setting-id="ai-drafting-profiles"
+      >
         <div className="hearth-section-head">
           <span className="hearth-section-title">
             Drafting Profiles ({profileEntries.length})
@@ -984,6 +984,7 @@ export function AiDraftingSettings({
 
       <FallbackChainEditor
         title="Drafting Fallback Chain Order"
+        settingId="ai-drafting-fallback"
         fallback={config.drafting.fallback}
         availableProfiles={fallbackMeta}
         onChange={(nextFallback) =>

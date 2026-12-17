@@ -10,6 +10,8 @@ import {
 } from "../../contracts";
 import { SPACE_COLOR_PRESET_LABELS } from "../inbox/inboxState";
 import { Icon } from "../shared/Icon";
+import { KeyboardHint } from "../shared/KeyboardHint";
+import { formatAccountShortcut, formatShortcut } from "../shared/platform";
 
 export interface SpacesSettingsApi {
   listSpaces: () => Promise<Space[]>;
@@ -305,7 +307,10 @@ export function SpacesSettings({
   };
 
   return (
-    <section aria-labelledby="settings-spaces-heading">
+    <section
+      aria-labelledby="settings-spaces-heading"
+      data-setting-id="spaces-manage"
+    >
       <div className="spaces-page-head">
         <div>
           <h1 id="settings-spaces-heading" className="hearth-page-h1">
@@ -342,8 +347,11 @@ export function SpacesSettings({
             <div className="hearth-utility-title">All</div>
             <div className="hearth-utility-desc">
               Always includes every connected account ({accounts.length}) and
-              cannot be renamed or deleted. Press Ctrl+` in the inbox to cycle
-              between All and your Spaces.
+              cannot be renamed or deleted. Press{" "}
+              <KeyboardHint>{formatShortcut({ ctrl: true, key: "`" })}</KeyboardHint>{" "}
+              in the inbox to cycle between All and your Spaces, or{" "}
+              <KeyboardHint>{formatAccountShortcut(0)}</KeyboardHint> for the
+              active Space&apos;s combined view.
             </div>
           </div>
           <span className="hearth-badge hearth-badge-neutral">System</span>
@@ -386,6 +394,19 @@ export function SpacesSettings({
               null,
               "spaces-create",
             )}
+          </div>
+
+          <div
+            className={`hearth-spaces-preview space-preset-${createColor}`}
+            data-testid="spaces-live-preview"
+          >
+            <span className="hearth-spaces-preview-label">Sidebar preview</span>
+            <span className="hearth-spaces-preview-chip">
+              <span className="space-dot" aria-hidden="true" />
+              <span className="hearth-spaces-preview-name">
+                {createName.trim() || "Untitled Space"}
+              </span>
+            </span>
           </div>
 
           <div className="spaces-form-actions">
@@ -479,6 +500,21 @@ export function SpacesSettings({
                       space.id,
                       `spaces-edit-${space.id}`,
                     )}
+                  </div>
+
+                  <div
+                    className={`hearth-spaces-preview space-preset-${editColor}`}
+                    data-testid={`spaces-edit-preview-${space.id}`}
+                  >
+                    <span className="hearth-spaces-preview-label">
+                      Sidebar preview
+                    </span>
+                    <span className="hearth-spaces-preview-chip">
+                      <span className="space-dot" aria-hidden="true" />
+                      <span className="hearth-spaces-preview-name">
+                        {editName.trim() || "Untitled Space"}
+                      </span>
+                    </span>
                   </div>
 
                   <div className="spaces-form-actions">

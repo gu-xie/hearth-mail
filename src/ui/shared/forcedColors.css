@@ -337,6 +337,14 @@
   :root .hearth-lab-result-card,
   :root .hearth-checkbox-item,
   :root .hearth-theme-choice,
+  :root .hearth-density-choice,
+  :root .hearth-delay-pill,
+  :root .hearth-posture-tile,
+  :root .hearth-summary-strip,
+  :root .hearth-signature-preview,
+  :root .hearth-spaces-preview,
+  :root .hearth-reset-confirm,
+  :root .hearth-sending-summary,
   :root .hearth-alert-banner,
   :root .hearth-account-row,
   :root .hearth-ai-tablist,
@@ -654,6 +662,9 @@
   :root .updates-sublabel-tab.active,
   :root .hearth-settings-tab.active,
   :root .hearth-ai-tab.active,
+  :root .hearth-delay-pill.active,
+  :root .hearth-settings-search-item.is-highlighted,
+  :root .hearth-settings-search-item:hover,
   :root .hearth-filter-btn.active,
   :root .mail-search-pill[aria-pressed="true"],
   :root .btn-toast-rule.active,
@@ -692,6 +703,10 @@
   :root .hearth-profile-row.active,
   :root .hearth-theme-choice.selected,
   :root .hearth-theme-choice:has(:checked),
+  :root .hearth-density-choice.selected,
+  :root .hearth-density-choice:has(:checked),
+  :root .hearth-posture-tile.is-selected,
+  :root .is-jump-highlight,
   :root .hearth-chain-item.is-drag-over,
   :root .hearth-dropzone.over {
     border: 2px solid Highlight !important;
@@ -1680,5 +1695,74 @@
     color: HighlightText !important;
     border-color: Highlight !important;
     forced-color-adjust: none;
+  }
+
+  :root .hearth-settings-tab.active::before {
+    background-color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-tab-dot {
+    background-color: Highlight !important;
+    border: 1px solid CanvasText !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-settings-search-input,
+  :root .hearth-shortcuts-filter-input {
+    background-color: Field !important;
+    color: FieldText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-settings-search-input:focus,
+  :root .hearth-shortcuts-filter-input:focus {
+    outline: 2px solid Highlight !important;
+    border-color: Highlight !important;
+    box-shadow: none !important;
+  }
+
+  :root .hearth-delay-pill:not(.active) {
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    border: 1px solid ButtonBorder !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-density-preview {
+    background-color: Canvas !important;
+    border-bottom: 1px solid CanvasText !important;
+  }
+
+  :root .hearth-density-preview i {
+    background-color: CanvasText !important;
+    opacity: 1;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-density-preview i:first-child {
+    background-color: Highlight !important;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-spaces-preview {
+    border-bottom: 2px solid Highlight !important;
+  }
+
+  :root .hearth-slider {
+    accent-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  :root .hearth-config-key-hint {
+    background-color: Canvas !important;
+    color: CanvasText !important;
+    border: 1px solid CanvasText !important;
+  }
+
+  :root .is-muted-card {
+    opacity: 1;
+    border-style: dashed !important;
   }
 }
