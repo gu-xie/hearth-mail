@@ -2,13 +2,22 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hearthApi, type AppConfig, type CalDavAccountSummary } from "../../../contracts";
+import {
+  hearthApi,
+  type AppConfig,
+  type CalDavAccountSummary,
+  type GoogleCalendarAccountStatus,
+} from "../../../contracts";
 import { buildMonthMatrix, getVisibleDays } from "../../calendar/calendarState";
 import {
   classifyNetworkEntryPrivacy,
   networkEntryUsesPrivacyBadge,
 } from "../../privacy/privacyBadge";
-import { CalendarSettings, type CalendarSettingsApi } from "../CalendarSettings";
+import {
+  CalendarSettings,
+  type CalendarSettingsApi,
+  type GoogleCalendarSettingsApi,
+} from "../CalendarSettings";
 import { DEFAULT_APP_CONFIG, stripSecretsFromConfig } from "../configUtils";
 import { searchSettingsIndex } from "../settingsIndex";
 
@@ -248,6 +257,19 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         host: "caldav.fastmail.com",
       }),
     ).toBeNull();
+    expect(
+      networkEntryUsesPrivacyBadge({
+        purpose: "calendar_sync",
+        provider_id: "google_calendar",
+      }),
+    ).toBe(false);
+    expect(
+      classifyNetworkEntryPrivacy({
+        purpose: "calendar_mutation",
+        provider_id: "google_calendar",
+        host: "www.googleapis.com",
+      }),
+    ).toBeNull();
   });
 
   it("supports Sunday and Monday week starts and indexes Calendar settings in search", () => {
@@ -263,6 +285,8 @@ describe("Settings → Calendar & Direct CalDAV", () => {
 
     const hits = searchSettingsIndex("caldav", "macos");
     expect(hits.some((h) => h.tab === "calendar")).toBe(true);
+    const gcalHits = searchSettingsIndex("google calendar", "macos");
+    expect(gcalHits.some((h) => h.tab === "calendar")).toBe(true);
   });
 
   it("stripSecretsFromConfig preserves calendar preferences and caldav metadata while stripping unknown secret fields", () => {
@@ -303,9 +327,131 @@ describe("Settings → Calendar & Direct CalDAV", () => {
     ).toBeUndefined();
   });
 
-  it("does not enter an infinite listCaldavAccounts loop in Tauri runtime", async () => {
+  it("connects, syncs, and disconnects Google Calendar accounts and respects local_only_mode", async () => {
+    let connected = false;
+    const makeStatus = (): GoogleCalendarAccountStatus => ({
+      account_id: "gmail-1",
+      email: "alex@example.com",
+      display_name: "Alex",
+      connected,
+      calendar_count: connected ? 2 : 0,
+      last_synced_at: connected ? "2026-12-17T15:00:00Z" : null,
+      last_error: null,
+    });
+
+    const gcalApi: GoogleCalendarSettingsApi = {
+      listGoogleCalendarAccounts: vi.fn(async () => [makeStatus()]),
+      connectGoogleCalendar: vi.fn(async () => {
+        connected = true;
+        return makeStatus();
+      }),
+      disconnectGoogleCalendar: vi.fn(async () => {
+        connected = false;
+      }),
+      syncGoogleCalendars: vi.fn(async () => ({
+        accounts_synced: 1,
+        calendars_synced: 2,
+        events_imported: 3,
+        events_updated: 1,
+        events_deleted: 0,
+        errors: [],
+      })),
+    };
+
+    const onCalendarsChanged = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <CalendarSettings
+          config={makeConfig()}
+          onChange={vi.fn()}
+          googleCalendarApi={gcalApi}
+          onCalendarsChanged={onCalendarsChanged}
+        />,
+      );
+    });
+
+    expect(
+      container.querySelector('[data-testid="gcal-account-row-gmail-1"]'),
+    ).toBeTruthy();
+
+    // Connect
+    const connectBtn = container.querySelector(
+      '[data-testid="gcal-connect-btn-gmail-1"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      connectBtn.click();
+    });
+    expect(gcalApi.connectGoogleCalendar).toHaveBeenCalledWith("gmail-1");
+    expect(onCalendarsChanged).toHaveBeenCalled();
+
+    // Sync
+    const syncBtn = container.querySelector(
+      '[data-testid="gcal-sync-btn-gmail-1"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      syncBtn.click();
+    });
+    expect(gcalApi.syncGoogleCalendars).toHaveBeenCalledWith("gmail-1");
+    expect(
+      container.querySelector('[data-testid="gcal-status-banner"]')?.textContent,
+    ).toBeTruthy();
+
+    // Two-step disconnect (keep local)
+    const disconnectBtn = container.querySelector(
+      '[data-testid="gcal-disconnect-btn-gmail-1"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      disconnectBtn.click();
+    });
+    const keepBtn = container.querySelector(
+      '[data-testid="gcal-disconnect-keep-gmail-1"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      keepBtn.click();
+    });
+    expect(gcalApi.disconnectGoogleCalendar).toHaveBeenCalledWith(
+      "gmail-1",
+      false,
+    );
+
+    // Local-only mode blocks connect and shows banner
+    const localOnlyCfg = makeConfig({
+      privacy: {
+        ...DEFAULT_APP_CONFIG.privacy,
+        local_only_mode: true,
+      },
+    });
+    await act(async () => {
+      root?.render(
+        <CalendarSettings
+          config={localOnlyCfg}
+          onChange={vi.fn()}
+          googleCalendarApi={gcalApi}
+        />,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="gcal-local-only-banner"]'),
+    ).toBeTruthy();
+    expect(
+      (
+        container.querySelector(
+          '[data-testid="gcal-connect-btn-gmail-1"]',
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it("does not enter an infinite listCaldavAccounts or listGoogleCalendarAccounts loop in Tauri runtime", async () => {
     const prevTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const listGcalSpy = vi
+      .spyOn(hearthApi, "listGoogleCalendarAccounts")
+      .mockResolvedValue([]);
     const listSpy = vi
       .spyOn(hearthApi, "listCaldavAccounts")
       .mockResolvedValue([
@@ -334,8 +480,10 @@ describe("Settings → Calendar & Direct CalDAV", () => {
         await Promise.resolve();
       });
 
+      expect(listGcalSpy).toHaveBeenCalledTimes(1);
       expect(listSpy).toHaveBeenCalledTimes(1);
     } finally {
+      listGcalSpy.mockRestore();
       listSpy.mockRestore();
       if (prevTauri === undefined) {
         delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;

@@ -342,6 +342,7 @@ pub async fn disconnect_account_with_sink(
         .secrets
         .delete_secret(&imap_password_secret_key(&account_id));
     crate::contact_sources::cleanup_account_contact_sources(state, &account_id);
+    crate::google_calendar::cleanup_account_google_calendar(state, &account_id);
     storage::delete_account(&state.db, &account_id).map_err(err_str)?;
     state.sync_account_recovery_manifest();
     let _ = crate::attachments::clear_preview_cache_at(preview_cache_dir);

@@ -1779,6 +1779,25 @@ export interface CalDavSyncResult {
   errors: string[];
 }
 
+export interface GoogleCalendarAccountStatus {
+  account_id: string;
+  email: string;
+  display_name?: string | null;
+  connected: boolean;
+  calendar_count: number;
+  last_synced_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface GoogleCalendarSyncResult {
+  accounts_synced: number;
+  calendars_synced: number;
+  events_imported: number;
+  events_updated: number;
+  events_deleted: number;
+  errors: string[];
+}
+
 export type SweepRecipe = "daily" | "weekly" | "clean_slate";
 
 export type SweepBucketKind =

@@ -92,6 +92,7 @@ export interface CalendarWorkspaceProps {
   initialShareMode?: boolean;
   onConsumeInitialFocus?: () => void;
   calendarConfig?: CalendarConfig;
+  hasGoogleCalendarConnected?: boolean;
   localOnlyMode?: boolean;
   onSyncCaldav?: () => Promise<void> | void;
   syncingCaldav?: boolean;
@@ -124,6 +125,7 @@ export function CalendarWorkspace({
   initialShareMode = false,
   onConsumeInitialFocus,
   calendarConfig,
+  hasGoogleCalendarConnected = false,
   localOnlyMode = false,
   onSyncCaldav,
   syncingCaldav = false,
@@ -148,7 +150,10 @@ export function CalendarWorkspace({
   const weekStartsOn = calendarConfig?.week_starts_on ?? "monday";
   const workStartHour = calendarConfig?.work_day_start_hour ?? 9;
   const workEndHour = calendarConfig?.work_day_end_hour ?? 18;
-  const hasCaldavAccounts = (calendarConfig?.caldav_accounts?.length ?? 0) > 0;
+  const hasRemoteCalendars =
+    hasGoogleCalendarConnected ||
+    calendars.some((c) => c.provider === "google" || c.provider === "caldav") ||
+    (calendarConfig?.caldav_accounts?.length ?? 0) > 0;
   const [viewMode, setViewMode] = useState<CalendarViewMode>(
     () => calendarConfig?.default_view ?? "week",
   );
@@ -1107,6 +1112,21 @@ export function CalendarWorkspace({
             );
           })}
 
+          {!calendars.some((c) => c.provider === "google") && (
+            <div className="cal-sidebar-connect-row">
+              <button
+                type="button"
+                className="hearth-btn-ghost cal-sidebar-connect-btn"
+                onClick={onOpenSettings}
+                title="Connect Google Calendar in Settings → Calendar"
+                data-testid="cal-sidebar-connect-google"
+              >
+                <Icon name="calendar" size={12} />
+                <span>Connect Google Calendar</span>
+              </button>
+            </div>
+          )}
+
           {/* ICS Import / Export */}
           <div className="cal-sidebar-ics-row">
             <input
@@ -1241,7 +1261,7 @@ export function CalendarWorkspace({
             </div>
 
             <div className="cal-topbar-group">
-              {hasCaldavAccounts && onSyncCaldav && (
+              {hasRemoteCalendars && onSyncCaldav && (
                 <button
                   type="button"
                   className="hearth-btn-ghost"
@@ -1250,8 +1270,8 @@ export function CalendarWorkspace({
                   onClick={() => void onSyncCaldav()}
                   title={
                     localOnlyMode
-                      ? "CalDAV sync paused while Local-only mode is enabled"
-                      : "Sync CalDAV calendars now"
+                      ? "Calendar sync paused while Local-only mode is enabled"
+                      : "Sync Google & CalDAV calendars now"
                   }
                 >
                   <Icon name="sync" size={12} />

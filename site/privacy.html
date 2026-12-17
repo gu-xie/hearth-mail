@@ -99,6 +99,24 @@
         <code>https://www.googleapis.com/auth/gmail.send</code>, under your own Google Cloud
         project.
       </p>
+      <p>
+        If you separately choose <strong>Connect Google Calendar</strong> in Settings &rarr;
+        Calendar, Hearth Mail runs an optional incremental Google OAuth prompt for:
+      </p>
+      <ul>
+        <li>
+          <code>https://www.googleapis.com/auth/calendar.calendarlist.readonly</code>: optional.
+          Lists your Google Calendars (names, colors, and access roles) so Hearth Mail can display
+          them locally.
+        </li>
+        <li>
+          <code>https://www.googleapis.com/auth/calendar.events</code>: optional. Syncs events
+          two-way between Google Calendar and your encrypted local database. Hearth Mail always
+          sends edits with <code>sendUpdates=none</code> so it never emails attendees
+          automatically, stores calendar tokens separately from Gmail mail tokens in your operating
+          system keychain, and never uploads Private Event Notes.
+        </li>
+      </ul>
 
       <h2 id="how-used">2. How Hearth Mail uses Google user data</h2>
       <p>Hearth Mail uses the Google user data it accesses solely to provide email client features on your computer:</p>

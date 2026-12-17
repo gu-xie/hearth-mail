@@ -1732,19 +1732,50 @@ function MainApp() {
     if (!tauri || showDemoData) return;
     setCaldavSyncing(true);
     try {
-      const res = await hearthApi.syncCaldavCalendars();
+      const [gcalSettled, caldavSettled] = await Promise.allSettled([
+        hearthApi.syncGoogleCalendars(),
+        hearthApi.syncCaldavCalendars(),
+      ]);
+      const gcalRes =
+        gcalSettled.status === "fulfilled" ? gcalSettled.value : null;
+      const caldavRes =
+        caldavSettled.status === "fulfilled" ? caldavSettled.value : null;
       void refreshCalendars();
       void refreshEvents();
-      if (res.errors.length > 0) {
-        setSentNotice({ message: res.errors[0] });
+      const errors = [
+        ...(gcalRes?.errors ?? []),
+        ...(caldavRes?.errors ?? []),
+        ...(gcalSettled.status === "rejected"
+          ? [
+              gcalSettled.reason instanceof Error
+                ? gcalSettled.reason.message
+                : String(gcalSettled.reason),
+            ]
+          : []),
+        ...(caldavSettled.status === "rejected"
+          ? [
+              caldavSettled.reason instanceof Error
+                ? caldavSettled.reason.message
+                : String(caldavSettled.reason),
+            ]
+          : []),
+      ];
+      if (errors.length > 0) {
+        setSentNotice({ message: errors[0] });
       } else {
+        const totalCals =
+          (gcalRes?.calendars_synced ?? 0) + (caldavRes?.calendars_synced ?? 0);
+        const totalNew =
+          (gcalRes?.events_imported ?? 0) + (caldavRes?.events_imported ?? 0);
+        const totalUpdated =
+          (gcalRes?.events_updated ?? 0) + (caldavRes?.events_updated ?? 0);
         setSentNotice({
-          message: `Synced ${res.calendars_synced} calendar${res.calendars_synced === 1 ? "" : "s"} (${res.events_imported} new, ${res.events_updated} updated)`,
+          message: `Synced ${totalCals} calendar${totalCals === 1 ? "" : "s"} (${totalNew} new, ${totalUpdated} updated)`,
         });
       }
     } catch (err) {
       setSentNotice({
-        message: err instanceof Error ? err.message : "CalDAV sync failed.",
+        message: err instanceof Error ? err.message : "Calendar sync failed.",
       });
     } finally {
       setCaldavSyncing(false);

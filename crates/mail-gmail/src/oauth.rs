@@ -43,6 +43,16 @@ pub const GOOGLE_PEOPLE_SCOPES: &[&str] = &[
     GOOGLE_PEOPLE_CONTACTS_SCOPE,
     GOOGLE_PEOPLE_OTHER_CONTACTS_SCOPE,
 ];
+/// Read-only Google Calendar scope for listing the user's calendars.
+pub const GOOGLE_CALENDAR_LIST_READONLY_SCOPE: &str =
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+/// Read/write Google Calendar scope for syncing, creating, editing, and RSVPing to events.
+pub const GOOGLE_CALENDAR_EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
+/// Google Calendar scopes requested exclusively via incremental opt-in consent.
+pub const GOOGLE_CALENDAR_SCOPES: &[&str] = &[
+    GOOGLE_CALENDAR_LIST_READONLY_SCOPE,
+    GOOGLE_CALENDAR_EVENTS_SCOPE,
+];
 
 /// Returns the `SecretStore` key used to store OAuth tokens for a Gmail account.
 pub fn token_secret_key(account_id: &str) -> String {
@@ -53,6 +63,12 @@ pub fn token_secret_key(account_id: &str) -> String {
 /// for `account_id` without ever overwriting or revoking the account's Gmail mail tokens.
 pub fn people_token_secret_key(account_id: &str) -> String {
     format!("hearth.gmail.{account_id}.people_tokens")
+}
+
+/// Returns the isolated `SecretStore` key used to store incremental-consent Google Calendar tokens
+/// for `account_id` without ever overwriting or revoking the account's Gmail mail tokens.
+pub fn calendar_token_secret_key(account_id: &str) -> String {
+    format!("hearth.gmail.{account_id}.calendar_tokens")
 }
 
 /// Summary of which Google contacts OAuth scopes are explicitly granted on a token or account.
@@ -113,6 +129,16 @@ pub fn token_has_any_people_scope(tokens: &OAuthTokens) -> bool {
     GOOGLE_PEOPLE_SCOPES
         .iter()
         .any(|scope| token_has_scope(tokens, scope))
+}
+
+/// Returns `true` when `tokens` explicitly includes Google Calendar list and events scopes
+/// (or the umbrella `https://www.googleapis.com/auth/calendar` scope).
+pub fn token_has_calendar_scopes(tokens: &OAuthTokens) -> bool {
+    if token_has_scope(tokens, "https://www.googleapis.com/auth/calendar") {
+        return true;
+    }
+    token_has_scope(tokens, GOOGLE_CALENDAR_LIST_READONLY_SCOPE)
+        && token_has_scope(tokens, GOOGLE_CALENDAR_EVENTS_SCOPE)
 }
 
 /// Returns the granted Google contacts scopes for `tokens`.

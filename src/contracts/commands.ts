@@ -89,6 +89,8 @@ import type {
   ConnectCalDavRequest,
   CreateCalendarEventRequest,
   CreateCalendarRequest,
+  GoogleCalendarAccountStatus,
+  GoogleCalendarSyncResult,
   TestCalDavRequest,
   ImportIcsRequest,
   ImportIcsResult,
@@ -147,6 +149,10 @@ export const HEARTH_COMMANDS = {
   LIST_CALDAV_ACCOUNTS: "list_caldav_accounts",
   REMOVE_CALDAV_ACCOUNT: "remove_caldav_account",
   SYNC_CALDAV_CALENDARS: "sync_caldav_calendars",
+  LIST_GOOGLE_CALENDAR_ACCOUNTS: "list_google_calendar_accounts",
+  CONNECT_GOOGLE_CALENDAR: "connect_google_calendar",
+  DISCONNECT_GOOGLE_CALENDAR: "disconnect_google_calendar",
+  SYNC_GOOGLE_CALENDARS: "sync_google_calendars",
   START_OAUTH_LOGIN: "start_oauth_login",
   REMOVE_ACCOUNT: "remove_account",
   TRIGGER_SYNC: "trigger_sync",
@@ -1080,6 +1086,34 @@ export const hearthApi = {
   /** Syncs one or all enabled CalDAV accounts directly into local SQLCipher storage. */
   syncCaldavCalendars: (accountId?: string): Promise<CalDavSyncResult> =>
     invoke(HEARTH_COMMANDS.SYNC_CALDAV_CALENDARS, {
+      accountId: accountId ?? null,
+    }),
+
+  /** Lists connected Gmail accounts with their Google Calendar incremental-OAuth status. */
+  listGoogleCalendarAccounts: (): Promise<GoogleCalendarAccountStatus[]> =>
+    invoke(HEARTH_COMMANDS.LIST_GOOGLE_CALENDAR_ACCOUNTS),
+
+  /** Runs incremental Google OAuth for Google Calendar (calendarlist.readonly + calendar.events) and syncs. */
+  connectGoogleCalendar: (
+    accountId: string,
+  ): Promise<GoogleCalendarAccountStatus> =>
+    invoke(HEARTH_COMMANDS.CONNECT_GOOGLE_CALENDAR, { accountId }),
+
+  /** Disconnects Google Calendar incremental OAuth tokens without affecting Gmail mail tokens. */
+  disconnectGoogleCalendar: (
+    accountId: string,
+    deleteLocalCalendars = false,
+  ): Promise<void> =>
+    invoke(HEARTH_COMMANDS.DISCONNECT_GOOGLE_CALENDAR, {
+      accountId,
+      deleteLocalCalendars,
+    }),
+
+  /** Syncs one or all authorized Google Calendar accounts directly via Google Calendar API v3. */
+  syncGoogleCalendars: (
+    accountId?: string,
+  ): Promise<GoogleCalendarSyncResult> =>
+    invoke(HEARTH_COMMANDS.SYNC_GOOGLE_CALENDARS, {
       accountId: accountId ?? null,
     }),
 

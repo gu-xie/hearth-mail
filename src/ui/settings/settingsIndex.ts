@@ -92,8 +92,16 @@ export function getSettingsSearchItems(
       keywords: "calendar week day month agenda monday sunday working hours timezone gutter",
     },
     {
+      id: "calendar-google",
+      title: "Google Calendar sync (two-way)",
+      description: `Connect Google Calendar via incremental OAuth with tokens isolated in ${p.store}.`,
+      tab: "calendar",
+      sectionLabel: "Calendar",
+      keywords: "google calendar sync oauth two-way meet events rsvp gmail",
+    },
+    {
       id: "calendar-caldav",
-      title: "Direct CalDAV sync (iCloud, Fastmail, Nextcloud)",
+      title: "Other calendars (CalDAV: iCloud, Fastmail, Nextcloud)",
       description: `Sync remote calendars directly from this ${p.device} with app passwords stored only in ${p.store}.`,
       tab: "calendar",
       sectionLabel: "Calendar",

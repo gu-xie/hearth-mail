@@ -337,6 +337,26 @@ describe("Google OAuth verification prerequisites (#171)", () => {
     expect(listedScopes).toEqual(officialScopes);
     expect(officialScopeList![0]).not.toContain("gmail.send");
 
+    // Optional incremental Google Calendar scopes live in a separate list in section 1
+    // and stay in exact sync with GOOGLE_CALENDAR_SCOPES.
+    const calendarScopesBlock = oauthRs.match(
+      /pub const GOOGLE_CALENDAR_SCOPES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
+    );
+    expect(calendarScopesBlock).not.toBeNull();
+    const expectedCalendarScopes = calendarScopesBlock![1]
+      .split(",")
+      .map((s: string) => s.trim())
+      .filter(Boolean)
+      .map((ident: string) => scopeConsts[ident] ?? ident.replace(/^"|"$/g, ""));
+    const allScopeLists = [...section1![0].matchAll(/<ul>[\s\S]*?<\/ul>/g)];
+    expect(allScopeLists.length).toBeGreaterThanOrEqual(2);
+    const listedCalendarScopes = [
+      ...allScopeLists[1][0].matchAll(
+        /<code>(https:\/\/www\.googleapis\.com\/auth\/[^<]+)<\/code>/g,
+      ),
+    ].map((m) => m[1]);
+    expect(listedCalendarScopes).toEqual(expectedCalendarScopes);
+
     const normalize = (html: string) => {
       const doc = new DOMParser().parseFromString(html, "text/html");
       return (doc.body.textContent ?? "").replace(/\s+/g, " ").trim();
